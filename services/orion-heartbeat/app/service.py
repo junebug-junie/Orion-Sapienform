@@ -2,36 +2,50 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections import deque
 from dataclasses import asdict
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.core.bus.bus_service_chassis import BaseChassis, ChassisConfig
 from orion.core.bus.codec import OrionCodec
 from orion.grammar.publish import publish_grammar_event
+from orion.schemas.heartbeat_seat_rollup import (
+    HEARTBEAT_SEAT_ROLLUP_BUCKET_SEC,
+    HEARTBEAT_SEAT_ROLLUP_CHANNEL,
+    HEARTBEAT_SEAT_ROLLUP_KIND,
+    HeartbeatSeatRollupV1,
+)
+
+from .seat_rollup import SeatRollupAccumulator, parse_emitted_epoch
 
 from .settings import settings
-from .substrate.bus_synaptic import BUS_SYNAPTIC_ZSCORE_SATURATION, query_real_bus_synaptic_raw_mean_abs_z
 from .substrate.ensemble import EnsembleConfig, EnsembleH1ResultV1, EnsembleSubstrate
 from .substrate.reconstruction import compute_h1_ensemble, verdict_thresholds
 from .substrate.proprioception import OrganFireWindow
 from .substrate.routing import (
     ORGAN_SITE_MAP,
+    SEAT_ORDER,
     SELF_SOURCE_SERVICE,
     SITE_ORGAN_MAP,
+    UNROUTED_PRODUCERS,
     SiteAssignment,
+    SkippedInputError,
     UnroutableAtomTypeError,
     UnroutableOrganError,
     catalog_grammar_producers,
+    input_rule,
     route_atom,
+    routing_version,
 )
 from .substrate.verdict_atoms import (
+    MEAN_RATIO_MEANING,
+    VERDICT_MEANING,
     H1Tick,
     HourlyWindow,
-    VerdictTransitionTracker,
     build_summary_event,
-    build_transition_event,
     safe_token,
 )
 
@@ -41,6 +55,19 @@ _GRAMMAR_EVENT_KIND = "grammar.event.v1"  # orion/bus/channels.yaml's
 # orion:grammar:event message_kind -- checked against the live channel
 # registry, not guessed.
 _MAX_UNROUTED_SOURCE_KEYS = 32  # bound on the lifetime per-producer counter
+_MAX_COUNTER_KEYS = 64  # bound on the per-reason / per-role input counters
+# Seat rollup (app/seat_rollup.py): how often the flush loop looks for closed
+# buckets, and how many seat rows it holds for retry while the bus refuses
+# publishes (12 buckets x 5 seats = 1 h).
+SEAT_ROLLUP_FLUSH_CHECK_SEC = 10.0
+SEAT_ROLLUP_MAX_PENDING = 12 * 5
+SEAT_ROLLUP_PUBLISH_TIMEOUT_SEC = 5.0
+
+
+def _bump(counter: dict[str, int], key: str, limit: int = _MAX_COUNTER_KEYS) -> None:
+    if key not in counter and len(counter) >= limit:
+        key = "other"
+    counter[key] = counter.get(key, 0) + 1
 
 
 class HeartbeatService(BaseChassis):
@@ -49,9 +76,9 @@ class HeartbeatService(BaseChassis):
     orion-substrate-runtime's already-solved standardization work instead of
     the 2026-05-01 charter's bespoke per-organ reducers).
 
-    **2026-10-07: publishes bounded H1 verdict atoms back onto
-    orion:grammar:event** (settled class transitions + one summary per
-    window, app/substrate/verdict_atoms.py). Ledger-only: no reducer, field
+    **2026-10-07: publishes a bounded H1 summary atom back onto
+    orion:grammar:event** (one summary per window; settled-transition atoms retired 2026-11-24 --
+    the class is noise, app/substrate/verdict_atoms.py). Ledger-only: no reducer, field
     channel or prior consumes them. Its own atoms come back on the same
     subscription and are skipped by source_service before routing
     (events_skipped_self), so heartbeat can never feed on itself.
@@ -65,14 +92,14 @@ class HeartbeatService(BaseChassis):
     blocked the single asyncio event loop this service runs on for the full
     N-trajectory absorb() duration on every message; now it blocks the
     queue's freshness, not the bus consumer's ability to keep accepting
-    messages). Dissipation (decay + bus_synaptic-driven reheat) runs on its
-    OWN wall-clock timer (`_decay_reheat_loop`), independent of message
+    messages). Dissipation (decay) runs on its OWN wall-clock timer
+    (`_decay_loop`), independent of message
     arrival -- if organs go quiet, real messages stop, but dissipation must
     keep running or "rest" could never actually be reached (Missing
     Question 7, resolved this way).
 
     **`_ensemble_lock` -- caught by review before this was ever merged.**
-    `absorb()`/`decay_reheat_tick()` run via `asyncio.to_thread` (see those
+    `absorb()`/`decay_tick()` run via `asyncio.to_thread` (see those
     methods' docstrings for why -- CPU-bound quimb calls were blocking the
     event loop). Offloading them to threads without also serializing access
     to the shared, mutable `EnsembleSubstrate`/quimb `MatrixProductState`
@@ -80,7 +107,7 @@ class HeartbeatService(BaseChassis):
     thread-offloaded call racing a same-thread read like `stats()`/
     `_h1_loop`) can mutate/read the same tensor network concurrently, with
     no guarantee numpy/BLAS operations are safe to interleave that way. All
-    four places that touch `self.ensemble` -- absorb, decay/reheat, H1
+    four places that touch `self.ensemble` -- absorb, decay, H1
     computation, and stats() -- now hold this lock, so the actual heavy
     quimb work still happens off the event-loop thread (the lock itself
     doesn't block other unrelated coroutines, like message intake, which
@@ -108,8 +135,6 @@ class HeartbeatService(BaseChassis):
                 gamma=settings.decay_gamma,
                 base_decay_prob=settings.base_decay_prob,
                 decay_spread_sensitivity=settings.decay_spread_sensitivity,
-                reheat_strength=settings.reheat_strength,
-                reheat_prob_scale=settings.reheat_prob_scale,
             ),
             base_seed=settings.substrate_seed,
         )
@@ -132,6 +157,15 @@ class HeartbeatService(BaseChassis):
         self.events_skipped_no_atom = 0
         self.events_skipped_malformed = 0
         self.events_skipped_self = 0
+        # Atoms from a routed service that its input rule skips (clockwork,
+        # duplicate, structural floor, ...), counted per rule reason.
+        self.events_skipped_input = 0
+        self.events_skipped_input_by_reason: dict[str, int] = {}
+        # Absorbed atoms per input kind (measured / presence).
+        self.inputs_absorbed_by_kind: dict[str, int] = {}
+        # Roles on a routed service that no ROLE_RULES entry names, so the
+        # service default applied. A new emitter role shows up here.
+        self.inputs_unlisted_role: dict[str, int] = {}
         # Per-producer count of atoms dropped as UnroutableOrganError --
         # previously one anonymous total. Bounded (overflow -> "other").
         self.events_skipped_organ_by_source: dict[str, int] = {}
@@ -139,30 +173,46 @@ class HeartbeatService(BaseChassis):
         # only to NAME what heartbeat does not route; routing stays
         # ORGAN_SITE_MAP (see routing.py for why).
         self.catalog_producers = catalog_grammar_producers()
-        self.verdict_tracker = VerdictTransitionTracker(settle_ticks=settings.verdict_settle_ticks)
         self.verdict_window = HourlyWindow(start=datetime.now(timezone.utc))
-        self._transition_times: deque[datetime] = deque()
-        # Transitions capped or failed since the last one that reached the bus
-        # -- carried on the next published atom so its from= is explicable.
-        self._unpublished_transitions = 0
         self.verdict_atoms_published = 0
         self.verdict_atoms_publish_failed = 0
         self.last_verdict_atom: dict[str, Any] | None = None
-        # Last real dissipation-tick inputs, recorded by _decay_reheat_loop
-        # (2026-07-30). These are the ACTUAL values that loop fed into
-        # decay_reheat_tick(), not a re-derivation -- a read-only surface
-        # that recomputed `reheat_prob` from its own copy of
-        # reheat_prob_scale/BUS_SYNAPTIC_ZSCORE_SATURATION would be showing
-        # a plausible number rather than the one the substrate actually used,
-        # and would drift silently the moment either constant is retuned.
-        # None until the first dissipation tick completes.
-        self.last_reheat: dict[str, Any] | None = None
+        # Five-minute per-seat rollup (issue #3886). None when disabled.
+        now = time.time()
+        self.routing_version = routing_version()
+        self.seat_rollup: Optional[SeatRollupAccumulator] = (
+            SeatRollupAccumulator(
+                node=settings.node_name or "unknown",
+                seats=SEAT_ORDER,
+                started_at_epoch=now,
+                routing_version=self.routing_version,
+                silence_gap_sec=settings.seat_rollup_silence_gap_sec,
+            )
+            if settings.seat_rollup_enabled
+            else None
+        )
+        # When the heartbeat last stopped hearing orion:grammar:event: construction, or the end of
+        # the previous _run (the chassis restarts _run after a bus drop). Every bucket from here
+        # to the next subscribe is partial.
+        self._rollup_unsubscribed_at: float = now
+        self._rollup_subscribed = False
+        self._seat_rollup_pending: deque[HeartbeatSeatRollupV1] = deque(maxlen=SEAT_ROLLUP_MAX_PENDING)
+        self.seat_rollup_published = 0
+        self.seat_rollup_publish_failed = 0
+        self.seat_rollup_dropped_pending_full = 0
+        # Atoms whose emitted_at was missing or unparseable: bucketed by receipt time instead.
+        self.seat_rollup_emitted_at_fallback = 0
+        self.last_seat_rollup: dict[str, Any] | None = None
 
     def latest_h1_dict(self) -> dict[str, Any] | None:
         if self.latest_h1 is None:
             return None
         d = asdict(self.latest_h1)
         d["generated_at"] = self.latest_h1.generated_at.isoformat()
+        # 2026-11-08 replay labels (verdict_atoms.py): read verdict as noise
+        # and mean_ratio as a very-short-memory sequence meter.
+        d["verdict_meaning"] = VERDICT_MEANING
+        d["mean_ratio_meaning"] = MEAN_RATIO_MEANING
         return d
 
     async def stats(self) -> dict[str, Any]:
@@ -188,6 +238,10 @@ class HeartbeatService(BaseChassis):
             "events_skipped_no_atom": self.events_skipped_no_atom,
             "events_skipped_malformed": self.events_skipped_malformed,
             "events_skipped_self": self.events_skipped_self,
+            "events_skipped_input": self.events_skipped_input,
+            "events_skipped_input_by_reason": dict(self.events_skipped_input_by_reason),
+            "inputs_absorbed_by_kind": dict(self.inputs_absorbed_by_kind),
+            "inputs_unlisted_role": dict(self.inputs_unlisted_role),
             "events_skipped_organ_by_source": dict(self.events_skipped_organ_by_source),
             # Catalogued producers heartbeat does not route, and sources seen
             # on the wire that the catalog does not list (catalog drift).
@@ -199,15 +253,18 @@ class HeartbeatService(BaseChassis):
                 if self.catalog_producers
                 else None
             ),
+            # Why each catalogued producer is left off the seats.
+            "unrouted_producer_reasons": dict(UNROUTED_PRODUCERS),
             "uncatalogued_sources_seen": sorted(
                 s for s in self.events_skipped_organ_by_source
                 if self.catalog_producers and s not in self.catalog_producers and s != "other"
             ),
+            "seat_rollup": self._seat_rollup_stats(),
             "verdict_atoms": {
                 "enabled": settings.verdict_atoms_enabled,
                 "published": self.verdict_atoms_published,
                 "publish_failed": self.verdict_atoms_publish_failed,
-                "confirmed_verdict": self.verdict_tracker.confirmed,
+                "verdict_meaning": VERDICT_MEANING,
                 "window_start": self.verdict_window.start.isoformat(),
                 "window_h1_ticks": self.verdict_window.h1_ticks,
                 "last": self.last_verdict_atom,
@@ -217,9 +274,9 @@ class HeartbeatService(BaseChassis):
             "absorb_queue_maxsize": settings.absorb_queue_maxsize,
             "allowlisted_organs": sorted(ORGAN_SITE_MAP.keys()),
             "organ_site_map": dict(ORGAN_SITE_MAP),
-            "last_reheat": self.last_reheat,
+            "seat_order": list(SEAT_ORDER),
             # The live tuning actually in force, so a read-only surface can
-            # explain the mechanism (decay rate, spread sensitivity, reheat
+            # explain the mechanism (decay rate, spread sensitivity,
             # scale, band edges) from the running service rather than from a
             # mirrored copy of .env_example that may not match this container.
             "config": {
@@ -227,9 +284,7 @@ class HeartbeatService(BaseChassis):
                 "gamma": settings.decay_gamma,
                 "base_decay_prob": settings.base_decay_prob,
                 "decay_spread_sensitivity": settings.decay_spread_sensitivity,
-                "reheat_strength": settings.reheat_strength,
-                "reheat_prob_scale": settings.reheat_prob_scale,
-                "decay_reheat_interval_sec": settings.decay_reheat_interval_sec,
+                "decay_interval_sec": settings.decay_interval_sec,
                 "h1_interval_sec": settings.h1_interval_sec,
                 **verdict_thresholds(),
             },
@@ -249,20 +304,20 @@ class HeartbeatService(BaseChassis):
         provenance = atom.get("_provenance") or {}
         source_service = str(provenance.get("source_service") or "")
         atom_type = str(atom.get("atom_type") or "")
+        semantic_role = str(atom.get("semantic_role") or "")
 
         if source_service == SELF_SOURCE_SERVICE:
             # Our own verdict atoms echoing back on the shared channel.
             self.events_skipped_self += 1
             return
 
+        if source_service in ORGAN_SITE_MAP:
+            _rule, listed = input_rule(source_service, semantic_role)
+            if not listed:
+                _bump(self.inputs_unlisted_role, f"{safe_token(source_service)}:{safe_token(semantic_role or 'none')}")
+
         try:
-            assignment = route_atom(
-                source_service=source_service,
-                atom_type=atom_type,
-                confidence=atom.get("confidence"),
-                salience=atom.get("salience"),
-                uncertainty=atom.get("uncertainty"),
-            )
+            assignment = route_atom(source_service=source_service, atom=atom)
         except UnroutableOrganError:
             self.events_skipped_organ += 1
             key = safe_token(source_service)
@@ -273,6 +328,11 @@ class HeartbeatService(BaseChassis):
                 key = "other"
             self.events_skipped_organ_by_source[key] = self.events_skipped_organ_by_source.get(key, 0) + 1
             self.verdict_window.record_unrouted(source_service or "unknown")
+            return
+        except SkippedInputError as exc:
+            self.events_skipped_input += 1
+            _bump(self.events_skipped_input_by_reason, exc.reason)
+            self._rollup_observe(atom, site_index=ORGAN_SITE_MAP[source_service], level=None)
             return
         except UnroutableAtomTypeError:
             self.events_skipped_atom_type += 1
@@ -285,7 +345,7 @@ class HeartbeatService(BaseChassis):
             )
             return
         except (ValueError, TypeError) as exc:
-            # route_atom()'s confidence/salience/uncertainty float() coercion
+            # route_atom()'s measured-field float() coercion
             # can raise these for a malformed atom (heartbeat works directly
             # off the decoded dict, not a re-validated GrammarAtomV1, so a
             # non-numeric value isn't ruled out upstream). Found by review:
@@ -302,6 +362,10 @@ class HeartbeatService(BaseChassis):
             )
             return
 
+        # Before the queue: the rollup counts what the heartbeat routes, also
+        # when the absorb queue is full (the replay counts those atoms too).
+        self._rollup_observe(atom, site_index=assignment.site_index, level=assignment.level)
+
         try:
             self._absorb_queue.put_nowait(assignment)
             self.events_queued += 1
@@ -315,6 +379,11 @@ class HeartbeatService(BaseChassis):
 
     async def _handle_grammar_message(self, payload_dict: dict[str, Any]) -> None:
         self.events_seen += 1
+        if self.seat_rollup is not None:
+            try:
+                self.seat_rollup.observe_receipt(time.time())
+            except Exception as exc:  # noqa: BLE001 - the rollup never blocks routing
+                logger.warning("heartbeat_seat_rollup_receipt_failed err=%s", exc)
         if payload_dict.get("event_kind") != "atom_emitted":
             return
         atom = payload_dict.get("atom")
@@ -326,7 +395,148 @@ class HeartbeatService(BaseChassis):
         # so _handle_atom_payload has a single argument to work with.
         atom = dict(atom)
         atom["_provenance"] = payload_dict.get("provenance") or {}
+        # The seat rollup buckets by the event's emitted_at (the same column
+        # grammar_events is bucketed by) and dedupes on event_id.
+        atom["_emitted_at"] = payload_dict.get("emitted_at")
+        atom["_event_id"] = payload_dict.get("event_id")
         self._handle_atom_payload(atom)
+
+    def _rollup_observe(self, atom: dict[str, Any], *, site_index: int, level: Optional[float]) -> None:
+        """Count one routed (level given) or skipped (level None) atom in the seat rollup. Fail-open."""
+        rollup = self.seat_rollup
+        if rollup is None:
+            return
+        try:
+            now = time.time()
+            emitted = parse_emitted_epoch(atom.get("_emitted_at"))
+            real_emitted = emitted is not None
+            if emitted is None:
+                self.seat_rollup_emitted_at_fallback += 1
+                emitted = now
+            event_id = atom.get("_event_id")
+            event_id = str(event_id) if event_id else None
+            if level is None:
+                outcome = rollup.observe_skip(
+                    site_index=site_index, emitted_epoch=emitted, now_epoch=now, event_id=event_id,
+                    record_lag=real_emitted,
+                )
+            else:
+                outcome = rollup.observe_atom(
+                    site_index=site_index, level=level, emitted_epoch=emitted, now_epoch=now, event_id=event_id,
+                    record_lag=real_emitted,
+                )
+            if outcome == "late":
+                bucket = int(emitted // HEARTBEAT_SEAT_ROLLUP_BUCKET_SEC) * HEARTBEAT_SEAT_ROLLUP_BUCKET_SEC
+                if rollup.late_by_bucket.get(bucket) == 1:  # once per bucket
+                    logger.warning(
+                        "heartbeat_seat_rollup_late_atom bucket_start=%s lag_sec=%.1f -- the stored row for "
+                        "this bucket undercounts it",
+                        datetime.fromtimestamp(bucket, timezone.utc).isoformat(), now - emitted,
+                    )
+        except Exception as exc:  # noqa: BLE001 - the rollup never blocks routing
+            logger.warning("heartbeat_seat_rollup_observe_failed err=%s", exc)
+
+    def _rollup_mark_subscribed(self) -> None:
+        """Called once the subscription is open: the span since the heartbeat last stopped hearing
+        the channel was blind, so its buckets are partial. Fail-open."""
+        self._rollup_subscribed = True
+        if self.seat_rollup is None:
+            return
+        try:
+            self.seat_rollup.mark_blind(self._rollup_unsubscribed_at, time.time())
+        except Exception as exc:  # noqa: BLE001 - the rollup never blocks the subscriber
+            logger.warning("heartbeat_seat_rollup_mark_blind_failed err=%s", exc)
+
+    def _seat_rollup_stats(self) -> dict[str, Any]:
+        rollup = self.seat_rollup
+        return {
+            "enabled": rollup is not None,
+            "channel": HEARTBEAT_SEAT_ROLLUP_CHANNEL,
+            "open_buckets": len(rollup) if rollup is not None else 0,
+            "published": self.seat_rollup_published,
+            "publish_failed": self.seat_rollup_publish_failed,
+            "pending": len(self._seat_rollup_pending),
+            "dropped_pending_full": self.seat_rollup_dropped_pending_full,
+            # Atoms stamped in an already-published bucket (or before start), more than one
+            # bucket in the future, or repeated in a bucket: not added to any row.
+            "late_atoms_dropped": rollup.late if rollup is not None else 0,
+            "late_by_bucket": (
+                {datetime.fromtimestamp(b, timezone.utc).isoformat(): n for b, n in sorted(rollup.late_by_bucket.items())}
+                if rollup is not None
+                else {}
+            ),
+            "late_atoms_dropped_by_seat": (
+                dict(zip(SEAT_ORDER, rollup.late_by_seat)) if rollup is not None else {}
+            ),
+            "future_atoms_dropped": rollup.future if rollup is not None else 0,
+            # A repeated event_id is counted once, in the bucket of its first copy, like the
+            # ledger. cross_bucket: the copies fell in different buckets (harness finalize, #3900).
+            "duplicate_atoms_ignored": rollup.duplicates if rollup is not None else 0,
+            "duplicate_atoms_cross_bucket": rollup.duplicates_cross_bucket if rollup is not None else 0,
+            # Receive time minus emitted_at per seat, last 4096 first copies (#3901). An atom
+            # later than the flush grace after its bucket ends is dropped as late.
+            "arrival_lag_by_seat": rollup.lag_stats() if rollup is not None else {},
+            "emitted_at_fallback": self.seat_rollup_emitted_at_fallback,
+            "routing_version": self.routing_version,
+            "last": self.last_seat_rollup,
+        }
+
+    def _seat_rollup_envelope(self, event: HeartbeatSeatRollupV1) -> BaseEnvelope:
+        return BaseEnvelope(
+            kind=HEARTBEAT_SEAT_ROLLUP_KIND,
+            source=ServiceRef(
+                name=settings.service_name, version=settings.service_version, node=settings.node_name
+            ),
+            payload=event.model_dump(mode="json"),
+        )
+
+    async def _flush_seat_rollup_once(self, now_epoch: float) -> int:
+        """Move closed buckets into the pending queue and publish them oldest first. Returns the
+        number published. Fail-open: a publish error leaves the rest queued for the next tick. The
+        queue is bounded (SEAT_ROLLUP_MAX_PENDING), so a long bus outage drops the oldest rows --
+        a missing row reads as unknown, never as zero."""
+        rollup = self.seat_rollup
+        if rollup is None:
+            return 0
+        pending = self._seat_rollup_pending
+        for event in rollup.flush_closed(now_epoch, grace_sec=settings.seat_rollup_flush_grace_sec):
+            if pending.maxlen is not None and len(pending) == pending.maxlen:
+                self.seat_rollup_dropped_pending_full += 1
+                logger.warning("heartbeat_seat_rollup_pending_full dropping rollup_id=%s", pending[0].rollup_id)
+            pending.append(event)
+        published = 0
+        while pending:
+            event = pending[0]
+            try:
+                await asyncio.wait_for(
+                    self.bus.publish(HEARTBEAT_SEAT_ROLLUP_CHANNEL, self._seat_rollup_envelope(event)),
+                    timeout=SEAT_ROLLUP_PUBLISH_TIMEOUT_SEC,
+                )
+            except Exception as exc:  # noqa: BLE001 - incl. timeout; retried on the next tick
+                self.seat_rollup_publish_failed += 1
+                logger.warning(
+                    "heartbeat_seat_rollup_publish_failed rollup_id=%s pending=%d err=%s",
+                    event.rollup_id, len(pending), exc,
+                )
+                break
+            pending.popleft()
+            published += 1
+            self.seat_rollup_published += 1
+            self.last_seat_rollup = {
+                "rollup_id": event.rollup_id,
+                "level_sum": event.level_sum,
+                "atom_count": event.atom_count,
+                "partial": event.partial,
+            }
+        return published
+
+    async def _seat_rollup_loop(self) -> None:
+        while not self._stop.is_set():
+            await asyncio.sleep(SEAT_ROLLUP_FLUSH_CHECK_SEC)
+            try:
+                await self._flush_seat_rollup_once(time.time())
+            except Exception as exc:  # noqa: BLE001 - must not kill the loop
+                logger.warning("heartbeat_seat_rollup_flush_failed err=%s", exc)
 
     async def _absorb_worker_loop(self) -> None:
         """Drains _absorb_queue, applying each real atom to every trajectory
@@ -347,12 +557,12 @@ class HeartbeatService(BaseChassis):
         processed before stop is honored, in both real and test operation.
 
         **`ensemble.absorb()` runs via `asyncio.to_thread`, not inline.**
-        Confirmed live 2026-07-28: `ensemble.absorb()`/`decay_reheat_tick()`
+        Confirmed live 2026-07-28: `ensemble.absorb()`/`decay_tick()`
         are synchronous CPU-bound quimb calls (~118ms for N=8) -- running
         them directly on this coroutine blocks the ENTIRE single-threaded
         event loop, not just this worker's own queue draining. Under real
         backlog (confirmed live: `absorb_queue_size` reached 30 under normal
-        traffic) this starved `_decay_reheat_loop`'s own async socket I/O
+        traffic) this starved the dissipation loop (then a FalkorDB reader)'s own async socket I/O
         long enough to produce a spurious `bus_synaptic_query_failed
         err=Timeout connecting to server` -- FalkorDB itself was fine
         (reproduced the identical query manually with zero latency); the
@@ -360,7 +570,7 @@ class HeartbeatService(BaseChassis):
         response while an absorb() burst was running. Offloading to a
         thread lets numpy/scipy's C-level linear algebra proceed while the
         event loop keeps servicing other coroutines (message intake, health
-        endpoint, the dissipation loop's real I/O).
+        endpoint, the dissipation loop).
         """
         while True:
             try:
@@ -376,6 +586,7 @@ class HeartbeatService(BaseChassis):
                 if organ:
                     self.organ_fires.record(organ)
                 self.events_absorbed += 1
+                _bump(self.inputs_absorbed_by_kind, assignment.input_kind)
             except Exception as exc:  # noqa: BLE001 - one bad absorb must not kill the worker
                 logger.warning("heartbeat_absorb_failed err=%s", exc)
             finally:
@@ -397,38 +608,24 @@ class HeartbeatService(BaseChassis):
             if organ:
                 self.organ_fires.record(organ)
             self.events_absorbed += 1
+            _bump(self.inputs_absorbed_by_kind, assignment.input_kind)
             self._absorb_queue.task_done()
             processed += 1
         return processed
 
-    async def _decay_reheat_loop(self) -> None:
+    async def _decay_loop(self) -> None:
         """Wall-clock-driven dissipation tick, independent of message
         arrival -- see class docstring for why this can't be tick-driven.
-        `ensemble.decay_reheat_tick()` runs via `asyncio.to_thread` -- see
+        `ensemble.decay_tick()` runs via `asyncio.to_thread` -- see
         `_absorb_worker_loop`'s docstring for why (same CPU-bound-call-
         blocks-the-event-loop finding, confirmed live 2026-07-28)."""
         while not self._stop.is_set():
-            await asyncio.sleep(settings.decay_reheat_interval_sec)
+            await asyncio.sleep(settings.decay_interval_sec)
             try:
-                raw_z = await query_real_bus_synaptic_raw_mean_abs_z(
-                    settings.falkordb_uri, settings.falkordb_bus_graph
-                )
-                real_signal = min(1.0, raw_z / BUS_SYNAPTIC_ZSCORE_SATURATION)
-                reheat_prob = settings.reheat_prob_scale * real_signal
                 async with self._ensemble_lock:
-                    await asyncio.to_thread(self.ensemble.decay_reheat_tick, reheat_prob)
-                # Recorded AFTER the tick actually applied -- a failed query
-                # or a failed decay_reheat_tick() must not leave a stale
-                # entry claiming the substrate was reheated when it wasn't.
-                self.last_reheat = {
-                    "raw_mean_abs_gap_zscore": raw_z,
-                    "zscore_saturation": BUS_SYNAPTIC_ZSCORE_SATURATION,
-                    "signal": real_signal,
-                    "reheat_prob": reheat_prob,
-                    "at": datetime.now(timezone.utc).isoformat(),
-                }
+                    await asyncio.to_thread(self.ensemble.decay_tick)
             except Exception as exc:  # noqa: BLE001 - must not kill the dissipation loop
-                logger.warning("heartbeat_decay_reheat_failed err=%s", exc)
+                logger.warning("heartbeat_decay_failed err=%s", exc)
 
     async def _publish_verdict_event(self, event, kind: str) -> bool:
         try:
@@ -448,9 +645,9 @@ class HeartbeatService(BaseChassis):
         return True
 
     async def _observe_verdict(self, now: datetime) -> None:
-        """Feed the latest H1 result to the transition tracker and the summary
-        window; publish a settled transition if one confirmed (subject to the
-        per-hour cap)."""
+        """Feed the latest H1 result to the summary window. Settled-transition
+        atoms were retired 2026-11-24 (#3838): the class is noise (11-08
+        replay), see verdict_atoms.py."""
         h1 = self.latest_h1
         if h1 is None:
             return
@@ -462,27 +659,6 @@ class HeartbeatService(BaseChassis):
             bulk_penetration_depth=h1.bulk_penetration_depth,
         )
         self.verdict_window.record_tick(tick)
-        transition = self.verdict_tracker.observe(tick)
-        if transition is None:
-            return
-        while self._transition_times and (now - self._transition_times[0]).total_seconds() >= 3600.0:
-            self._transition_times.popleft()
-        if len(self._transition_times) >= settings.verdict_max_transitions_per_hour:
-            self.verdict_window.transitions_suppressed += 1
-            self._unpublished_transitions += 1
-            return
-        event = build_transition_event(
-            node=settings.node_name or "unknown",
-            transition=transition,
-            suppressed_since_last=self._unpublished_transitions,
-        )
-        if await self._publish_verdict_event(event, "transition"):
-            self._transition_times.append(now)
-            self.verdict_window.transitions_emitted += 1
-            self._unpublished_transitions = 0
-        else:
-            self.verdict_window.transitions_publish_failed += 1
-            self._unpublished_transitions += 1
 
     async def _maybe_flush_summary(self, now: datetime) -> None:
         window = self.verdict_window
@@ -532,11 +708,14 @@ class HeartbeatService(BaseChassis):
     async def _run(self) -> None:
         h1_task = asyncio.create_task(self._h1_loop(), name="heartbeat-h1-loop")
         absorb_task = asyncio.create_task(self._absorb_worker_loop(), name="heartbeat-absorb-worker")
-        decay_reheat_task = asyncio.create_task(
-            self._decay_reheat_loop(), name="heartbeat-decay-reheat-loop"
-        )
+        decay_task = asyncio.create_task(self._decay_loop(), name="heartbeat-decay-loop")
+        tasks = [h1_task, absorb_task, decay_task]
+        if self.seat_rollup is not None:
+            # The open bucket is not published on shutdown: it is partial.
+            tasks.append(asyncio.create_task(self._seat_rollup_loop(), name="heartbeat-seat-rollup"))
         try:
             async with self.bus.subscribe(settings.channel_grammar_event) as pubsub:
+                self._rollup_mark_subscribed()
                 async for msg in self.bus.iter_messages(pubsub):
                     if self._stop.is_set():
                         break
@@ -560,6 +739,11 @@ class HeartbeatService(BaseChassis):
                     except Exception as exc:  # noqa: BLE001 - one bad event must not kill the subscriber
                         logger.warning("heartbeat_handle_failed err=%s", exc)
         finally:
+            # Only a real subscription's end starts a new blind span; a failed subscribe attempt
+            # must not move the start of the span that is already running.
+            if self._rollup_subscribed:
+                self._rollup_subscribed = False
+                self._rollup_unsubscribed_at = time.time()
             # Drain whatever's already queued before cancelling the absorb
             # worker -- correct shutdown behavior (finish absorbing real
             # events already accepted rather than silently dropping them),
@@ -573,9 +757,9 @@ class HeartbeatService(BaseChassis):
                 logger.warning(
                     "heartbeat_absorb_queue_drain_timeout size=%d", self._absorb_queue.qsize()
                 )
-            for task in (h1_task, absorb_task, decay_reheat_task):
+            for task in tasks:
                 task.cancel()
-            for task in (h1_task, absorb_task, decay_reheat_task):
+            for task in tasks:
                 try:
                     await task
                 except asyncio.CancelledError:

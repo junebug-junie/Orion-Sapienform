@@ -34,6 +34,10 @@ def build_exec_ctx(
     if "personality_file" in plan_metadata:
         # Preserve declaration state (including empty string) for precise identity fallback diagnostics.
         ctx["personality_file"] = plan_metadata.get("personality_file")
+    if req.gpu_lease is not None:
+        ctx["gpu_lease"] = req.gpu_lease.model_dump(mode="json")
+    if req.gateway_pool_wait_sec is not None:
+        ctx["gateway_pool_wait_sec"] = float(req.gateway_pool_wait_sec)
     ctx.setdefault("trigger_correlation_id", ctx.get("chat_correlation_id") or corr_id)
     ctx.setdefault("trigger_trace_id", trace_id)
     return ctx

@@ -1,10 +1,24 @@
 # Juniper-pinned starter pack. Orion may mint more at runtime (Postgres).
 questions:
-  - question_id: anatomy.made_of
+  # Juniper, 2026-12-29: replaces anatomy.made_of ("What am I, and what am I made of?"), which was
+  # asked 163 times and answered with a parts count. A new id, because it is a new question: the old
+  # answers keep their label. The old row stays in Postgres and is never asked (RETIRED_QUESTION_IDS).
+  - question_id: anatomy.as_one
     family: anatomy
     pinned: true
     minted_by: juniper
-    text: "What am I, and what am I made of?"
+    words_by: juniper
+    text: "How does my body live as one?"
+  # Evolving self (docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md, part 1).
+  # Orion's own words, agreed by Juniper 2026-12-17. minted_by: juniper keeps it out of the
+  # question door (not held, not rewritten, not demoted); words_by: orion records who wrote
+  # the words, and the sitting prompt tells Orion so.
+  - question_id: self.now
+    family: anatomy
+    pinned: true
+    minted_by: juniper
+    words_by: orion
+    text: "Who am I now, and how have I been showing up?"
   - question_id: lived.alive
     family: lived
     pinned: true
@@ -40,6 +54,30 @@ questions:
     pinned: true
     minted_by: juniper
     text: "How do I become more than I am?"
+  # Voice mirror (docs/superpowers/specs/2026-12-01-orion-voice-mirror-design.md). Juniper said yes
+  # to seeding this as hers (2026-12-02). Pinned so the weekly floor asks it; its answer renders
+  # whole as the voice note, never in the shared lived lane (rendered_lived_question_ids).
+  - question_id: lived.voice
+    family: lived
+    pinned: true
+    minted_by: juniper
+    text: "How do I want to sound when I talk? Here is how I have sounded lately."
+  # Evolving self Patch 2 (docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md, part 4).
+  # One short note per surface (self:showing:chat, self:showing:prime), written after seeing
+  # 7-day counts beside earlier windows. Pinned so the weekly floor asks each; never rendered in
+  # the shared lived lane (rendered_lived_question_ids).
+  - question_id: showing.chat
+    family: lived
+    pinned: true
+    minted_by: juniper
+    words_by: juniper
+    text: "How have I been showing up in chat? Here are my recent counts."
+  - question_id: showing.prime
+    family: lived
+    pinned: true
+    minted_by: juniper
+    words_by: juniper
+    text: "How have I been showing up in Prime, between conversations? Here are my recent counts."
   # Added 2026-10-10 next to Orion's own lived.curiosity.edge_arrival_forensics
   # (left untouched). ontology_sparse_region was retired that day, so the rows
   # that question watches no longer exist. This names where the link shows up

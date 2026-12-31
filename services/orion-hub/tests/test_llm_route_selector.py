@@ -186,7 +186,7 @@ def test_recall_profile_dropdown_drops_auto_and_biographical() -> None:
 def test_recall_profile_auto_follows_mode() -> None:
     app_js = APP_JS.read_text(encoding="utf-8")
     assert "function setRecallProfileAutoState(useAutoDefault)" in app_js
-    assert "setRecallProfileAutoState(key === 'orion');" in app_js
+    assert "setRecallProfileAutoState(spec.mode === 'orion');" in app_js
     assert "recallProfileSelect.value = 'auto';" in app_js
     assert "recallProfileSelect.disabled = true;" in app_js
     assert "recallProfileSelect.disabled = false;" in app_js

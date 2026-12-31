@@ -7,6 +7,7 @@ Layer 5 substrate service: polls latest `FieldStateV1` from Postgres and builds 
 - Polls `substrate_field_state` every `ATTENTION_POLL_INTERVAL_SEC` (default 2s)
 - Skips if an attention frame already exists for the latest field `tick_id` (idempotent)
 - Persists to `substrate_attention_frames`
+- Adds each new frame's counts to `substrate_attention_hour_rollup` in the same transaction (`orion/attention/frame_rollup.py`; best effort in a savepoint, a failure logs `attention_hour_rollup_failed` and never stops the frame). `dig attention` reads it; it is never pruned (about 1k small rows a day)
 - Does **not** publish bus events or mutate field state
 - Also publishes a bus-native `SystemHealthV1` heartbeat to `orion:system:health` every
   `HEARTBEAT_INTERVAL_SEC` (default 10s), on its own independent bus connection -- otherwise
@@ -15,6 +16,15 @@ Layer 5 substrate service: polls latest `FieldStateV1` from Postgres and builds 
   one bounded world-first candidate. It shares the substrate journal definition and one-minute
   cache with the substrate broadcast, carries endpoint ids as evidence, and yields to eligible
   `world:chat`.
+- With `ATTENTION_WORLD_PLAY_ENABLED=true` (ships on; game company patch 4), includes `world:play`: minutes of
+  play on the Retro service against its own week, eligible only while Orion watches the open sitting, yielding to
+  `world:chat`, absent when `retro_sitting` cannot be read. Same read as the substrate broadcast
+  (`orion/attention/play_read.py`), cached 30 s. It is a channel target here (no pressure, no field node).
+  With `ATTENTION_WORLD_PLAY_HUNGER_ENABLED=true` (ships on, 2026-11-25), a watched sitting is eligible without
+  being busy for its week and ranks by hunger, `1 - exp(-t / 90 s)`, t = time since this contest last gave play the
+  win in this sitting; a win resets it. This contest keeps its own clock (in memory). With 2 s ticks, a quiet
+  watched frame is won by play at a salience of about 0.02 (it reset itself one tick ago), not left with no winner.
+  `false` = the top-tenth rule.
 
 ## Prerequisites
 
@@ -109,6 +119,21 @@ The producer logs what it saw on every emission
 it is deliberately not a schema field, because `FieldGoalProvenanceV1` is `extra="forbid"` on
 three consumers and a producer-first deploy of new fields drops every goal until they are rebuilt. Design:
 `docs/superpowers/specs/2026-09-04-attention-schema-surface-design.md`, "The read side".
+
+## Goal failure discount and the now (act consequence bets Patch 2, #3953)
+
+Once a minute the producer reads each target's latest-ending non-void goal episode from
+`field_goal_episode` (written by orion-sql-writer `app/field_goal_verdict.py`) and stamps
+`failure_discount` (0..0.8, halved per 72 h without a verdict) on that target's goals. It never
+changes `priority`. The key is left out when there is no discount, so an undiscounted goal is
+byte-identical to before. `orion/substrate/attention/goal_context.py` applies the discount
+(`GoalContext.priority = priority * (1 - failure_discount)`) now that
+`GOAL_FAILURE_DISCOUNT_SHADOW` is off. Issue #4107 stays open until a live discount above 0 fires.
+
+Once per new goal episode (another target, or the 10-min gap) of a target with `now_evidence_kinds`, `app/goal_now.py` reads
+`GET /temporal-self/now?organ=field_goals` on orion-durable-runs (`ATTENTION_DURABLE_RUNS_URL`) and
+closes it with `POST /temporal-self/now/use`, citing the shown items of the target's
+`now_evidence_kinds` (`config/goals/act_targets.yaml`). Nothing depends on what the now shows.
 
 ## Focus history
 

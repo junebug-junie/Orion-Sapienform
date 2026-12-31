@@ -1,9 +1,13 @@
 import asyncio
+import json
+import signal
 import time
+import uuid
 from collections import deque
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Any, Awaitable, Callable, Optional
 
 import aiosqlite
 from loguru import logger
@@ -13,36 +17,121 @@ from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.core.bus.bus_service_chassis import ChassisConfig, HeartbeatOnly
 from orion.core.bus.codec import DecodeResult, OrionCodec
-from orion.core.bus.resilience import run_subscription
+from orion.core.bus.resilience import run_subscription, subscription_health
 from orion.graph.falkor_client import RedisGraphQueryClient
 from orion.schemas.bus_traffic import (
+    BUS_TRACT_BATCH_KIND,
+    BUS_TRACT_CHANNEL,
     BUS_TRAFFIC_ROLLUP_CHANNEL,
     BUS_TRAFFIC_ROLLUP_KIND,
+    BusTractBatchV1,
     BusTrafficRollupV1,
 )
 
 from app.graph_writer import (
+    BusEventFact,
     BusSynapticGraphWriter,
     ChainTracker,
+    VerbStepFact,
     extract_bus_event_fact,
     extract_verb_step_facts,
     summarize_chain_shapes,
     summarize_open_chains,
 )
+from app.private_payloads import for_the_log
 from app.rate_rollup import TrafficRollupAccumulator
 from app.settings import settings
+from app.tract_recorder import TractRecorder, enqueue_segments, restore_batch, take_batch
 
 
-# Consecutive failed sqlite/graph writes before the mirror exits for a restart.
+# Tries of one sqlite commit, in a row, before the mirror exits for a restart.
 MIRROR_MAX_CONSECUTIVE_WRITE_FAILURES = 50
+LISTENER_NAME = "bus-mirror-pattern"
+# Messages that may wait for a slow store, per store: about 3.5 minutes at the 48 messages
+# a second measured on 2026-12-30.
+WRITE_QUEUE_MAX = 10_000
+SQLITE_BATCH_MAX = 500  # rows per commit
+WRITE_DROP_LOG_INTERVAL_SEC = 30.0
+# A failed commit is tried again with the same rows after this pause.
+WRITE_RETRY_SEC = 0.2
+# A prune that takes long says how far it is this often, so one that never ends is visible too.
+PRUNE_LOG_INTERVAL_SEC = 600.0
+# Raw-log rows on this channel are the mirror's own: each names a hole in the log around it.
+HOLE_CHANNEL = "__mirror_hole__"
+# On stop, how long the waiting writes get before what is left is given up and logged.
+WRITE_QUEUE_DRAIN_SEC = 5.0
 
 # Traffic rollup: how often the flush loop checks for closed 5-minute buckets, and
 # how many closed buckets it holds for retry while the bus refuses publishes (1 h).
 TRAFFIC_ROLLUP_FLUSH_CHECK_SEC = 10.0
-# A bucket is published this long after it ends, so a message stamped just before the
-# boundary (its SQLite commit still in flight) is counted in its own bucket.
+# A bucket is published this long after it ends, so a silence that began in it is known
+# (longer than the rollup's silence gap) before its `partial` flag is fixed.
+# The silence gap wins when it is longer.
 TRAFFIC_ROLLUP_FLUSH_GRACE_SEC = 5.0
 TRAFFIC_ROLLUP_MAX_PENDING = 12
+# Segments per orion:bus:tract message. Not an env key.
+TRACT_BATCH_LIMIT = 500
+
+
+class WriteQueue:
+    """Hands items from the listener to one slow store. ``put`` never waits: when the queue
+    is full the new item is dropped, counted in ``dropped``, logged, and kept for
+    ``take_hole``."""
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+        self._queue: asyncio.Queue = asyncio.Queue(maxsize=WRITE_QUEUE_MAX)
+        self.dropped = 0
+        self._logged = 0
+        self._logged_at = float("-inf")
+        self._hole: Optional[dict] = None
+        self._unsaved = 0
+
+    def take_hole(self) -> Optional[dict]:
+        """The drops since the last call: how many, and when the first and last happened."""
+        hole, self._hole = self._hole, None
+        return hole
+
+    def put(self, item: Any) -> bool:
+        """False when the item was dropped."""
+        dropped = False
+        try:
+            self._queue.put_nowait(item)
+            self._unsaved += 1
+        except asyncio.QueueFull:
+            dropped = True
+            self.dropped += 1
+            now = datetime.now(timezone.utc).isoformat()
+            if self._hole is None:
+                self._hole = {"reason": f"{self._name} queue full", "dropped": 0, "since": now}
+            self._hole["dropped"] += 1
+            self._hole["until"] = now
+        if self.dropped > self._logged and time.monotonic() - self._logged_at >= WRITE_DROP_LOG_INTERVAL_SEC:
+            logger.warning(
+                "bus_mirror {} queue full: dropped {} writes, {} since start",
+                self._name, self.dropped - self._logged, self.dropped,
+            )
+            self._logged, self._logged_at = self.dropped, time.monotonic()
+        return not dropped
+
+    async def run(self, write: Callable[[list], Awaitable[None]], *, batch_max: int) -> None:
+        """Pass everything that waits to ``write``, at most ``batch_max`` items at a time."""
+        while True:
+            items = [await self._queue.get()]
+            while len(items) < batch_max and not self._queue.empty():
+                items.append(self._queue.get_nowait())
+            try:
+                await write(items)
+            finally:
+                for _ in items:
+                    self._queue.task_done()
+                self._unsaved -= len(items)
+
+    async def drain(self) -> None:
+        try:
+            await asyncio.wait_for(self._queue.join(), WRITE_QUEUE_DRAIN_SEC)
+        except asyncio.TimeoutError:
+            logger.warning("bus_mirror {} stopped with {} writes unsaved", self._name, self._unsaved)
 
 
 def _serialize_envelope(decoded: DecodeResult) -> str:
@@ -79,7 +168,8 @@ async def _prune_old_bus_events(
     *,
     retention_hours: float,
     now: Optional[datetime] = None,
-    batch_size: int = 5000,
+    batch_size: int = 500,
+    lock: Optional[asyncio.Lock] = None,
     yield_ratio: float = 3.0,
 ) -> int:
     """Deletes ``bus_events`` rows older than ``retention_hours``, returns the
@@ -100,9 +190,9 @@ async def _prune_old_bus_events(
     exact command.
 
     Deletes in ``batch_size`` chunks, committing and yielding between them:
-    this shares ``conn`` with the message loop, and one multi-million-row
-    DELETE would stall every insert behind it long enough for Redis to cut
-    the pub/sub connection (client-output-buffer-limit).
+    this shares ``conn`` with the row inserts, which wait in a bounded queue
+    while a batch runs. Live 2026-12-30, on the shared spinning disk, one
+    batch of 5000 took 4 to 98 s.
 
     Rows are inserted in time order, so the oldest rowid is the oldest row:
     each pass reads one row to decide whether to continue, instead of a
@@ -113,28 +203,64 @@ async def _prune_old_bus_events(
     took, capping the prune at ~1/(1+yield_ratio) of the connection's time.
     Live 2026-10-02 a back-to-back prune of an 8-day backlog cut message
     throughput from ~77/s to 4.7/s and the bus lag climbed past a minute.
+
+    Logs rows, time, the longest DELETE, the age of the oldest row and the file size at the
+    end, and every ``PRUNE_LOG_INTERVAL_SEC`` on the way. README: "Is the prune keeping up?".
     """
     cutoff = ((now or datetime.now(timezone.utc)) - timedelta(hours=retention_hours)).isoformat()
-    total = 0
-    while True:
-        started = time.monotonic()
-        cursor = await conn.execute("SELECT timestamp FROM bus_events ORDER BY rowid LIMIT 1")
-        oldest = await cursor.fetchone()
-        if oldest is None or oldest[0] >= cutoff:
-            return total
-        cursor = await conn.execute(
-            "DELETE FROM bus_events WHERE rowid IN "
-            "(SELECT rowid FROM bus_events ORDER BY rowid LIMIT ?) AND timestamp < ?",
-            (batch_size, cutoff),
+    # One transaction at a time on the shared connection: without this, a commit here could
+    # save half of a failing insert, and that insert's rollback could undo this delete.
+    lock = lock or asyncio.Lock()
+    total = deletes = 0
+    longest = 0.0
+    began = logged_at = time.monotonic()
+
+    async def log_line(state: str, oldest_at: Optional[str]) -> None:
+        pages, page_size, free = [
+            (await (await conn.execute(f"PRAGMA {name}")).fetchone())[0]
+            for name in ("page_count", "page_size", "freelist_count")
+        ]
+        try:
+            hours = (datetime.now(timezone.utc) - datetime.fromisoformat(oldest_at)).total_seconds() / 3600
+            age = f"{hours:.1f} h"
+        except (TypeError, ValueError):  # no row left, or a stamp that cannot be read: never stop a prune for it
+            age = "unknown"
+        logger.info(
+            "bus_mirror sqlite retention: {} {} rows in {:.0f} s, {} DELETEs, longest {:.2f} s, "
+            "oldest row {}, file {:.2f} GB of which {:.2f} GB free",
+            state, total, time.monotonic() - began, deletes, longest, age,
+            pages * page_size / 1e9, free * page_size / 1e9,
         )
-        await conn.commit()
+
+    while True:
+        async with lock:
+            started = time.monotonic()
+            cursor = await conn.execute("SELECT timestamp FROM bus_events ORDER BY rowid LIMIT 1")
+            oldest = await cursor.fetchone()
+            if oldest is None or oldest[0] >= cutoff:
+                break
+            cursor = await conn.execute(
+                "DELETE FROM bus_events WHERE rowid IN "
+                "(SELECT rowid FROM bus_events ORDER BY rowid LIMIT ?) AND timestamp < ?",
+                (batch_size, cutoff),
+            )
+            await conn.commit()
+            took = time.monotonic() - started
         if cursor.rowcount == 0:
-            return total
+            break
         total += cursor.rowcount
-        await asyncio.sleep((time.monotonic() - started) * yield_ratio)
+        deletes += 1
+        longest = max(longest, took)
+        if time.monotonic() - logged_at >= PRUNE_LOG_INTERVAL_SEC:
+            logged_at = time.monotonic()
+            await log_line("still pruning,", oldest[0])
+        await asyncio.sleep(took * yield_ratio)
+    if total:
+        await log_line("pruned", oldest[0] if oldest else None)
+    return total
 
 
-async def _run_sqlite_retention_loop(conn: aiosqlite.Connection) -> None:
+async def _run_sqlite_retention_loop(conn: aiosqlite.Connection, lock: Optional[asyncio.Lock] = None) -> None:
     """Bounds ``bus_events`` row growth on a ``MIRROR_SQLITE_PRUNE_INTERVAL_SEC``
     cadence. Fixes a real, live-recurring failure -- see settings.py's
     ``MIRROR_SQLITE_RETENTION_HOURS`` docstring for the incident history
@@ -146,9 +272,9 @@ async def _run_sqlite_retention_loop(conn: aiosqlite.Connection) -> None:
     # the file reached 30.5GB.
     while True:
         try:
-            deleted = await _prune_old_bus_events(conn, retention_hours=settings.MIRROR_SQLITE_RETENTION_HOURS)
-            if deleted:
-                logger.info("bus_mirror sqlite retention: pruned {} rows", deleted)
+            await _prune_old_bus_events(
+                conn, retention_hours=settings.MIRROR_SQLITE_RETENTION_HOURS, lock=lock
+            )
         except Exception as exc:  # fail-open, matching this module's other background loops:
             # an unhandled exception here would otherwise die silently (nothing
             # awaits this task directly) instead of just skipping one prune cycle.
@@ -180,64 +306,68 @@ def _build_graph_writer() -> Optional[BusSynapticGraphWriter]:
     return writer
 
 
-async def _record_graph_event(
-    writer: Optional[BusSynapticGraphWriter],
+@dataclass(frozen=True)
+class GraphWrite:
+    """What one message adds to the graph, worked out by the listener, written later."""
+
+    fact: BusEventFact
+    prior: Optional[tuple[str, float, Optional[str]]]
+    verb_facts: list[VerbStepFact]
+
+
+def _note_graph_event(
     chain_tracker: ChainTracker,
     decoded: DecodeResult,
     channel: str,
     now_epoch: float,
     catalog_names: set[str],
     rollup: Optional[TrafficRollupAccumulator] = None,
-) -> None:
-    """Chain bookkeeping for one decoded envelope, then the graph writes.
-
-    ``writer`` is None when the graph is off but the traffic rollup is on: the
-    ChainTracker still runs so ``rollup`` gets cross-organ hops.
-    """
+) -> Optional[GraphWrite]:
+    """Chain bookkeeping for one decoded envelope, in memory only. Runs in the listener, so
+    the rollup's hops and a correlation id's first sighting never depend on the graph store."""
     try:
         fact = extract_bus_event_fact(
             decoded.envelope, channel=channel, now=now_epoch, catalog_names=catalog_names
         )
         if fact is None:
-            return
-        # Chain-tracker bookkeeping runs before the (possibly-failing) Falkor
-        # write, not after: it's a pure in-memory operation, and if it only
-        # ran after a successful write, a transient Falkor outage would drop
-        # this correlation_id's "first sighting" entirely -- silently losing
-        # the later leg's CAUSALLY_FOLLOWED_BY edge even once Falkor recovers.
+            return None
         prior = chain_tracker.observe(fact)
         if rollup is not None and prior is not None:
             try:
                 rollup.observe_hop(prior[0], fact.organ_id, fact.observed_at_epoch - prior[1], now_epoch)
             except Exception as exc:  # fail-open: the rollup never blocks the graph path
                 logger.warning("bus traffic rollup hop failed channel={} err={}", channel, exc)
-        if writer is None:
-            return
-        loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, writer.record_publish, fact)
-        if prior is not None:
-            prior_organ_id, prior_epoch, prior_node = prior
-            await loop.run_in_executor(
-                None,
-                lambda: writer.record_causal_hop(
-                    prior_organ_id=prior_organ_id,
-                    prior_epoch=prior_epoch,
-                    prior_node=prior_node,
-                    fact=fact,
-                ),
-            )
-
         # Phase 2: per-verb latency, mined separately from the envelope-level
         # PUBLISHES/CAUSALLY_FOLLOWED_BY facts above -- most envelopes have no
-        # steps[] payload at all, so this is usually a no-op list. Capped via
-        # max_steps so a buggy/adversarial producer sending a huge steps
-        # array can't stall this loop for the whole envelope (found in review).
-        for verb_fact in extract_verb_step_facts(
-            decoded.envelope, now=now_epoch, max_steps=settings.MIRROR_GRAPH_MAX_VERB_STEPS
-        ):
-            await loop.run_in_executor(None, writer.record_verb_step, verb_fact)
-    except Exception as exc:  # fail-open: graph writes never block/crash the mirror
-        logger.warning("bus synaptic graph write failed channel={} err={}", channel, exc)
+        # steps[] payload at all, so this is usually an empty list. Capped via
+        # max_steps so a producer sending a huge steps array can't flood the graph.
+        verb_facts = list(
+            extract_verb_step_facts(
+                decoded.envelope, now=now_epoch, max_steps=settings.MIRROR_GRAPH_MAX_VERB_STEPS
+            )
+        )
+        return GraphWrite(fact, prior, verb_facts)
+    except Exception as exc:  # fail-open: graph bookkeeping never stops the mirror
+        logger.warning("bus synaptic graph bookkeeping failed channel={} err={}", channel, exc)
+        return None
+
+
+def _write_graph_event(writer: BusSynapticGraphWriter, item: GraphWrite) -> None:
+    """The graph writes for one message. Blocking: run it in a thread, never in the listener."""
+    try:
+        writer.record_publish(item.fact)
+        if item.prior is not None:
+            prior_organ_id, prior_epoch, prior_node = item.prior
+            writer.record_causal_hop(
+                prior_organ_id=prior_organ_id,
+                prior_epoch=prior_epoch,
+                prior_node=prior_node,
+                fact=item.fact,
+            )
+        for verb_fact in item.verb_facts:
+            writer.record_verb_step(verb_fact)
+    except Exception as exc:  # fail-open: graph writes never stop the mirror
+        logger.warning("bus synaptic graph write failed channel={} err={}", item.fact.channel, exc)
 
 
 async def _run_inflight_chain_summary_loop(chain_tracker: ChainTracker) -> None:
@@ -273,7 +403,7 @@ async def _run_inflight_chain_summary_loop(chain_tracker: ChainTracker) -> None:
                         "bus synaptic graph top in-progress chain shapes: {}",
                         [f"{'->'.join(shape)} x{count}" for shape, count in top_shapes],
                     )
-        except Exception as exc:  # fail-open, matching _record_graph_event's discipline:
+        except Exception as exc:  # fail-open, matching the graph writes:
             # an unhandled exception here would otherwise die silently (nothing
             # awaits this task directly) instead of just skipping one tick.
             logger.warning("bus synaptic graph in-flight chain summary failed: {}", exc)
@@ -298,7 +428,8 @@ async def _flush_traffic_rollup_once(
     queued for the next tick, and never raises. ``pending`` is bounded
     (TRAFFIC_ROLLUP_MAX_PENDING), so a long bus outage drops the oldest buckets.
     """
-    for event in rollup.flush_closed(now_epoch, grace_sec=TRAFFIC_ROLLUP_FLUSH_GRACE_SEC):
+    grace_sec = max(TRAFFIC_ROLLUP_FLUSH_GRACE_SEC, settings.MIRROR_SILENCE_GAP_SEC)
+    for event in rollup.flush_closed(now_epoch, grace_sec=grace_sec):
         if pending.maxlen is not None and len(pending) == pending.maxlen:
             logger.warning("bus traffic rollup pending full; dropping bucket {}", pending[0].rollup_id)
         pending.append(event)
@@ -331,6 +462,198 @@ async def _run_traffic_rollup_loop(bus: OrionBusAsync, rollup: TrafficRollupAccu
             logger.warning("bus traffic rollup flush failed: {}", exc)
 
 
+def _bus_fact(decoded: DecodeResult, channel: str | None, now_epoch: float, catalog_names: set[str]):
+    """The organ, channel, and correlation id on one decoded envelope, or None."""
+    if not decoded.ok or channel == BUS_TRACT_CHANNEL:
+        return None
+    try:
+        return extract_bus_event_fact(
+            decoded.envelope, channel=channel, now=now_epoch, catalog_names=catalog_names
+        )
+    except Exception as exc:
+        logger.warning("bus fact extract failed channel={} err={}", channel, exc)
+        return None
+
+
+def note_tract_step(
+    *,
+    channel: str | None,
+    decoded: DecodeResult,
+    now_epoch: float,
+    catalog_names: set[str],
+    tract_recorder: Optional[TractRecorder],
+) -> None:
+    """Record one thought-path step. Call this from the listener, before any await.
+
+    The idle sweep runs on another task. If this step waited, the sweep could
+    close the path first and this message would start a new path with only itself.
+    """
+    if tract_recorder is None or channel == BUS_TRACT_CHANNEL:
+        return
+    fact = _bus_fact(decoded, channel, now_epoch, catalog_names)
+    if fact is None:
+        return
+    try:
+        tract_recorder.observe(
+            correlation_id=fact.correlation_id,
+            organ=fact.organ_id,
+            channel=fact.channel,
+            node=fact.node,
+            now_epoch=now_epoch,
+        )
+    except Exception as exc:
+        logger.warning("bus tract observe failed channel={} err={}", channel, exc)
+
+
+def note_mirrored_traffic(
+    *,
+    channel: str | None,
+    decoded: DecodeResult,
+    now_epoch: float,
+    catalog_names: set[str],
+    rollup: Optional[TrafficRollupAccumulator],
+) -> None:
+    """Count one message on the 5-minute rollup. Call this from the listener, before any await:
+    a count that waits for a store is counted late, in the wrong bucket.
+
+    The mirror's own tract channel is skipped. Counting it would put that
+    channel into the publish list.
+    """
+    if rollup is None or channel == BUS_TRACT_CHANNEL:
+        return
+    try:
+        rollup.observe_message(channel, now_epoch, decode_failed=not decoded.ok)
+    except Exception as exc:
+        logger.warning("bus traffic rollup count failed channel={} err={}", channel, exc)
+    fact = _bus_fact(decoded, channel, now_epoch, catalog_names)
+    if fact is None:
+        return
+    try:
+        rollup.observe_publish(fact.organ_id, fact.channel, now_epoch)
+    except Exception as exc:
+        logger.warning("bus traffic publish count failed channel={} err={}", channel, exc)
+
+
+def _message_age_sec(data: Any, now: datetime) -> Optional[float]:
+    """Seconds between the sender's stamp and now. None when there is no usable stamp.
+
+    Reads the raw message: the decoded envelope says "now" for a message that has no stamp."""
+    try:
+        created = datetime.fromisoformat(json.loads(data)["created_at"])
+    except (ValueError, TypeError, KeyError):
+        return None
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    return (now - created).total_seconds()
+
+
+def _tract_envelope(batch: BusTractBatchV1) -> BaseEnvelope:
+    batch_uuid = uuid.UUID(batch.batch_id)
+    return BaseEnvelope(
+        id=batch_uuid,
+        correlation_id=batch_uuid,
+        kind=BUS_TRACT_BATCH_KIND,
+        source=ServiceRef(name=settings.SERVICE_NAME, version=settings.SERVICE_VERSION, node=settings.NODE_NAME),
+        payload=batch.model_dump(mode="json"),
+    )
+
+
+async def _publish_one_tract_batch(
+    bus: OrionBusAsync,
+    pending: "deque[BusTractV1]",
+    rollup: Optional[TrafficRollupAccumulator],
+) -> bool:
+    """Publish one batch of up to 500 segments. On failure, put them back.
+
+    The envelope id is a fresh uuid. It is never a correlation id from inside
+    the batch. Returns True when a batch left the process.
+    """
+    batch = take_batch(pending, TRACT_BATCH_LIMIT)
+    if not batch:
+        return False
+    event = BusTractBatchV1(batch_id=str(uuid.uuid4()), node=settings.NODE_NAME, tracts=batch)
+    try:
+        await bus.publish(BUS_TRACT_CHANNEL, _tract_envelope(event))
+    except asyncio.CancelledError:
+        restore_batch(pending, batch)
+        raise
+    except Exception as exc:
+        restore_batch(pending, batch)
+        logger.warning("bus tract publish failed pending={} err={}", len(pending), exc)
+        return False
+    if rollup is not None:
+        try:
+            rollup.observe_self_published(time.time(), 1)
+        except Exception as exc:
+            logger.warning("bus tract self_published count failed err={}", exc)
+    return True
+
+
+async def _run_tract_loop(
+    bus: OrionBusAsync,
+    recorder: TractRecorder,
+    rollup: Optional[TrafficRollupAccumulator],
+    pending: "deque",
+) -> None:
+    """Close quiet paths and publish a batch once a minute. The hot loop never awaits this."""
+    last_publish = time.time()
+    while True:
+        await asyncio.sleep(settings.MIRROR_TRACT_SWEEP_SEC)
+        try:
+            now = time.time()
+            closed = recorder.sweep(now)
+            dropped = enqueue_segments(pending, closed, maxlen=settings.MIRROR_TRACT_MAX_PENDING)
+            if dropped:
+                if rollup is not None:
+                    rollup.add_tracts_dropped(dropped, now)
+                else:
+                    logger.warning("bus tract queue dropped {} segments", dropped)
+            if now - last_publish >= settings.MIRROR_TRACT_BATCH_SEC:
+                await _publish_one_tract_batch(bus, pending, rollup)
+                last_publish = now
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("bus tract sweep failed: {}", exc)
+
+
+async def _drain_tracts(
+    bus: OrionBusAsync,
+    recorder: TractRecorder,
+    rollup: Optional[TrafficRollupAccumulator],
+    pending: "deque",
+) -> None:
+    """Close every live path and publish what is left. A failed publish is logged and kept unsent."""
+    now = time.time()
+    closed = recorder.flush_shutdown(now)
+    dropped = enqueue_segments(pending, closed, maxlen=settings.MIRROR_TRACT_MAX_PENDING)
+    if dropped and rollup is not None:
+        try:
+            rollup.add_tracts_dropped(dropped, now)
+        except Exception as exc:
+            logger.warning("bus tract drop count failed err={}", exc)
+    elif dropped:
+        logger.warning("bus tract shutdown dropped {} segments", dropped)
+    published_segments = 0
+    while pending:
+        before = len(pending)
+        published = await _publish_one_tract_batch(bus, pending, rollup)
+        if not published:
+            logger.warning("bus tract shutdown left {} segments unpublished", len(pending))
+            break
+        published_segments += before - len(pending)
+    # The open 5-minute bucket is not published on stop, so self_published for
+    # these batches dies with that bucket. This line is the record that the drain ran.
+    logger.info("bus tract shutdown published {} segments", published_segments)
+
+
+def _subscription_failures() -> int:
+    """How often the listener's subscription has failed since start."""
+    return sum(
+        row["failures_total"] for row in subscription_health()["listeners"] if row["name"] == LISTENER_NAME
+    )
+
+
 def build_heartbeat_chassis() -> HeartbeatOnly:
     """Own, independent bus connection publishing SystemHealthV1 to orion:system:health
     every HEARTBEAT_INTERVAL_SEC. Deliberately separate from `bus` above (the mirror's own
@@ -349,7 +672,35 @@ def build_heartbeat_chassis() -> HeartbeatOnly:
     )
 
 
+def install_mirror_stop(task: asyncio.Task, loop: asyncio.AbstractEventLoop | None = None) -> None:
+    """Cancel `task` on SIGTERM or SIGINT so the shutdown drain can publish.
+
+    The mirror is PID 1 in its container. With no handler, docker stop's
+    SIGTERM is ignored and the grace timer ends in SIGKILL. The `finally`
+    in `mirror_bus` then never runs, and open paths die with the process.
+    """
+    if loop is None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+    def _request_stop() -> None:
+        logger.warning("bus mirror stop requested")
+        if not task.done():
+            task.cancel()
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(sig, _request_stop)
+        except NotImplementedError:
+            signal.signal(sig, lambda *_: _request_stop())
+
+
 async def mirror_bus() -> None:
+    task = asyncio.current_task()
+    if task is not None:
+        install_mirror_stop(task)
     bus = OrionBusAsync(settings.ORION_BUS_URL)
     await bus.connect()
 
@@ -382,7 +733,8 @@ async def mirror_bus() -> None:
     rollup: Optional[TrafficRollupAccumulator] = None
     if settings.MIRROR_TRAFFIC_ROLLUP_ENABLED:
         rollup = TrafficRollupAccumulator(
-            node=settings.NODE_NAME, catalog_names=catalog_names, started_at_epoch=time.time()
+            node=settings.NODE_NAME, catalog_names=catalog_names, started_at_epoch=time.time(),
+            silence_gap_sec=settings.MIRROR_SILENCE_GAP_SEC,
         )
         logger.info(
             "Bus traffic rollup enabled: channel={} catalog_channels={}",
@@ -412,7 +764,55 @@ async def mirror_bus() -> None:
     if rollup is not None:
         rollup_task = asyncio.create_task(_run_traffic_rollup_loop(bus, rollup))
 
+    tract_recorder: Optional[TractRecorder] = None
+    tract_pending: deque = deque()
+    if settings.MIRROR_TRACT_ENABLED:
+        tract_recorder = TractRecorder(
+            idle_sec=settings.MIRROR_TRACT_IDLE_SEC,
+            max_steps=settings.MIRROR_TRACT_MAX_STEPS,
+        )
+        logger.info(
+            "Bus thought-path recorder enabled: channel={} idle_sec={}",
+            BUS_TRACT_CHANNEL,
+            settings.MIRROR_TRACT_IDLE_SEC,
+        )
+    tract_task: Optional[asyncio.Task] = None
+    if tract_recorder is not None:
+        tract_task = asyncio.create_task(_run_tract_loop(bus, tract_recorder, rollup, tract_pending))
+
     retention_task: Optional[asyncio.Task] = None
+    stopped = {"done": False}
+
+    async def _stop_mirror() -> None:
+        if stopped["done"]:
+            return
+        stopped["done"] = True
+        for task in (inflight_task, rollup_task, retention_task, tract_task):
+            if task is None or task.done():
+                continue
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+        # The tract loop is stopped, so this drain is the only publisher left.
+        if tract_recorder is not None:
+            try:
+                await _drain_tracts(bus, tract_recorder, rollup, tract_pending)
+            except asyncio.CancelledError:
+                logger.warning("bus tract shutdown drain cancelled")
+            except Exception as exc:
+                logger.warning("bus tract shutdown drain failed: {}", exc)
+        if heartbeat_chassis is not None:
+            try:
+                await heartbeat_chassis.stop()
+            except Exception as exc:
+                logger.warning("system_health_heartbeat_stop_error error={}", exc)
+        try:
+            await bus.close()
+        except Exception as exc:
+            logger.warning("bus mirror close failed: {}", exc)
+
     try:
         async with aiosqlite.connect(settings.MIRROR_SQLITE_PATH) as conn:
             await _ensure_schema(conn)
@@ -421,7 +821,11 @@ async def mirror_bus() -> None:
                 settings.ORION_BUS_URL,
                 settings.MIRROR_PATTERN,
             )
-            retention_task = asyncio.create_task(_run_sqlite_retention_loop(conn))
+            store_lock = asyncio.Lock()
+            # Before the prune starts, so that the listener does not wait for its first batch.
+            cursor = await conn.execute("SELECT timestamp FROM bus_events ORDER BY rowid DESC LIMIT 1")
+            newest = await cursor.fetchone()
+            retention_task = asyncio.create_task(_run_sqlite_retention_loop(conn, store_lock))
             logger.info(
                 "Bus mirror sqlite retention enabled: retention_hours={} prune_interval_sec={}",
                 settings.MIRROR_SQLITE_RETENTION_HOURS,
@@ -430,76 +834,151 @@ async def mirror_bus() -> None:
 
             write_failures = 0
 
-            async def mirror_one(message: dict) -> None:
+            async def write_rows(batch: list[tuple[str, str, str]]) -> None:
+                """One commit. A failed one is tried again, so a short lock loses no row."""
                 nonlocal write_failures
-                try:
-                    await _mirror_message(message)
-                except Exception:
-                    write_failures += 1
-                    if write_failures >= MIRROR_MAX_CONSECUTIVE_WRITE_FAILURES:
-                        # A store that stays broken (disk full, corrupt db) must not
-                        # leave a mirror that heartbeats while writing nothing: exit
-                        # and let the container restart it, as before this loop
-                        # resubscribed in-process. SystemExit is not an Exception, so
-                        # run_subscription does not swallow it.
-                        logger.error(
-                            "bus_mirror_write_failing consecutive={}; exiting for restart", write_failures
-                        )
-                        raise SystemExit(1)
-                    raise
-                write_failures = 0
+                holes.extend(h for q in (rows, graph_writes) if q is not None and (h := q.take_hole()))
+                # Stamped like the last message saved with it, so the log stays in time order
+                # and its newest time is never later than the messages still waiting.
+                batch = [*batch, *((batch[-1][0], HOLE_CHANNEL, json.dumps(hole)) for hole in holes)]
+                holes.clear()
+                while write_failures < MIRROR_MAX_CONSECUTIVE_WRITE_FAILURES:
+                    async with store_lock:
+                        try:
+                            await conn.executemany(
+                                "INSERT INTO bus_events(timestamp, channel, envelope_json) VALUES (?, ?, ?)", batch
+                            )
+                            await conn.commit()
+                            write_failures = 0
+                            return
+                        except Exception as exc:
+                            write_failures += 1
+                            logger.warning(
+                                "bus_mirror sqlite write failed rows={} consecutive={} err={}",
+                                len(batch), write_failures, exc,
+                            )
+                            try:
+                                await conn.rollback()  # or the next try would insert the rows twice
+                            except Exception as rollback_exc:
+                                logger.warning("bus_mirror sqlite rollback failed: {}", rollback_exc)
+                    await asyncio.sleep(WRITE_RETRY_SEC)
+                logger.error("bus_mirror sqlite gave up on {} rows before the restart", len(batch))
 
-            async def _mirror_message(message: dict) -> None:
+            # Not in the queue: a full queue would drop them too.
+            holes: list[dict] = []
+            rows = WriteQueue("sqlite")
+            writer_tasks = [asyncio.create_task(rows.run(write_rows, batch_max=SQLITE_BATCH_MAX))]
+            graph_writes: Optional[WriteQueue] = None
+            if graph_writer is not None:
+
+                async def write_graph(items: list[GraphWrite]) -> None:
+                    for item in items:
+                        await asyncio.to_thread(_write_graph_event, graph_writer, item)
+
+                graph_writes = WriteQueue("graph")
+                writer_tasks.append(asyncio.create_task(graph_writes.run(write_graph, batch_max=1)))
+
+            seen_failures = 0
+            last_heard: Optional[str] = None
+
+            async def mirror_one(message: dict) -> None:
+                """The listener. It must never await a store: Redis messages that wait here are
+                counted late, in the wrong bucket, and Redis drops a client that stays slow."""
+                nonlocal seen_failures, last_heard
+                if write_failures >= MIRROR_MAX_CONSECUTIVE_WRITE_FAILURES:
+                    # A store that stays broken (disk full, corrupt db) must not leave a
+                    # mirror that heartbeats while writing nothing: exit and let the
+                    # container restart it. SystemExit is not an Exception, so
+                    # run_subscription does not swallow it.
+                    logger.error(
+                        "bus_mirror_write_failing consecutive={}; exiting for restart", write_failures
+                    )
+                    raise SystemExit(1)
                 now = datetime.now(timezone.utc)
-                timestamp = now.isoformat()
+                now_epoch = now.timestamp()
                 channel = message.get("channel")
                 if isinstance(channel, bytes):
                     channel = channel.decode("utf-8", errors="replace")
+                # Pub/sub loses messages only when the subscription drops, however short the drop.
+                failures = _subscription_failures()
+                reconnected = failures != seen_failures
+                if reconnected:
+                    seen_failures = failures
+                    if rollup is not None:
+                        rollup.mark_gap(now_epoch)
+                    if last_heard is not None:
+                        holes.append(
+                            {"reason": "subscription dropped", "since": last_heard, "until": now.isoformat()}
+                        )
+                if last_heard is None:  # the hole the last stop left, its unsaved rows included
+                    since = newest[0] if newest else None
+                    holes.append({"reason": "mirror restarted", "since": since, "until": now.isoformat()})
                 decoded = bus.codec.decode(message.get("data", b""))
-                envelope_json = _serialize_envelope(decoded)
-
-                await conn.execute(
-                    "INSERT INTO bus_events(timestamp, channel, envelope_json) VALUES (?, ?, ?)",
-                    (timestamp, channel, envelope_json),
+                if last_heard is not None:
+                    silence = (now - datetime.fromisoformat(last_heard)).total_seconds()
+                    if silence > settings.MIRROR_SILENCE_GAP_SEC:
+                        age = _message_age_sec(message.get("data"), now)
+                        # An old message waited while the mirror was deaf. A fresh one ends a quiet
+                        # bus, unless the subscription dropped: then what came before it is lost.
+                        logger.warning(
+                            "bus_mirror heard nothing for {:.1f} s; the message that ended it was {} old{}",
+                            silence, "an unknown time" if age is None else f"{age:.1f} s",
+                            "; the subscription had dropped, messages are lost" if reconnected else "",
+                        )
+                last_heard = now.isoformat()
+                note_tract_step(
+                    channel=channel,
+                    decoded=decoded,
+                    now_epoch=now_epoch,
+                    catalog_names=catalog_names,
+                    tract_recorder=tract_recorder,
                 )
-                await conn.commit()
-
-                now_epoch = now.timestamp()
-                if rollup is not None:
-                    # Counted after the SQLite commit, so the rollup counts what the raw
-                    # log holds (acceptance check: hourly totals agree within 1%).
-                    try:
-                        rollup.observe_message(channel, now_epoch, decode_failed=not decoded.ok)
-                    except Exception as exc:  # fail-open: never break the mirror loop
-                        logger.warning("bus traffic rollup count failed channel={} err={}", channel, exc)
-
-                if chain_tracker is not None and decoded.ok:
-                    await _record_graph_event(
-                        graph_writer, chain_tracker, decoded, channel, now_epoch, catalog_names, rollup
+                # A message on the tract channel is in the raw log. It stays out of
+                # message_count, publishes, and hops. self_published counts those messages.
+                # The day-after check compares hop correlation ids, not raw row totals.
+                note_mirrored_traffic(
+                    channel=channel,
+                    decoded=decoded,
+                    now_epoch=now_epoch,
+                    catalog_names=catalog_names,
+                    rollup=rollup,
+                )
+                dropped = 0
+                if channel != BUS_TRACT_CHANNEL and chain_tracker is not None and decoded.ok:
+                    item = _note_graph_event(
+                        chain_tracker, decoded, channel, now_epoch, catalog_names, rollup
                     )
+                    if graph_writes is not None and item is not None and not graph_writes.put(item):
+                        dropped += 1
+                if not rows.put((now.isoformat(), channel, _serialize_envelope(for_the_log(channel, decoded)))):
+                    dropped += 1
+                if dropped and rollup is not None:
+                    rollup.add_writes_dropped(dropped, now_epoch)
 
-            # A Redis drop (including a slow-consumer kill at the pubsub output
-            # buffer limit, the 2026-10-02 crash loop) resubscribes in-process with
-            # backoff instead of exiting, so the retention loop and graph tracker
-            # keep running. A failed write on one message is logged and skipped;
-            # MIRROR_MAX_CONSECUTIVE_WRITE_FAILURES in a row exits the process.
-            await run_subscription(
-                bus, settings.MIRROR_PATTERN, mirror_one, stop_event=None,
-                name="bus-mirror-pattern", patterns=True,
-            )
-    finally:
-        if inflight_task is not None:
-            inflight_task.cancel()
-        if rollup_task is not None:
-            rollup_task.cancel()
-        if retention_task is not None:
-            retention_task.cancel()
-        if heartbeat_chassis is not None:
+            # A Redis drop resubscribes in-process with backoff instead of exiting, so
+            # the retention loop and graph tracker keep running.
             try:
-                await heartbeat_chassis.stop()
-            except Exception as exc:
-                logger.warning("system_health_heartbeat_stop_error error={}", exc)
-        await bus.close()
+                await run_subscription(
+                    bus, settings.MIRROR_PATTERN, mirror_one, stop_event=None,
+                    name=LISTENER_NAME, patterns=True,
+                )
+            finally:
+                # First, because it does not need sqlite: a running prune batch can hold the
+                # connection, and with it the drain below and the close, past the stop grace.
+                await _stop_mirror()
+                await asyncio.gather(*(q.drain() for q in (rows, graph_writes) if q is not None))
+                for task in writer_tasks:
+                    task.cancel()
+                await asyncio.gather(*writer_tasks, return_exceptions=True)
+    except asyncio.CancelledError:
+        # A stop cancels this task. Clear that once so the drain in finally
+        # can publish, then raise again so the caller still sees the cancel.
+        current = asyncio.current_task()
+        if current is not None and current.cancelling():
+            current.uncancel()
+        raise
+    finally:
+        await _stop_mirror()
 
 
 def main() -> None:

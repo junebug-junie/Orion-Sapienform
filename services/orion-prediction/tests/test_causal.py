@@ -126,3 +126,32 @@ def test_scenario_refuses_a_covariate_with_no_recent_reading_or_a_nan_path():
         scenario(y, x, "w", [600.0], 5)
     with pytest.raises(CausalError, match="finite"):
         scenario(y, pd.Series(500.0, index=idx), "w", [float("nan")], 5)
+
+
+def test_an_off_limit_is_kept_by_the_design_and_by_its_permutation():
+    """Patch 5: 8 blocks, at most 2 OFF in a row. Only 45 of the 70 balanced sequences are allowed, so perfect
+    separation can reach p = 1/45 or 2/45; a free shuffle would answer from sequences that could not happen."""
+    from app.causal import max_off_run
+
+    seen = set()
+    for seed in range(400):
+        d = design_switchback(T0 + timedelta(days=14), 40, 8, seed=seed, max_off_run=2)
+        arms = tuple(b["arm"] for b in d["blocks"])
+        assert arms.count("on") == 4 and max_off_run(arms) <= 2 and d["max_off_run"] == 2
+        seen.add(arms)
+    assert len(seen) == 45
+    assert "max_off_run" not in design_switchback(T0, 40, 8, seed=1)
+
+    d = design_switchback(T0 + timedelta(days=14), 40, 8, seed=3, max_off_run=2)
+    s = daily_series(16, amp=0.0, noise=0.01, seed=3)
+    for b in d["blocks"]:
+        if b["arm"] == "on":
+            s[(s.index >= pd.Timestamp(b["start"])) & (s.index < pd.Timestamp(b["end"]))] += 5.0
+    est = analyze_switchback(s, d["blocks"], 15, 5, None, n_perm=4000, design=d)
+    assert est.ci_lo < 5.0 < est.ci_hi and est.details["max_off_run"] == 2
+    assert min(abs(est.p_value - k / 45) for k in (1, 2)) < 0.01
+    # A block with no reading keeps its place in the sequence.
+    hole = d["blocks"][-1]
+    s[(s.index >= pd.Timestamp(hole["start"])) & (s.index < pd.Timestamp(hole["end"]))] = np.nan
+    lost = analyze_switchback(s, d["blocks"], 15, 5, None, n_perm=200, design=d)
+    assert lost.effect is None and "measured blocks per arm" in lost.details["reason"]

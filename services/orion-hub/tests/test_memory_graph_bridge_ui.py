@@ -123,3 +123,5 @@ def test_memory_js_listens_for_bridge_import_event() -> None:
     assert "Prompt input was clipped" in memory_js
     assert "AbortController" in memory_js
     assert "Suggest timed out" in memory_js
+    assert "data.unresolved" in memory_js
+    assert "feeling link(s) were not written." in memory_js

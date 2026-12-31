@@ -33,7 +33,7 @@ from typing import Any, Callable, Optional, Sequence
 from uuid import uuid4
 
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
-from orion.curiosity.focus import is_prime_focus, read_pending
+from orion.curiosity.focus import is_letter_verify_focus, is_prime_focus, read_pending
 from orion.curiosity.replica.candidates import build_candidates, last_moves
 from orion.curiosity.replica.plan import (
     REASON_MALFORMED_REPLY,
@@ -91,8 +91,11 @@ async def _pending_focus(pool: Any, *, enabled: bool) -> Optional[CuriosityPendi
         return None
     if row is None or row.origin not in ("self", "juniper") or not str(row.question or "").strip():
         return None
+    checked = row.origin == "self" and is_letter_verify_focus(row)
     return CuriosityPendingFocusV1(focus_id=str(row.focus_id), origin=row.origin, question=row.question,
-                                   from_prime=row.origin == "self" and is_prime_focus(row))
+                                   from_prime=row.origin == "self" and is_prime_focus(row),
+                                   from_letter_check=checked,
+                                   check_act_id=next((r["id"] for r in row.refs if r.get("kind") == "act"), None) if checked else None)
 
 
 async def live_signal_id(bus: Any, now: datetime) -> Optional[str]:
@@ -161,7 +164,10 @@ async def plan_offer(
 
 async def _plan(*, bus, pool, run_id, view, yield_model, history, sample, stale_after, coverage_slots, deadline_sec,
                 source, focus_enabled, clock, requested_at, started) -> PlanOutcome:
-    fresh = [] if view.is_unavailable else fresh_priors(view, stale_after=stale_after)
+    # Beliefs an article or a lost bet already put on top are shown whatever the plan says: a pick spent on one is lost.
+    on_top = {p.prior_id for p in view.live_priors if p.strain_note or p.lost_bet_note}
+    fresh = [] if view.is_unavailable else [p for p in fresh_priors(view, stale_after=stale_after)
+                                            if p.prior_id not in on_top]
     if len(fresh) < PICKS_MIN:
         detail = view.unavailable_reason or f"{len(fresh)} fresh live priors"
         return PlanOutcome(view, _fallback(run_id, invalid_status(REASON_NO_CANDIDATES), f"{REASON_NO_CANDIDATES}: {detail}",

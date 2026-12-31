@@ -20,6 +20,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from orion.curiosity.replica.answers import WOKEN_KEPT, AnswerRecordV1, TargetV1
 from orion.grammar.acts import build_act
+from orion.grammar.output_used_families import act_signal_for
 from orion.mindloop.backoff import TryKind
 from orion.schemas.curiosity_replica import REPLICA_ACTOR
 from orion.schemas.grammar import ActV1
@@ -93,8 +94,9 @@ def drop_target(state: CuriosityReplicaStateV1, prime_act_id: str) -> CuriosityR
 def plan_act(thought_id: str, run_id: str) -> ActV1:
     """Deterministic in its arguments, so the later close names the same act."""
     return build_act(
-        actor=REPLICA_ACTOR, verb="infer", key=thought_id, signal_id="artifact_produced",
-        horizon_sec=PLAN_ACT_HORIZON_SEC, basis=PLAN_BASIS, object_ref=f"{PLAN_REF_PREFIX}{thought_id}",
+        actor=REPLICA_ACTOR, verb="infer", key=thought_id,
+        **act_signal_for("infer", REPLICA_ACTOR, horizon_sec=PLAN_ACT_HORIZON_SEC, basis=PLAN_BASIS),
+        object_ref=f"{PLAN_REF_PREFIX}{thought_id}",
         goal_ref=f"curiosity_run:{run_id}",
     )
 

@@ -17,7 +17,8 @@ def _rows() -> list[dict]:
             "correlation_id": "c1",
             "created_at": datetime(2026, 4, 25, 14, 31, tzinfo=timezone.utc),
             "prompt": "journal_entry_index has 0 rows in orion-pageindex",
-            "response": "The issue is missing backfill. Run docker compose exec sql-writer.",
+            # has_commands reads a command at the start of a line, not one inside a sentence.
+            "response": "The issue is missing backfill. Run:\ndocker compose exec sql-writer",
             "thought_process": "",
             "source": "chat",
             "memory_status": None,

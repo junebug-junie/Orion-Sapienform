@@ -42,7 +42,8 @@ def test_action_line_says_what_juniper_said_on_this_story() -> None:
       api.actionLine({action: "other"})
     ]""")
     assert got == ["You named them Theo on this story.", "You said this is someone else: Cora.",
-                   "You said this is someone else.", "You said you are not sure.", "", ""]
+                   "You said this is someone else.", "You said you can't see them.", "", ""]
+    assert _node('api.actionLine({action: "unsure", dont_know: true})') == "You said you don't know who this is."
 
 
 def test_handoff_line_says_where_the_passage_came_from_or_went() -> None:
@@ -75,3 +76,13 @@ def test_render_story_shows_the_handoff_line() -> None:
       return hit ? [hit.attrs["data-story-handoff"], hit.textContent] : null;
     })()""")
     assert got == ["from", "Came from the door camera 38 s earlier."]
+
+
+def test_why_line_shows_how_juniper_could_tell() -> None:
+    got = _node("""[
+      api.whyLine({action: "someone_else", why: "  pushing a stroller  "}),
+      api.whyLine({action: "name", why: null}),
+      api.whyLine({action: "unsure", why: ""}),
+      api.whyLine(null)
+    ]""")
+    assert got == ["How you could tell: pushing a stroller", "", "", ""]

@@ -33,13 +33,11 @@ _REPO = Path(__file__).resolve().parents[3]
 _APP = Path(__file__).resolve().parents[1] / "app"
 _SQL_PATH = Path(__file__).resolve().parents[1] / "sql" / "memory_cards.sql"
 
-_TEST_DSN = os.environ.get(
-    "RECALL_TEST_PG_DSN", "postgresql://postgres:postgres@localhost:55432/conjourney"
-)
+_TEST_DSN = os.environ.get("RECALL_TEST_PG_DSN", "").strip()
 
 
 def _pg_available() -> bool:
-    if asyncpg is None:
+    if not _TEST_DSN or asyncpg is None:
         return False
 
     async def _try() -> None:

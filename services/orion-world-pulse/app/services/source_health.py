@@ -199,6 +199,30 @@ def _get_engine(db_url: str):
     return _engine
 
 
+_LATEST_SQL = """
+SELECT payload_json
+FROM world_pulse_run
+WHERE lower(coalesce(dry_run, '')) = 'false'
+  AND jsonb_typeof(payload_json->'digest') = 'object'
+ORDER BY created_at DESC
+LIMIT 1
+"""
+
+
+def load_latest_run(db_url: str) -> dict[str, Any] | None:
+    """The newest real run with a digest, whole as it was stored, or None when there is none.
+
+    The in-process results are empty after a restart; this is what ``GET /api/world-pulse/latest``
+    answers from then. Raises when the database cannot be read: that is not the same as "no runs"."""
+    if not db_url:
+        return None
+    from sqlalchemy import text
+
+    with _get_engine(db_url).connect() as conn:  # type: ignore[union-attr]
+        row = conn.execute(text(_LATEST_SQL)).first()
+    return row[0] if row is not None else None
+
+
 def load_previous_source_health(db_url: str, *, run_id: str) -> tuple[dict[str, Any] | None, str]:
     """Last real run's ``source_health`` map and a status:
     ``loaded`` | ``no_row`` (no earlier run has history yet) | ``no_db_url`` |

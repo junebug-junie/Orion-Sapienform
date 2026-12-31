@@ -1,12 +1,9 @@
 """Derive the implicit ``decayed_unattended`` attention-loop verdict.
 
-The producer counterpart to `verdicts.py` (the reader). `AttentionLoopOutcomeV1`
-has always specified three verdicts -- `resolved`, `dismissed`, and
-`decayed_unattended`, the last documented in `orion/schemas/attention_salience.py`
-as "the human verdict (Resolve/Dismiss) or **implicit decay** -- the
-sparse-but-clean label the refit later trains on."
+`AttentionLoopOutcomeV1` (`orion/schemas/attention_salience.py`) has always had
+`decayed_unattended` next to the human verdicts `resolved` and `dismissed`.
 
-**`decayed_unattended` has never been written once.** Confirmed live 2026-08-14:
+**When this was written, `decayed_unattended` had never been written once.** Live 2026-08-14:
 all 4 rows in `attention_loop_outcome` are `resolved`/`juniper`. The label stream
 is 100% hand-clicked, which cannot scale to judging a machine-generated candidate
 stream -- and an outcome measure that only exists when a human clicks is the
@@ -26,20 +23,18 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Iterable, Sequence
 
-# Verdicts that mean a human explicitly closed the loop. Mirrors
-# `verdicts.py::TERMINAL_VERDICTS` -- a loop a human already judged must never be
-# relabelled by this module.
+# Verdicts that mean a human explicitly closed the loop. A loop a human already judged must never
+# be relabelled by this module. They label a loop; they do not keep it out of the attention contest
+# (that coupling was removed 2026-12-15, attention winner design patch 2).
 TERMINAL_VERDICTS = frozenset({"resolved", "dismissed"})
 
 IMPLICIT_VERDICT = "decayed_unattended"
 
 # Absolute floor on silence before a loop is called decayed.
 #
-# Not a fresh guess: reuses the 24h cooldown `attention_loops_store.py
-# ::suppress_loop(cooldown_sec=86400.0)` already applies when a *closed* loop is
-# held out of the coalition. That is this repo's existing, shipped answer to "how
-# long before an attention loop is considered done with", so the implicit
-# labeller adopts it rather than inventing a second, divergent constant.
+# Taken from the 24 h cooldown Hub's Cognitive Loops panel applied to a closed loop
+# (panel removed 2026-12-15). It was this repo's shipped answer to "how long before an
+# attention loop is considered done with"; this is now the only place it lives.
 DEFAULT_MIN_SILENCE = timedelta(hours=24)
 
 # The one un-derived number here, and it is named rather than buried: silence

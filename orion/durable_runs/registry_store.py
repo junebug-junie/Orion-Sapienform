@@ -16,7 +16,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 from uuid import uuid4
 
 from psycopg.rows import dict_row
@@ -25,6 +25,8 @@ from psycopg.types.json import Jsonb
 from orion.schemas.resource_admission import ResourceEventV1
 
 ADMISSION_LOCK = 741853219
+# Pending runs read per driver tick. A run past it is not driven that tick (reconcile logs a full page).
+PENDING_PAGE = 100
 # ResourceRequirementV1 fields a resubmit may change without being a different request:
 # * the ones only the deleted broker read (spec: accepted and ignored until producers stop sending
 #   them in PR 4.6, because the model is extra="forbid");
@@ -107,7 +109,11 @@ class DurableRunRegistryStore:
             inserted = await (await conn.execute("INSERT INTO durable_admission_runs(run_id,request,created_at,updated_at) VALUES (%s,%s,%s,%s) ON CONFLICT(run_id) DO NOTHING RETURNING *",
                                                 (run_id, Jsonb(request), now, now))).fetchone()
             if inserted:
-                await self._event(conn, run_id, "run.accepted", {}, event_id=f"accepted:{run_id}", now=now)
+                # Readable by orion_readonly, which cannot read ``request`` (it holds prompts): a census of pending
+                # runs by priority and workflow joins this event to durable_admission_runs.terminal IS NULL.
+                facts = {"workflow": request.get("workflow"),
+                         "priority": (request.get("admission") or {}).get("priority") or "background"}
+                await self._event(conn, run_id, "run.accepted", facts, event_id=f"accepted:{run_id}", now=now)
                 return inserted
             row = await (await conn.execute("SELECT * FROM durable_admission_runs WHERE run_id=%s", (run_id,))).fetchone()
             def comparable(value):
@@ -127,13 +133,14 @@ class DurableRunRegistryStore:
         async with self.pool.connection() as conn:
             return await (await conn.execute("SELECT * FROM durable_admission_runs WHERE run_id=%s", (run_id,))).fetchone()
 
-    async def list_pending(self, limit: int = 100) -> list[dict[str, Any]]:
-        # Urgent runs page first, so a long background backlog can never push one past the LIMIT.
+    async def list_pending(self, limit: int = PENDING_PAGE) -> list[dict[str, Any]]:
+        # Urgent, then interactive (chat) runs page first, so a long backlog can never push one past the LIMIT.
         # COALESCE: a row without admission/priority is background (NULL would sort first under DESC).
         async with self.pool.connection() as conn:
             return await (await conn.execute(
                 "SELECT * FROM durable_admission_runs WHERE terminal IS NULL "
-                "ORDER BY COALESCE(request->'admission'->>'priority' = 'urgent', false) DESC, updated_at, run_id "
+                "ORDER BY COALESCE(request->'admission'->>'priority' = 'urgent', false) DESC, "
+                "COALESCE(request->'admission'->>'priority' = 'interactive', false) DESC, updated_at, run_id "
                 "LIMIT %s", (limit,))).fetchall()
 
     async def set_control(self, run_id: str, control: str | None) -> None:
@@ -261,9 +268,21 @@ class DurableRunRegistryStore:
             )).fetchone()
             return int(row["n"]), row["first_at"], now
 
-    async def history(self, run_id: str, limit: int = 200) -> list[dict[str, Any]]:
+    async def history(self, run_id: str, limit: int = 200, *,
+                      events: Sequence[str] | None = None) -> list[dict[str, Any]]:
+        """Newest ``limit`` events, oldest first. ``events`` keeps only those names, so a yield
+        stamp is not pushed out of the window by unrelated rows."""
         async with self.pool.connection() as conn:
-            rows = await (await conn.execute("SELECT payload FROM durable_resource_events WHERE run_id=%s ORDER BY generated_at DESC,entry_id DESC LIMIT %s", (run_id, limit))).fetchall()
+            if events:
+                rows = await (await conn.execute(
+                    "SELECT payload FROM durable_resource_events WHERE run_id=%s AND event = ANY(%s) "
+                    "ORDER BY generated_at DESC,entry_id DESC LIMIT %s",
+                    (run_id, list(events), limit))).fetchall()
+            else:
+                rows = await (await conn.execute(
+                    "SELECT payload FROM durable_resource_events WHERE run_id=%s "
+                    "ORDER BY generated_at DESC,entry_id DESC LIMIT %s",
+                    (run_id, limit))).fetchall()
             return [row["payload"] for row in reversed(rows)]
 
     async def pending_outbox(self, limit: int = 100) -> list[dict[str, Any]]:

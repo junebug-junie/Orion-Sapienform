@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
+from pydantic import ValidationError
 
 from app.models import RunRequest
 from app.state import RUN_RESULTS
@@ -12,15 +14,31 @@ from app.services.emit_runtime import emit_sql_runtime
 from app.services.pipeline import run_world_pulse
 from app.services.publish_hub import publish_hub_message
 from app.services.renderers import render_hub_digest
+from app.services.source_health import load_latest_run
 from app.settings import settings
+from orion.schemas.world_pulse import WorldPulseRunResultV1
 
+logger = logging.getLogger("orion-world-pulse.runs")
 router = APIRouter()
 
 
 @router.get("/api/world-pulse/latest")
 def world_pulse_latest():
     if not RUN_RESULTS:
-        raise HTTPException(status_code=404, detail="No runs")
+        # Nothing ran since this process started: answer from the stored runs.
+        try:
+            stored = load_latest_run(settings.world_pulse_source_health_db_url)
+        except Exception as exc:
+            logger.warning("world_pulse_latest_stored_run_unreadable", exc_info=True)
+            raise HTTPException(status_code=503, detail="Stored runs could not be read") from exc
+        if stored is None:
+            raise HTTPException(status_code=404, detail="No runs")
+        try:
+            return WorldPulseRunResultV1.model_validate(stored).model_dump(mode="json")
+        except ValidationError as exc:
+            # Our own fault, not an outage. No older run is served in its place: that would hide it.
+            logger.error("world_pulse_latest_stored_run_wrong_shape", exc_info=True)
+            raise HTTPException(status_code=500, detail="The newest stored run does not fit the current schema") from exc
     latest = sorted(RUN_RESULTS.values(), key=lambda x: x.run.started_at)[-1]
     return latest.model_dump(mode="json")
 

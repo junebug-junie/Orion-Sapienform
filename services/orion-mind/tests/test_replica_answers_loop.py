@@ -1,6 +1,6 @@
 """The curiosity replica answers Prime (patch 4, docs/superpowers/specs/2026-11-04-curiosity-replica-design.md
-section 9): support / challenge / refuse, each an act; refusals take effect; held-back ones do not; Prime hears
-only the delivered ones. Fake bus, Redis, model, market, Postgres and Hub."""
+section 9): support / challenge / refuse, each an act; every refusal takes effect; Prime hears
+every challenge and refusal that was delivered. Fake bus, Redis, model, market, Postgres and Hub."""
 
 from __future__ import annotations
 
@@ -9,7 +9,11 @@ from datetime import timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
-from app.replica_loop import FOCUS_REFUSED_SQL, PENDING_FOCUS_SQL, REPLY_RETRY_SEC, ReplicaRuntime
+import pytest
+
+from app.replica_loop import (
+    FOCUS_REFUSED_SQL, PENDING_FOCUS_SQL, REPLY_RETRY_SEC, ReplicaRuntime, reply_close_note,
+)
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.curiosity.replica.answers import question_act_id
 from orion.mindloop.turns import JuniperTurns
@@ -110,7 +114,7 @@ def prime_focus_row(chat_corr="prime:thought0001"):
             "chat_correlation_id": chat_corr, "created_at": T0, "expires_at": T0 + timedelta(hours=48)}
 
 
-def answers_runtime(answer=REFUSE, *, refusal_holdback=0.0, challenge_holdback=0.0, per_day=3, refractory=1800,
+def answers_runtime(answer=REFUSE, *, per_day=3, refractory=1800,
                     bus=None, pg=None, outcome="funded", **settings):
     clock = {"now": T0}
     bids, released = [], []
@@ -127,8 +131,6 @@ def answers_runtime(answer=REFUSE, *, refusal_holdback=0.0, challenge_holdback=0
                           "outcome_kind": "died", "finding_text": "died at turn 3"}]}
 
     cfg = {**vars(SETTINGS), "CURIOSITY_REPLICA_ANSWERS_ENABLED": True,
-           "CURIOSITY_REPLICA_REFUSAL_HOLDBACK_FRACTION": refusal_holdback,
-           "CURIOSITY_REPLICA_CHALLENGE_HOLDBACK_FRACTION": challenge_holdback,
            "CURIOSITY_REPLICA_ANSWERS_PER_DAY": per_day, "CURIOSITY_REPLICA_ANSWER_REFRACTORY_SEC": refractory,
            **settings}
     rt = ReplicaRuntime(settings=SimpleNamespace(**cfg), bus=bus or ABus(), llm=LLM(answer), get_json=get_json,
@@ -181,7 +183,7 @@ def test_a_new_prime_signal_wakes_one_reply_thought_and_a_refusal_lifts_the_char
     assert (k1, k2) == ("act_opened", "act_closed") and opened["actor"] == "curiosity.replica.answer"
     # The thought behind the answer stays on the replica's own family; nothing ever bids as the answer actor.
     assert {a["actor"] for k, a in rt.bus.acts() if a["verb"] == "infer"} == {"curiosity.replica"}
-    assert opened["parent_act_id"] == "act_prime_regulate" and opened["test_before"] == "holdback:treated"
+    assert opened["parent_act_id"] == "act_prime_regulate" and opened["test_before"] is None
     assert opened["object_ref"] == "prime_signal:sig1" and ref.act_id == opened["act_id"]
     assert closed["outcome"]["note"].startswith("refuse: the last three runs died")
     assert closed["outcome"]["note"].endswith("| delivered") and closed["outcome"]["value"] == 1.0
@@ -194,33 +196,34 @@ def test_a_new_prime_signal_wakes_one_reply_thought_and_a_refusal_lifts_the_char
     assert len(rt.bids) == 1 and len(rt.llm.calls) == 1 and rt.state.pending_targets == []
 
 
-def test_a_held_back_refusal_is_recorded_but_never_applied_or_shown_to_prime():
-    rt = answers_runtime(REFUSE, refusal_holdback=1.0)
+def test_a_reply_thought_says_its_stance_and_that_it_was_delivered():
+    rt = answers_runtime(REFUSE)
     put_signal(rt)
     asyncio.run(rt.tick())
-    assert pc.REFUSAL_FIELD not in rt.bus.redis.h[pc.key(CURIOSITY)]      # the charge still applies
-    [(_, opened), (_, closed)] = answer_acts(rt)
-    assert opened["test_before"] == "holdback:control"
-    assert view(rt).replies == []                                          # never shown to Prime
-    [rec] = rt.state.answers
-    assert (rec.stance, rec.arm, rec.delivered) == ("refuse", "control", False)
+    [(k1, opened), (k2, closed)] = [(k, a) for k, a in rt.bus.acts() if a["verb"] == "infer"]
+    assert (k1, k2) == ("act_opened", "act_closed") and opened["test_before"] is closed["test_before"] is None
+    assert closed["outcome"]["note"].endswith("| answered Prime's signal sig1: refuse, delivered")
+    assert reply_close_note("focus", "f1", stance=None, delivered=False) == "answered Prime's focus f1: no answer made (see notes)"
 
 
-def test_a_held_back_challenge_is_not_shown_to_prime_and_a_delivered_one_is():
-    for holdback, shown in ((1.0, 0), (0.0, 1)):
-        rt = answers_runtime(CHALLENGE, challenge_holdback=holdback)
-        put_signal(rt)
+@pytest.mark.parametrize("answer", [REFUSE, CHALLENGE])
+def test_no_answer_is_ever_held_back(answer):
+    """The draw that held one in five back is gone: over 40 acts of Prime's, each one's answer reaches Prime."""
+    for n in range(40):
+        rt = answers_runtime(answer)
+        put_signal(rt, act_id=f"act_{n}")
         asyncio.run(rt.tick())
-        assert len(view(rt).replies) == shown
-        assert pc.REFUSAL_FIELD not in rt.bus.redis.h[pc.key(CURIOSITY)]   # a challenge never lifts the charge
+        assert [r.prime_act_id for r in view(rt).replies] == [f"act_{n}"]
+        # Only a refusal lifts the charge.
+        assert (pc.REFUSAL_FIELD in rt.bus.redis.h[pc.key(CURIOSITY)]) == (answer is REFUSE)
 
 
 def test_a_support_is_an_act_but_never_reaches_prime():
-    rt = answers_runtime(SUPPORT, challenge_holdback=1.0, refusal_holdback=1.0)
+    rt = answers_runtime(SUPPORT)
     put_signal(rt)
     asyncio.run(rt.tick())
-    [(_, opened), _] = answer_acts(rt)
-    assert opened["test_before"] == "holdback:treated" and view(rt).replies == []
+    [_, (_, closed)] = answer_acts(rt)
+    assert closed["outcome"]["note"].endswith("| recorded") and closed["outcome"]["value"] == 1.0 and view(rt).replies == []
 
 
 def test_a_signal_replaced_before_the_refusal_lands_is_not_delivered_and_closes_0():
@@ -420,6 +423,18 @@ def test_a_plan_that_refuses_primes_focus_refuses_it_before_answering_hub():
     assert (rec.source, rec.stance, rec.delivered, rec.prime_act_id) == ("plan", "refuse", True, question_act_id(FOCUS_ID))
 
 
+@pytest.mark.parametrize("act", ["act_0123456789abcdef01234567", None])
+def test_a_focus_from_a_letter_check_can_be_refused_as_an_answer_to_the_act_behind_it(act):
+    rt = answers_runtime({**PLAN, "focus_stance": {"stance": "refuse", "reason": "no belief of mine rested on that bug"}})
+    env = plan_request(from_prime=False)
+    assert "from_letter_check" not in env.payload["pending_focus"]  # an older orion-mind still reads every other focus
+    env.payload["pending_focus"].update(from_letter_check=True, check_act_id=act)
+    rt.accept(env)
+    asyncio.run(rt.tick())
+    assert "live check Prime took on" in rt.llm.calls[0]["user_prompt"]
+    assert [a.prime_act_id for a in rt.state.answers] == ([act] if act else []) and len(rt.bus.rpcs) == (1 if act else 0)
+
+
 def test_a_plan_stance_on_juniper_focus_is_recorded_on_the_plan_row_only():
     plan = {**PLAN, "focus_stance": {"stance": "refuse", "reason": "no"}}
     rt = answers_runtime(plan)
@@ -464,7 +479,7 @@ def test_a_plan_signal_stance_on_the_live_signal_is_an_answer_to_prime():
     asyncio.run(rt.tick())
     # The plan thought answered it, so the signal does not wake a second (reply) thought.
     [rec] = rt.state.answers
-    assert (rec.source, rec.kind, rec.prime_act_id, rec.arm) == ("plan", "signal", "act_prime_regulate", "treated")
+    assert (rec.source, rec.kind, rec.prime_act_id, rec.delivered) == ("plan", "signal", "act_prime_regulate", True)
     advance(rt, 15)
     asyncio.run(rt.tick())
     assert len(rt.llm.calls) == 1

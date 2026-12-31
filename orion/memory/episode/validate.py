@@ -14,13 +14,19 @@ lists, no "memorability" rules). It only checks things code can check exactly:
 * **Source monitoring on the final voice and channel.** Juniper's voice only arrives through chat:
   a Juniper voice on an internal channel (reverie, curiosity, dream, ...) is rejected. The channel
   is never rewritten.
+* **Whose prompt it is.** A prompt quote is Juniper's only when the turn's row says so
+  (``orion/schemas/said.py``). A memory in Juniper's voice, or a thought of Orion's, that rests only on somebody
+  else's prompt is rejected: its statement is written that way too, and many readers show it with no label. Only a
+  memory the distiller itself wrote as ``someone_said`` is kept, with ``said_by`` from the row. A memory that puts
+  one voice over quotes from two speakers is rejected.
 * **Structure.** Workflow-command turns produce no memories; a statement of five words or fewer,
   or a duplicate statement within the episode, is rejected.
 * **Names must come from Juniper or the quotes.** A statement that names a known person, place,
   project or service Juniper never said in the episode, and that none of its own quotes contain,
   is kept but escalated to high stakes ("ungrounded_name") so Juniper is asked. A memory in
   Juniper's voice is grounded only by her own prompts; Orion's reply grounds only Orion's voice. Live case
-  2026-10-06: "...lives in [home city], not Chicago" took "Chicago" from Orion's own reply. The
+  2026-10-06: "...lives in [home city], not [trip city]" (private detail redacted) took the trip city
+  from Orion's own reply. The
   names come from referent keys (data), never from a word list.
 * **End dates on any purpose need Juniper's words.** A non-follow_up memory keeps ``expires_at``
   only when ``until_quote`` is found in one of her prompts and the date is not before the episode.
@@ -51,6 +57,7 @@ from orion.schemas.memory_episode import (
     DistillEvidenceV1,
     EpisodeDistillationV1,
 )
+from orion.schemas.said import SPEAKER_ORION, SPEAKER_UNKNOWN, speaker_is_juniper, words_are_junipers, words_are_junipers_sql
 
 # Juniper's timezone: the prompt asks for datetimes "in her timezone", so a value the model
 # writes without an offset is read there, never as UTC (six hours early in MDT).
@@ -62,13 +69,32 @@ MEMORY_ID_NAMESPACE = uuid.UUID("6f1c7b8e-2d0a-4c35-9a51-3e7d9b0c4a21")
 REFERENT_KINDS = frozenset({"person", "event", "place", "service", "file", "pr", "concept", "project"})
 INTERNAL_CHANNELS = frozenset({"reverie", "curiosity", "dream", "journal", "topic_model"})
 JUNIPER_VOICES = frozenset({"juniper_said", "worked_out_together"})
+SOMEONE_VOICE = "someone_said"
+# Voices for words another person said to Orion. They only arrive through chat.
+HEARD_VOICES = JUNIPER_VOICES | {SOMEONE_VOICE}
+# Orion's own thought is never put to Juniper to confirm (Juniper 2026-11-24, issue #3840): only
+# Orion knows what Orion thought. A high-stakes memory in this voice is stored ``own_thought``, a
+# state the asker (confirmation.open_cards) never selects; recall renders it as Orion's own view.
+OWN_THOUGHT_VOICE = "orion_thought"
+OWN_THOUGHT_STATE = "own_thought"
+
+
+def initial_confirmation_state(stakes: str, voice: str) -> str:
+    """The state a newly validated memory is stored in. Low stakes: ``auto``. High stakes: asked
+    (``pending_confirmation``), unless it is Orion's own thought (``own_thought``, never asked) or somebody
+    else's words (``not_asked``: Juniper cannot confirm what she did not say)."""
+    if stakes != "high":
+        return "auto"
+    if voice == SOMEONE_VOICE:
+        return "not_asked"
+    return OWN_THOUGHT_STATE if voice == OWN_THOUGHT_VOICE else "pending_confirmation"
 VALID_STAKES_REASONS = frozenset(get_args(StakesReason))
 MIN_STATEMENT_WORDS = 6  # "0 statements of 5 words or fewer" (Stage 1 acceptance 7)
 
 # The two people in every chat episode: naming them is never an import from outside it.
 PARTICIPANT_REFERENTS = frozenset({"person:juniper", "person:orion"})
 # Kinds whose slug is a name someone says ("millbrook", "hecate"). Event and concept slugs are
-# descriptions the distiller mints ("austin-offsite"), not words anyone said, so they are skipped.
+# descriptions the distiller mints ("[trip city]-[event]"), not words anyone said, so they are skipped.
 NAMED_REFERENT_KINDS = frozenset({"person", "place", "project", "service"})
 MIN_NAME_CHARS = 3
 # Stored as stakes_reason when a statement names something Juniper never said (validator label,
@@ -97,6 +123,16 @@ class EpisodeTurn:
     response: str
     created_at: Optional[datetime] = None
     is_command: bool = False
+    speaker: Optional[str] = None          # who spoke, as the chat row stores it. None = not recorded
+    speaker_basis: Optional[str] = None
+    door: Optional[str] = None
+
+    @property
+    def said_by(self) -> Optional[str]:
+        """Who the prompt is from when it may not be kept as Juniper's words. None = hers."""
+        if words_are_junipers(speaker=self.speaker, speaker_basis=self.speaker_basis, door=self.door):
+            return None
+        return SPEAKER_UNKNOWN if speaker_is_juniper(self.speaker) else self.speaker
 
 
 @dataclass
@@ -105,6 +141,7 @@ class VerifiedEvidence:
     source_id: str        # the turn's correlation_id
     quote: str
     verified: bool
+    said_by: Optional[str] = None   # a prompt quote that is not Juniper's: whose it is
 
 
 @dataclass
@@ -138,6 +175,17 @@ class ValidatedMemory:
     referent_aliases: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
     # The distiller's alias_kind for each key's OWN name ("person:my-cousin" -> descriptor).
     referent_name_kinds: dict[str, str] = field(default_factory=dict)
+    # Who said it, for voice someone_said only.
+    said_by: Optional[str] = None
+
+
+def date_undated(memories: list[ValidatedMemory], at: datetime) -> None:
+    """Give a memory the distiller left undated the time of the chat it came from. Only for an
+    episode distilled late (issue #5194): readers fall back to ``created_at``, the write time, which
+    is close enough after a live distill and wrong by days here."""
+    for m in memories:
+        if m.occurred_at is None:
+            m.occurred_at = at
 
 
 @dataclass
@@ -287,7 +335,7 @@ def _until_quote_problem(quote: Optional[str], turns: list[EpisodeTurn]) -> Opti
         return "no_until_quote"
     if not quote_long_enough(quote):
         return "until_quote_too_short"
-    if not any(not t.is_command and quote_in_text(quote, t.prompt) for t in turns):
+    if not any(not t.is_command and t.said_by is None and quote_in_text(quote, t.prompt) for t in turns):
         return "until_quote_not_in_juniper_prompt"
     return None
 
@@ -309,6 +357,7 @@ def _verify(evidence: list[DistillEvidenceV1], by_label: dict[str, EpisodeTurn])
                     source_id=turn.correlation_id if turn else f"unknown:{ev.turn}",
                     quote=_clean_quote(ev.quote),
                     verified=verified,
+                    said_by=turn.said_by if turn is not None and ev.field == "prompt" else None,
                 ),
                 turn,
                 ev.field,
@@ -334,6 +383,33 @@ def _supported_voice(voice: str, has_prompt: bool, has_response: bool) -> Option
     if voice in ("orion_read", "orion_self_knowledge"):
         return "orion_thought" if has_response else None
     return voice  # orion_thought: any verified quote supports it
+
+
+def _voice_and_speaker(voice: str, speakers: set[Optional[str]], has_response: bool, *, replied_to: Iterable[Optional[str]] = (),
+                       cited: Iterable[Optional[str]] = (), names_juniper: bool = False) -> tuple[Optional[str], Optional[str], str]:
+    """(voice, said_by, reject reason). ``speakers``: whose prompts the verified quotes are from, None = Juniper.
+    ``replied_to``: whose messages the quoted replies answer. ``cited``: who opened any cited turn, its quote found or not.
+
+    One voice over quotes from two people would be wrong about one of them. "Juniper told me" or "I think" over
+    somebody else's words would be wrong in the statement itself, which a new voice does not rewrite. Both are
+    rejected. A thought of Orion's that also quotes their own reply, or Juniper, stays their thought.
+
+    Orion's reply to somebody else repeats what that person said, so it cannot carry "Juniper told me" either: not under
+    her voice, and not as a thought that names her while no words of hers are quoted."""
+    others = speakers - {None}
+    met = (speakers | set(replied_to)) - {None}
+    if voice == SOMEONE_VOICE and not others:
+        return None, None, "someone_said_without_their_quote"
+    if voice in HEARD_VOICES and ((others and len(speakers) > 1) or len(met) > 1
+                                  or (voice in JUNIPER_VOICES and None in speakers and met)):
+        return None, None, "quotes_from_two_speakers"
+    if voice == SOMEONE_VOICE:
+        return voice, next(iter(others)), ""
+    if others and (voice in JUNIPER_VOICES or (voice == OWN_THOUGHT_VOICE and not has_response and None not in speakers)):
+        return None, None, "somebody_elses_words_labelled_as_" + ("orions" if voice == OWN_THOUGHT_VOICE else "junipers")
+    if None not in speakers and ((voice in JUNIPER_VOICES and set(cited) - {None}) or (met and names_juniper)):
+        return None, None, "somebody_elses_words_labelled_as_junipers"
+    return _supported_voice(voice, None in speakers, has_response), None, "voice_unsupported_by_evidence"
 
 
 # Stored as stakes_reason when the validator escalates a memory the distiller did not categorize.
@@ -408,7 +484,7 @@ def validate_distillation(
     known_keys = {k for k in (normalize_referent_key(x) for x in known_referents) if k}
     for c in list(distillation.memories) + list(distillation.questions):
         known_keys.update(k for k in (normalize_referent_key(r.key) for r in c.referents) if k)
-    juniper_prompts = [t.prompt for t in turns if not t.is_command]
+    juniper_prompts = [t.prompt for t in turns if not t.is_command and t.said_by is None]
     episode_start = min((t.created_at for t in turns if t.created_at), default=None)
     category_required = stakes_category_required(prompt_version)
     memories: list[ValidatedMemory] = []
@@ -426,8 +502,8 @@ def validate_distillation(
         if norm in seen_statements:
             rejections.append(Rejection("memory", idx, "duplicate_statement", raw))
             continue
-        if cand.voice in JUNIPER_VOICES and cand.channel != "chat":
-            # The CLAIM itself confuses an internal thought with Juniper's words; its statement is
+        if cand.voice in HEARD_VOICES and cand.channel != "chat":
+            # The CLAIM itself confuses an internal thought with words Orion heard; its statement is
             # written that way too, so it is rejected, not relabelled.
             rejections.append(Rejection("memory", idx, "internal_channel_labelled_as_juniper", raw))
             continue
@@ -445,21 +521,30 @@ def validate_distillation(
             events.append(
                 MemoryEvent("evidence_dropped", "quote_not_in_full_turn_text", {"quotes": [e.quote for e in unverified]})
             )
-        has_prompt = any(fld == "prompt" for _, _, fld in verified)
-        has_response = any(fld == "response" for _, _, fld in verified)
-        voice = _supported_voice(cand.voice, has_prompt, has_response)
+        # A prompt nobody spoke (the car's timer) counts like Orion's own reply.
+        speakers = {ev.said_by for ev, _, fld in verified if fld == "prompt"} - {SPEAKER_ORION}
+        has_response = any(fld == "response" or ev.said_by == SPEAKER_ORION for ev, _, fld in verified)
+        replied_to = {turn.said_by for _, turn, fld in verified if turn is not None and fld == "response"} - {SPEAKER_ORION}
+        cited = {turn.said_by for _, turn, _ in checked if turn is not None} - {SPEAKER_ORION}
+        voice, said_by, why_not = _voice_and_speaker(cand.voice, speakers, has_response, replied_to=replied_to, cited=cited,
+                                                     names_juniper=_contains_word(fold_text(statement), "juniper"))
         if voice is None:
-            rejections.append(Rejection("memory", idx, "voice_unsupported_by_evidence", raw))
+            rejections.append(Rejection("memory", idx, why_not, raw))
             continue
         channel = cand.channel  # never rewritten: an internal channel stays internal
-        # Source monitoring on the FINAL voice and channel: Juniper's voice only arrives through chat.
-        if voice in JUNIPER_VOICES and channel != "chat":
+        # Source monitoring on the FINAL voice and channel: another person's voice only arrives through chat.
+        if voice in HEARD_VOICES and channel != "chat":
             rejections.append(Rejection("memory", idx, "internal_channel_labelled_as_juniper", raw))
             continue
         if voice != cand.voice:
-            events.append(
-                MemoryEvent("downgraded_voice", f"{cand.voice}_not_supported_by_evidence", {"from": cand.voice, "to": voice})
-            )
+            events.append(MemoryEvent("downgraded_voice", f"{cand.voice}_not_supported_by_evidence",
+                                      {"from": cand.voice, "to": voice}))
+        purpose = cand.purpose
+        only_somebody_else = all(turn.said_by not in (None, SPEAKER_ORION) for _, turn, _ in verified)
+        if (said_by and purpose in ("about_juniper", "orion_view")) or (purpose == "about_juniper" and only_somebody_else):
+            # What somebody else said is not a fact about Juniper, and not Orion's view.
+            events.append(MemoryEvent("purpose_changed", "rests_on_somebody_elses_words", {"from": purpose, "to": "happened"}))
+            purpose = "happened"
 
         referents: list[tuple[str, str]] = []
         referent_aliases: dict[str, list[tuple[str, str]]] = {}
@@ -484,23 +569,26 @@ def validate_distillation(
         if stakes_event is not None:
             events.append(stakes_event)
         # Source monitoring for names: a memory in Juniper's voice is grounded only by what she
-        # wrote. Orion's own reply never grounds her claim (the live case quoted Orion's "Chicago").
-        # A memory in Orion's voice may also name what Orion said in their quoted reply.
-        own_reply_quotes = [] if voice in JUNIPER_VOICES else [ev.quote for ev, _, fld in verified if fld == "response"]
-        imported = ungrounded_names(
-            statement, known_keys=known_keys, grounding_texts=juniper_prompts + own_reply_quotes,
-        )
+        # wrote. Orion's own reply never grounds her claim (in the live case only Orion's reply named the city).
+        # A memory in Orion's voice may also name what Orion said in their quoted reply. Somebody else's
+        # claim is grounded only by what they wrote.
+        if said_by:
+            grounds = [t.prompt for t in turns if not t.is_command and t.said_by == said_by]
+        else:
+            grounds = juniper_prompts + ([] if voice in JUNIPER_VOICES else
+                                         [ev.quote for ev, _, fld in verified if fld == "response" or ev.said_by])
+        imported = ungrounded_names(statement, known_keys=known_keys, grounding_texts=grounds)
         if imported:
             events.append(MemoryEvent("ungrounded_name", "statement_names_what_juniper_did_not_say",
                                       {"referents": imported, "stakes_before": stakes}))
             if stakes == "low":
                 stakes, stakes_reason = "high", UNGROUNDED_NAME_STAKES_LABEL
-        confirmation_state = "pending_confirmation" if stakes == "high" else "auto"
-        strength, half_life = STRENGTH_BY_PURPOSE[cand.purpose]
+        confirmation_state = initial_confirmation_state(stakes, voice)
+        strength, half_life = STRENGTH_BY_PURPOSE[purpose]
 
-        due_after = _parse_dt(cand.due_after) if cand.purpose == "follow_up" else None
+        due_after = _parse_dt(cand.due_after) if purpose == "follow_up" else None
         expires_at = _parse_dt(cand.expires_at)
-        if cand.purpose != "follow_up" and expires_at is not None:
+        if purpose != "follow_up" and expires_at is not None:
             # An end date on a fact must rest on Juniper's own words for that period.
             drop = _until_quote_problem(cand.until_quote, turns)
             if drop is None and episode_start is not None and expires_at <= episode_start:
@@ -513,8 +601,8 @@ def validate_distillation(
         seen_statements.add(norm)
         memories.append(
             ValidatedMemory(
-                memory_id=memory_id_for(episode_id, cand.purpose, statement),
-                purpose=cand.purpose,
+                memory_id=memory_id_for(episode_id, purpose, statement),
+                purpose=purpose,
                 voice=voice,
                 channel=channel,
                 statement=statement,
@@ -531,6 +619,7 @@ def validate_distillation(
                 events=events,
                 referent_aliases={k: v for k, v in referent_aliases.items() if v},
                 referent_name_kinds=referent_name_kinds,
+                said_by=said_by,
             )
         )
 
@@ -557,10 +646,17 @@ def validate_distillation(
     return ValidationResult(memories=memories, questions=questions, rejections=rejections)
 
 
+def quote_is_junipers_sql(evidence: str) -> str:
+    """SQL: this episode_memory_evidence row does not quote a chat row that somebody else spoke. ``evidence``: the
+    table's name or alias in the query."""
+    return (f"NOT EXISTS (SELECT 1 FROM chat_history_log said WHERE said.correlation_id = {evidence}.source_id "
+            f"AND NOT {words_are_junipers_sql('said')})")
+
+
 def coverage(result: ValidationResult, turns: list[EpisodeTurn]) -> dict[str, Any]:
     """Stage 1 acceptance 6: share of Juniper's non-command turns cited by some kept memory.
-    Turns Orion wrote on their own (no prompt) are context, not Juniper turns to cover."""
-    content = [t for t in turns if not t.is_command and t.prompt.strip()]
+    Turns Orion wrote on their own (no prompt) or somebody else wrote are context, not Juniper turns to cover."""
+    content = [t for t in turns if not t.is_command and t.prompt.strip() and t.said_by is None]
     cited = {ev.source_id for m in result.memories for ev in m.evidence if ev.verified}
     hit = [t for t in content if t.correlation_id in cited]
     return {

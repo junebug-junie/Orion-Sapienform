@@ -265,7 +265,9 @@ def test_shipped_carbon_block_keeps_the_fields_the_shallow_merge_would_drop() ->
     be dead again, this time invisibly."""
     policy = _real_policy()
     triggered = policy.streams_cfg["carbon"]["triggered"]
-    assert triggered["trigger_labels"] == ["person"]
+    assert triggered["trigger_labels"] == ["person", "dog"]
     assert triggered["task_type"] == "retina_fast"
     assert triggered["trigger_ttl_seconds"] == 8
-    assert triggered["request"]["want_caption"] is True
+    # 2026-12-22: captions come from the Qwen lane (caption_dispatch), not BLIP.
+    assert triggered["request"]["want_caption"] is False
+    assert policy.caption_dispatch_for("carbon", "carbon")["enabled"] is True

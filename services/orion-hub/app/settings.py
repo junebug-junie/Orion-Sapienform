@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from functools import lru_cache
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Live-queried 2026-08-19 against this deployment's pinned hdbscan==0.8.41 /
@@ -35,10 +35,43 @@ class Settings(BaseSettings):
     # Zelda goal is quoted, placed and settled in orion-prediction. Off -> the #2870 planner exactly.
     HUB_ACTION_BETS_ENABLED: bool = Field(default=True, alias="HUB_ACTION_BETS_ENABLED")
     HUB_PREDICTION_URL: str = Field(default="http://127.0.0.1:8132", alias="HUB_PREDICTION_URL")
+    # orion-mind, for Prime's work agenda (scripts/prime_agenda_routes.py, issue #5158). Empty: the panel says it has no address.
+    HUB_MIND_URL: str = Field(default="http://127.0.0.1:6611", alias="HUB_MIND_URL")
     HUB_RETRO_ENABLED: bool = False
     HUB_RETRO_ORIGIN: str = ""
     HUB_RETRO_SOCKET: str = "/run/orion-retro/retro.sock"
     HUB_RETRO_AUTH_DIR: str = "/run/orion-retro-auth"
+    # The sitting record (scripts/retro_sitting.py; game company design, patch 1): who plays on the
+    # Retro service, in which game, since when. Ships on. Off -> nothing is tracked or written.
+    # GAP: seconds without a button change that end a sitting. MIN: a shorter sitting leaves no play row.
+    HUB_RETRO_SITTING_ENABLED: bool = Field(default=True, alias="HUB_RETRO_SITTING_ENABLED")
+    HUB_RETRO_SITTING_GAP_SEC: float = Field(default=300.0, alias="HUB_RETRO_SITTING_GAP_SEC")
+    HUB_RETRO_SITTING_MIN_SEC: float = Field(default=120.0, alias="HUB_RETRO_SITTING_MIN_SEC")
+    # Patch 4: a finished sitting posts one shadow event want (hub.retro_sitting) so Prime can hold it. Ships on.
+    HUB_RETRO_SITTING_EVENT_WANT_ENABLED: bool = Field(default=True, alias="HUB_RETRO_SITTING_EVENT_WANT_ENABLED")
+    # Orion's look at the game screen (scripts/retro_watch.py; game company design, patch 2). Ships on; needs
+    # the sitting record. Off -> no frame is kept, no bid, no model call, the page says the watch is off.
+    # LOOK: at most one look in this many seconds (a ceiling; a look also needs screen change and a press).
+    # SEAT_WAIT: how long a funded look waits for its GPU seat before it is given up (the frames are taken at
+    # the grant, so a long wait still describes the screen of the grant, but the trigger saw an older one).
+    # The frames go to PERCEPT_STORE_BASE_URL / PERCEPT_STORE_TOKEN (below): this process reads them too.
+    HUB_RETRO_WATCH_ENABLED: bool = Field(default=True, alias="HUB_RETRO_WATCH_ENABLED")
+    HUB_RETRO_LOOK_SEC: float = Field(default=60.0, alias="HUB_RETRO_LOOK_SEC")
+    # A game with no calibrated floor looks on this timer while buttons are pressed (scripts/retro_watch.py); 0 = no look.
+    HUB_RETRO_WATCH_NO_FLOOR_LOOK_SEC: float = Field(default=60.0, alias="HUB_RETRO_WATCH_NO_FLOOR_LOOK_SEC")
+    HUB_RETRO_WATCH_SEAT_WAIT_SEC: float = Field(default=30.0, alias="HUB_RETRO_WATCH_SEAT_WAIT_SEC")
+    # Orion's lines while a person plays (scripts/retro_commentary.py; game company design, patch 3). Ships on; needs
+    # the watch (a line needs a stored note) and the watch mode "on" (watch and talk). A funded (or pool-queued) hub.retro_commentary
+    # bid runs a real unified turn through the outreach door under a GPU pool hold of class chat at priority system,
+    # with the game's newest frames. Off -> no line, no bid; the chat box on the game page still answers.
+    # LINE_MIN_GAP_SEC: since the last line or chat-box exchange. LINE_TIMEOUT_SEC: one line turn's limit.
+    # LINE_SEAT_WAIT_SEC: a funded line waits this long for its GPU hold, then is given up (outcome failed).
+    # GATEWAY_PORT: the Retro gateway's loopback port (docker-compose.yml), where hub-app asks for the frames.
+    HUB_RETRO_COMMENTARY_ENABLED: bool = Field(default=True, alias="HUB_RETRO_COMMENTARY_ENABLED")
+    HUB_RETRO_LINE_MIN_GAP_SEC: float = Field(default=120.0, ge=0.0, alias="HUB_RETRO_LINE_MIN_GAP_SEC")
+    HUB_RETRO_LINE_TIMEOUT_SEC: float = Field(default=240.0, gt=0.0, alias="HUB_RETRO_LINE_TIMEOUT_SEC")
+    HUB_RETRO_LINE_SEAT_WAIT_SEC: float = Field(default=30.0, gt=0.0, alias="HUB_RETRO_LINE_SEAT_WAIT_SEC")
+    HUB_RETRO_GATEWAY_PORT: int = Field(default=8092, alias="HUB_RETRO_GATEWAY_PORT")
     # Solo leisure play (scripts/retro_leisure.py). Ships on; Hub's leisure timer and the doer
     # gates decide when it actually runs.
     RETRO_LEISURE_ENABLED: bool = Field(default=True, alias="RETRO_LEISURE_ENABLED")
@@ -103,19 +136,6 @@ class Settings(BaseSettings):
         default=10.0,
         alias="WORLD_PULSE_PROXY_TIMEOUT_SEC",
     )
-    # --- Field digester (mood-arc/field-anomaly operator status) ---
-    # Same-host service, same pattern as TOPIC_FOUNDRY_BASE_URL/
-    # WORLD_PULSE_BASE_URL above -- the container-DNS default here is a
-    # best-effort fallback, not the live value; .env_example sets the real
-    # 127.0.0.1 + published-port form for the host-network dev deployment.
-    FIELD_DIGESTER_BASE_URL: str = Field(
-        default="http://orion-field-digester:8116",
-        alias="FIELD_DIGESTER_BASE_URL",
-    )
-    FIELD_DIGESTER_CLIENT_TIMEOUT_SEC: float = Field(
-        default=5.0,
-        alias="FIELD_DIGESTER_CLIENT_TIMEOUT_SEC",
-    )
     # --- Exo Exploration (KSL classifieds tech/compute finds) tab ---
     HUB_EXO_EXPLORATION_BASE_URL: str = Field(
         default="http://orion-exo-exploration:8622",
@@ -136,6 +156,10 @@ class Settings(BaseSettings):
     # --- GPU pool operator panel (orion-gpu-pool; docs/superpowers/specs/2026-09-24-gpu-pool-design.md) ---
     HUB_GPU_POOL_ENABLED: bool = Field(default=True, alias="HUB_GPU_POOL_ENABLED")
     HUB_GPU_POOL_RPC_TIMEOUT_SEC: float = Field(default=5.0, alias="HUB_GPU_POOL_RPC_TIMEOUT_SEC")
+
+    # Deleting saved pictures (scripts/saved_pictures_routes.py, issue #5753): how long to wait for
+    # orion-sql-writer to confirm. A person with thousands of pictures takes minutes.
+    HUB_SAVED_PICTURES_DELETE_TIMEOUT_SEC: float = Field(default=180.0, alias="HUB_SAVED_PICTURES_DELETE_TIMEOUT_SEC")
 
     # --- Runtime activity (header marquee + "what's running" modal) ---
     # Folds facts Hub already sees (curiosity durable-run transitions, harness
@@ -185,8 +209,14 @@ class Settings(BaseSettings):
         default=4,
         alias="HUB_CHAT_ATTACHMENT_MAX_PER_TURN",
     )
+    # When an outreach tick speaks about a daydream, attach that painting so Orion looks at it
+    # before writing. On. False sends the caption only. Re-posting a faded frame is code in the
+    # resolver, not a second position of this flag.
+    ORION_OUTREACH_DAYDREAM_IMAGE: bool = Field(
+        default=True,
+        alias="ORION_OUTREACH_DAYDREAM_IMAGE",
+    )
 
-    # --- Hub Agent Claude (FCC harness in chat) ---
     # ── Room companion (Claude as a third social-room participant) ────
     # Hub publishes an invite and relays the reply; it never spawns `claude`
     # and never holds the Claude credential -- that lives in
@@ -239,66 +269,58 @@ class Settings(BaseSettings):
     # A source not started within this window expires (never started).
     HUB_CONSULT_SOURCE_MAX_AGE_HOURS: float = Field(default=72.0)
     HUB_CONSULT_NOTIFY_TIMEOUT_SEC: float = Field(default=20.0)
+    # ── Session threads (scripts/session_roundup_loop.py) ─────────────
+    # Coding sessions write to Orion (POST /api/session-threads/message); Hub holds each message
+    # and, once per interval, submits durable Orion turns (session_roundup.orion_turn) over the held
+    # threads, up to MAX_CONCURRENT at once. Nothing held: nothing submitted. Needs the curiosity turn loop
+    # (HUB_CURIOSITY_INVESTIGATION_ENABLED + HUB_CURIOSITY_KICKOFF_VIA_CORTEX), like consults.
+    # Design: docs/superpowers/specs/2026-11-15-session-threads-design.md.
+    HUB_SESSION_ROUNDUP_ENABLED: bool = Field(default=True)
+    # One round-up per bucket of this many seconds (300: every 5 minutes, aligned to UTC; was 900 until 2026-12-08).
+    HUB_SESSION_ROUNDUP_INTERVAL_SEC: float = Field(default=300.0)
+    HUB_SESSION_ROUNDUP_TICK_SEC: float = Field(default=120.0)
+    # The most round-ups in flight at once. Each holds one agent-class GPU lease (seats: circe gpu1 agent,
+    # gpu2 agent-gpu2, hecate agent-deep when lent, circe gpu0 chat when lent; never gpu3). 3 = one per agent seat;
+    # a round past the free seats waits in the GPU pool's queue. 1 = one round at a time (the old behavior).
+    HUB_SESSION_ROUNDUP_MAX_CONCURRENT: int = Field(default=3, ge=1, le=8)
+    # Orion's round-up turn budget per attempt (s). durable-runs retries a failed attempt. 7200 = a two-hour review
+    # (2026-12-16, Juniper): ~108 min of tool-loop time + ~6 min warm-up + the 330 s finalize reserve + 30 s grace.
+    # 7200 is also the most the brief accepts (orion/schemas/session_roundup_run.py).
+    HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC: float = Field(default=7200.0)
+    # A round still waiting or retrying this long after its bucket started is failed by durable-runs
+    # (the run's admission deadline); its threads are held for the next round-up. 27000 (7.5 h) fits three 2 h attempts.
+    HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC: float = Field(default=27000.0)
+    # The most characters one round-up prompt holds (the brief allows 120000). Threads that do not
+    # fit stay held for the next hour, oldest first.
+    HUB_SESSION_ROUNDUP_PROMPT_MAX_CHARS: int = Field(default=100000)
+    # Orion's questions also go on the pull request as a GitHub comment (ORION_GITHUB_TOKEN).
+    HUB_SESSION_ROUNDUP_PR_COMMENTS: bool = Field(default=True)
+    # Chain a fresh sandboxed fix turn (orion_pr_fix.orion_turn) when Orion's review on an
+    # Orion-authored PR raises questions. False: review still runs, no automatic fix turn.
+    HUB_ORION_PR_FIX_ENABLED: bool = Field(default=True)
+    # The only repo Hub comments on. A session's pr_url never picks the target.
+    HUB_SESSION_ROUNDUP_GITHUB_REPO: str = Field(default="junebug-junie/Orion-Sapienform")
+    HUB_SESSION_ROUNDUP_DURABLE_URL: str = Field(default="http://127.0.0.1:8124")
+    # The receipt names the next round-up in UTC and in this zone.
+    HUB_SESSION_ROUNDUP_TZ: str = Field(default="America/Denver")
+    # After a parsed review of a code diff, Hub peels the body_change fence, stores a pending
+    # body_change_review_event row, and submits pr.review_brief. false: reviews continue, no brief.
+    # Default false until the migration is applied and one live round shows the preview log,
+    # one written brief, and one dig line. On would write that table before it exists.
+    BODY_CHANGE_REVIEW_BRIEF_ENABLED: bool = Field(default=True)
+    # Backfill (scripts/session_pr_backfill.py, issue #4062): a pull request whose hook never reached Hub
+    # still gets a thread. Each round-up tick, at most once per INTERVAL, Hub lists the repo's open PRs
+    # (opened within OPEN_MAX_AGE_DAYS) and PRs merged within MERGED_HOURS on GitHub (ORION_GITHUB_TOKEN)
+    # and opens a thread for any with none, at most MAX_PER_RUN per run (1: at most one late PR per
+    # 15-min round-up, so a backlog never fills one round's prompt). Read-only on GitHub.
+    HUB_SESSION_PR_BACKFILL_ENABLED: bool = Field(default=True)
+    HUB_SESSION_PR_BACKFILL_INTERVAL_SEC: float = Field(default=900.0)
+    HUB_SESSION_PR_BACKFILL_MAX_PER_RUN: int = Field(default=1)
+    HUB_SESSION_PR_BACKFILL_MERGED_HOURS: float = Field(default=48.0)
+    HUB_SESSION_PR_BACKFILL_OPEN_MAX_AGE_DAYS: float = Field(default=14.0)
     # The Claude usage meter (orion-cocreation-signals). The budget gate reads it.
     CHANNEL_CLAUDE_LIMIT: str = Field(default="orion:substrate:claude_limit")
 
-    HUB_AGENT_CLAUDE_ENABLED: bool = Field(
-        default=True,
-        alias="HUB_AGENT_CLAUDE_ENABLED",
-    )
-    HUB_FCC_ENV_PATH: str = Field(
-        default="~/.fcc/.env",
-        alias="HUB_FCC_ENV_PATH",
-    )
-    HUB_FCC_SERVER_URL: str = Field(
-        default="http://127.0.0.1:8082",
-        alias="HUB_FCC_SERVER_URL",
-    )
-    HUB_FCC_AUTH_TOKEN: str = Field(
-        default="",
-        alias="HUB_FCC_AUTH_TOKEN",
-    )
-    HUB_AGENT_CLAUDE_BIN: str = Field(
-        default="claude",
-        alias="HUB_AGENT_CLAUDE_BIN",
-    )
-    HUB_AGENT_CLAUDE_WORKSPACE: str = Field(
-        default="/mnt/orion-fcc/repo",
-        alias="HUB_AGENT_CLAUDE_WORKSPACE",
-    )
-    HUB_AGENT_CLAUDE_CONFIG_DIR: str = Field(
-        default="~/.claude-fcc",
-        alias="HUB_AGENT_CLAUDE_CONFIG_DIR",
-        description=(
-            "CLAUDE_CONFIG_DIR for the FCC claude subprocess, read directly from "
-            "the environment by orion.fcc.context_budget.orion_fcc_claude_config_dir; "
-            "mirrored here so operators see the effective value."
-        ),
-    )
-    HUB_AGENT_CLAUDE_SETTING_SOURCES: str = Field(
-        default="user,local",
-        alias="HUB_AGENT_CLAUDE_SETTING_SOURCES",
-        description=(
-            "--setting-sources for the FCC claude subprocess, read directly from "
-            "the environment by orion.fcc.claude_spawn.setting_sources_argv; "
-            "mirrored here so operators see the effective value. Default skips "
-            "the repo's own project-level CLAUDE.md/hooks (not needed for a "
-            "headless cognition turn, not a safety regression since the repo "
-            "mount here is read-only)."
-        ),
-    )
-    HUB_AGENT_CLAUDE_TIMEOUT_SEC: float = Field(
-        default=900.0,
-        alias="HUB_AGENT_CLAUDE_TIMEOUT_SEC",
-    )
-    HUB_AGENT_CLAUDE_MAX_CONCURRENT: int = Field(
-        default=1,
-        alias="HUB_AGENT_CLAUDE_MAX_CONCURRENT",
-    )
-    HUB_AGENT_CLAUDE_MCP_ENABLED: bool = Field(
-        default=True,
-        alias="HUB_AGENT_CLAUDE_MCP_ENABLED",
-    )
     HUB_AITOWN_ENABLED: bool = Field(
         default=True,
         alias="HUB_AITOWN_ENABLED",
@@ -322,37 +344,18 @@ class Settings(BaseSettings):
         alias="HUB_AITOWN_WORLD_ID",
         description="Optional AI Town world id (status display only; not a secret).",
     )
-    HUB_AGENT_CLAUDE_STREAM_READ_LIMIT: int = Field(
-        default=8 * 1024 * 1024,
-        alias="HUB_AGENT_CLAUDE_STREAM_READ_LIMIT",
-        description="asyncio StreamReader limit for one claude stream-json line (bytes). Default 8MB.",
-    )
-    HUB_AGENT_CLAUDE_MAX_CONTEXT_TOKENS: int = Field(
-        default=65536,
-        alias="HUB_AGENT_CLAUDE_MAX_CONTEXT_TOKENS",
-        description="Passed to claude as CLAUDE_CODE_MAX_CONTEXT_TOKENS for llamacpp parity.",
-    )
-    HUB_AGENT_CLAUDE_FILE_READ_MAX_TOKENS: int = Field(
-        default=8192,
-        alias="HUB_AGENT_CLAUDE_FILE_READ_MAX_TOKENS",
-        description="Passed to claude as CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS to cap single Read payloads.",
-    )
-    HUB_AGENT_CLAUDE_MAX_OUTPUT_TOKENS: int = Field(
-        default=16384,
-        alias="HUB_AGENT_CLAUDE_MAX_OUTPUT_TOKENS",
+    HUB_DEV_UNIVERSE_URL: str = Field(
+        default="http://100.92.216.81:8790",
+        alias="HUB_DEV_UNIVERSE_URL",
         description=(
-            "Passed to claude as CLAUDE_CODE_MAX_OUTPUT_TOKENS. The CLI reserves "
-            "min(this, 20000) + 13000 tokens before auto-compacting."
+            "Claude universe map server (orion/dev_universe/serve.py on athena). The Sessions tab "
+            "reads its /sessions.json server-side and opens its pages in a new tab. Empty hides the data."
         ),
     )
-    HUB_AGENT_CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: float = Field(
-        default=90.0,
-        alias="HUB_AGENT_CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
-        description=(
-            "Passed to claude as CLAUDE_AUTOCOMPACT_PCT_OVERRIDE. "
-            "CLI compacts at min((window - output cap) * pct, window - output cap - 13000). Set 0 to omit."
-        ),
-    )
+    # Daily work-in-play page (scripts/arcs_roundup_loop.py). Rollback flag, not a rollout flag.
+    HUB_ARCS_ROUNDUP_ENABLED: bool = Field(default=True, alias="HUB_ARCS_ROUNDUP_ENABLED")
+    HUB_ARCS_ROUNDUP_TZ: str = Field(default="America/Denver", alias="HUB_ARCS_ROUNDUP_TZ")
+    HUB_ARCS_ROUNDUP_HOUR: int = Field(default=6, alias="HUB_ARCS_ROUNDUP_HOUR")
 
     # --- Self-observability (hub presence) ---
     HUB_PRESENCE_WRITER_ENABLED: bool = Field(
@@ -456,7 +459,8 @@ class Settings(BaseSettings):
     # more traffic than this panel has any use for.
     VISION_FRAME_CACHE_ENABLED: bool = Field(default=True, alias="VISION_FRAME_CACHE_ENABLED")
     VISION_FRAME_CACHE_STREAM_IDS: str = Field(
-        default="carbon,walkway,doorbell,cam0",
+        # orion-body: the Hermes car C920 (body car Phase 3 spec §3.1).
+        default="carbon,walkway,doorbell,cam0,orion-body",
         alias="VISION_FRAME_CACHE_STREAM_IDS",
         description="Comma-separated stream_ids to cache the latest frame pointer for.",
     )
@@ -541,6 +545,9 @@ class Settings(BaseSettings):
     )
     # Local day boundary for the Hub Energy strip's daily kWh bars (Postgres AT TIME ZONE name).
     HUB_ENERGY_TIMEZONE: str = Field(default="America/Denver", alias="HUB_ENERGY_TIMEZONE")
+    HUB_ENERGY_BILL_INBOX_DIR: str = Field(
+        default="/var/lib/orion/energy-bill-inbox", alias="HUB_ENERGY_BILL_INBOX_DIR"
+    )
     # Host ambient-audio snapshot plus biometrics-summary history for Cabinet.
     AMBIENT_AUDIO_PATH: str = Field(
         default="/run/orion-audio/latest.json",
@@ -968,6 +975,12 @@ class Settings(BaseSettings):
     HUB_WORLD_PULSE_READ_MEANING_TARGET_LINKS_ENABLED: bool = Field(
         default=True, alias="HUB_WORLD_PULSE_READ_MEANING_TARGET_LINKS_ENABLED"
     )
+    # Reading choice point (personality rev 4, Move 1): the Stage 2 prompt lists the links
+    # Stage 1's read contained, and Orion's need_stage1_urls pick (or picking none) is published
+    # as a PersonalityChoiceV1, lane reading. false = no list, no choice rows; hops unchanged.
+    HUB_WORLD_PULSE_READ_CHOICE_ENABLED: bool = Field(
+        default=True, alias="HUB_WORLD_PULSE_READ_CHOICE_ENABLED"
+    )
 
     # --- Orion's own graph ------------------------------------------------
     # `orion_worldview` is Orion's alone: it reads AND writes there, nothing in
@@ -1054,6 +1067,12 @@ class Settings(BaseSettings):
     HUB_CURIOSITY_SELF_INQUIRY_OUTCOMES_ENABLED: bool = Field(
         default=True, alias="HUB_CURIOSITY_SELF_INQUIRY_OUTCOMES_ENABLED"
     )
+    # Curiosity event wants step 2: after each finished curiosity turn, the curiosity lane judges the
+    # finding (philosophical / operational / no_finding) and Hub scores how new it is to Orion, one row
+    # in curiosity_finding_register. Embeds through HUB_CURIOSITY_SEARCH_EMBED_URL.
+    HUB_CURIOSITY_FINDING_REGISTER_ENABLED: bool = Field(
+        default=True, alias="HUB_CURIOSITY_FINDING_REGISTER_ENABLED"
+    )
     # ON since 2026-11-04: the replay reported the measurement usable (see .env_example).
     HUB_CURIOSITY_VALUE_ORDER_ENABLED: bool = Field(
         default=True, alias="HUB_CURIOSITY_VALUE_ORDER_ENABLED"
@@ -1134,11 +1153,27 @@ class Settings(BaseSettings):
     HUB_READING_EVENT_WANTS_ENABLED: bool = Field(default=True, alias="HUB_READING_EVENT_WANTS_ENABLED")
     HUB_READING_EVENT_WANTS_TICK_SEC: float = Field(default=300.0, alias="HUB_READING_EVENT_WANTS_TICK_SEC")
     HUB_READING_EVENT_WANTS_LOOKBACK_SEC: float = Field(default=10800.0, alias="HUB_READING_EVENT_WANTS_LOOKBACK_SEC")
+    # Curiosity event wants step 3 (scripts/curiosity_event_wants.py): a new philosophical finding
+    # (curiosity_finding_register) whose novelty is in the top tenth of the last 30 days of philosophical
+    # findings posts an event want (family hub.curiosity_finding, event_ref curiosity_run:<run_id>). Shadow;
+    # Prime reads the funded ones. Lookback = the family's 12 h window.
+    HUB_CURIOSITY_EVENT_WANTS_ENABLED: bool = Field(default=True, alias="HUB_CURIOSITY_EVENT_WANTS_ENABLED")
+    HUB_CURIOSITY_EVENT_WANTS_TICK_SEC: float = Field(default=300.0, alias="HUB_CURIOSITY_EVENT_WANTS_TICK_SEC")
+    HUB_CURIOSITY_EVENT_WANTS_LOOKBACK_SEC: float = Field(default=43200.0, alias="HUB_CURIOSITY_EVENT_WANTS_LOOKBACK_SEC")
     # Self-monitor E2 (scripts/self_monitor_questions.py): a faculty newly held broken/unreliable in
     # orion:self_monitor:latest mints ONE self-question (curiosity_self_questions, minted_by='orion'),
     # once per status episode; last-seen statuses persist in Redis. Unknown/stale state: nothing.
     SELF_MONITOR_QUESTIONS_ENABLED: bool = Field(default=True, alias="SELF_MONITOR_QUESTIONS_ENABLED")
     SELF_MONITOR_QUESTIONS_TICK_SEC: float = Field(default=900.0, alias="SELF_MONITOR_QUESTIONS_TICK_SEC")
+    # The self-question door (scripts/self_question_door.py; spec 2026-11-25 self-reflection drift): every
+    # Orion-written self-question is held until the finding-register judge (prompt v2, a passed model only)
+    # labels it. philosophical -> admitted (pickable); operational -> routed (offered to the investigate
+    # line as a self focus when the slot is free); a judge error stays held, unjudged after MAX_ATTEMPTS.
+    # An operational finding demotes the admitted question it answered. false = every Orion question
+    # pickable again, as before the door.
+    CURIOSITY_SELF_QUESTION_DOOR_ENABLED: bool = Field(default=True, alias="CURIOSITY_SELF_QUESTION_DOOR_ENABLED")
+    CURIOSITY_SELF_QUESTION_DOOR_TICK_SEC: float = Field(default=300.0, alias="CURIOSITY_SELF_QUESTION_DOOR_TICK_SEC")
+    CURIOSITY_SELF_QUESTION_DOOR_MAX_ATTEMPTS: int = Field(default=3, alias="CURIOSITY_SELF_QUESTION_DOOR_MAX_ATTEMPTS")
     # A change recorded within this many hours is told (reads up to 7 days old are watched, so a
     # belief a run moves days after the read still counts). Older changes are never messaged.
     HUB_READING_FINDING_OUTREACH_LOOKBACK_HOURS: float = Field(
@@ -1156,7 +1191,7 @@ class Settings(BaseSettings):
     # Office camera design step C (scripts/office_reach_out.py): an office visit with a story
     # (vision_office_session: >= MIN_ENTRIES timeline entries over >= MIN_MINUTES) gets ONE Hub chat
     # message asking Juniper what she is up to, composed through the real unified turn, with the
-    # camera's notes under it. No daily cap or cooldown (Juniper 2026-11-05: every visit); quiet hours,
+    # camera's notes under it. No cooldown (Juniper 2026-11-05: every visit); the one daily cap, quiet hours,
     # turn-in-flight, recent-chat and arousal strained still hold it. Needs the reach-out columns
     # (manual_migration_vision_office_session_reach_out_v1.sql); without them nothing is sent.
     HUB_OFFICE_REACH_OUT_ENABLED: bool = Field(default=True, alias="HUB_OFFICE_REACH_OUT_ENABLED")
@@ -1167,7 +1202,7 @@ class Settings(BaseSettings):
     # A visit that started longer ago than this is never messaged (a quiet-hours night holds at most this).
     HUB_OFFICE_REACH_OUT_LOOKBACK_HOURS: float = Field(default=12.0, alias="HUB_OFFICE_REACH_OUT_LOOKBACK_HOURS")
     HUB_OFFICE_REACH_OUT_MIN_ENTRIES: int = Field(default=4, alias="HUB_OFFICE_REACH_OUT_MIN_ENTRIES")
-    HUB_OFFICE_REACH_OUT_MIN_MINUTES: float = Field(default=3.0, alias="HUB_OFFICE_REACH_OUT_MIN_MINUTES")
+    HUB_OFFICE_REACH_OUT_MIN_MINUTES: float = Field(default=1.0, alias="HUB_OFFICE_REACH_OUT_MIN_MINUTES")
     # Composition failures (empty, PASS, no question, ungrounded name) before a visit is dropped.
     HUB_OFFICE_REACH_OUT_MAX_ATTEMPTS: int = Field(default=3, alias="HUB_OFFICE_REACH_OUT_MAX_ATTEMPTS")
     # Orion contractor peer (HelpRequest -> Cursor/Claude PeerBrief soft-nudge
@@ -1213,6 +1248,32 @@ class Settings(BaseSettings):
     HUB_CURIOSITY_FOCUS_ENABLED: bool = Field(
         default=True, alias="HUB_CURIOSITY_FOCUS_ENABLED"
     )
+    # A curiosity run that began from a reverie question may end in one card for Juniper, at most one a day
+    # (scripts/curiosity_ask_juniper.py). Off = no run is told it can ask and no card opens; answers to cards
+    # already opened still come back.
+    HUB_CURIOSITY_ASK_JUNIPER_ENABLED: bool = Field(
+        default=True, alias="HUB_CURIOSITY_ASK_JUNIPER_ENABLED"
+    )
+    # Orion learns Juniper by guessing (docs/superpowers/specs/2026-12-29-orion-learns-juniper-by-guessing-design.md).
+    # An answered question card becomes one episode_memory row with her exact words (orion/memory/episode/card_answer.py).
+    # Off = answers stay on the card only; the pass after it is on again picks them up.
+    HUB_ASK_ANSWER_MEMORY_ENABLED: bool = Field(default=True, alias="HUB_ASK_ANSWER_MEMORY_ENABLED")
+    # A run that asks may write down what it thinks she will say; a second call to the same model, without Orion's
+    # memories, guesses too; she taps the closer one after answering (scripts/juniper_guess.py). Off = no guess is asked
+    # for, stored or shown, here or on the page of past questions, and no model is called. Rows stay, and so do the memory,
+    # "Correct this" and "Forget this".
+    HUB_JUNIPER_GUESS_ENABLED: bool = Field(default=True, alias="HUB_JUNIPER_GUESS_ENABLED")
+    # "Forget this" keeps one-way marks of her words, so a copy of them is still kept off GitHub, and of the question, so it is not
+    # asked again (scripts/taken_back.py). Off = Forget keeps no marks, and no check asks any that are there.
+    HUB_TAKEN_BACK_MARKS_ENABLED: bool = Field(default=True, alias="HUB_TAKEN_BACK_MARKS_ENABLED")
+    # Reveries that ask (2026-11-18 spec, Patch 1): orion-thought's reverie may queue its question
+    # (invocation_context "reverie": origin forced self, never replaces a pending focus) at most this
+    # many times in a rolling 24 h. 0 = refused. Same key and meaning as orion-thought's own cap (it
+    # checks first; Hub holds it). While > 0 every investigate offer row records constants.reverie_focus
+    # = "v1" (the three-arm test's switch moment, #3183); the arm draw and select_priors are untouched.
+    ORION_REVERIE_FOCUS_MAX_PER_DAY: int = Field(
+        default=3, ge=0, alias="ORION_REVERIE_FOCUS_MAX_PER_DAY"
+    )
 
     # --- Orion's Day: the daily letter (living Prime Part 3) -----------------
     # Prime (orion-mind) decides when a letter is written and orders it over HTTP
@@ -1235,6 +1296,11 @@ class Settings(BaseSettings):
     HUB_ORION_DAY_EMAIL_RETRY_SEC: float = Field(default=1800.0, gt=0, alias="HUB_ORION_DAY_EMAIL_RETRY_SEC")
     # Notify call timeout: the request carries inline images.
     HUB_ORION_DAY_NOTIFY_TIMEOUT_SEC: float = Field(default=60.0, gt=0, alias="HUB_ORION_DAY_NOTIFY_TIMEOUT_SEC")
+    # The gate every act of Prime's passes (scripts/prime_gate.py): one record and one email to Juniper as Prime starts, waits, fails,
+    # needs her or writes to her. Off = neither, and every act goes as before. Needs manual_migration_prime_gate_v1.sql.
+    HUB_PRIME_GATE_ENABLED: bool = Field(default=True, alias="HUB_PRIME_GATE_ENABLED")
+    # The emails only: the records are still written.
+    HUB_PRIME_GATE_EMAIL_ENABLED: bool = Field(default=True, alias="HUB_PRIME_GATE_EMAIL_ENABLED")
     # Visual reveries attached inline (most salient chains first), read from
     # REVERIE_VISUAL_STORAGE_DIR and transcoded to JPEG <=1024px under this cap each.
     HUB_ORION_DAY_MAX_IMAGES: int = Field(default=6, ge=0, alias="HUB_ORION_DAY_MAX_IMAGES")
@@ -1243,6 +1309,12 @@ class Settings(BaseSettings):
     # (temporal_self_day, rendered with [arc:<id>] refs; orion/temporal_self/day_block.py), and
     # orion-durable-runs gates the note's arc citations. Kill switch: false = the letter as before.
     TEMPORAL_SELF_DAY_BLOCK_ENABLED: bool = Field(default=True, alias="TEMPORAL_SELF_DAY_BLOCK_ENABLED")
+    # Integration patch 4: the letter reads the daily organ roundup (orion/dig/organs.py) and the email shows
+    # it as "What each organ did". Kill switch: false = not read; the letter input keeps its old tail.
+    ORION_DAY_ORGAN_ROUNDUP_ENABLED: bool = Field(default=True, alias="ORION_DAY_ORGAN_ROUNDUP_ENABLED")
+    # Code-review body-change Patch 4: the letter cites body-touching review briefs from that Denver day.
+    # Kill switch: false = not read. Briefs already written stay in the ledger and the SQL mirror.
+    ORION_DAY_BODY_CHANGE_REVIEWS: bool = Field(default=True, alias="ORION_DAY_BODY_CHANGE_REVIEWS")
     # Soft Mind work-shape lines into the curiosity / self-inquiry role teach
     # (advisory only; Orion still authors :InvestigationRole / HelpRequest).
     # Default on; set false to leave motor kickoff prompts unchanged.
@@ -1266,6 +1338,12 @@ class Settings(BaseSettings):
     HUB_CURIOSITY_DURABLE_ADMISSION_ENABLED: bool = Field(
         default=True, alias="HUB_CURIOSITY_DURABLE_ADMISSION_ENABLED"
     )
+    # Durable chat turns (docs/superpowers/specs/2026-11-25-durable-chat-turns-design.md):
+    # lets Hub run a chat.orion_turn durable turn (persist_as="chat"). Nothing submits one until
+    # Patch 2 switches chat ingress over. False: Hub refuses such a turn.
+    HUB_CHAT_DURABLE_ENABLED: bool = Field(
+        default=True, alias="HUB_CHAT_DURABLE_ENABLED"
+    )
     # Hold new investigation briefs while this many earlier ones still wait for
     # a GPU hold (briefs are frozen at admission). 0 = no cap.
     HUB_CURIOSITY_MAX_QUEUED_INVESTIGATIONS: int = Field(
@@ -1279,6 +1357,15 @@ class Settings(BaseSettings):
     HUB_CURIOSITY_DURABLE_RUNS_URL: str = Field(
         default="http://127.0.0.1:8124", alias="HUB_CURIOSITY_DURABLE_RUNS_URL"
     )
+    # Read-only path to the structure-only carried body atlas cache written by durable-runs / reminiscence
+    # (PR #5952). Must not live under self/. Hub reads only this file and never rebuilds the atlas.
+    HUB_BODY_LENS_CACHE_PATH: str = Field(
+        default="/mnt/orion-fcc/body_lens/atlas_latest.json",
+        alias="HUB_BODY_LENS_CACHE_PATH",
+    )
+    # Kill switch for the Inner Sky Body tab routes (/api/inner-sky/body-voyage, /body-lens).
+    # Set false if Hub is ever exposed beyond LAN/tailnet.
+    HUB_BODY_TAB_ENABLED: bool = Field(default=True, alias="HUB_BODY_TAB_ENABLED")
     # Temporal Self rev 4 (#2369), "curiosity gets its day": the investigate kickoff gets one
     # fact line -- curiosity runs finished today, their minutes, and how many of the earlier
     # runs it lists were today, cited [arc:<id>] -- read from orion-durable-runs at
@@ -1287,6 +1374,20 @@ class Settings(BaseSettings):
     HUB_CURIOSITY_TEMPORAL_SELF_FACT_ENABLED: bool = Field(
         default=True, alias="HUB_CURIOSITY_TEMPORAL_SELF_FACT_ENABLED"
     )
+    # Orion's now (integration patch 3, scripts/curiosity_now.py): both curiosity lines read
+    # HUB_CURIOSITY_DURABLE_RUNS_URL /temporal-self/now?organ=curiosity at kickoff (other organs' most
+    # salient experiences, citable as [experience:<id>]) and POST the turn's cites (at most 3) to
+    # /temporal-self/now/use at its end. No section and no post on any failure.
+    HUB_CURIOSITY_NOW_ENABLED: bool = Field(default=True, alias="HUB_CURIOSITY_NOW_ENABLED")
+    # Orion sets what they are shown at the start of their own curiosity and self-inquiry runs (`dig shown`;
+    # orion/curiosity/shown.py, scripts/shown_desk.py, docs/superpowers/specs/2026-12-30-orion-sets-what-they-are-shown-design.md).
+    # Ships OFF: Orion's answers about it, then Juniper's yes. false = nothing copied or
+    # changed, no card; a run says so when Orion has something set, and with nothing set both prompts are as before.
+    HUB_CURIOSITY_SHOWN_CHOICE_ENABLED: bool = Field(default=False, alias="HUB_CURIOSITY_SHOWN_CHOICE_ENABLED")
+    # Orion's tests on their own mind (orion/self_tests/, scripts/self_test_desk.py, docs/superpowers/specs/
+    # 2026-12-30-orion-runs-experiments-on-their-own-mind-design.md). Ships OFF: Juniper switches it on, and each test needs her yes besides.
+    # false = no draw, no record, no card, both prompts as before.
+    HUB_SELF_TESTS_ENABLED: bool = Field(default=False, alias="HUB_SELF_TESTS_ENABLED")
     # Personality graph read-back (spec rev 2, orion/personality/cue.py): what Orion keeps coming
     # back to, in Orion's own words -- a record, not an instruction. Read from
     # HUB_CURIOSITY_DURABLE_RUNS_URL /personality/frame into the curiosity kickoff (concurrently
@@ -1322,7 +1423,7 @@ class Settings(BaseSettings):
         default=120.0, gt=0.0, alias="HUB_CURIOSITY_URGENT_GRANT_WAIT_SEC"
     )
     # The self-inquiry LINE of the same loop (orion/curiosity/self_inquiry.py):
-    # a standing question -- "what am I, and what am I made of?" -- with its
+    # a standing question -- "How does my body live as one?" -- with its
     # OWN budget, separate from the investigation cap above. Same window,
     # same lock, same credentials, same graph. Needs
     # scripts/sql/2026-09-08_grant_orion_readonly_self_inquiry.sql applied,
@@ -1342,6 +1443,44 @@ class Settings(BaseSettings):
     HUB_CURIOSITY_SELF_PINNED_FLOOR_DAYS: float = Field(
         default=7.0, alias="HUB_CURIOSITY_SELF_PINNED_FLOOR_DAYS"
     )
+    # Voice mirror (docs/superpowers/specs/2026-12-01-orion-voice-mirror-design.md): a self-inquiry
+    # run on the pinned lived.voice question first shows Orion counts of their own reply habits.
+    # Off parks lived.voice (never picked) and builds no readout.
+    HUB_CURIOSITY_VOICE_MIRROR_ENABLED: bool = Field(
+        default=True, alias="HUB_CURIOSITY_VOICE_MIRROR_ENABLED"
+    )
+    # Evolving self Patch 1 (docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md):
+    # enables the self.now ("Who am I now, and how have I been showing up?") sitting, writing
+    # self:definition (Rev 11: told as a story, written with no tools, the first answer read again); anatomy.as_one
+    # writes self:body. Off parks self.now, leaves a waiting draft unread and the last self:definition current.
+    HUB_CURIOSITY_SELF_NOW_ENABLED: bool = Field(
+        default=True, alias="HUB_CURIOSITY_SELF_NOW_ENABLED"
+    )
+    # The look-back answers ("was it worth doing?", docs/superpowers/specs/2026-12-24-ask-orion-was-it-worth-doing-design.md) as
+    # dated lines in the self.now text. OFF. It may be switched on only after the "Who am I now?" trial has closed AND its step 9c
+    # is measured, with Juniper's own yes to this switch: a new source in the text would change what both of them measure.
+    LOOK_BACK_IN_STORY: bool = Field(default=False, alias="LOOK_BACK_IN_STORY")
+    # Wonder sittings (docs/superpowers/specs/2026-12-25-orion-wonders-design.md).
+    # Off parks the line. The tick still waits until one want has gone the whole way.
+    HUB_CURIOSITY_WONDER_ENABLED: bool = Field(
+        default=True, alias="HUB_CURIOSITY_WONDER_ENABLED"
+    )
+    HUB_CURIOSITY_WONDER_DAILY_CAP: int = Field(
+        default=3, alias="HUB_CURIOSITY_WONDER_DAILY_CAP"
+    )
+    HUB_CURIOSITY_WONDER_MIN_COOLDOWN_SEC: float = Field(
+        default=14400.0, alias="HUB_CURIOSITY_WONDER_MIN_COOLDOWN_SEC"
+    )
+    HARNESS_GOVERNOR_HEALTH_URL: str = Field(
+        default="http://127.0.0.1:7156",  # Hub is on the host network: container names do not resolve here
+        alias="HARNESS_GOVERNOR_HEALTH_URL",
+    )
+    # Evolving self Patch 2 (docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md, part 4):
+    # enables showing.chat and showing.prime sittings, writing self:showing:chat and
+    # self:showing:prime (held to 500 chars on write). Off parks both questions.
+    HUB_CURIOSITY_SELF_SHOWING_ENABLED: bool = Field(
+        default=True, alias="HUB_CURIOSITY_SELF_SHOWING_ENABLED"
+    )
     # Naming branch of the self-inquiry line: Orion is shown one personality disposition
     # (GET HUB_CURIOSITY_DURABLE_RUNS_URL/personality/naming/next) and names, rejects or merges
     # it. Uses an existing self-inquiry slot; never displaces an overdue pinned lived question.
@@ -1350,6 +1489,12 @@ class Settings(BaseSettings):
     )
     HUB_CURIOSITY_SELF_NAMING_DAILY_CAP: int = Field(
         default=1, alias="HUB_CURIOSITY_SELF_NAMING_DAILY_CAP"
+    )
+    # Lived gists (docs/superpowers/specs/2026-12-02-lived-answers-gist-and-relevance-design.md):
+    # after a pinned lived answer, Orion writes a short version and checks it. Off stops every gist
+    # writer (own hop, catch-up, retire replacement, backfill script); a retire still hides a gist.
+    HUB_CURIOSITY_SELF_GIST_ENABLED: bool = Field(
+        default=True, alias="HUB_CURIOSITY_SELF_GIST_ENABLED"
     )
     # Where Orion's own repository is mounted INSIDE the FCC sandbox (the
     # harness governor's compose mounts it read-only at /repo). Rendered into
@@ -1386,6 +1531,11 @@ class Settings(BaseSettings):
     # messages (say/ask) and web reads (look) publish act_opened/act_closed grammar events
     # (orion/grammar/acts.py) that orion-sql-writer persists and grades into L10.
     HUB_ACT_LEDGER_ENABLED: bool = Field(default=True, alias="HUB_ACT_LEDGER_ENABLED")
+    # Intention ledger D1/D2 (orion/hub/promise_ledger.py), SHADOW until #3531: Juniper's turns show the
+    # 5b judge the open promises and the previous reply's offers, and each promise opens/closes a
+    # hub.promise act. Nothing learns from those acts yet (orion/grammar/promise_acts.py). Needs
+    # HUB_ACT_LEDGER_ENABLED too.
+    HUB_PROMISE_LEDGER_ENABLED: bool = Field(default=True, alias="HUB_PROMISE_LEDGER_ENABLED")
 
     # Body economy Patch C3b: outreach, retro co-play and retro leisure place a SHADOW bid
     # (orion.physiology.client -> durable-runs POST /physiology/bid) and log the decision beside
@@ -1546,6 +1696,15 @@ class Settings(BaseSettings):
     )
     HUB_ENDOGENOUS_OUTREACH_CHOICE_MAX_OPTIONS: int = Field(
         default=4, ge=1, le=5, alias="HUB_ENDOGENOUS_OUTREACH_CHOICE_MAX_OPTIONS"
+    )
+    # Two more topic kinds at the choice point (scripts/outreach_world_topics.py, 2026-11-15): people
+    # Juniper named for the cameras, seen in a new way (back after days away, or at an unusual time),
+    # and chat threads that went quiet after Orion's question. Both need the choice point on.
+    HUB_ENDOGENOUS_OUTREACH_PEOPLE_TOPICS_ENABLED: bool = Field(
+        default=True, alias="HUB_ENDOGENOUS_OUTREACH_PEOPLE_TOPICS_ENABLED"
+    )
+    HUB_ENDOGENOUS_OUTREACH_CHAT_THREAD_TOPICS_ENABLED: bool = Field(
+        default=True, alias="HUB_ENDOGENOUS_OUTREACH_CHAT_THREAD_TOPICS_ENABLED"
     )
     # The daily cap is orion.physiology.attention_pacing.JUNIPER_DAILY_CAP (2026-11-10, one owner for
     # this gate and the body's attention:juniper line; no env key).
@@ -1836,6 +1995,22 @@ class Settings(BaseSettings):
     )
 
 
+    # The continuer (scripts/continuer.py): a short soft chime on the surface where she spoke, within about 2 s of
+    # the end of her speech. Never speech. Not a reply, not saved as chat. Off: no sound and no mark until the reply.
+    # The chime goes back off (this switch, for every surface at once) when report_time_to_first_sound.py says over 14 days
+    # that a surface is over its ceiling of no_report: 10% of at least 50 chimes on a page, 25% of at least 40 at the car.
+    # Then nobody knows whether it helps her. People do it; nothing switches by itself.
+    HUB_CONTINUER_ENABLED: bool = Field(default=True, alias="HUB_CONTINUER_ENABLED")
+    # A continuer that could not start within this time of its arrival is dropped. A late one would sound like an answer.
+    HUB_CONTINUER_PLAY_WITHIN_SEC: float = Field(default=3.0, gt=0.0, alias="HUB_CONTINUER_PLAY_WITHIN_SEC")
+
+    # One line at once from the small model, before the full turn has read the message (orion/hub/quick_ack.py), and a
+    # mutter about the running step every so many seconds. 0 seconds: no mutters.
+    HUB_QUICK_ACK_ENABLED: bool = Field(default=True, alias="HUB_QUICK_ACK_ENABLED")
+    HUB_QUICK_MUTTER_EVERY_SEC: float = Field(default=60.0, ge=0.0, alias="HUB_QUICK_MUTTER_EVERY_SEC")
+    # A message she sends while her turn runs is offered to that turn (scripts/interjections.py). Off: it waits, as before.
+    HUB_INTERJECT_ENABLED: bool = Field(default=True, alias="HUB_INTERJECT_ENABLED")
+
     # --- Hub Prompt Context (UI-side rolling history) ---
     # Number of *turns* (user+assistant pairs) to include as inline context
     HUB_CONTEXT_TURNS: int = Field(default=12, alias="HUB_CONTEXT_TURNS")
@@ -1849,8 +2024,94 @@ class Settings(BaseSettings):
     HUB_HISTORY_REHYDRATE_MAX_AGE_HOURS: float = Field(
         default=48.0, alias="HUB_HISTORY_REHYDRATE_MAX_AGE_HOURS"
     )
+    # Cross-chat blend: when she sends a Hub message from a browser-uuid
+    # session, that turn also reads her OTHER browser-uuid sessions' recent
+    # rows and marks them other chat, so a laptop turn can see the phone
+    # conversation. Off means today's one-browser window exactly. ON since
+    # 2026-12-13 (Juniper turned it on; the code default is aligned to
+    # .env_example by scripts/check_settings_defaults.py --example-drift).
+    # Requires the running cortex-exec image to accept
+    # TurnWindowMessageV1.other_chat: with the flag on, marked lines serialize
+    # other_chat:true into the pre-turn appraisal request, and an older
+    # cortex-exec rejects that key (extra=forbid) and the turn loses the
+    # appraisal. See scripts/chat_history_rehydrate.py and
+    # docs/superpowers/specs/2026-12-13-hub-cross-chat-blend-design.md.
+    HUB_HISTORY_ALL_CHATS_ENABLED: bool = Field(
+        default=True, alias="HUB_HISTORY_ALL_CHATS_ENABLED"
+    )
+    # One chat turn per compute lane (chat, agent, deep) at the same time on one page
+    # (scripts/turn_lanes.py). Off: every message waits for the one before it.
+    HUB_PARALLEL_LANE_TURNS_ENABLED: bool = Field(default=True, alias="HUB_PARALLEL_LANE_TURNS_ENABLED")
     # Hard cap to avoid runaway prompts when users paste long text
     HUB_CONTEXT_MAX_CHARS: int = Field(default=12000, alias="HUB_CONTEXT_MAX_CHARS")
+
+    # --- Body car explore-talk bridge (spec docs/superpowers/specs/
+    # 2026-12-11-body-car-explore-talk-spec.md; PR #5022 design) ---
+    # One switch, default OFF. Off: the car socket is refused for audio and
+    # the quiet clock never runs, so the car records nothing and the speaker
+    # stays quiet even with a speaker plugged in (acceptance check 1). It is
+    # in .env_example now, still off -- the spec's "not added until the later
+    # patch" condition is satisfied by this patch being that later patch.
+    HUB_EXPLORE_TALK_ENABLED: bool = Field(
+        default=False, alias="HUB_EXPLORE_TALK_ENABLED"
+    )
+    # The quiet gap between hearing a reply and the next clock line. She
+    # locked 300 (2026-12-11) and rejected 180: a slow turn can take five
+    # minutes, so a shorter gap fires before the line exists. 0 means he
+    # only answers her (no clock). Values between 0 and 300 exclusive are
+    # rejected at startup, not clamped -- the spec names no clamp to
+    # IDLE_S_CAP; the lease check is the guard instead.
+    HUB_EXPLORE_TALK_QUIET_SEC: float = Field(
+        default=300.0, alias="HUB_EXPLORE_TALK_QUIET_SEC"
+    )
+    # Issue #5035: `audio_origin=car` is a client claim on a socket /ws
+    # accepts with no credential check. This is the host check that claim
+    # was missing: comma-separated client IPs allowed to speak as the car.
+    # Empty (the default) refuses every car-claiming socket -- fail closed.
+    # Production sets this to the Hermes Pi's address.
+    HUB_EXPLORE_TALK_CAR_IPS: str = Field(
+        default="", alias="HUB_EXPLORE_TALK_CAR_IPS"
+    )
+    # How long the clock waits for the car to say that it played a part of a reply. When nothing comes, the line is
+    # closed as unresolved and the quiet starts, so a car that never reports does not end the clock.
+    HUB_EXPLORE_TALK_PLAYBACK_REPORT_TIMEOUT_SEC: float = Field(
+        default=300.0, gt=0.0, alias="HUB_EXPLORE_TALK_PLAYBACK_REPORT_TIMEOUT_SEC"
+    )
+    # Embodiment panel: where the car's own camera answers (the Pi's Tailscale
+    # address, orion-body-retina). Hub proxies /frame.jpg and /nav from here
+    # for GET /api/embodiment/camera.jpg and /nav.
+    HUB_BODY_RETINA_URL: str = Field(
+        default="http://100.124.50.72:8733", alias="HUB_BODY_RETINA_URL"
+    )
+    # The car's planner (orion-body-roam) on this host. The panel's house map asks its /health how many minutes of
+    # driving the map has left. Empty: the panel says the minutes are not known.
+    HUB_BODY_ROAM_URL: str = Field(default="http://127.0.0.1:8134", alias="HUB_BODY_ROAM_URL")
+
+    @model_validator(mode="after")
+    def _validate_explore_talk_quiet(self) -> "Settings":
+        """Range-check the quiet gap only while the lane is enabled.
+
+        Hub is one uvicorn process holding chat, outreach, notifications and
+        the room relay (services/orion-hub/Dockerfile, no --workers). A
+        field_validator here made one bad number for a *disabled* lane abort
+        settings construction, so a typo in an env file for a switch that is
+        off could stop all of Hub. While the lane is off the value is inert:
+        the clock checks the switch before it ever reads the gap
+        (ExploreTalkClock.note_playback_done / _tick both bail on
+        ``not self._enabled()``). The moment HUB_EXPLORE_TALK_ENABLED is
+        true the same number must fail loudly -- a 180s gap firing before the
+        previous line exists is exactly what Juniper rejected on 2026-12-11.
+        """
+        value = float(self.HUB_EXPLORE_TALK_QUIET_SEC)
+        if self.HUB_EXPLORE_TALK_ENABLED and (value < 0.0 or 0.0 < value < 300.0):
+            raise ValueError(
+                "HUB_EXPLORE_TALK_QUIET_SEC must be 0 (answer-only) or at "
+                f"least 300 seconds -- got {value}. Juniper rejected a 180s "
+                "gap on 2026-12-11: a slow turn can take five minutes, so a "
+                "shorter gap fires the next line before the previous one "
+                "exists."
+            )
+        return self
 
     # --- Recall eval → mutation telemetry (manual operator ingest; default off) ---
     HUB_RECALL_EVAL_RECORDING_ENABLED: bool = Field(default=False, alias="HUB_RECALL_EVAL_RECORDING_ENABLED")
@@ -1949,12 +2210,9 @@ class Settings(BaseSettings):
     ORION_SITUATION_CURIOSITY_TTL_SECONDS: int = Field(
         default=180, alias="ORION_SITUATION_CURIOSITY_TTL_SECONDS"
     )
-    # 2026-08-30: Orion's most recent dream/reverie interpretations
-    # (`substrate_reverie_thought`, the same table Hub's own reverie cockpit
-    # already renders -- see services/orion-hub/scripts/reverie_routes.py and
-    # orion/situational/reverie_reader.py). SQL-only, not the
-    # orion:reverie:thought/chain bus channels (zero real subscribers today).
-    # Default ON, per Juniper's explicit request.
+    # Orion's most recent reverie questions (`reverie_question`, since 2026-11-24: reveries that ask; the
+    # retired narration table is no longer read) -- see orion/situational/reverie_reader.py and Hub's reverie
+    # tab (scripts/reverie_routes.py). SQL-only. Default ON, per Juniper's explicit request.
     ORION_SITUATION_REVERIE_ENABLED: bool = Field(
         default=True, alias="ORION_SITUATION_REVERIE_ENABLED"
     )
@@ -2005,7 +2263,7 @@ class Settings(BaseSettings):
     )
     # Walkway cameras for the Street line. Empty string disables that line.
     ORION_SITUATION_STREET_STREAM_IDS: str = Field(
-        default="doorbell,walkway,cam0", alias="ORION_SITUATION_STREET_STREAM_IDS"
+        default="doorbell,walkway,cam0,carbon", alias="ORION_SITUATION_STREET_STREAM_IDS"
     )
 
     @field_validator("ORION_SITUATION_WEATHER_LAT", "ORION_SITUATION_WEATHER_LON", mode="before")
@@ -2144,6 +2402,10 @@ class Settings(BaseSettings):
         default="orion:harness:run:cancel",
         alias="CHANNEL_HARNESS_RUN_CANCEL",
     )
+    CHANNEL_HARNESS_RUN_INTERJECT: str = Field(
+        default="orion:harness:run:interject",
+        alias="CHANNEL_HARNESS_RUN_INTERJECT",
+    )
     CHANNEL_HARNESS_RUN_DRAFT_PREVIEW: str = Field(
         default="orion:harness:run:draft_preview",
         alias="CHANNEL_HARNESS_RUN_DRAFT_PREVIEW",
@@ -2258,8 +2520,11 @@ class Settings(BaseSettings):
     # Run one scheduler tick shortly after startup instead of waiting a full
     # interval. Default on: at the 86400s interval the loop's old sleep-first
     # shape required 24 unbroken hours of Hub uptime to fire even once, and it
-    # had never fired in production. Turn off only to deliberately suppress
-    # the startup tick without disabling the scheduler entirely.
+    # had never fired in production. Leave on -- turning this off to cut
+    # restart watts recreates that trap. Parallel Orion+AI Town trains are
+    # gated by active Orion status instead (see
+    # topic_foundry_scheduler_policy.should_trigger_aitown_train); do not
+    # blanket-skip AI Town on the startup tick for the same trap reason.
     SUBSTRATE_TOPIC_FOUNDRY_SCHEDULER_RUN_AT_STARTUP: bool = Field(
         default=True, alias="SUBSTRATE_TOPIC_FOUNDRY_SCHEDULER_RUN_AT_STARTUP"
     )
@@ -2525,6 +2790,11 @@ class Settings(BaseSettings):
     # Deprecated aliases (read by legacy env only)
     MEMORY_GRAPH_SUGGEST_FALLBACK_ROUTE: str = Field(default="brain", alias="MEMORY_GRAPH_SUGGEST_FALLBACK_ROUTE")
     MEMORY_GRAPH_SUGGEST_ENABLE_FALLBACK: bool = Field(default=True, alias="MEMORY_GRAPH_SUGGEST_ENABLE_FALLBACK")
+
+    # Emergence locked door (Swing 2, docs/superpowers/specs/2026-12-28-emergence-graph-and-locked-door-design.md).
+    # Kill switch: false refuses knocks, approvals, and invitations cleanly (503).
+    ORION_EMERGENCE_DOOR_ENABLED: bool = Field(default=True, alias="ORION_EMERGENCE_DOOR_ENABLED")
+    ORION_EMERGENCE_UNLOCK_TTL_HOURS: int = Field(default=72, ge=1, le=720, alias="ORION_EMERGENCE_UNLOCK_TTL_HOURS")
 
     @property
     def recall_service_url(self) -> str:

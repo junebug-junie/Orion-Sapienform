@@ -32,6 +32,7 @@ from fastapi.responses import HTMLResponse
 from .settings import settings
 from .topic_foundry_client import (
     TopicFoundryClientError,
+    TopicFoundryMillBusyError,
     create_dataset,
     create_model,
     fetch_latest_completed_run,
@@ -538,6 +539,26 @@ def trigger_topic_foundry_training_run(
             "triggered": True,
             "run_id": run.get("run_id"),
             "status": run.get("status"),
+            "dataset_id": dataset_id,
+            "model_id": model_id,
+            "window_days": window_days,
+        }
+    except TopicFoundryMillBusyError as exc:
+        # Keep reason=vector_host_busy so AI Town catch-up arms (PR #4455).
+        detail = getattr(exc, "detail", {}) or {}
+        logger.info(
+            "%s_train_mill_busy holding_run_id=%s status=%s stage=%s",
+            log_prefix,
+            detail.get("holding_run_id"),
+            detail.get("status"),
+            detail.get("stage"),
+        )
+        return {
+            "triggered": False,
+            "reason": "vector_host_busy",
+            "holding_run_id": detail.get("holding_run_id"),
+            "holding_status": detail.get("status"),
+            "holding_stage": detail.get("stage"),
             "dataset_id": dataset_id,
             "model_id": model_id,
             "window_days": window_days,
@@ -2156,10 +2177,11 @@ async def concept_atlas_structure(graph: Optional[str] = Query(None)) -> dict[st
         # the most useful part is not thematic grouping but DUPLICATE
         # DETECTION: restricted to associated_with it surfaced
         # ("Rest and support", "Rest and recovery"),
-        # ("Hospital and family chaos", "Hospital and medical concerns") and
+        # ("[topic] and [theme 1]", "[topic] and [theme 3]") and
         # ("AI Model Transparency", "AI Model Configuration") as their own
         # 2-3 member communities -- near-duplicate concepts the induction
         # pipeline minted separately.
+        # (Labels in brackets are redacted; counts and shape as measured.)
         #
         # RESTRICTED, because that is the configuration the evidence was
         # gathered under and the difference is not marginal. Re-measured live
@@ -2170,10 +2192,10 @@ async def concept_atlas_structure(graph: Optional[str] = Query(None)) -> dict[st
         #
         # and every duplicate pair named above -- ("Rest and support", "Rest
         # and recovery"), ("AI Model Transparency", "AI Model Configuration"),
-        # ("Hospital and family chaos", "Hospital and medical concerns") --
+        # ("[topic] and [theme 1]", "[topic] and [theme 3]") --
         # appears ONLY in the restricted run. Running unrestricted and citing
         # the restricted result would be documenting a query this route does
-        # not make.
+        # not make. (Labels in brackets are redacted; counts and shape as measured.)
         try:
             communities = [
                 {
@@ -2305,10 +2327,11 @@ def _parse_rel_types(raw: Optional[str]) -> Optional[list[str]]:
 def _resolved_or_candidates(analytics: Any, value: str) -> tuple[Optional[str], list[dict[str, Any]]]:
     """(node_id, candidates). node_id is set only on an unambiguous match.
 
-    Labels are NOT unique here -- "Hospital" prefix-matches three distinct
+    Labels are NOT unique here -- "[topic]" prefix-matches three distinct
     concepts live -- so a silent first-match would answer a traversal question
     about a node the caller did not mean. Ambiguity is returned to the caller
-    to resolve, never guessed.
+    to resolve, never guessed. (The label in brackets is redacted; the count is
+    as measured.)
     """
     matches = analytics.resolve_node(value)
     if not matches:
@@ -2437,8 +2460,9 @@ async def concept_atlas_path(
             # returns the full match list even on a clean resolve, so reporting
             # both made a caller that reads "the first non-empty list" suggest
             # alternatives for the endpoint that was already fine: from="Orion"
-            # (resolved) + to="Hospital" (3 matches) rendered
+            # (resolved) + to="[topic]" (3 matches) rendered
             # "did you mean: Orion" and hid the three real ones.
+            # (The label in brackets is redacted; the counts are as measured.)
             return {
                 "hops": [],
                 "unresolved": True,

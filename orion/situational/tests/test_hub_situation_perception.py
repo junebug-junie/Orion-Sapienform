@@ -104,7 +104,7 @@ def test_hub_perception_defaults_on_with_cortex_exec_stream_defaults() -> None:
     assert cfg.perception_max_age_seconds == 900
     # Same room cameras and street camera cortex-exec reads by default.
     assert cfg.perception_stream_ids == ["carbon", "cam0"]
-    assert cfg.street_stream_ids == ["doorbell", "walkway", "cam0"]
+    assert cfg.street_stream_ids == ["doorbell", "walkway", "cam0", "carbon"]
 
 
 def test_hub_flag_false_is_the_kill_switch() -> None:
@@ -169,7 +169,7 @@ def test_flag_on_puts_the_live_room_narrative_in_the_hub_prompt(monkeypatch) -> 
         (lambda **_: {"scene_summary": "", "observed_at": None}, "unavailable"),
     ],
 )
-def test_stale_or_absent_camera_never_carries_scene_text(monkeypatch, reader, source) -> None:
+def test_stale_or_absent_camera_never_carries_scene_text(monkeypatch, caplog, reader, source) -> None:
     monkeypatch.setattr(situation_mod, "fetch_latest_percept", reader)
     brief, text = _fragment(_hub_ns())
     assert OFF_LINE in text
@@ -177,6 +177,8 @@ def test_stale_or_absent_camera_never_carries_scene_text(monkeypatch, reader, so
     assert brief["perception"]["available"] is False
     assert brief["perception"]["source"] == source
     assert brief["perception"].get("scene_summary") in (None, "")
+    # Only a scene refused for its age logs this, so a failed read cannot pass for a quiet camera.
+    assert ("situation_room_percept_stale age_sec=901 max_age_sec=900" in caplog.text) is (source == "stale")
 
 
 def test_stubbed_reader_raising_is_do_not_infer(monkeypatch) -> None:
@@ -286,12 +288,13 @@ def test_worst_case_perception_fits_the_live_7200_cap_with_every_caution(monkeyp
     # at once, each with its own framing; the 7200 cap below still holds.
     # 2026-11-04: 2250 with the office camera (cam0) as a third framed part;
     # the hard 7200 cap is what protects the prompt, and still holds.
+    # 2026-12-22: 2801 with the laptop webcam (carbon) as a fourth part.
     added = len(on_text) - len(off_text)
-    assert 0 < added < 2600, added
+    assert 0 < added < 3100, added
     assert len(on_text) <= 7200
 
 
-def test_tight_cap_shortens_facts_but_never_slices_a_caution(monkeypatch) -> None:
+def test_tight_cap_shortens_facts_but_never_slices_a_caution(monkeypatch, caplog) -> None:
     _worst_case(monkeypatch)
     _brief, frag = asyncio.run(
         build_situation_for_ctx(
@@ -300,6 +303,7 @@ def test_tight_cap_shortens_facts_but_never_slices_a_caution(monkeypatch) -> Non
     )
     text = frag["compact_text"]
     assert len(text) <= 600
+    assert "situation_cautions_dropped n=" in caplog.text  # a caution left out is never silent (PR #5769)
     # Each caution is in the prompt whole or not at all -- never a fragment.
     lines = text.split("\n- ")
     for caution in frag["caution_lines"]:

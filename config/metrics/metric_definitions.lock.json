@@ -1,24 +1,14 @@
 {
   "_comment": "Definition lock for scripts/check_definition_drift.py. Generated, never hand-edited. Regenerate with --update; the resulting diff IS the definition-change alert. Unlike the *_baseline.json ratchets this tracks current truth in both directions -- a definition change is an event, not a defect.",
-  "metric_count": 788,
+  "metric_count": 793,
   "_last_change": {
     "change_count": 1,
-    "high_severity_count": 0,
+    "high_severity_count": 1,
     "changes": [
-      "medium added metric://bus_channel/orion-hub/orion:personality:choice"
+      "high   routing_changed metric://bus_channel/orion-embodiment/orion:chat:history:turn (declared_consumers: ['orion-durable-runs\u2026 -> ['orion-cortex-orch', 'orion-durable-runs\u2026)"
     ]
   },
   "definitions": {
-    "metric://brain_region/orion-field-digester/field_anomaly": {
-      "declared_consumers": [
-        "orion-hub"
-      ],
-      "upstream": [
-        "metric://bus_channel/orion-field-digester/orion:field_channel:anomaly_score"
-      ],
-      "notes": "Self tab / Self-Observability EKG region dimension",
-      "registry_source": "orion/schemas/brain_frame.py"
-    },
     "metric://brain_region/orion-substrate-runtime/honesty_metrics": {
       "declared_consumers": [
         "orion-hub"
@@ -144,6 +134,7 @@
         "orion-hardware-watch",
         "orion-harness-governor",
         "orion-hub",
+        "orion-mind",
         "orion-thought"
       ],
       "notes": "kind=result stability=experimental",
@@ -268,17 +259,6 @@
       "notes": "kind=result stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
-    "metric://bus_channel/orion-actions/orion:actions:trigger:daily_metacog.v1": {
-      "schema_id": "GenericPayloadV1",
-      "all_producers": [
-        "orion-actions"
-      ],
-      "declared_consumers": [
-        "orion-actions"
-      ],
-      "notes": "kind=event stability=experimental",
-      "registry_source": "orion/bus/channels.yaml"
-    },
     "metric://bus_channel/orion-actions/orion:actions:trigger:daily_pulse.v1": {
       "schema_id": "GenericPayloadV1",
       "all_producers": [
@@ -309,7 +289,8 @@
         "orion-actions",
         "orion-cortex-orch",
         "orion-hardware-watch",
-        "orion-harness-governor"
+        "orion-harness-governor",
+        "orion-mind"
       ],
       "declared_consumers": [
         "orion-cortex-exec"
@@ -326,7 +307,8 @@
         "orion-dream",
         "orion-durable-runs",
         "orion-hub",
-        "orion-memory-consolidation"
+        "orion-memory-consolidation",
+        "orion-vision-council"
       ],
       "declared_consumers": [
         "orion-cortex-orch"
@@ -339,6 +321,7 @@
       "all_producers": [
         "orion-actions",
         "orion-biometrics",
+        "orion-body-runtime",
         "orion-bus",
         "orion-cortex-exec",
         "orion-cortex-orch",
@@ -355,6 +338,7 @@
         "orion-substrate-runtime",
         "orion-thought",
         "orion-topic-foundry",
+        "orion-vision-council",
         "orion-vision-frame-router"
       ],
       "declared_consumers": [
@@ -438,6 +422,7 @@
         "orion-juniper-affective-state",
         "orion-memory-consolidation",
         "orion-mind",
+        "orion-recall",
         "orion-vision-council"
       ],
       "declared_consumers": [
@@ -454,6 +439,7 @@
       "declared_consumers": [
         "*",
         "orion-spark-concept-induction",
+        "orion-sql-writer",
         "orion-substrate-runtime",
         "orion-world-pulse"
       ],
@@ -553,6 +539,116 @@
         "orion-sql-writer"
       ],
       "notes": "kind=telemetry stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-body-roam/orion:body_place:reply": {
+      "schema_id": "BodyPlaceReplyV1",
+      "all_producers": [
+        "orion-body-roam"
+      ],
+      "declared_consumers": [
+        "orion-cortex-exec",
+        "orion-hub"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-body-roam/orion:body_roam:decision": {
+      "schema_id": "BodyRoamDecisionV1",
+      "all_producers": [
+        "orion-body-roam"
+      ],
+      "declared_consumers": [
+        "orion-hub",
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-body-roam/orion:physical_body:roam:request": {
+      "schema_id": "PhysicalBodyRoamRequestV1",
+      "all_producers": [
+        "orion-body-roam",
+        "orion-cortex-exec",
+        "orion-hub"
+      ],
+      "declared_consumers": [
+        "orion-body-runtime"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-body-runtime/orion:physical_body:operator_reply": {
+      "schema_id": "PhysicalBodyOperatorReplyV1",
+      "all_producers": [
+        "orion-body-runtime"
+      ],
+      "declared_consumers": [
+        "orion-hub"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-body-runtime/orion:physical_body:outcome": {
+      "schema_id": "PhysicalBodyOutcomeV1",
+      "all_producers": [
+        "orion-body-runtime"
+      ],
+      "declared_consumers": [
+        "orion-hub",
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-body-runtime/orion:physical_body:roam:segment": {
+      "schema_id": "PhysicalBodyRoamSegmentV1",
+      "all_producers": [
+        "orion-body-runtime"
+      ],
+      "declared_consumers": [
+        "orion-body-roam",
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-body-runtime/orion:physical_body:roam:status": {
+      "schema_id": "PhysicalBodyRoamStatusV1",
+      "all_producers": [
+        "orion-body-runtime"
+      ],
+      "declared_consumers": [
+        "orion-body-roam",
+        "orion-cortex-exec",
+        "orion-hub"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-body-runtime/orion:physical_body:state": {
+      "schema_id": "PhysicalBodyStateV1",
+      "all_producers": [
+        "orion-body-runtime"
+      ],
+      "declared_consumers": [
+        "orion-gpu-pool",
+        "orion-hub",
+        "orion-sql-writer",
+        "orion-substrate-runtime"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-bus-mirror/orion:bus:tract": {
+      "schema_id": "BusTractBatchV1",
+      "all_producers": [
+        "orion-bus-mirror"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
     "metric://bus_channel/orion-bus-mirror/orion:bus:traffic:rollup": {
@@ -696,8 +792,7 @@
       "all_producers": [
         "orion-cortex-exec",
         "orion-hub",
-        "orion-substrate-runtime",
-        "orion-thought"
+        "orion-substrate-runtime"
       ],
       "declared_consumers": [
         "orion-sql-writer"
@@ -713,6 +808,17 @@
       "declared_consumers": [
         "*",
         "orion-cortex-exec"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-cortex-exec/orion:body_place:request": {
+      "schema_id": "BodyPlaceRequestV1",
+      "all_producers": [
+        "orion-cortex-exec"
+      ],
+      "declared_consumers": [
+        "orion-body-roam"
       ],
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
@@ -965,6 +1071,17 @@
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-cortex-exec/orion:physical_body:action_request": {
+      "schema_id": "PhysicalBodyActionRequestV1",
+      "all_producers": [
+        "orion-cortex-exec"
+      ],
+      "declared_consumers": [
+        "orion-body-runtime"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-cortex-exec/orion:rpc_health:snapshot": {
       "schema_id": "RpcHealthSnapshotV1",
       "all_producers": [
@@ -995,6 +1112,19 @@
       ],
       "declared_consumers": [
         "orion-substrate-telemetry"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-cortex-exec/orion:town:sim:event:request": {
+      "schema_id": "TownSimEventRequestV1",
+      "all_producers": [
+        "orion-cortex-exec",
+        "orion-embodiment",
+        "orion-hub"
+      ],
+      "declared_consumers": [
+        "orion-embodiment"
       ],
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
@@ -1071,7 +1201,8 @@
     "metric://bus_channel/orion-cortex-orch/orion:cortex:exec:request:chat": {
       "schema_id": "CortexExecRequestPayload",
       "all_producers": [
-        "orion-cortex-orch"
+        "orion-cortex-orch",
+        "orion-hub"
       ],
       "declared_consumers": [
         "orion-cortex-exec"
@@ -1111,7 +1242,8 @@
         "orion-cortex-gateway",
         "orion-dream",
         "orion-durable-runs",
-        "orion-hub"
+        "orion-hub",
+        "orion-vision-council"
       ],
       "notes": "kind=result stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
@@ -1150,6 +1282,17 @@
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-cortex-orch/orion:session_threads:review_claim:request": {
+      "schema_id": "PrReviewClaimRequestV1",
+      "all_producers": [
+        "orion-cortex-orch"
+      ],
+      "declared_consumers": [
+        "orion-hub"
+      ],
+      "notes": "kind=request stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-cortex-orch/orion:verb:request": {
       "schema_id": "VerbRequestV1",
       "all_producers": [
@@ -1185,6 +1328,39 @@
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-docker-door/orion:record:docker_call": {
+      "schema_id": "DockerDoorCallV1",
+      "all_producers": [
+        "orion-docker-door"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-docker-door/orion:record:door_fault": {
+      "schema_id": "DoorFaultV1",
+      "all_producers": [
+        "orion-docker-door"
+      ],
+      "declared_consumers": [
+        "*"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-docker-door/orion:record:host_reach_census": {
+      "schema_id": "HostReachCensusV1",
+      "all_producers": [
+        "orion-docker-door"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-dream/orion:dream:carry:step:reply:*": {
       "schema_id": "DreamCarryStepResultV1",
       "all_producers": [
@@ -1194,14 +1370,6 @@
         "orion-durable-runs"
       ],
       "notes": "kind=result stability=experimental",
-      "registry_source": "orion/bus/channels.yaml"
-    },
-    "metric://bus_channel/orion-dream/orion:dream:compaction-delta": {
-      "schema_id": "MemoryCompactionDeltaV1",
-      "all_producers": [
-        "orion-dream"
-      ],
-      "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
     "metric://bus_channel/orion-dream/orion:dream:trigger": {
@@ -1233,6 +1401,7 @@
       "all_producers": [
         "orion-dream",
         "orion-hub",
+        "orion-recall",
         "orion-vector-host"
       ],
       "declared_consumers": [
@@ -1350,6 +1519,17 @@
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-durable-runs/orion:memory:use_reading": {
+      "schema_id": "MemoryUseReadingV1",
+      "all_producers": [
+        "orion-durable-runs"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-durable-runs/orion:physiology:state": {
       "schema_id": "PhysiologyStateV1",
       "all_producers": [
@@ -1406,10 +1586,33 @@
       "notes": "kind=request stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-durable-runs/orion:self_concept:history:write": {
+      "schema_id": "SelfConceptHistoryV1",
+      "all_producers": [
+        "orion-durable-runs",
+        "orion-hub"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-durable-runs/orion:situation:state": {
       "schema_id": "SituationStateV1",
       "all_producers": [
         "orion-durable-runs"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-durable-runs/orion:temporal_self:surprise": {
+      "schema_id": "TemporalSurpriseV1",
+      "all_producers": [
+        "orion-durable-runs"
+      ],
+      "declared_consumers": [
+        "orion-mind"
       ],
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
@@ -1421,6 +1624,7 @@
         "orion-hub"
       ],
       "declared_consumers": [
+        "orion-cortex-orch",
         "orion-durable-runs",
         "orion-spark-concept-induction",
         "orion-sql-writer",
@@ -1461,6 +1665,40 @@
       "declared_consumers": [
         "orion-cortex-exec",
         "orion-substrate-runtime"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-embodiment/orion:town:sim:event:result": {
+      "schema_id": "TownSimEventResultV1",
+      "all_producers": [
+        "orion-embodiment"
+      ],
+      "declared_consumers": [
+        "orion-cortex-exec",
+        "orion-hub"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-embodiment/orion:town:sim:prediction:scored": {
+      "schema_id": "TownSimPredictionScoreV1",
+      "all_producers": [
+        "orion-embodiment"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-embodiment/orion:town:sim:scene:resolved": {
+      "schema_id": "TownSimSceneResolvedV1",
+      "all_producers": [
+        "orion-embodiment"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
       ],
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
@@ -1643,8 +1881,19 @@
       "notes": "kind=telemetry stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-explorer/orion:exploration:finding": {
+      "schema_id": "ExplorationFindingStoredV1",
+      "all_producers": [
+        "orion-explorer"
+      ],
+      "declared_consumers": [
+        "orion-mind"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-field-digester/orion:causal_geometry:snapshot": {
-      "schema_id": "CausalGeometrySnapshotV1",
+      "schema_id": "CausalGeometrySnapshotV2",
       "all_producers": [
         "orion-field-digester"
       ],
@@ -1654,15 +1903,24 @@
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
-    "metric://bus_channel/orion-field-digester/orion:field_channel:anomaly_score": {
-      "schema_id": "FieldChannelAnomalyScoreV1",
+    "metric://bus_channel/orion-field-digester/orion:causal_geometry:structure": {
+      "schema_id": "WholeBodyStructureV1",
       "all_producers": [
         "orion-field-digester"
       ],
       "declared_consumers": [
-        "orion-equilibrium-service",
-        "orion-sql-writer",
-        "orion-substrate-runtime"
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-field-digester/orion:mind_atlas:batch": {
+      "schema_id": "MindAtlasBatchV1",
+      "all_producers": [
+        "orion-field-digester"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
       ],
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
@@ -1712,7 +1970,6 @@
         "orion-hub",
         "orion-llm-gateway",
         "orion-mesh-guardian",
-        "orion-sql-writer",
         "orion-thought",
         "orion-world-model"
       ],
@@ -1771,6 +2028,17 @@
       "notes": "kind=result stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-gpu-pool/orion:stream:gpu_pool:event": {
+      "schema_id": "GpuPoolEventV1",
+      "all_producers": [
+        "orion-gpu-pool"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=stream stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-graph-compression/orion:graph:compression:events": {
       "schema_id": "GraphCompressionRegionMaterializedV1",
       "all_producers": [
@@ -1778,17 +2046,6 @@
       ],
       "declared_consumers": [
         "*"
-      ],
-      "notes": "kind=event stability=experimental",
-      "registry_source": "orion/bus/channels.yaml"
-    },
-    "metric://bus_channel/orion-graph-compression/orion:graph:compression:stale": {
-      "schema_id": "CompressionStalenessMarkV1",
-      "all_producers": [
-        "orion-graph-compression"
-      ],
-      "declared_consumers": [
-        "orion-graph-compression"
       ],
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
@@ -1857,6 +2114,83 @@
       "notes": "kind=result stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-harness-governor/orion:dig:memory_hold": {
+      "schema_id": "MemoryHoldV1",
+      "all_producers": [
+        "orion-harness-governor"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-harness-governor/orion:dig:memory_mark_void": {
+      "schema_id": "MemoryMarkVoidV1",
+      "all_producers": [
+        "orion-harness-governor"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-harness-governor/orion:dig:project": {
+      "schema_id": "OrionProjectV1",
+      "all_producers": [
+        "orion-harness-governor"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-harness-governor/orion:dig:project_choice": {
+      "schema_id": "OrionProjectChoiceV1",
+      "all_producers": [
+        "orion-harness-governor"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-harness-governor/orion:dig:project_idea": {
+      "schema_id": "OrionProjectIdeaV1",
+      "all_producers": [
+        "orion-harness-governor"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-harness-governor/orion:dig:want": {
+      "schema_id": "OrionWantEventV1",
+      "all_producers": [
+        "orion-harness-governor"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-harness-governor/orion:dig:want:touch": {
+      "schema_id": "OrionWantTouchMarkV1",
+      "all_producers": [
+        "orion-harness-governor"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-harness-governor/orion:harness:run:artifact": {
       "schema_id": "HarnessRunV1",
       "all_producers": [
@@ -1879,6 +2213,17 @@
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-harness-governor/orion:harness:run:interject:result:*": {
+      "schema_id": "HarnessRunInterjectResultV1",
+      "all_producers": [
+        "orion-harness-governor"
+      ],
+      "declared_consumers": [
+        "orion-hub"
+      ],
+      "notes": "kind=result stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-harness-governor/orion:harness:run:result:*": {
       "schema_id": "HarnessRunV1",
       "all_producers": [
@@ -1896,7 +2241,9 @@
         "orion-harness-governor"
       ],
       "declared_consumers": [
-        "orion-hub"
+        "orion-docker-door",
+        "orion-hub",
+        "orion-sql-writer"
       ],
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
@@ -1914,6 +2261,17 @@
       "registry_source": "orion/bus/channels.yaml"
     },
     "metric://bus_channel/orion-harness-governor/orion:introspect:curiosity:request": {
+      "schema_id": "IntrospectRequestV1",
+      "all_producers": [
+        "orion-harness-governor"
+      ],
+      "declared_consumers": [
+        "orion-hub"
+      ],
+      "notes": "kind=request stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-harness-governor/orion:introspect:daydream_pictures:request": {
       "schema_id": "IntrospectRequestV1",
       "all_producers": [
         "orion-harness-governor"
@@ -1991,6 +2349,17 @@
       "notes": "kind=request stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-harness-governor/orion:introspect:withdraw_self_answer:request": {
+      "schema_id": "IntrospectRequestV1",
+      "all_producers": [
+        "orion-harness-governor"
+      ],
+      "declared_consumers": [
+        "orion-hub"
+      ],
+      "notes": "kind=request stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-harness-governor/orion:prime:consent:request": {
       "schema_id": "PrimeConsentRequestV1",
       "all_producers": [
@@ -2044,6 +2413,17 @@
       "declared_consumers": [
         "*",
         "orion-substrate-runtime"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-heartbeat/orion:heartbeat:seat:rollup": {
+      "schema_id": "HeartbeatSeatRollupV1",
+      "all_producers": [
+        "orion-heartbeat"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
       ],
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
@@ -2231,6 +2611,17 @@
       "notes": "kind=request stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-hub/orion:exec:request:RetinaCameraSwitchService": {
+      "schema_id": "RetinaCameraSwitchRequestPayload",
+      "all_producers": [
+        "orion-hub"
+      ],
+      "declared_consumers": [
+        "orion-vision-retina"
+      ],
+      "notes": "kind=request stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-hub/orion:gpu_pool:control:request": {
       "schema_id": "GpuPoolControlV1",
       "all_producers": [
@@ -2238,6 +2629,17 @@
       ],
       "declared_consumers": [
         "orion-gpu-pool"
+      ],
+      "notes": "kind=request stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-hub/orion:harness:run:interject": {
+      "schema_id": "HarnessRunInterjectV1",
+      "all_producers": [
+        "orion-hub"
+      ],
+      "declared_consumers": [
+        "orion-harness-governor"
       ],
       "notes": "kind=request stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
@@ -2429,6 +2831,17 @@
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-hub/orion:physical_body:operator_request": {
+      "schema_id": "PhysicalBodyOperatorRequestV1",
+      "all_producers": [
+        "orion-hub"
+      ],
+      "declared_consumers": [
+        "orion-body-runtime"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-hub/orion:reading:requested": {
       "schema_id": "ReadingRequestedV1",
       "all_producers": [
@@ -2485,17 +2898,6 @@
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
-    "metric://bus_channel/orion-hub/orion:self_concept:history:write": {
-      "schema_id": "SelfConceptHistoryV1",
-      "all_producers": [
-        "orion-hub"
-      ],
-      "declared_consumers": [
-        "orion-sql-writer"
-      ],
-      "notes": "kind=event stability=experimental",
-      "registry_source": "orion/bus/channels.yaml"
-    },
     "metric://bus_channel/orion-hub/orion:self_sense:eval:write": {
       "schema_id": "SelfSenseEvalV1",
       "all_producers": [
@@ -2536,6 +2938,17 @@
       ],
       "declared_consumers": [
         "orion-whisper-tts"
+      ],
+      "notes": "kind=request stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-hub/orion:vision:saved_pictures:delete": {
+      "schema_id": "VisionSavedPicturesDeleteV1",
+      "all_producers": [
+        "orion-hub"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
       ],
       "notes": "kind=request stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
@@ -2619,7 +3032,8 @@
         "orion-dream",
         "orion-durable-runs",
         "orion-hub",
-        "orion-memory-consolidation"
+        "orion-memory-consolidation",
+        "orion-recall"
       ],
       "notes": "kind=result stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
@@ -2748,6 +3162,18 @@
       "notes": "kind=result stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-mind/orion:prime:agenda": {
+      "schema_id": "PrimeAgendaChangedV1",
+      "all_producers": [
+        "orion-mind"
+      ],
+      "declared_consumers": [
+        "orion-durable-runs",
+        "orion-explorer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-mind/orion:prime:consent:result:*": {
       "schema_id": "PrimeConsentAnswerV1",
       "all_producers": [
@@ -2757,6 +3183,19 @@
         "orion-harness-governor"
       ],
       "notes": "kind=result stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-mind/orion:prime:presence": {
+      "schema_id": "PrimePresenceEventV1",
+      "all_producers": [
+        "orion-mind"
+      ],
+      "declared_consumers": [
+        "orion-durable-runs",
+        "orion-explorer",
+        "orion-prediction"
+      ],
+      "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
     "metric://bus_channel/orion-notify/orion:notify:config:preference": {
@@ -2821,6 +3260,28 @@
       ],
       "declared_consumers": [
         "orion-hardware-watch"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-prediction/orion:prediction:joint_surprise": {
+      "schema_id": "PredictionJointSurpriseV1",
+      "all_producers": [
+        "orion-prediction"
+      ],
+      "declared_consumers": [
+        "orion-substrate-runtime"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-prediction/orion:prediction:street_rhythm_surprise": {
+      "schema_id": "PredictionStreetRhythmSurpriseV1",
+      "all_producers": [
+        "orion-prediction"
+      ],
+      "declared_consumers": [
+        "orion-substrate-runtime"
       ],
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
@@ -2901,7 +3362,6 @@
       ],
       "declared_consumers": [
         "*",
-        "orion-cortex-exec",
         "orion-hub"
       ],
       "notes": "kind=event stability=experimental",
@@ -2914,9 +3374,7 @@
       ],
       "declared_consumers": [
         "*",
-        "orion-cortex-exec",
-        "orion-hub",
-        "orion-spark-concept-induction"
+        "orion-hub"
       ],
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
@@ -3387,6 +3845,58 @@
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-sql-writer/orion:physical_body:stored": {
+      "schema_id": "PhysicalBodyStoredV1",
+      "all_producers": [
+        "orion-sql-writer"
+      ],
+      "declared_consumers": [
+        "orion-body-runtime"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-sql-writer/orion:stream:gpu_pool:event:dlq": {
+      "schema_id": "GpuPoolEventV1",
+      "all_producers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=stream stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-sql-writer/orion:town:sim:stored": {
+      "schema_id": "TownSimStoredV1",
+      "all_producers": [
+        "orion-sql-writer"
+      ],
+      "declared_consumers": [
+        "orion-embodiment"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-sql-writer/orion:vision:picture_files:delete": {
+      "schema_id": "VisionPictureFilesDeleteV1",
+      "all_producers": [
+        "orion-sql-writer"
+      ],
+      "declared_consumers": [
+        "orion-vision-host"
+      ],
+      "notes": "kind=request stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-sql-writer/orion:vision:saved_pictures:delete:reply:*": {
+      "schema_id": "VisionSavedPicturesDeleteResultV1",
+      "all_producers": [
+        "orion-sql-writer"
+      ],
+      "declared_consumers": [
+        "orion-hub"
+      ],
+      "notes": "kind=result stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-sql-writer/orion:vision:street:events": {
       "schema_id": "StreetEventV1",
       "all_producers": [
@@ -3475,6 +3985,17 @@
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-substrate-runtime/orion:vision:room:look:request": {
+      "schema_id": "RoomArrivalLookRequestV1",
+      "all_producers": [
+        "orion-substrate-runtime"
+      ],
+      "declared_consumers": [
+        "orion-vision-council"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-thought/orion:attention:salience:trace": {
       "schema_id": "AttentionSalienceTraceV1",
       "all_producers": [
@@ -3527,14 +4048,6 @@
       "notes": "kind=request stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
-    "metric://bus_channel/orion-thought/orion:dream:compaction-request": {
-      "schema_id": "CompactionRequestV1",
-      "all_producers": [
-        "orion-thought"
-      ],
-      "notes": "kind=event stability=experimental",
-      "registry_source": "orion/bus/channels.yaml"
-    },
     "metric://bus_channel/orion-thought/orion:exec:request:VisionHostService:circe-vl": {
       "schema_id": "VisionTaskRequestPayload",
       "all_producers": [
@@ -3545,36 +4058,6 @@
         "orion-vision-host"
       ],
       "notes": "kind=request stability=experimental",
-      "registry_source": "orion/bus/channels.yaml"
-    },
-    "metric://bus_channel/orion-thought/orion:reverie:chain": {
-      "schema_id": "ReverieChainV1",
-      "all_producers": [
-        "orion-thought"
-      ],
-      "declared_consumers": [
-        "*"
-      ],
-      "notes": "kind=event stability=experimental",
-      "registry_source": "orion/bus/channels.yaml"
-    },
-    "metric://bus_channel/orion-thought/orion:reverie:resonance-alert": {
-      "schema_id": "ResonanceAlertV1",
-      "all_producers": [
-        "orion-thought"
-      ],
-      "notes": "kind=event stability=experimental",
-      "registry_source": "orion/bus/channels.yaml"
-    },
-    "metric://bus_channel/orion-thought/orion:reverie:thought": {
-      "schema_id": "SpontaneousThoughtV1",
-      "all_producers": [
-        "orion-thought"
-      ],
-      "declared_consumers": [
-        "*"
-      ],
-      "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
     "metric://bus_channel/orion-thought/orion:reverie:visual:step:reply:*": {
@@ -3803,6 +4286,17 @@
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-vision-host/orion:vision:picture_files:delete:reply:*": {
+      "schema_id": "VisionPictureFilesDeleteResultV1",
+      "all_producers": [
+        "orion-vision-host"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=result stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-vision-host/orion:vision:reply:*": {
       "schema_id": "VisionTaskResultPayload",
       "all_producers": [
@@ -3811,6 +4305,17 @@
       "declared_consumers": [
         "*",
         "orion-vision-frame-router"
+      ],
+      "notes": "kind=result stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-vision-retina/orion:retina:camera_switch:reply:*": {
+      "schema_id": "RetinaCameraSwitchResultPayload",
+      "all_producers": [
+        "orion-vision-retina"
+      ],
+      "declared_consumers": [
+        "orion-hub"
       ],
       "notes": "kind=result stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
@@ -3921,6 +4426,17 @@
       ],
       "declared_consumers": [
         "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-vision-window/orion:vision:room:events": {
+      "schema_id": "RoomArrivalEventV1",
+      "all_producers": [
+        "orion-vision-window"
+      ],
+      "declared_consumers": [
+        "orion-substrate-runtime"
       ],
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
@@ -4085,6 +4601,7 @@
       ],
       "declared_consumers": [
         "*",
+        "orion-embodiment",
         "orion-sql-writer"
       ],
       "notes": "kind=event stability=experimental",
@@ -4245,6 +4762,17 @@
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/unknown/orion:graph:compression:stale": {
+      "schema_id": "CompressionStalenessMarkV1",
+      "all_producers": [
+        "unknown"
+      ],
+      "declared_consumers": [
+        "orion-graph-compression"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/unknown/orion:memory:drives:state": {
       "schema_id": "DriveStateV1",
       "all_producers": [
@@ -4301,6 +4829,17 @@
       "notes": "kind=request stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/unknown/orion:record:ladder_watch_run": {
+      "schema_id": "LadderWatchRunV1",
+      "all_producers": [
+        "unknown"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/unknown/orion:tags:chat:enriched": {
       "schema_id": "MetaTagsPayload",
       "all_producers": [
@@ -4308,6 +4847,32 @@
       ],
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://coupling/orion-field-digester/whole_body_structure#body_coupling": {
+      "meaning": "How much the body pressures move together: Gaussian total correlation in nats of the body:* channels. Span: from the first body surprise in the last 30 days to the window end. Input: 5-minute surprise of athena's readings and the mesh's counts (bus counts as log1p; bus buckets the mirror marked partial are missing), each value minus its own UTC hour-of-day mean over the previous 14 days (at least 3). Window: the last 288 buckets. A channel counts when it is not constant and its surprise is present in 90% of the span and 75% of the window. Copies with |r| >= 0.95 are merged. Correlations are shrunk by 0.1. Compared with 20 copies in which every channel is shifted in time.",
+      "schema_id": "WholeBodyStructureV1",
+      "value_kind": "level",
+      "rest": "z near 0: no more coupling than channels shifted apart in time. observed itself never rests at 0.",
+      "sparsity": "per_tick",
+      "absent_means": "too few usable channels or rows, or one side empty: the row's notes say why. No row: the cycle failed or has not run.",
+      "declared_consumers": [
+        "orion-hub"
+      ],
+      "notes": "Hub causal geometry page; stored hourly in whole_body_structure_hourly. gate_verdict on a row is a fixed trust level from the 2026-11-24 replay, scored before any channel was left out; it is not graded per row (issue #4870)",
+      "registry_source": "orion/metrics/coupling_rules.py"
+    },
+    "metric://coupling/orion-field-digester/whole_body_structure#body_mind_coupling": {
+      "meaning": "How much the body group and the mind group move together: Gaussian mutual information in nats. Body: body:* channels, bus channels starting with orion:biometrics, and orion:spark:signal, orion:telemetry:biometrics, except those left out below. Mind: every other bus channel, and the rows of attention_salience_trace, grammar_acts, cockpit_turn_sighting, curiosity_run_outcomes. Names the bus catalog pools, such as orion:vision:reply:*, count as one channel. World channels (chat_message(user), vision_events, hub_attention_minute, world:cooling_watts) are on neither side, but they enter the copy merge and the shifted copies. vision_events of the body car's own view are not read at all. A merged copy takes the group of its alphabetically first member. Left out, because they carry both body and mind messages: bus:orion:signals:*, bus:orion:spark:signal. A count channel must be nonzero in 90% of its covered buckets; body:* and world:cooling_watts are levels and need not. Span: 7 days. Input: 5-minute surprise of athena's readings and the mesh's counts (bus counts as log1p; bus buckets the mirror marked partial are missing), each value minus its own UTC hour-of-day mean over the previous 14 days (at least 3). Window: the last 288 buckets. A channel counts when it is not constant and its surprise is present in 90% of the span and 75% of the window. Copies with |r| >= 0.95 are merged. Correlations are shrunk by 0.1. Compared with 20 copies in which every channel is shifted in time.",
+      "schema_id": "WholeBodyStructureV1",
+      "value_kind": "level",
+      "rest": "z near 0: no more coupling than channels shifted apart in time. observed itself never rests at 0.",
+      "sparsity": "per_tick",
+      "absent_means": "too few usable channels or rows, or one side empty: the row's notes say why. No row: the cycle failed or has not run.",
+      "declared_consumers": [
+        "orion-hub"
+      ],
+      "notes": "Hub causal geometry page; stored hourly in whole_body_structure_hourly. gate_verdict on a row is a fixed trust level from the 2026-11-24 replay, scored before any channel was left out; it is not graded per row (issue #4870)",
+      "registry_source": "orion/metrics/coupling_rules.py"
     },
     "metric://field_channel/orion-field-digester/availability": {
       "meaning": "How available/reachable a compute node currently is.",
@@ -4674,6 +5239,27 @@
       "notes": "category=physical_substrate level=node",
       "registry_source": "config/field/field_channel_glossary.v1.yaml"
     },
+    "metric://field_channel/orion-substrate-runtime/node:prediction.body_joint.prediction_error": {
+      "meaning": "How much Orion's body as a whole is surprising Orion's own forecast: every raw machine, cabinet, closet and cabinet-AC reading (plus office temperature) forecast together 5 and 15 minutes ahead, the misses scored as ONE joint miss (coupled readings count once), over the last 30 minutes, as excess surprise in units of its calm spread (a z-score), 3 sigma = 1.0. 0 = the body did what the forecast expected.",
+      "value_kind": "surprise_excess",
+      "rest": "0.0 = the joint misses are no bigger than a calibrated forecaster's (z <= 0). Reachable by theory (calm z ~ N(0, 1): exact 0 half the time); live replay of 4.5 days of stored blended joint rows through this fold (2026-11-13..18, PR #3575 report): 58% exact 0.0.",
+      "rest_range": [
+        0.0,
+        0.55
+      ],
+      "sparsity": "per_tick",
+      "absent_means": "written once per scored joint-group bucket (about every 5 min). Nothing is written when no row passes (prediction service down, a refused bucket, the first hour after a restart before the adaptive p exists, PREDICTION_JOINT_SURPRISE_EVENTS_ENABLED or SUBSTRATE_PREDICTION_JOINT_SURPRISE_NODES_ENABLED off): the node keeps its last value (current for up to 1800 s), then every reader treats it as stale, never as calm.",
+      "polarity": "higher_is_worse",
+      "declared_consumers": [
+        "orion.attention.world_first:judge_candidate",
+        "orion.substrate.endogenous_curiosity:_prediction_error_candidates"
+      ],
+      "prompt_sites": [
+        "orion.attention.self_readings:render_self_readings"
+      ],
+      "notes": "category=physical_substrate level=node",
+      "registry_source": "config/field/field_channel_glossary.v1.yaml"
+    },
     "metric://field_channel/orion-substrate-runtime/node:prediction.chat_turn.prediction_error": {
       "meaning": "How much Orion's recent chat turns surprised Orion's own bets about them (will the reply ask a question; will it take more steps than usual), over the last 30 minutes: summed excess surprise in nats over what the recalibrated bets expected, divided by its calm spread (a z-score), 3 sigma = 1.0. 0 = the turns went the way the bets leaned.",
       "value_kind": "surprise_excess",
@@ -4716,31 +5302,44 @@
       "notes": "category=physical_substrate level=node",
       "registry_source": "config/field/field_channel_glossary.v1.yaml"
     },
-    "metric://field_channel/orion-substrate-runtime/node:substrate.biometrics.prediction_error": {
-      "meaning": "How much the machines' pressure readings moved since the last sample: mean absolute change across the machines' own pressure hints, 0.30 of change = 1.0 (a fixed scale, not versus its own history). Room sensors (athena's cabinet_* hints: proximity, vibration, ambient audio, climate, EM, UV) are not in it since definition v3 (2026-11-12).",
-      "value_kind": "level",
-      "rest": "about 0.02-0.03 (sensor jitter); 0.0 = nothing moved at all.",
+    "metric://field_channel/orion-substrate-runtime/node:prediction.room_joint.prediction_error": {
+      "meaning": "How much the office (Juniper's room) is surprising Orion's own forecast: eCO2, PM2.5, light and humidity forecast together 5 and 15 minutes ahead, the misses scored as ONE joint miss, over the last 30 minutes, as excess surprise in units of its calm spread (a z-score), 3 sigma = 1.0. 0 = the room did what the forecast expected. Caused by people, windows, time of day and weather, so it is the outside world, not Orion's body.",
+      "value_kind": "surprise_excess",
+      "rest": "0.0 = the room's joint misses are no bigger than a calibrated forecaster's (z <= 0). Reachable by theory (calm z ~ N(0, 1): exact 0 half the time). Room-group rows start at deploy; its own calm check (#3309 per group) gates any reliance on it.",
       "rest_range": [
         0.0,
-        0.03
+        0.55
       ],
       "sparsity": "per_tick",
-      "absent_means": "carried forward in node_vectors between biometrics samples; dropped from the self-model after 1800 s.",
+      "absent_means": "written once per scored room-group bucket (about every 5 min). Nothing is written when no row passes (prediction service down, a refused bucket, no adaptive p yet, either kill switch off): the node keeps its last value, read as absent by world-first after 600 s and by every reader after 1800 s, never as calm.",
       "polarity": "higher_is_worse",
       "declared_consumers": [
-        "orion.attention.field_attention.selectors:select_node_targets",
-        "orion.substrate.endogenous_curiosity:_prediction_error_candidates",
-        "orion.substrate.metacog_trend_signals:latest_node_prediction_errors"
+        "orion.attention.world_first:judge_candidate",
+        "orion.substrate.endogenous_curiosity:_prediction_error_candidates"
       ],
-      "prompt_sites": [
-        "orion.attention.self_readings:render_self_readings",
-        "services.orion-cortex-exec.app.metacog_trend_reader:fetch_recent_trend_signals"
-      ],
-      "notes": "category=physical_substrate level=node",
+      "notes": "category=self_monitoring level=node",
       "registry_source": "config/field/field_channel_glossary.v1.yaml"
     },
-    "metric://field_channel/orion-substrate-runtime/node:substrate.cabinet.prediction_error": {
-      "meaning": "ALARM, not a prediction error (PE suite rebuild 2026-11-13; orion.substrate.prediction_error_freshness.ALARM_NODE_IDS): cabinet is warming -- fires only while the cabinet thermal state is 'elevated' (never while 'hot') and the temperature rose at least 0.5 C in the last 15 minutes; value is rise/1.0 C, so 0.5-1.0 when it fires. FalkorDB node only; not in FieldStateV1 node_vectors.",
+    "metric://field_channel/orion-substrate-runtime/node:prediction.street_rhythm.prediction_error": {
+      "meaning": "How surprised the walkway rhythm forecast was by who did or didn't appear: before each window Orion states how likely it is that something shows up on the walkway (someone they know, at the usual time, or a person, a dog or the mail truck in a part of the day), and afterwards the window is scored. This is the forecasts scored in the last 30 minutes, as excess surprise over what the stated probabilities expected, in units of its calm spread (a z-score), 3 sigma = 1.0. 0 = the street went the way the forecast leaned. A window the camera did not watch is not a miss and is not counted. A miss can also mean a subject was re-identified under a new id, not that it stayed away. Until its 7-day calm check passes it is recorded but not attended: attention and curiosity skip it.",
+      "value_kind": "surprise_excess",
+      "rest": "0.0 = the forecasts scored in the last 30 min surprised their stated probabilities no more than calibration predicts (z <= 0). Reachable by theory (calm z about N(0, 1): exact 0 about half the time); 14-day replay (2026-11-11..25, 403 writes): exact 0 on 65 % of writes, p90 0.47, p99 0.82. In SHADOW until its 7-day calm check passes: recorded, not yet competing.",
+      "rest_range": [
+        0.0,
+        0.55
+      ],
+      "sparsity": "event_gated",
+      "absent_means": "written once per scored walkway rhythm forecast whose window carries information (about 30 a day). No scored outcome (night, the prediction service down, either kill switch off) writes nothing: the node keeps its last value, read as absent by world-first after 600 s and by every reader after 1800 s, never as calm. Replay: fresh 15 % of the time.",
+      "polarity": "higher_is_worse",
+      "declared_consumers": [
+        "orion.attention.world_first:judge_candidate",
+        "orion.substrate.endogenous_curiosity:_prediction_error_candidates"
+      ],
+      "notes": "category=self_monitoring level=node",
+      "registry_source": "config/field/field_channel_glossary.v1.yaml"
+    },
+    "metric://field_channel/orion-substrate-runtime/node:substrate.cabinet.alarm": {
+      "meaning": "ALARM (cabinet warming alarm; orion.prediction.alarm_nodes.ALARM_NODE_IDS): cabinet is warming -- fires only while the cabinet thermal state is 'elevated' (never while 'hot') and the temperature rose at least 0.5 C in the last 15 minutes; value is rise/1.0 C, so 0.5-1.0 when it fires. FalkorDB node (metadata signal_value) only; not in FieldStateV1 node_vectors. Until 2026-11-24 this value rode the prediction_error slot (node key and substrate_node_prediction_error_history); it was never a forecast miss, so a belief built on reading it as one needs a re-test.",
       "value_kind": "trigger",
       "rest": "0.0 = not elevated, or elevated but not rising >= 0.5 C in 15 min. Mostly zero by design (97% live).",
       "rest_range": [
@@ -4758,39 +5357,35 @@
       "notes": "category=physical_substrate level=node",
       "registry_source": "config/field/field_channel_glossary.v1.yaml"
     },
-    "metric://field_channel/orion-substrate-runtime/node:substrate.execution.prediction_error": {
-      "meaning": "How much more execution pressure changed this batch than it usually does: z-score of the mean change in 4 execution pressure hints versus its own running average, negatives clipped, 3 sigma = 1.0.",
-      "value_kind": "level",
-      "rest": "0.0 = change at or below its usual (negative z clipped), or no baseline yet. Mostly zero by design (72% live).",
+    "metric://field_channel/orion-substrate-runtime/node:substrate.feeling.alarm": {
+      "meaning": "ALARM (feeling news; orion.feeling.attention): fires 1.0 when a feeling_transition that is offered is recorded: an onset, escalation or recovered in the larger half of its own kind over 30 days, and not only about the body; changes are at least 30 min apart, with no daily limit. With FEELING_NOTICED_ENABLED off, every stored change is offered, at most 8 per local day. Continuous valence and activation never compete. FalkorDB node only.",
+      "value_kind": "trigger",
+      "rest": "0.0 = no feeling news this tick. The continuous Feeling readout is not the value.",
       "rest_range": [
         0.0,
         0.0
       ],
       "sparsity": "designed_sparse",
-      "absent_means": "only written when a batch carried execution events; between batches the last value is carried forward in node_vectors, and the self-model drops the domain after 1800 s.",
-      "polarity": "higher_is_worse",
+      "absent_means": "only written as 1.0 at a feeling news event, then carried unwritten for attention's 300 s orienting window; every other tick writes 0.0. A missing Redis news key writes 0.0 once a prior event exists, else 0.0 to warm history.",
       "declared_consumers": [
-        "orion.attention.field_attention.selectors:select_node_targets",
-        "orion.substrate.endogenous_curiosity:_prediction_error_candidates",
-        "orion.substrate.metacog_trend_signals:latest_node_prediction_errors"
+        "orion.attention.world_first:judge_candidate"
       ],
       "prompt_sites": [
-        "orion.attention.self_readings:render_self_readings",
-        "services.orion-cortex-exec.app.metacog_trend_reader:fetch_recent_trend_signals"
+        "orion.attention.self_readings:render_self_readings"
       ],
-      "notes": "category=self_monitoring level=node",
+      "notes": "category=physical_substrate level=node",
       "registry_source": "config/field/field_channel_glossary.v1.yaml"
     },
-    "metric://field_channel/orion-substrate-runtime/node:substrate.perception.prediction_error": {
-      "meaning": "How surprising the room camera's latest frame is versus that stream's own recent normal: embedding distance from its running average, z-scored against its own history, negatives clipped, 3 sigma = 1.0. One reading per tick (~30 s), from a frame that arrived since the previous reading.",
-      "value_kind": "level",
-      "rest": "0.0 = the frame is at or below this stream's usual surprise. Reachable: 61% of live readings 2026-10-14..21 were exact 0.0 (replay of stored per-frame baselines). A 0.0 placeholder written while the input is missing (embeddings stale, baseline warming, or no scored frame in the window) carries prediction_error_missing_reason on the node and is NOT a reading: it is never recorded in the history and the self-model omits it.",
+    "metric://field_channel/orion-substrate-runtime/node:substrate.perception.scene_change": {
+      "meaning": "Room camera scene change: how unusual the change in this camera's picture over the last 5 minutes is, relative to the last two hours of the same camera, ranked against its own last 24 hours. Value = max(0, -ln p - 1) nats, p the rank of the smallest per-frame rank in the last 5 minutes among this camera's own 5-minute minima of the last 24 hours. 0 = an ordinary 5 minutes; above 2.0 = rarer than 1 in 20; at most 4.67. A change that lasts (lights on, dusk) reads high while new and is absorbed within about 2 hours: it measures change, not state. Nothing here forecasts anything: it is a change score, not a forecast miss. Until 2026-11-24 this node was a clipped z-score under prediction_error (clip(z, 0, 3) / 3 with a variance floor); those rows are scale v1 and a belief built on them needs a re-test.",
+      "value_kind": "scene_change_excess",
+      "rest": "0.0 = this camera's last 5 minutes changed no more than an ordinary 5 minutes of its own last 24 hours. Reachable by theory: exactly 0 on 63% (1 - 1/e) of calm intervals. A 0.0 placeholder written while the input is missing (embeddings stale, scorer warming, or no scored frame) carries prediction_error_missing_reason on the node and is NOT a reading: it is never recorded in the history.",
       "rest_range": [
         0.0,
         0.0
       ],
       "sparsity": "designed_sparse",
-      "absent_means": "per-tick writer: the graph node and receipt get a 0.0 placeholder every tick while the input is missing, marked prediction_error_missing_reason; substrate_node_prediction_error_history gets no row then (a gap = missing, not calm). Nothing written until 15 s after process start before the first embedding arrives.",
+      "absent_means": "per-tick writer: the graph node gets a 0.0 placeholder every 30 s tick while the input is missing, marked prediction_error_missing_reason; substrate_node_signal_history gets no row then (a gap = missing, not calm). After a restart the node is warming until stage 1 holds 200 frames over 30 min (stage 2 is restored from substrate_perception_embedding_baseline); on first deploy also until stage 2 holds 48 five-minute values (4 h).",
       "polarity": "higher_is_worse",
       "declared_consumers": [
         "orion.substrate.endogenous_curiosity:_prediction_error_candidates"
@@ -4798,16 +5393,16 @@
       "notes": "category=self_monitoring level=node",
       "registry_source": "config/field/field_channel_glossary.v1.yaml"
     },
-    "metric://field_channel/orion-substrate-runtime/node:substrate.perception_walkway.prediction_error": {
-      "meaning": "How surprising the walkway (outdoor) camera's latest frame is versus that stream's own recent normal: embedding distance from its running average, z-scored against its own history, negatives clipped, 3 sigma = 1.0. One reading per tick (~30 s), from a frame that arrived since the previous reading. Kept apart from node:substrate.perception so the street does not overwrite the room cameras.",
-      "value_kind": "level",
-      "rest": "0.0 = the frame is at or below the walkway stream's usual surprise (63% of live readings 2026-10-15..21). A 0.0 placeholder written while the input is missing (embeddings stale, baseline warming, or no scored frame in the window) carries prediction_error_missing_reason on the node and is NOT a reading: it is never recorded in the history.",
+    "metric://field_channel/orion-substrate-runtime/node:substrate.perception_walkway.scene_change": {
+      "meaning": "Walkway (outdoor) camera scene change: how unusual the change in this camera's picture over the last 5 minutes is, relative to the last two hours of the same camera, ranked against its own last 24 hours. Value = max(0, -ln p - 1) nats, p the rank of the smallest per-frame rank in the last 5 minutes among this camera's own 5-minute minima of the last 24 hours. 0 = an ordinary 5 minutes; above 2.0 = rarer than 1 in 20; at most 4.67. A change that lasts (dusk, a parked car) reads high while new and is absorbed within about 2 hours: it measures change, not state. Kept apart from node:substrate.perception so the street does not overwrite the room cameras. Nothing here forecasts anything: it is a change score, not a forecast miss. Until 2026-11-24 this node was a clipped z-score under prediction_error (clip(z, 0, 3) / 3 with a variance floor); those rows are scale v1 and a belief built on them needs a re-test.",
+      "value_kind": "scene_change_excess",
+      "rest": "0.0 = the walkway's last 5 minutes changed no more than an ordinary 5 minutes of its own last 24 hours. Reachable by theory: exactly 0 on 63% (1 - 1/e) of calm intervals. A 0.0 placeholder written while the input is missing (embeddings stale, scorer warming, or no scored frame) carries prediction_error_missing_reason on the node and is NOT a reading: it is never recorded in the history.",
       "rest_range": [
         0.0,
         0.0
       ],
       "sparsity": "designed_sparse",
-      "absent_means": "per-tick writer: the graph node and receipt get a 0.0 placeholder every tick while the input is missing, marked prediction_error_missing_reason (embedding_staleness 1.0 when stale); substrate_node_prediction_error_history gets no row then (a gap = missing, not calm). Nothing written until 15 s after process start.",
+      "absent_means": "per-tick writer: the graph node gets a 0.0 placeholder every 30 s tick while the input is missing, marked prediction_error_missing_reason (embedding_staleness 1.0 when stale); substrate_node_signal_history gets no row then (a gap = missing, not calm). After a restart the node is warming until stage 1 holds 200 frames over 30 min; on first deploy also until stage 2 holds 48 five-minute values (4 h).",
       "polarity": "higher_is_worse",
       "declared_consumers": [
         "orion.attention.world_first:judge_candidate",
@@ -4816,8 +5411,24 @@
       "notes": "category=self_monitoring level=node",
       "registry_source": "config/field/field_channel_glossary.v1.yaml"
     },
-    "metric://field_channel/orion-substrate-runtime/node:substrate.strain.prediction_error": {
-      "meaning": "NEWS, not a prediction error (PE suite rebuild 2026-11-13; orion.substrate.prediction_error_freshness.ALARM_NODE_IDS): strain news -- fires 1.0 when Orion's regulation turns strained (onset), when a new strain cause joins the episode or the cabinet crosses critical 34 C (escalation), and as reminders at 30 min, 1 h, 2 h, 4 h, 8 h, then every 8 h while it lasts; at most 8 per local day, 30 min apart. The strain level itself never competes. FalkorDB node only; not in FieldStateV1 node_vectors.",
+    "metric://field_channel/orion-substrate-runtime/node:substrate.room_arrival.alarm": {
+      "meaning": "ALARM (room arrival; issue #4537): someone walked into the room and stayed long enough (debounced in orion-vision-window). Value is event_fade while held (~300 s), else 0.0. Room camera world, not the walkway street.",
+      "value_kind": "trigger",
+      "rest": "0.0 = the room listener is up, cam0 delivered a frame recently, and no debounced arrival is held.",
+      "rest_range": [
+        0.0,
+        0.0
+      ],
+      "sparsity": "designed_sparse",
+      "absent_means": "written every tick while measurable; the tick writes nothing when the room listener is not subscribed or cam0 delivered no frame within SUBSTRATE_ROOM_CAMERA_UP_MAX_AGE_SEC, so attention reads the node absent.",
+      "declared_consumers": [
+        "orion.substrate.attention_broadcast:world_first_signals"
+      ],
+      "notes": "category=self_monitoring level=node",
+      "registry_source": "config/field/field_channel_glossary.v1.yaml"
+    },
+    "metric://field_channel/orion-substrate-runtime/node:substrate.strain.alarm": {
+      "meaning": "ALARM (strain news; orion.prediction.alarm_nodes.ALARM_NODE_IDS): strain news -- fires 1.0 when Orion's regulation turns strained (onset), when a new strain cause joins the episode or the cabinet crosses critical 34 C (escalation), and as reminders at 30 min, 1 h, 2 h, 4 h, 8 h, then every 8 h while it lasts; at most 8 per local day, 30 min apart. The strain level itself never competes. FalkorDB node (metadata signal_value) only; not in FieldStateV1 node_vectors. Until 2026-11-24 this value rode the prediction_error slot (node key and substrate_node_prediction_error_history); it was never a forecast miss, so a belief built on reading it as one needs a re-test.",
       "value_kind": "trigger",
       "rest": "0.0 = no strain news this tick (not strained, or strained with no event due). The strain level is not the value: a 54 h strain reads 0.0 between its news events.",
       "rest_range": [
@@ -4835,8 +5446,8 @@
       "notes": "category=physical_substrate level=node",
       "registry_source": "config/field/field_channel_glossary.v1.yaml"
     },
-    "metric://field_channel/orion-substrate-runtime/node:substrate.street.prediction_error": {
-      "meaning": "ALARM, not a prediction error (PE suite rebuild 2026-11-13; orion.substrate.prediction_error_freshness.ALARM_NODE_IDS): a street event passed the attention gate -- a doorbell ring (always), or a graded cross-camera handoff with p < 0.05 from a camera that is up, under the hourly cap. Value is the event's salience (ring 1.0), held 90 s, then 0.0. The outside world, not Orion's body.",
+    "metric://field_channel/orion-substrate-runtime/node:substrate.street.alarm": {
+      "meaning": "ALARM (street event alarm; orion.prediction.alarm_nodes.ALARM_NODE_IDS): a street event passed the attention gate -- a doorbell ring (always), or a graded cross-camera handoff with p < 0.05 from a camera that is up, under the hourly cap. Value is the event's salience (ring 1.0), held 90 s, then 0.0. The outside world, not Orion's body. Until 2026-11-24 this value rode the prediction_error slot (node key and substrate_node_prediction_error_history); it was never a forecast miss, so a belief built on reading it as one needs a re-test.",
       "value_kind": "trigger",
       "rest": "0.0 = the street listener is up, a street camera delivered a frame recently, and no event passed the gate in the last 90 s. Written as a real 0.0 every tick, never decayed to it.",
       "rest_range": [
@@ -4886,8 +5497,7 @@
     "metric://inner_state/orion-cortex-exec/attention_salience_trace.v1": {
       "schema_id": "AttentionSalienceTraceV1",
       "declared_consumers": [
-        "services.orion-cortex-exec.app.chat_stance:build_chat_stance_inputs",
-        "services.orion-thought.app.reverie:build_reverie_context"
+        "services.orion-cortex-exec.app.chat_stance:build_chat_stance_inputs"
       ],
       "notes": "cadence=event_gated composition=shadow_declared_not_composed",
       "registry_source": "orion/inner_state_registry.py"
@@ -4899,8 +5509,7 @@
       "sparsity": "event_gated",
       "absent_means": "no row when no loop was scored (one row per scored loop).",
       "declared_consumers": [
-        "services.orion-cortex-exec.app.chat_stance:build_chat_stance_inputs",
-        "services.orion-thought.app.reverie:build_reverie_context"
+        "services.orion-cortex-exec.app.chat_stance:build_chat_stance_inputs"
       ],
       "prompt_sites": [
         "services.orion-cortex-exec.app.chat_stance:build_chat_stance_inputs"
@@ -5046,15 +5655,15 @@
       "absent_means": "Redis orion:regulation:latest expired (TTL 360 s, three ticks) or arousal_level unknown (a stale input, or ORION_REGULATION_AROUSAL_ENABLED=false): arousal unavailable, and every reader keeps its pre-arousal behaviour. Never read as idle.",
       "declared_consumers": [
         "services.orion-dream.app.cycle:run_cycle_once (a due sleep is held while engaged or strained)",
-        "services.orion-durable-runs.app.temporal_self_chronicle:Chronicler -> orion.temporal_self.arcs:_fold_strain (strain loop part 1: one `strain` arc per episode from the arousal_transition rows; read by the chat stance cue, the Day letter and the reverie arc block)",
+        "services.orion-durable-runs.app.temporal_self_chronicle:Chronicler -> orion.temporal_self.arcs:_fold_strain (strain loop part 1: one `strain` arc per episode from the arousal_transition rows; read by the chat stance cue and the Day letter)",
         "services.orion-hub.scripts.api_routes:_mutation_arousal_level -> orion.substrate.mutation_pressure:PressureAccumulator.ready_for_proposal (no self-modification proposal while strained)",
         "services.orion-hub.scripts.curiosity_investigation:CuriosityInvestigation.tick (engaged doubles the cooldown; strain no longer holds it since 2026-11-07, its durable-runs bid decides)",
         "services.orion-hub.scripts.curiosity_investigation:CuriosityInvestigation.tick_self_inquiry (runs only at idle)",
         "services.orion-hub.scripts.endogenous_outreach:EndogenousOutreach._gate_inputs (strained refuses background outreach)",
         "services.orion-hub.scripts.endogenous_outreach:EndogenousOutreach._strain_report_once -> scripts.strain_report (strain loop part 3: a strained episode >= 60 min may pass the strained refusal with ONE grounded report, once per episode and once per local day; reads since, reasons, cabinet_temp_c, gpu_queue_depth)",
         "services.orion-substrate-runtime.app.worker:BiometricsSubstrateWorker._strain_attention_tick -> orion.regulation.strain_news:strain_news (strained -> rare budgeted news events on node:substrate.strain for attention; the level itself never competes)",
-        "services.orion-thought.app.chain:_next_chain_sleep_sec (strained doubles the pause between reverie chains)",
-        "services.orion-thought.app.painting_self_start:arousal_level -> orion.reverie.baseline:schedule (strained defers a due visual baseline image by retry_sec; moved from orion-proposal-runtime 2026-11-05, ladder retirement PR 2)"
+        "services.orion-thought.app.painting_self_start:arousal_level -> orion.reverie.baseline:schedule (strained defers a due visual baseline image by retry_sec; moved from orion-proposal-runtime 2026-11-05, ladder retirement PR 2)",
+        "services.orion-thought.app.reverie:live_deps (the reverie quiet gate: a reverie starts only while the level reads idle)"
       ],
       "notes": "cadence=per_tick composition=shadow_declared_not_composed",
       "registry_source": "orion/inner_state_registry.py"
@@ -5555,88 +6164,6 @@
       "notes": "scalar field on TransportBaselineHourlyV1",
       "registry_source": "orion/inner_state_registry.py"
     },
-    "metric://inner_state/orion-field-digester/field_channel_anomaly_score.v1": {
-      "schema_id": "FieldChannelAnomalyScoreV1",
-      "declared_consumers": [
-        "orion-substrate-runtime",
-        "services.orion-equilibrium-service.app.telemetry_anomaly_metacog_gate:evaluate_telemetry_anomaly_episode"
-      ],
-      "notes": "cadence=per_tick composition=shadow_declared_not_composed",
-      "registry_source": "orion/inner_state_registry.py"
-    },
-    "metric://inner_state/orion-field-digester/field_channel_anomaly_score.v1#mean_signed_deviation": {
-      "schema_id": "FieldChannelAnomalyScoreV1",
-      "value_kind": "level",
-      "rest": "0.0 = reconstruction errors cancel (the 'mixed' direction); positive = channels above what the encoder expects (elevated), negative = below (depressed). 0.0 is also the fallback when attribution_ok is false.",
-      "sparsity": "per_tick",
-      "declared_consumers": [
-        "orion-substrate-runtime",
-        "services.orion-equilibrium-service.app.telemetry_anomaly_metacog_gate:evaluate_telemetry_anomaly_episode"
-      ],
-      "upstream": [
-        "metric://inner_state/orion-field-digester/field_channel_anomaly_score.v1"
-      ],
-      "notes": "scalar field on FieldChannelAnomalyScoreV1",
-      "registry_source": "orion/inner_state_registry.py"
-    },
-    "metric://inner_state/orion-field-digester/field_channel_anomaly_score.v1#recon_error_p95": {
-      "schema_id": "FieldChannelAnomalyScoreV1",
-      "declared_consumers": [
-        "orion-substrate-runtime",
-        "services.orion-equilibrium-service.app.telemetry_anomaly_metacog_gate:evaluate_telemetry_anomaly_episode"
-      ],
-      "upstream": [
-        "metric://inner_state/orion-field-digester/field_channel_anomaly_score.v1"
-      ],
-      "notes": "scalar field on FieldChannelAnomalyScoreV1",
-      "registry_source": "orion/inner_state_registry.py"
-    },
-    "metric://inner_state/orion-field-digester/field_channel_anomaly_score.v1#recon_loss": {
-      "schema_id": "FieldChannelAnomalyScoreV1",
-      "value_kind": "level",
-      "rest": "mean squared reconstruction error of the latest 30-row (~60s) window of 37 field channels under the active mood-arc encoder. Calm = near the encoder's held-out median (v4: p50 0.0016, p95 0.0048); never exactly 0. The telemetry_anomaly trigger flags > p95 x EQUILIBRIUM_METACOG_TELEMETRY_ANOMALY_THRESHOLD_MULTIPLIER (3.0, uncalibrated).",
-      "sparsity": "per_tick",
-      "absent_means": "no row for a minute = scorer not loaded, inside its startup grace, or the buffer has under 30 rows -- not calm.",
-      "polarity": "higher_is_worse",
-      "declared_consumers": [
-        "orion-substrate-runtime",
-        "services.orion-equilibrium-service.app.telemetry_anomaly_metacog_gate:evaluate_telemetry_anomaly_episode"
-      ],
-      "upstream": [
-        "metric://inner_state/orion-field-digester/field_channel_anomaly_score.v1"
-      ],
-      "notes": "scalar field on FieldChannelAnomalyScoreV1",
-      "registry_source": "orion/inner_state_registry.py"
-    },
-    "metric://inner_state/orion-field-digester/field_channel_anomaly_score.v1#threshold": {
-      "schema_id": "FieldChannelAnomalyScoreV1",
-      "declared_consumers": [
-        "orion-substrate-runtime",
-        "services.orion-equilibrium-service.app.telemetry_anomaly_metacog_gate:evaluate_telemetry_anomaly_episode"
-      ],
-      "upstream": [
-        "metric://inner_state/orion-field-digester/field_channel_anomaly_score.v1"
-      ],
-      "notes": "scalar field on FieldChannelAnomalyScoreV1",
-      "registry_source": "orion/inner_state_registry.py"
-    },
-    "metric://inner_state/orion-field-digester/field_channel_anomaly_score.v1#threshold_multiplier": {
-      "schema_id": "FieldChannelAnomalyScoreV1",
-      "declared_consumers": [
-        "orion-substrate-runtime",
-        "services.orion-equilibrium-service.app.telemetry_anomaly_metacog_gate:evaluate_telemetry_anomaly_episode"
-      ],
-      "upstream": [
-        "metric://inner_state/orion-field-digester/field_channel_anomaly_score.v1"
-      ],
-      "notes": "scalar field on FieldChannelAnomalyScoreV1",
-      "registry_source": "orion/inner_state_registry.py"
-    },
-    "metric://inner_state/orion-field-digester/field_channel_corpus.v1": {
-      "schema_id": "FieldChannelCorpusRowV1",
-      "notes": "cadence=per_tick composition=no_cognition_consumer",
-      "registry_source": "orion/inner_state_registry.py"
-    },
     "metric://inner_state/orion-field-digester/field_state.v1": {
       "schema_id": "FieldStateV1",
       "notes": "cadence=per_tick composition=composed_into_self_state",
@@ -5797,8 +6324,7 @@
     "metric://inner_state/orion-substrate-runtime/attention_broadcast_projection.v1": {
       "schema_id": "AttentionBroadcastProjectionV1",
       "declared_consumers": [
-        "services.orion-thought.app.broadcast_reader:read_latest_broadcast",
-        "services.orion-thought.app.chain:run_reverie_chain"
+        "services.orion-thought.app.store:load_quiet_gate_rows"
       ],
       "notes": "cadence=per_tick composition=shadow_declared_not_composed",
       "registry_source": "orion/inner_state_registry.py"
@@ -5811,11 +6337,7 @@
       "absent_means": "dwell history is in-process, so it resets to 0.3 on a substrate-runtime restart.",
       "polarity": "higher_is_better",
       "declared_consumers": [
-        "services.orion-thought.app.broadcast_reader:read_latest_broadcast",
-        "services.orion-thought.app.chain:run_reverie_chain"
-      ],
-      "prompt_sites": [
-        "services.orion-thought.app.reverie:build_reverie_context"
+        "services.orion-thought.app.store:load_quiet_gate_rows"
       ],
       "upstream": [
         "metric://inner_state/orion-substrate-runtime/attention_broadcast_projection.v1"
@@ -5946,7 +6468,7 @@
       "value_kind": "level",
       "rest": "about 0.97-0.99: near-ceiling because most domain prediction errors rest at or near 0. 1 - mean error, so only a broad surprise moves it.",
       "sparsity": "per_tick",
-      "absent_means": "None when no active domain has a fresh reading (each drops after 1800 s, orion/substrate/prediction_error_freshness.py:26).",
+      "absent_means": "None when no active domain has a fresh reading (each drops after 1800 s, orion/substrate/prediction_error_freshness.py:26). Since 2026-11-24 ACTIVE_INFERENCE_DOMAINS is empty (execution retired, #3576), so it is None on every tick.",
       "polarity": "higher_is_better",
       "declared_consumers": [
         "services.orion-equilibrium-service.app.insight_metacog_gate:build_insight_metacog_trigger"
@@ -6630,266 +7152,7 @@
       "notes": "organ=equilibrium class=hybrid",
       "registry_source": "orion/signals/registry.py"
     },
-    "metric://organ_signal/graph_cognition/coherence_state#assistant_accountability_demand": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/coherence_state#coherence": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/coherence_state#coherence_gap": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/coherence_state#confidence": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/coherence_state#explicit_repair_command": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/coherence_state#goal_pressure": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/coherence_state#level": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/coherence_state#operational_block": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/coherence_state#repetition_failure": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/coherence_state#specificity_demand": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/coherence_state#tension": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/coherence_state#trust_rupture": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/goal_pressure#assistant_accountability_demand": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/goal_pressure#coherence": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/goal_pressure#coherence_gap": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/goal_pressure#confidence": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/goal_pressure#explicit_repair_command": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/goal_pressure#goal_pressure": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/goal_pressure#level": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/goal_pressure#operational_block": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/goal_pressure#repetition_failure": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/goal_pressure#specificity_demand": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/goal_pressure#tension": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/goal_pressure#trust_rupture": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/metacog_perception#assistant_accountability_demand": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/metacog_perception#coherence": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/metacog_perception#coherence_gap": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/metacog_perception#confidence": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/metacog_perception#explicit_repair_command": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/metacog_perception#goal_pressure": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/metacog_perception#level": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/metacog_perception#operational_block": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/metacog_perception#repetition_failure": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/metacog_perception#specificity_demand": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/metacog_perception#tension": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/metacog_perception#trust_rupture": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
     "metric://organ_signal/graph_cognition/repair_pressure#assistant_accountability_demand": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/repair_pressure#coherence": {
       "upstream_organs": [
         "social_memory"
       ],
@@ -6911,13 +7174,6 @@
       "registry_source": "orion/signals/registry.py"
     },
     "metric://organ_signal/graph_cognition/repair_pressure#explicit_repair_command": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/repair_pressure#goal_pressure": {
       "upstream_organs": [
         "social_memory"
       ],
@@ -6946,13 +7202,6 @@
       "registry_source": "orion/signals/registry.py"
     },
     "metric://organ_signal/graph_cognition/repair_pressure#specificity_demand": {
-      "upstream_organs": [
-        "social_memory"
-      ],
-      "notes": "organ=graph_cognition class=endogenous",
-      "registry_source": "orion/signals/registry.py"
-    },
-    "metric://organ_signal/graph_cognition/repair_pressure#tension": {
       "upstream_organs": [
         "social_memory"
       ],

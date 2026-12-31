@@ -7,7 +7,7 @@ from typing import List, Any, Dict, Optional
 import json
 import psycopg2
 
-from ..chat_source_tagging import chat_source_platform, chat_source_tags, render_labeled_chat_text
+from ..chat_source_tagging import SAID_COL, chat_source_platform, chat_source_tags, render_labeled_chat_text, said_row
 from ..settings import settings
 from ..types import Fragment
 
@@ -261,8 +261,9 @@ def fetch_sql_fragments(
                     {settings.RECALL_SQL_CHAT_TEXT_COL}      AS prompt,
                     {settings.RECALL_SQL_CHAT_RESPONSE_COL}  AS response,
                     {settings.RECALL_SQL_CHAT_CREATED_AT_COL} AS created_at,
-                    client_meta
-                FROM {settings.RECALL_SQL_CHAT_TABLE}
+                    client_meta,
+                    {SAID_COL}
+                FROM {settings.RECALL_SQL_CHAT_TABLE} AS t
                 WHERE {settings.RECALL_SQL_CHAT_CREATED_AT_COL} >= %s
                 UNION ALL
                 SELECT
@@ -270,8 +271,9 @@ def fetch_sql_fragments(
                     {settings.RECALL_SQL_CHAT_TEXT_COL}      AS prompt,
                     {settings.RECALL_SQL_CHAT_RESPONSE_COL}  AS response,
                     {settings.RECALL_SQL_CHAT_CREATED_AT_COL} AS created_at,
-                    client_meta
-                FROM {settings.RECALL_SQL_AITOWN_CHAT_TABLE}
+                    client_meta,
+                    {SAID_COL}
+                FROM {settings.RECALL_SQL_AITOWN_CHAT_TABLE} AS t
                 WHERE {settings.RECALL_SQL_CHAT_CREATED_AT_COL} >= %s
                 ORDER BY created_at DESC
                 LIMIT 300
@@ -280,7 +282,8 @@ def fetch_sql_fragments(
             )
             rows = cur.fetchall()
             for row in rows:
-                trace_id, prompt, response, created_at, client_meta = row
+                trace_id, prompt, response, created_at, client_meta, said = row
+                prompt, client_meta = said_row(prompt, client_meta, said)
                 prompt = (prompt or "").strip()
                 response = (response or "").strip()
                 if not (prompt or response):

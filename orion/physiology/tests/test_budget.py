@@ -202,6 +202,39 @@ def test_energy_floor_over_the_envelope_is_exogenous_bind():
     assert out.strain.exogenous_bind == ["energy"] and out.strain.value is None
 
 
+def test_energy_priced_against_the_activity_allowance_moves_with_orions_activity():
+    """needs-not-cost M5: with a $30 activity allowance the always-on body is out of the use. Same body that
+    exogenous-binds the $100 envelope above: activity alone is what the price sees, so it is slack while activity
+    runs under the allowance and binds only when activity outruns it. Energy is then Orion's own spending."""
+    cfg = BudgetConfig(heat_config=HEAT_CFG, heat_config_error=None, energy_activity_allowance_usd=30.0)
+    e = _energy(26, 2.0)                       # flat 2 kWh/h: all of it is the body, activity 0
+    to_date = 26 * 24 * 2.0 * 0.1213
+    reading = R(constraint="energy", unit="usd", level=round(to_date, 4), budget=100.0, budget_kind="envelope")
+    by, out, _ = run([reading], b=body(energy=e), cfg=cfg)
+    p = by["energy"].price
+    assert p.bind_state == "slack" and p.value == 0.0 and p.budget == 30.0 and p.use < 1.0
+    d = by["energy"].detail
+    # (under $1: the fixture's hours start 6 h after the local month start, which reads as a little activity)
+    assert d["activity_allowance_usd"] == 30.0 and d["activity_forecast_usd"] == p.use
+    assert d["bill_forecast_usd"] > 100.0
+    assert "the always-on floor alone ($0.243/h) reaches $" in p.why      # the report still parses the floor
+    # The always-on body alone still overruns the $100 envelope: that alarm stays where it was (round 2, q 2),
+    # and energy sits in exactly one strain list (round 3, q 2).
+    assert out.strain.self_spent == []
+    assert d["always_on_over_envelope"] is True and d["always_on_forecast_usd"] > 100.0 and d["envelope_usd"] == 100.0
+    assert out.strain.exogenous_bind == ["energy"] and "energy_always_on_over_envelope" in out.warnings
+    # Activity on top of the body: 6 h a day at 4 kWh/h instead of 2 -> ~$45/month of activity, over $30.
+    start = datetime(2026, 10, 1, 6, 0, tzinfo=timezone.utc)
+    hours = [EnergyHour(start + timedelta(hours=i), 4.0 if i % 24 < 6 else 2.0) for i in range(26 * 24)]
+    busy = EnergyInput(True, month_start=start, hours=hours, prices=[EnergyPrice(start, 0.1213)])
+    level = sum(h.kwh for h in hours) * 0.1213
+    reading = R(constraint="energy", unit="usd", level=round(level, 4), budget=100.0, budget_kind="envelope")
+    by, out, _ = run([reading], b=body(energy=busy), cfg=cfg)
+    p = by["energy"].price
+    assert p.bind_state == "binding" and p.use > 30.0
+    assert by["energy"].detail["activity_forecast_usd"] == p.use
+
+
 def test_energy_bind_wording_when_rest_alone_is_under_the_envelope():
     """Review fix: late-month spending can bind while rest per month is below the envelope; then
     the why must not claim rest alone is over it."""
@@ -453,3 +486,135 @@ def test_pacing_with_no_reading_keeps_the_old_no_reading_price():
           budget=6.0, budget_kind="daily_cap")
     out = run([r])[0]["attention:juniper"]
     assert out.price.bind_state == "no_reading" and "pacing_mode" not in out.detail
+
+
+def test_switching_to_the_activity_rule_rebases_the_carried_envelope_price():
+    """Orion's review of PR #4852, round 2, question 1: the envelope rule's exogenous 1.0 is not an activity
+    price. A carried price from the other rule restarts from 0 instead of decaying for hours."""
+    cfg = BudgetConfig(heat_config=HEAT_CFG, heat_config_error=None, energy_activity_allowance_usd=30.0)
+    e = _energy(26, 2.0)
+    to_date = 26 * 24 * 2.0 * 0.1213
+    reading = R(constraint="energy", unit="usd", level=round(to_date, 4), budget=100.0, budget_kind="envelope")
+    old = {"energy": {"price": 1.0, "bind": True, "at": (NOW - timedelta(minutes=2)).isoformat()}}   # no rule key
+    by, out, carry = run([reading], b=body(energy=e), carry=old, cfg=cfg)
+    assert by["energy"].price.value == 0.0 and by["energy"].price.bind_state == "slack"
+    assert f"energy_price_rebased:envelope->activity@{NOW.isoformat()}" in out.warnings and carry["energy"]["rule"] == "activity"
+    # The next tick under the same rule does not re-base again: the record keeps the first re-base's time (the
+    # warning repeating for an hour is tested in test_the_rebase_warning_survives_one_lost_row).
+    _, out2, carry2 = run([reading], b=body(energy=e), carry=carry, now=NOW + timedelta(minutes=2), cfg=cfg)
+    assert carry2["energy"]["rebases"] == carry["energy"]["rebases"]
+
+
+def test_energy_is_in_exactly_one_strain_list_and_a_stale_ruleless_carry_still_rebases():
+    """Round 3, questions 1 and 2. Under the envelope: energy is self_spent only. A rule-less carry of any age
+    (the live checkpoint today) re-bases: the first priced tick stores 0, never the carried 1.0."""
+    cfg = BudgetConfig(heat_config=HEAT_CFG, heat_config_error=None, energy_activity_allowance_usd=30.0)
+    e = _energy(26, 2.0)
+    to_date = 26 * 24 * 2.0 * 0.1213
+    reading = R(constraint="energy", unit="usd", level=round(to_date, 4), budget=500.0, budget_kind="envelope")
+    by, out, _ = run([reading], b=body(energy=e), cfg=cfg)
+    assert by["energy"].detail["always_on_over_envelope"] is False
+    assert out.strain.self_spent == ["energy"] and out.strain.exogenous_bind == []
+    for age_h in (0.05, 23.0, 72.0):
+        old = {"energy": {"price": 1.0, "bind": True, "at": (NOW - timedelta(hours=age_h)).isoformat()}}
+        by, out, carry = run([reading], b=body(energy=e), carry=old, cfg=cfg)
+        assert by["energy"].price.value == 0.0, age_h
+        assert carry["energy"]["rule"] == "activity"
+
+
+def test_the_rebase_warning_survives_one_lost_row():
+    """Live 2026-12-09 (issue #4892): the re-base happened on the 18:26:59 tick, but that row never reached
+    physiology_state (the post-pull rebuild started durable-runs at 18:25:53 and the new sql-writer only at
+    18:29:22, so the old writer refused the rows with the new needs field). A one-tick warning died with its
+    row. The warning now repeats on every tick for REBASE_WARN_SEC after the re-base, from the carry."""
+    from orion.physiology.budget import REBASE_KEEP_SEC, REBASE_WARN_SEC
+
+    cfg = BudgetConfig(heat_config=HEAT_CFG, heat_config_error=None, energy_activity_allowance_usd=30.0)
+    e = _energy(26, 2.0)
+    reading = R(constraint="energy", unit="usd", level=round(26 * 24 * 2.0 * 0.1213, 4), budget=100.0,
+                budget_kind="envelope")
+    old = {"energy": {"price": 1.0, "bind": True, "at": (NOW - timedelta(minutes=2)).isoformat()}}
+    _, out, carry = run([reading], b=body(energy=e), carry=old, cfg=cfg)
+    assert f"energy_price_rebased:envelope->activity@{NOW.isoformat()}" in out.warnings
+    assert carry["energy"]["rebases"] == [{"from": "envelope", "to": "activity", "at": NOW.isoformat()}]
+    # The next tick (the row a reader may see first) still says it, and does not re-base again.
+    by2, out2, carry2 = run([reading], b=body(energy=e), carry=carry, now=NOW + timedelta(minutes=2), cfg=cfg)
+    assert f"energy_price_rebased:envelope->activity@{NOW.isoformat()}" in out2.warnings
+    assert by2["energy"].price.value == 0.0
+    assert carry2["energy"]["rebases"][0]["at"] == NOW.isoformat()
+    # Past the warning window the warning stops, but the record stays in the carry (Orion's review round 2,
+    # point 4) until REBASE_KEEP_SEC.
+    late = NOW + timedelta(seconds=REBASE_WARN_SEC + 60)
+    _, out3, carry3 = run([reading], b=body(energy=e), carry=carry2, now=late, cfg=cfg)
+    assert not any(w.startswith("energy_price_rebased") for w in out3.warnings)
+    assert carry3["energy"]["rebases"] == carry2["energy"]["rebases"]
+    gone = NOW + timedelta(seconds=REBASE_KEEP_SEC + 60)
+    carry3["energy"]["at"] = (gone - timedelta(minutes=2)).isoformat()
+    _, _, carry4 = run([reading], b=body(energy=e), carry=carry3, now=gone, cfg=cfg)
+    assert "rebases" not in carry4["energy"]
+
+
+def test_rebase_record_edge_cases():
+    """Review of the fix: malformed records warn nothing; a clock step back keeps the record; a second flip
+    inside the hour adds a record and BOTH warn with their own times and stay in the carry (Orion's review
+    round 2, point 4); the single-record key an earlier build wrote is still read; the list is capped."""
+    from orion.physiology.budget import REBASE_KEEP_N
+
+    e = _energy(26, 2.0)
+    reading = R(constraint="energy", unit="usd", level=round(26 * 24 * 2.0 * 0.1213, 4), budget=100.0,
+                budget_kind="envelope")
+    act = BudgetConfig(heat_config=HEAT_CFG, heat_config_error=None, energy_activity_allowance_usd=30.0)
+    base = {"price": 0.0, "bind": False, "rule": "activity", "at": (NOW - timedelta(minutes=2)).isoformat()}
+    for junk in ({"rebased": "junk"}, {"rebased": {"at": NOW.isoformat()}}, {"rebases": "junk"},
+                 {"rebases": [{"from": 1, "to": "activity", "at": NOW.isoformat()}]}):
+        _, out, carry = run([reading], b=body(energy=e), carry={"energy": {**base, **junk}}, cfg=act)
+        assert not any(w.startswith("energy_price_rebased") for w in out.warnings)
+        assert "rebases" not in carry["energy"] and "rebased" not in carry["energy"]
+    future = {"from": "envelope", "to": "activity", "at": (NOW + timedelta(seconds=30)).isoformat()}
+    _, out, carry = run([reading], b=body(energy=e), carry={"energy": {**base, "rebases": [future]}}, cfg=act)
+    assert not any(w.startswith("energy_price_rebased") for w in out.warnings)
+    assert carry["energy"]["rebases"] == [future]                     # kept, not erased by a clock step back
+    # Flip back to the envelope rule 10 minutes after a re-base (old single-record key): both are kept and warn.
+    env = BudgetConfig(heat_config=HEAT_CFG, heat_config_error=None, energy_activity_allowance_usd=None)
+    first = {"from": "envelope", "to": "activity", "at": (NOW - timedelta(minutes=10)).isoformat()}
+    _, out, carry = run([reading], b=body(energy=e), carry={"energy": {**base, "rebased": first}}, cfg=env)
+    assert f"energy_price_rebased:activity->envelope@{NOW.isoformat()}" in out.warnings
+    assert f"energy_price_rebased:envelope->activity@{first['at']}" in out.warnings
+    assert carry["energy"]["rule"] == "envelope" and "rebased" not in carry["energy"]
+    assert [r["from"] for r in carry["energy"]["rebases"]] == ["envelope", "activity"]
+    # The list keeps the newest REBASE_KEEP_N.
+    many = [{"from": "envelope", "to": "activity", "at": (NOW - timedelta(hours=2 + i)).isoformat()}
+            for i in range(REBASE_KEEP_N + 3)][::-1]
+    _, _, carry = run([reading], b=body(energy=e), carry={"energy": {**base, "rebases": many}}, cfg=act)
+    assert carry["energy"]["rebases"] == many[-REBASE_KEEP_N:]
+
+
+def test_rebase_records_outlive_the_day_carry_expiry():
+    """Orion's review round 3, point 3: carry_keep_sec (1 day) dropped the whole energy entry, re-base records
+    included, so the 7-day keep held only while energy ticks kept flowing. Now an expired entry leaves a
+    records-only stub: energy missing from the payload for 2 days, then back, still finds the record, prices
+    fresh, and records no fake re-base. A 2-day durable-runs outage (no ticks at all) keeps it too."""
+    from orion.physiology.budget import REBASE_KEEP_SEC
+
+    cfg = BudgetConfig(heat_config=HEAT_CFG, heat_config_error=None, energy_activity_allowance_usd=30.0)
+    e = _energy(26, 2.0)
+    reading = R(constraint="energy", unit="usd", level=round(26 * 24 * 2.0 * 0.1213, 4), budget=100.0,
+                budget_kind="envelope")
+    other = R(constraint="heat", unit="c", level=30.0, budget=40.0, budget_kind="envelope")
+    rec = {"from": "envelope", "to": "activity", "at": NOW.isoformat()}
+    start = {"energy": {"price": 0.2, "bind": False, "rule": "activity", "rebases": [rec], "at": NOW.isoformat()}}
+    # Energy absent from the payload for two days: the day expiry turns the entry into a stub.
+    later = NOW + timedelta(days=2)
+    _, _, carry = run([other], b=body(energy=e), carry=start, now=later, cfg=cfg)
+    assert carry["energy"] == {"rebases": [rec]}
+    # Energy returns: fresh price from the stub, the record kept, no new re-base, no warning.
+    by, out, carry2 = run([reading], b=body(energy=e), carry=carry, now=later + timedelta(minutes=2), cfg=cfg)
+    assert carry2["energy"]["rebases"] == [rec] and carry2["energy"]["rule"] == "activity"
+    assert not any(w.startswith("energy_price_rebased") for w in out.warnings)
+    # A durable-runs outage of two days (the old full entry comes straight back) keeps the record as well.
+    _, out3, carry3 = run([reading], b=body(energy=e), carry=start, now=later, cfg=cfg)
+    assert carry3["energy"]["rebases"] == [rec]
+    # Past REBASE_KEEP_SEC the stub itself goes.
+    gone = NOW + timedelta(seconds=REBASE_KEEP_SEC + 60)
+    _, _, carry4 = run([other], b=body(energy=e), carry=carry, now=gone, cfg=cfg)
+    assert "energy" not in carry4

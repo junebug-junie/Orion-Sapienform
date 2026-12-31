@@ -281,6 +281,11 @@ wrote last would win at random.
 Likewise `cpu_watts_total` and `gpu_watts_total` are *contained within* `chassis_watts`, not
 additional to it — see the containment block in `orion/telemetry/biometrics_pipeline.py`.
 
+**When a card cannot be read (issue #5345).** A GPU reading is never an older one. If every card
+fails, the sample has no cards and an error. If only some fail, the good cards keep their
+`gpu{N}_*` keys, so their heat stays watched, and `gpu_watts_total` and `gpu_count` are absent. Both
+count in `telemetry_error_rate`.
+
 **Per card and per container (2026-10-29, act energy cost).** From the same nvidia-smi row as
 `gpu{N}_temp_c`: `gpu{N}_watts`, `gpu{N}_mem_used_mb`, `gpu{N}_mem_total_mb` (each absent when its
 column is not a number; none are fleet-summed, they are already inside `gpu_watts_total`). From

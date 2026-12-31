@@ -34,6 +34,19 @@ defaults:
   # reader still on older code. Add `background_drain_grace_sec: <sec>` here once every reader is deployed.
   # Rollback today is a code change (set that default to 600); once every reader of this file is deployed
   # with the field, setting the key here equal to hold_clawback_grace_sec also rolls it back.
+  # H6 (2026-11-15, #3391): a background-priority hold is taken back after 9000 s (2.5 h) granted without a
+  # break, on any role and for any work class (recall reason background_max_hold, then hold_clawback_grace_sec).
+  # A trial hold kept the agent lane 25,126 s on 11-13. Orion's own holds 11-05..11-15: max 8,545 s of 1,650.
+  # Defaults live in orion/gpu_pool/config.py (NOT here yet): background_max_hold_sec and, since one-scale
+  # Q6 / #4305, system_max_hold_sec (same 9000 s default, independent rollback). A new key here breaks any
+  # reader still on older code. Rollback today is a code change: set background_max_hold_sec and/or
+  # system_max_hold_sec to None.
+  # H7 (2026-12-08, Juniper): on a role a durable-run hold BORROWS (the lent chat card), the owner's one-off
+  # calls (orion-mind, cortex-exec, Juniper's chat) run in the hold's gaps whatever their priority and go
+  # before the run's next call; they recall the hold only once one has waited owner_gap_wait_sec (30 s).
+  # Owner holds, urgent/operator holds and unlending recall as before. 22 round-up holds were recalled in
+  # seconds on 12-07..12-08. Default lives in orion/gpu_pool/config.py (Defaults.owner_gap_wait_sec), NOT
+  # here yet, for the same reason as above. Rollback today is a code change: set that default to 0 (or None).
   swap_min_residency_sec: 600   # after a seat unloads, its evicted residents stay this long (swap_requested reason=min_residency)
   actuate_ack_sec: 10           # the actuator must answer "accepted" within this, else swap_failed reason=actuator_unreachable
   # Urgent (docs/superpowers/specs/2026-09-28-urgent-curiosity-and-hardware-watch-design.md)
@@ -61,10 +74,11 @@ cards:
   gpu1: {vram_gb: 32, index: 1}
   gpu2: {vram_gb: 32, index: 2}         # PG500-216 (a V100); the actuator sets the launch roles' device from it
   gpu3: {vram_gb: 32, index: 3}
-  # hecate's one V100-SXM2-32GB (2026-10-08). No actuator on hecate: agent-deep is a fixed resident,
+  # Hecate's two V100-SXM2-32GB, NV2 verified 2026-11-14. No actuator on hecate: agent-deep is a fixed resident,
   # and lending is a pool flag, not a docker action. Lendable like gpu0: agent/metacog/fast borrow it
   # only while Juniper has it lent (Hub GPU pool panel: "Lend hecate-gpu0").
   hecate-gpu0: {vram_gb: 32, lendable: true, index: 0, host: hecate}
+  hecate-gpu1: {vram_gb: 32, lendable: true, index: 1, host: hecate}
 
 roles:
   # chat runs Strata (Qwen3.8-Flash-Next, 2026-10-30): llama.cpp's /props shape, no /completion endpoint.
@@ -78,7 +92,7 @@ roles:
   # agent runs Strata like chat (2026-10-31), at 131072 like agent-gpu2. Rollback: drop `backend: strata`.
   # judge co-owns gpu1 (2026-11-12) for the same reason as memory_distill: as a borrower, rule 5
   # would hold every judge call behind any queued agent lease (curiosity holds queue there all day).
-  agent:      {kind: llm, backend: strata, cards: [gpu1], owner: [agent, memory_distill, judge], port: 8015}
+  agent:      {kind: llm, backend: strata, cards: [gpu1], owner: [agent, memory_distill, judge, understanding_judge, wonder], port: 8015}
   agent-gpu2: {kind: llm, cards: [gpu2], owner: agent, port: 8016,   # diffusion reclaims gpu2 via evicts
                # How long gpu2 may stay borrowed from diffusion once the pool loaded it (was
                # DURABLE_RUNS_ELASTIC_MAX_BORROW_SEC): then holds are recalled and the seat unloads.
@@ -122,10 +136,11 @@ roles:
                         profiles: [ternary-bonsai2-27b-pq2-v100-32gb-circe-agent,
                                    qwen3.8-27b-udq4kxl-v100-32gb-circe-agent-flex],
                         ready: /health, timeout_sec: 900}}
-  # hecate: services/orion-vllm-host/docker-compose.hecate.yml; the single-card
-  # Qwen validation profile is selected by that service's VLLM_PROFILE_NAME.
-  agent-deep: {kind: llm, backend: vllm, cards: [hecate-gpu0], owner: agent-deep, port: 8021}
-  fast:       {kind: llm, cards: [gpu3], owner: [fast, metacog], port: 8013}
+  # Hecate: explicit docker-compose.deep.yml; fixed resident, one full-context request.
+  # Both cards must be lent before foreign classes can borrow this role.
+  agent-deep: {kind: llm, backend: vllm, cards: [hecate-gpu0, hecate-gpu1], owner: agent-deep, port: 8021}
+  # commission owns it like metacog, which its calls used before: a borrower's call would be cut off after 60 s when an owner waits.
+  fast:       {kind: llm, cards: [gpu3], owner: [fast, metacog, commission], port: 8013}
   # Kev (services/orion-kev), System One appraisal for orion-substrate-runtime, moved off athena's
   # T10 2026-10-15. Substrate calls it directly, not through the gateway, so no class or route names
   # it and the pool never schedules on it: this entry lists the tenant on gpu3 (measured 3.9GB live)
@@ -164,6 +179,11 @@ classes:   # roles that may serve a class, in preference order; nothing big spil
   # seat (a different model may load there) and never the lent chat card. Backlog, not wait: a
   # distill run waits for the hold under durable-runs admission anyway.
   memory_distill: {roles: [agent], on_unavailable: backlog}
+  # Wonder sittings: gpu1, then chat's card only while Juniper lends it (rule 9), as curiosity's runs may (Juniper 2026-12-30;
+  # gpu1 only until then: sittings waited 96 min, 254 min and 175 min for that one seat). Never the gpu2 seat or hecate: chat's
+  # card runs the model gpu1 runs, those need not, and pages from two models would spoil wonders tests 2 and 4.
+  # Rollback: roles: [agent].
+  wonder: {roles: [agent, chat], on_unavailable: backlog}
   # The finalize 5b judge (harness_finalize_reflect) of a durable run whose hold is on a role this
   # list does not name (2026-11-12; orion/harness/finalize.py FINALIZE_JUDGE_HOLD_ROLES must equal
   # this list -- orion/harness/tests/test_finalize_judge_placement.py). Under a hold every call runs
@@ -173,6 +193,20 @@ classes:   # roles that may serve a class, in preference order; nothing big spil
   # Juniper lends it (rule 9), never the gpu2 seat or hecate. Wait, not backlog: nobody resumes a
   # judge call later. Rollback: delete this class, its route and the owner entry on `agent`.
   judge:          {roles: [agent, chat], on_unavailable: wait}
+  # The check of Orion's standing picture (2026-12-23, Understanding Step 1a, issue #5743): at most 40 calls a day of
+  # about 22 s. Same seat rules as judge, for the same reason, but its own class: its calls can be told
+  # apart, and it is not exempt from the turn cap. It is NOT behind a turn's judge in the queue: both are `system`, so the older
+  # one goes first. Its loop does not ask while a judge or a call of a turn is live; a judge that comes while a
+  # grade waits or runs waits for that one grade. Never gpu2 or hecate. Wait, not backlog: its own
+  # loop asks again. Rollback: UNDERSTANDING_SHADOW_ENABLED=false, then delete this class, its route and the owner entry.
+  understanding_judge: {roles: [agent, chat], on_unavailable: wait}
+  # One call of an investigation or a review Prime asked for (2026-12-25, issue #5159 step 7b, PR #5927; ships off,
+  # services/orion-durable-runs/app/commission_calls.py). Class metacog may land on chat's lent card, and a call of up to
+  # 120 s there would hold up Juniper's turn or a thought of Orion's. So: the three roles its family and verbs declare
+  # (config/physiology/families.yaml explore.investigation), never chat or hecate. It owns fast, as metacog does, and borrows
+  # the agent cards. Wait, not backlog: the run asks again itself.
+  # Rollback: PRIME_INVESTIGATIONS_ENABLED and PRIME_REVIEW_REQUESTS_ENABLED=false, then delete this class, its route and the owner entry.
+  commission:     {roles: [fast, agent, agent-gpu2], on_unavailable: wait}
   # Operator work (evals, benches, probes Juniper or an agent starts by hand; 2026-11-12, design
   # docs/superpowers/specs/2026-11-12-leased-evals-and-server-refusal-design.md, Phase 1). Not Orion's
   # own acts: no role names these classes as owner, so they are borrowers everywhere -- an owner that
@@ -195,6 +229,9 @@ routes:    # what llm-gateway callers say -> class (+ priority). Every gateway r
            # the gateway refuses a route that is not here rather than guess a GPU.
            # Always long form with an explicit priority (orion/gpu_pool/tests/test_route_priorities_explicit.py):
            # the shorthand `name: class` silently meant `system`, i.e. shed under heat (2026-10-06 C6).
+           # A route's priority is a CEILING for work done for a hold (#4217, orion/gpu_pool/priority_ceiling.py):
+           # a call attached to a hold, or a call for a turn that runs under a live hold, is admitted at the
+           # lower of this priority and the hold's. A background reading turn's `agent` calls are background.
   chat: {class: chat, priority: interactive}
   harness: {class: chat, priority: interactive}
   agent: {class: agent, priority: system}
@@ -235,12 +272,17 @@ routes:    # what llm-gateway callers say -> class (+ priority). Every gateway r
   # Memory episode distiller (2026-10-02): durable-runs holds gpu1 (Strata since 2026-10-31) at system priority
   # (ahead of curiosity's background holds) and calls the gateway on this route.
   memory_distill: {class: memory_distill, priority: system}
+  wonder: {class: wonder, priority: background}
   # The finalize 5b judge off a hold (classes.judge above). system, the priority the judge's hold child
   # named before (route `agent`): ahead of background holds (it may use their gaps, H3), behind
   # Juniper's turn and the senses. Shed by the heat reflex like any one-shot system call.
   judge: {class: judge, priority: system}
+  # system, not background: a background call cannot use the gaps of a running hold (H3) and would never run
+  # (orion/gpu_pool/priority_ceiling.py records that for judge). It may recall a run that only borrows gpu1.
+  understanding_judge: {class: understanding_judge, priority: system}
   # hecate's 27B (2026-10-08): its own card, always this route's; others borrow it only while lent.
   agent-deep: {class: agent-deep, priority: system}
+  deep.thinker.v1: {class: agent-deep, priority: system}
   # Orion Prime's between-conversations thinking (2026-10-30, docs/superpowers/specs/2026-10-29-orion-
   # prime-design.md section 7.1, Juniper: circe chat lane 0 by default). Same worker as `chat` (warm, no
   # cold start). `system` since 2026-11-03: at `background` it queued behind every system call on the
@@ -255,6 +297,14 @@ routes:    # what llm-gateway callers say -> class (+ priority). Every gateway r
   # same warm worker as Prime. Interactive because Juniper is waiting on Claude's reply. Never the fast
   # or metacog lanes. System-only (orion/llm/routes.py).
   prime_consent: {class: chat, priority: interactive}
+  # Orion's look at a person's game screen (2026-11-18, game company patch 2, docs/superpowers/specs/2026-11-16-game-
+  # company-watch-and-commentary-design.md section 3): 4 stills, <= 160 tokens, one call a minute at most. Class chat:
+  # the only sighted lane (the quick lane's model invented chests and doors in step 0). `system`: below Juniper's turn,
+  # and the 34 C reflex refuses it like any system work. Hub's Retro gateway takes a hold of class chat at grant time
+  # and calls this route under it (services/orion-hub/scripts/retro_watch.py). System-only (orion/llm/routes.py).
+  retro_watch: {class: chat, priority: system}
+  # Work Prime commissions (classes.commission above). background, like metacog_background, which it used before.
+  commission: {class: commission, priority: background}
   # Operator work (classes.operator* above): one route per class, always `background`. Named in the
   # `model` field of a gateway call that carries the eval's operator hold (X-Orion-Gpu-Lease).
   operator: {class: operator, priority: background}

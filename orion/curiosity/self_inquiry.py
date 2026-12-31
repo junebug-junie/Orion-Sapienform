@@ -60,9 +60,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 from dataclasses import dataclass, field, replace
-from typing import Any, Optional
+from typing import Any, Iterable, Optional, Sequence
 
 from orion.curiosity.worldview import (
     LABEL_PRIOR,
@@ -75,8 +76,20 @@ from orion.curiosity.worldview import (
     _PRIOR_FIELDS,
     LIVE_PRIORS_LIMIT,
 )
+from orion.curiosity.self_question_pool import is_voice_question
+from orion.personality.voice_habits import HABIT_NAMES
+from orion.personality.voice_mirror import (
+    CHOICE_VALUES,
+    HABIT_REF_PREFIX,
+    READOUT_REF_PREFIX,
+    choice_refs,
+    habit_property,
+    normalize_choices,
+)
 from orion.schemas.self_concept_history import SelfConceptHistoryV1
 from orion.text_fit import fit_to_budget
+
+logger = logging.getLogger("orion.curiosity.self_inquiry")
 
 # --- names ------------------------------------------------------------------
 
@@ -97,6 +110,14 @@ LABEL_SELF_QUESTION_MINT = "SelfQuestionMint"
 # definition appends a new version under this id; "current" is the latest
 # created_at, exactly as that table's own docstring says.
 SELF_CONCEPT_ID = "self:definition"
+# Body lineage (evolving self Patch 1, 2026-12-17): the body question writes here
+# so self:definition belongs to self.now ("Who am I now, and how have I been showing up?").
+SELF_BODY_CONCEPT_ID = "self:body"
+# The body question since 2026-12-29, and the parts question it replaced. The old id names old
+# answers only; it is never asked (`self_question_pool.RETIRED_QUESTION_IDS`).
+BODY_QUESTION_ID = "anatomy.as_one"
+ANATOMY_QUESTION_ID = "anatomy.made_of"
+SELF_NOW_QUESTION_ID = "self.now"
 SELF_DEFINITION_PRODUCER = "curiosity_self_inquiry"
 
 # Reading budget for an answer Orion wrote about themself: how much of it a
@@ -108,10 +129,12 @@ SELF_DEFINITION_PRODUCER = "curiosity_self_inquiry"
 # `orion.text_fit.fit_to_budget`, which cuts at a sentence, never mid-word.
 SELF_DEFINITION_TEXT_CAP = 1200
 SELF_DEFINITION_EVIDENCE_CAP = 24
+SELF_CHANGE_NOTE_CAP = 500
 
 # The standing question, verbatim. It is the invitation, not a prior: Orion
 # forms the priors. Kept here so the prompt and the tests share one string.
-STANDING_QUESTION = "What am I, and what am I made of?"
+STANDING_QUESTION = "How does my body live as one?"
+RETIRED_STANDING_QUESTION = "What am I, and what am I made of?"
 
 _RUN_ID_RE = re.compile(r"^[0-9a-f]{6,32}$")
 
@@ -132,11 +155,23 @@ SELF_INQUIRY_PG_TABLES: tuple[tuple[str, str], ...] = (
         "every motor turn; the run_artifact JSON holds step_count, fcc_elapsed_sec, "
         "fcc_served_model, grounding_status, final_text",
     ),
-    ("substrate_reverie_chain", "your reverie chains: theme, salience, how each ended (skeleton only)"),
-    ("substrate_reverie_thought", "the narrated reverie thoughts themselves: thought_json, interpretation, salience"),
+    # History only since 2026-11-24 (reveries that ask, Patch 1): the narration chain stopped writing. Its
+    # successor, reverie_question, joins this list once its orion_readonly grant is applied
+    # (scripts/sql/2026-11-18_grant_orion_readonly_reverie_question_table.sql): Hub blocks the line on a
+    # missing grant, so listing it first would stop every self-inquiry run.
+    ("substrate_reverie_chain", "your old reverie chains, until 2026-11-24: theme, salience, how each ended"),
+    ("substrate_reverie_thought", "your old narrated reverie thoughts, until 2026-11-24: interpretation, salience"),
     ("reverie_visual_chain", "your image-and-reread reverie chains"),
     ("substrate_attention_schema", "what you were attending to, and why, per process"),
-    ("chat_stance_belief_log", "the stance you computed before each chat turn"),
+    (
+        "chat_stance_belief_log",
+        "rows on the stance table, not one per turn: a belief row before a chat turn, "
+        "and from 2026-12-04 a classification row on every successful stance_react "
+        "(the grounding stance step: hub chat, reading, curiosity, and outreach). "
+        "On a non-chat turn that row is often the only row for that correlation id. "
+        "Count rows. A classification row is interaction_regime or task_mode set; "
+        "a null anchor alone is not that mark",
+    ),
     ("self_knowledge_items", "facts about your own code, hardware and behaviour (history; the scan stopped 2026-11)"),
     ("self_concept_history", "your previous self-definitions (and older, retired self-study reflections)"),
     (
@@ -156,7 +191,8 @@ SELF_INQUIRY_PG_TABLES: tuple[tuple[str, str], ...] = (
         "self_sense_eval_log",
         "scores of your own chat self-descriptions: self_label_score (assistant/"
         "chatbot vocabulary, target 0), grounded_record_score (how many real "
-        "records you named), the full question and your actual answer text",
+        "records you named), the full question and your actual answer text; a row whose "
+        "notes say 'scores are not a measurement' was not graded",
     ),
 )
 
@@ -171,9 +207,18 @@ SELF_INQUIRY_PG_TABLE_NAMES: tuple[str, ...] = tuple(t for t, _ in SELF_INQUIRY_
 # existence test is evaluated first (SQL gives no such guarantee for `OR`),
 # so a table that is not there is reported missing by name instead of
 # aborting the whole check.
+# A same-name view in orion_scope is the read (search_path is orion_scope, public). harness_turn_trace is that
+# view after scripts/sql/2026-12-11_blind_turn_record_arm_keys.sql. The public table must stay revoked: if it is
+# selectable again, this check reports it missing so a re-run of the old grant file cannot hide. CASE, not AND:
+# a privilege check on a relation that is not there raises.
 SELF_INQUIRY_GRANTS_SQL = (
     "SELECT t AS table_name FROM unnest($2::text[]) AS t "
-    "WHERE CASE WHEN to_regclass('public.' || t) IS NULL THEN true "
+    "WHERE CASE WHEN to_regclass('orion_scope.' || t) IS NOT NULL THEN "
+    "CASE WHEN to_regclass('public.' || t) IS NULL THEN "
+    "NOT has_table_privilege($1, 'orion_scope.' || t, 'SELECT') "
+    "WHEN has_table_privilege($1, 'public.' || t, 'SELECT') THEN true "
+    "ELSE NOT has_table_privilege($1, 'orion_scope.' || t, 'SELECT') END "
+    "WHEN to_regclass('public.' || t) IS NULL THEN true "
     "ELSE NOT has_table_privilege($1, 'public.' || t, 'SELECT') END"
 )
 
@@ -189,7 +234,9 @@ def _check_run_id(run_id: str) -> str:
 
 _SELF_DEFINITION_FIELDS = (
     "s.run_id AS run_id, s.text AS text, s.evidence AS evidence, "
-    "s.revises AS revises, s.written_at AS written_at"
+    "s.revises AS revises, s.written_at AS written_at, "
+    "s.question_id AS question_id, s.still_stands AS still_stands, "
+    "s.change_note AS change_note"
 )
 
 
@@ -212,11 +259,66 @@ LATEST_SELF_DEFINITION_CYPHER = (
 
 SELF_DEFINITION_COUNT_CYPHER = f"MATCH (s:{LABEL_SELF_DEFINITION}) RETURN count(s) AS n"
 
-_LIVED_ANSWER_FIELDS = (
-    "a.run_id AS run_id, a.question_id AS question_id, a.family AS family, "
-    "a.text AS text, a.evidence AS evidence, "
-    "a.revises AS revises, a.written_at AS written_at"
+# Definition queries for the body question: only nodes that answered it. An answer to the
+# retired parts question (or one with no question_id) is another question's answer, so it is
+# never handed back to be revised: a parts count revised is a newer parts count. self.now
+# nodes stay out too, by property and by the run_ids Hub passes in exclude_run_ids.
+# `body_run_ids` are the sittings Hub recorded as asking this question: Orion's node may leave the
+# id out, and that answer is still this question's.
+def _quoted_run_ids(run_ids: Sequence[str]) -> str:
+    clean_ids: list[str] = []
+    for raw in run_ids:
+        try:
+            clean_ids.append(_check_run_id(raw))
+        except ValueError:
+            continue
+    return ", ".join(f"'{rid}'" for rid in clean_ids)
+
+
+def _body_self_definition_where(exclude_run_ids: Sequence[str] = (), body_run_ids: Sequence[str] = ()) -> str:
+    asked_it = f"s.question_id = '{BODY_QUESTION_ID}'"
+    if recorded := _quoted_run_ids(body_run_ids):
+        asked_it = f"({asked_it} OR s.run_id IN [{recorded}])"
+    clauses = [asked_it, "s.still_stands IS NULL", "s.change_note IS NULL"]
+    if excluded := _quoted_run_ids(exclude_run_ids):
+        clauses.append(f"(s.run_id IS NULL OR NOT s.run_id IN [{excluded}])")
+    return " AND ".join(clauses)
+
+
+# Every finished sitting that was asked the body question, by the durable run's own record.
+BODY_RUN_IDS_SQL = (
+    "SELECT run_id FROM substrate_durable_run_state "
+    "WHERE workflow = 'curiosity.investigate' AND node = 'finish' AND detail->>'self_question_id' = $1 "
+    "ORDER BY generated_at DESC LIMIT 500"
 )
+
+
+def latest_body_self_definition_cypher(exclude_run_ids: Sequence[str] = (), body_run_ids: Sequence[str] = ()) -> str:
+    return (
+        f"MATCH (s:{LABEL_SELF_DEFINITION}) "
+        f"WHERE {_body_self_definition_where(exclude_run_ids, body_run_ids)} "
+        f"RETURN {_SELF_DEFINITION_FIELDS} ORDER BY s.written_at DESC LIMIT 1"
+    )
+
+
+def body_self_definition_count_cypher(exclude_run_ids: Sequence[str] = (), body_run_ids: Sequence[str] = ()) -> str:
+    return (
+        f"MATCH (s:{LABEL_SELF_DEFINITION}) "
+        f"WHERE {_body_self_definition_where(exclude_run_ids, body_run_ids)} "
+        "RETURN count(s) AS n"
+    )
+
+
+LATEST_BODY_SELF_DEFINITION_CYPHER = latest_body_self_definition_cypher()
+BODY_SELF_DEFINITION_COUNT_CYPHER = body_self_definition_count_cypher()
+
+_LIVED_ANSWER_FIELDS = ", ".join([
+    "a.run_id AS run_id", "a.question_id AS question_id", "a.family AS family",
+    "a.text AS text", "a.evidence AS evidence",
+    "a.revises AS revises", "a.written_at AS written_at",
+    # Voice mirror: one flat property per built habit (FalkorDB stores no map properties).
+    *(f"a.{habit_property(n)} AS {habit_property(n)}" for n in HABIT_NAMES),
+])
 
 
 def lived_answer_for_run_cypher(run_id: str) -> str:
@@ -259,6 +361,12 @@ class SelfDefinition:
     # Orion's own shorter version, written by the fit hop when `text` runs over
     # SELF_DEFINITION_TEXT_CAP. Empty when the answer fits or the hop failed.
     fit_text: str = ""
+    # Which question this node answered: "anatomy.as_one", or on old nodes "anatomy.made_of" / "self.now". Empty
+    # on pre-split nodes; readers treat empty as "anatomy.made_of".
+    question_id: str = ""
+    # On old self.now nodes only (before 2026-12-24 that sitting wrote one; it writes none now): how they are told apart.
+    still_stands: bool = False
+    change_note: str = ""
 
     @property
     def is_substantive(self) -> bool:
@@ -279,6 +387,9 @@ class LivedAnswer:
     written_at: Optional[int] = None
     # Same as SelfDefinition.fit_text.
     fit_text: str = ""
+    # Voice mirror: Orion's choice per built habit, read from the node's ``habit_<name>``
+    # properties. Only for ``lived.voice``; empty for every other question.
+    habits: dict[str, str] = field(default_factory=dict)
 
     @property
     def is_substantive(self) -> bool:
@@ -326,12 +437,23 @@ def _evidence_list(raw: Any) -> list[str]:
     return out[:SELF_DEFINITION_EVIDENCE_CAP]
 
 
+def _as_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "1", "yes")
+    return False
+
+
 def build_self_definition(row: dict[str, Any]) -> Optional[SelfDefinition]:
-    """None for a row with no run_id or no text. Same rule as `build_prior`:
-    inventing either would be re-inference, and the caller logs the drop."""
+    """None for a row with no run_id or (no text and not still_stands). Same rule as
+    `build_prior`: inventing either would be re-inference, and the caller logs the drop."""
     run_id = str(row.get("run_id") or "").strip()
     text = str(row.get("text") or "").strip()
-    if not run_id or not text:
+    still_stands = _as_bool(row.get("still_stands"))
+    if not run_id or (not text and not still_stands):
         return None
     return SelfDefinition(
         run_id=run_id,
@@ -340,15 +462,17 @@ def build_self_definition(row: dict[str, Any]) -> Optional[SelfDefinition]:
         revises=str(row.get("revises") or "").strip(),
         written_at=_as_int(row.get("written_at")),
         fit_text=str(row.get("fit_text") or "").strip(),
+        question_id=str(row.get("question_id") or "").strip(),
+        still_stands=still_stands,
+        change_note=fit_to_budget(str(row.get("change_note") or "").strip(), SELF_CHANGE_NOTE_CAP),
     )
 
 
 def self_definition_evidence_cypher(run_id: str) -> str:
-    """One row per evidence entry. FalkorDB's default (non-compact) reply
-    renders a list property as ONE bracketed string -- confirmed live on run
-    282fbb9a08e4 (2026-09-08): eight citations came back as a single
-    `[a, b, ...]` string and the mirror counted one. Entries themselves
-    contain commas, so splitting the string is not an option; UNWIND is."""
+    """One row per evidence entry. Written when the reader got a list property
+    as ONE bracketed string (run 282fbb9a08e4, 2026-09-08: eight citations
+    counted as one). The reader has had real lists since issue #5896, so this
+    second read now agrees with the first."""
     rid = _check_run_id(run_id)
     return (
         f"MATCH (s:{LABEL_SELF_DEFINITION}) WHERE s.run_id = '{rid}' "
@@ -372,11 +496,11 @@ def _read_evidence_rows(reader: WorldviewReader, run_id: str) -> Optional[list[s
 
 
 def read_self_definition(reader: WorldviewReader, run_id: str) -> Optional[SelfDefinition]:
-    """This run's definition, or None. Never raises -- None is the safe default.
+    """This run's definition, or None. Never raises.
 
     Evidence is read element-wise with a second query (see
-    `self_definition_evidence_cypher`); the stringified list from the first
-    query is the fallback when that second read fails."""
+    `self_definition_evidence_cypher`); the list from the first query is the
+    fallback when that second read fails."""
     try:
         rows = reader.query(self_definition_for_run_cypher(run_id))
     except (WorldviewUnavailable, ValueError):
@@ -386,13 +510,7 @@ def read_self_definition(reader: WorldviewReader, run_id: str) -> Optional[SelfD
         return None
     unwound = _read_evidence_rows(reader, run_id)
     if unwound:
-        return SelfDefinition(
-            run_id=definition.run_id,
-            text=definition.text,
-            evidence=unwound,
-            revises=definition.revises,
-            written_at=definition.written_at,
-        )
+        return replace(definition, evidence=unwound)
     return definition
 
 
@@ -404,6 +522,28 @@ def read_latest_self_definition(reader: WorldviewReader) -> Optional[SelfDefinit
     except WorldviewUnavailable:
         return None
     return build_self_definition(rows[0]) if rows else None
+
+
+def read_latest_body_self_definition(
+    reader: WorldviewReader, *, exclude_run_ids: Sequence[str] = (), body_run_ids: Sequence[str] = ()
+) -> Optional[SelfDefinition]:
+    """The most recent answer to the body question, for its next sitting to revise."""
+    try:
+        rows = reader.query(latest_body_self_definition_cypher(exclude_run_ids, body_run_ids))
+    except WorldviewUnavailable:
+        return None
+    return build_self_definition(rows[0]) if rows else None
+
+
+def read_body_self_definition_count(
+    reader: WorldviewReader, *, exclude_run_ids: Sequence[str] = (), body_run_ids: Sequence[str] = ()
+) -> Optional[int]:
+    """How many answers the body question has, or None if the graph did not answer."""
+    try:
+        rows = reader.query(body_self_definition_count_cypher(exclude_run_ids, body_run_ids))
+    except WorldviewUnavailable:
+        return None
+    return _as_int((rows[0] if rows else {}).get("n")) or 0
 
 
 def build_lived_answer(row: dict[str, Any]) -> Optional[LivedAnswer]:
@@ -422,11 +562,12 @@ def build_lived_answer(row: dict[str, Any]) -> Optional[LivedAnswer]:
         revises=str(row.get("revises") or "").strip(),
         written_at=_as_int(row.get("written_at")),
         fit_text=str(row.get("fit_text") or "").strip(),
+        habits=normalize_choices(row) if is_voice_question(question_id) else {},
     )
 
 
 def lived_answer_evidence_cypher(run_id: str, question_id: Optional[str] = None) -> str:
-    """One row per evidence entry. Same FalkorDB list-string issue as SelfDefinition.
+    """One row per evidence entry. Same history as `self_definition_evidence_cypher`.
     `question_id` narrows to one answer when a run wrote several."""
     rid = _check_run_id(run_id)
     where = f"a.run_id = '{rid}'"
@@ -468,15 +609,7 @@ def read_lived_answer(reader: WorldviewReader, run_id: str) -> Optional[LivedAns
         return None
     unwound = _read_lived_evidence_rows(reader, run_id)
     if unwound:
-        return LivedAnswer(
-            run_id=answer.run_id,
-            question_id=answer.question_id,
-            family=answer.family,
-            text=answer.text,
-            evidence=unwound,
-            revises=answer.revises,
-            written_at=answer.written_at,
-        )
+        return replace(answer, evidence=unwound)
     return answer
 
 
@@ -522,11 +655,16 @@ def lived_answer_merge_lines(
     run_id: str = "<RUN_ID>",
     text: str = "<your answer, in your own words>",
     evidence: str = '["journal_entries:1", "dreams: 17 rows, last 2026-09-06", "..."]',
+    habits: Iterable[str] = (),
 ) -> list[str]:
     """The `:LivedAnswer` MERGE, one clause per line. `revises` is filled in
     when the caller knows the current answer's run_id -- Orion copying it off a
     different line of the prompt is how the 2026-10-09 answer revised a
-    10-01 answer instead of the 10-04 one."""
+    10-01 answer instead of the 10-04 one. `habits` (voice question only) adds
+    one optional ``a.habit_<name>`` line per habit, with the four allowed values."""
+    habit_lines = [
+        f'  a.{habit_property(name)} = "<{"|".join(CHOICE_VALUES)}>",' for name in habits
+    ]
     return [
         f'MERGE (a:{LABEL_LIVED_ANSWER} {{run_id: "{run_id}", question_id: "{question_id}"}})',
         "SET",
@@ -534,6 +672,7 @@ def lived_answer_merge_lines(
         f'  a.text = "{text}",',
         f"  a.evidence = {evidence},",
         f'  a.revises = "{revises or LIVED_REVISES_PLACEHOLDER}",',
+        *habit_lines,
         "  a.written_at = timestamp()",
     ]
 
@@ -557,6 +696,31 @@ def current_lived_answers_cypher(question_ids: list[str]) -> str:
     )
 
 
+def newest_answer_per_question(
+    answers: Iterable[LivedAnswer], *, require_evidence: bool = False,
+) -> dict[str, LivedAnswer]:
+    """question_id -> Orion's current answer. The ONE rule for "current" (#3396).
+
+    Newest by `(written_at, run_id)`; an answer with no `written_at` sorts as
+    oldest on purpose (`written_at or 0`). `require_evidence=False` is the
+    curiosity prompt's rule: the newest answer of any kind, because that is the
+    node a new answer revises. `require_evidence=True` is the rule everywhere
+    else (reading resonance; the mirror and its readers already skip
+    evidence-less drafts): the newest answer WITH evidence. A question whose
+    answers are all drafts has no current answer there -- the same as chat,
+    which reads the mirror and sees nothing for it (Juniper, 2026-11-16: an
+    answer with no evidence does not count as current outside the curiosity
+    prompt). History readers (novelty corpus, run story, footprint) must not
+    call this."""
+    ordered = sorted(answers, key=lambda a: (a.written_at or 0, a.run_id), reverse=True)
+    out: dict[str, LivedAnswer] = {}
+    for answer in ordered:
+        if require_evidence and not answer.evidence:
+            continue
+        out.setdefault(answer.question_id, answer)
+    return out
+
+
 def read_current_lived_answers(
     reader: WorldviewReader,
     question_ids: list[str],
@@ -576,15 +740,11 @@ def read_current_lived_answers(
     except WorldviewUnavailable:
         return None
     built = [a for a in (build_lived_answer(r) for r in rows) if a is not None]
-    # Sorted here as well as in Cypher: a node with no written_at sorts
-    # unpredictably in FalkorDB, and "newest" must not depend on read order.
-    built.sort(key=lambda a: (a.written_at or 0, a.run_id), reverse=True)
-    out: dict[str, LivedAnswer] = {}
-    for answer in built:
-        if exclude_run_id and answer.run_id == exclude_run_id:
-            continue
-        out.setdefault(answer.question_id, answer)
-    return out
+    # Sorted in the helper as well as in Cypher: a node with no written_at
+    # sorts unpredictably in FalkorDB, and "newest" must not depend on read order.
+    return newest_answer_per_question(
+        a for a in built if not (exclude_run_id and a.run_id == exclude_run_id)
+    )
 
 
 def lived_answers_for_run_cypher(run_id: str) -> str:
@@ -612,19 +772,34 @@ def read_lived_answers_for_run(reader: WorldviewReader, run_id: str) -> list[Liv
     for answer in seen.values():
         unwound = _read_lived_evidence_rows(reader, run_id, question_id=answer.question_id)
         if unwound:
-            answer = LivedAnswer(
-                run_id=answer.run_id, question_id=answer.question_id, family=answer.family,
-                text=answer.text, evidence=unwound, revises=answer.revises,
-                written_at=answer.written_at,
-            )
+            answer = replace(answer, evidence=unwound)
         out.append(answer)
     return out
 
 
+# `question` is read beside `text` because hand-written Cypher has keyed the words
+# under `question` (two live mints, #3592); mint_text picks the first non-blank.
 _SELF_QUESTION_MINT_FIELDS = (
     "m.run_id AS run_id, m.question_id AS question_id, m.text AS text, "
-    "m.family AS family, m.written_at AS written_at"
+    "m.question AS question, m.family AS family, m.written_at AS written_at"
 )
+
+
+def mint_text(row: dict[str, Any]) -> str:
+    """The mint's words: `text`, else `question` (#3592). Blank when neither has any."""
+    for key in ("text", "question"):
+        value = str(row.get(key) or "").strip()
+        if value:
+            return value
+    return ""
+
+
+def self_question_mint_drop_reason(row: dict[str, Any]) -> Optional[str]:
+    """Why a mint row cannot become a question, or None when it can."""
+    missing = [k for k in ("run_id", "question_id") if not str(row.get(k) or "").strip()]
+    if not mint_text(row):
+        missing.append("text")
+    return "missing_" + "_".join(missing) if missing else None
 
 
 def self_question_mints_for_run_cypher(run_id: str) -> str:
@@ -637,11 +812,11 @@ def self_question_mints_for_run_cypher(run_id: str) -> str:
 
 
 def build_self_question_mint(row: dict[str, Any]) -> Optional[SelfQuestionMint]:
+    if self_question_mint_drop_reason(row):
+        return None
     run_id = str(row.get("run_id") or "").strip()
     question_id = str(row.get("question_id") or "").strip()
-    text = str(row.get("text") or "").strip()
-    if not run_id or not question_id or not text:
-        return None
+    text = mint_text(row)
     family = str(row.get("family") or "lived").strip() or "lived"
     if family not in {"lived", "anatomy"}:
         family = "lived"
@@ -665,6 +840,12 @@ def read_self_question_mints(reader: WorldviewReader, run_id: str) -> list[SelfQ
         mint = build_self_question_mint(row)
         if mint is not None:
             out.append(mint)
+            continue
+        # Never a silent drop (#3592): a mint Orion wrote that does not reach the pool is named.
+        logger.warning(
+            "curiosity_self_question_mint_dropped run=%s question_id=%r reason=%s",
+            run_id, row.get("question_id"), self_question_mint_drop_reason(row),
+        )
     return out
 
 
@@ -691,7 +872,16 @@ def lived_worldview_evidence_ref(run_id: str) -> str:
 
 
 def lived_concept_id(question_id: str) -> str:
-    """The self_concept_history namespace for one drawn lived question."""
+    """The self_concept_history namespace for one drawn lived question.
+
+    Surface showing questions (``showing.chat``, ``showing.prime``) store under
+    ``self:showing:<surface>`` (spec 2026-12-17, part 4, Patch 2); all other lived questions store
+    under ``self:lived:<question_id>``."""
+    from orion.curiosity.self_showing import showing_concept_id
+
+    showing = showing_concept_id(question_id)
+    if showing is not None:
+        return showing
     return f"self:lived:{question_id}"
 
 
@@ -763,28 +953,108 @@ def with_fit_text(answer, fit_text: str):
     return replace(answer, fit_text=str(fit_text or "").strip())
 
 
+def normalize_definition_text(text: str) -> str:
+    """Whitespace-only comparison for a re-test. Spacing is not a move."""
+    return " ".join(str(text or "").split())
+
+
+def shows_previous_definition(*, graph_enabled: bool, question_id: str) -> bool:
+    """True when the prompt renders the previous self-definition.
+
+    Only the body question does: the stored definition answers it and no other question.
+    Lived questions render a lived prior instead. Hub's lineage uses this
+    same predicate, so the stored run id is the section the prompt built.
+    """
+    return bool(graph_enabled) and question_id == BODY_QUESTION_ID
+
+
+def rendered_definition_run_id(
+    latest: Optional[SelfDefinition], *, shows_definition: bool
+) -> Optional[str]:
+    """The run id `_previous_section` put in the prompt, or None when that section was not shown."""
+    if not shows_definition or latest is None:
+        return None
+    run_id = str(latest.run_id or "").strip()
+    return run_id or None
+
+
+def _same_shown_definition(content: str, prior_content: str) -> bool:
+    """Whitespace is not a move. Neither is a fit that only applies the character cap.
+
+    The stored row is sometimes the full text and sometimes that text cut at
+    SELF_DEFINITION_TEXT_CAP. Comparing both sides after the same cut keeps
+    that pair unchanged. A rewrite whose words differ still moves. Issue #5414.
+    """
+    if normalize_definition_text(content) == normalize_definition_text(prior_content):
+        return True
+    capped_now = normalize_definition_text(fit_to_budget(content, SELF_DEFINITION_TEXT_CAP))
+    capped_prior = normalize_definition_text(fit_to_budget(prior_content, SELF_DEFINITION_TEXT_CAP))
+    return bool(capped_now) and capped_now == capped_prior
+
+
+def definition_retest(
+    *,
+    content: str,
+    rendered_run_id: Optional[str],
+    prior_exists: bool,
+    prior_content: Optional[str],
+    prior_entry_id_override: Optional[str] = None,
+) -> tuple[Optional[str], str]:
+    """(prior_entry_id, retest_outcome) measured from the prompt, never from the model's `revises`.
+
+    A rendered run that was never mirrored is no_prior and the edge stays NULL.
+    No rendered run is the same outcome. A row that exists whose text could not
+    be read is unreadable, and the edge stays so the link is not dropped."""
+    rendered = str(rendered_run_id or "").strip()
+    if not rendered or not prior_exists:
+        return None, "no_prior"
+    prior_entry_id = prior_entry_id_override or f"self-definition:{rendered}"
+    if prior_content is None:
+        return prior_entry_id, "unreadable"
+    if _same_shown_definition(content, prior_content):
+        return prior_entry_id, "unchanged"
+    return prior_entry_id, "moved"
+
+
 def build_self_definition_history_write(
-    definition: Optional[SelfDefinition], *, version: int
+    definition: Optional[SelfDefinition],
+    *,
+    version: int,
+    prior_entry_id: Optional[str] = None,
+    retest_outcome: Optional[str] = None,
+    concept_id: str = SELF_CONCEPT_ID,
+    entry_id: Optional[str] = None,
 ) -> Optional[SelfConceptHistoryV1]:
     """The append-only row, or None when there is nothing substantive to
     append. `None` is a refusal, not an error: the caller logs which."""
     if definition is None or not definition.is_substantive:
         return None
+    content = mirrored_content(definition)
     evidence = list(definition.evidence)
     own_ref = worldview_evidence_ref(definition.run_id)
     if own_ref not in evidence:
         evidence.append(own_ref)
+    resolved_entry_id = (
+        entry_id
+        or (
+            f"self-body:{definition.run_id}"
+            if concept_id == SELF_BODY_CONCEPT_ID
+            else f"self-definition:{definition.run_id}"
+        )
+    )
     return SelfConceptHistoryV1(
         # Keyed on the run, not a fresh uuid: the durable finish event can be
         # re-delivered (runner restart) and the in-process fallback can race a
         # late dispatch. sql-writer upserts on the primary key, so a second
         # fire for the same run updates one row instead of appending twice.
-        entry_id=f"self-definition:{definition.run_id}",
-        concept_id=SELF_CONCEPT_ID,
+        entry_id=resolved_entry_id,
+        concept_id=concept_id,
         version=max(1, int(version)),
-        content=mirrored_content(definition),
+        content=content,
         evidence_refs=evidence[: SELF_DEFINITION_EVIDENCE_CAP + 1],
         produced_by=SELF_DEFINITION_PRODUCER,
+        prior_entry_id=prior_entry_id,
+        retest_outcome=retest_outcome,
     )
 
 
@@ -800,7 +1070,7 @@ def self_definition_from_detail(detail: dict[str, Any] | None) -> Optional[SelfD
 def self_definition_to_detail(definition: Optional[SelfDefinition]) -> Optional[dict[str, Any]]:
     if definition is None:
         return None
-    return {
+    out: dict[str, Any] = {
         "run_id": definition.run_id,
         "text": definition.text,
         "evidence": list(definition.evidence),
@@ -808,6 +1078,13 @@ def self_definition_to_detail(definition: Optional[SelfDefinition]) -> Optional[
         "written_at": definition.written_at,
         "fit_text": definition.fit_text,
     }
+    if definition.question_id:
+        out["question_id"] = definition.question_id
+    if definition.still_stands:
+        out["still_stands"] = True
+    if definition.change_note:
+        out["change_note"] = definition.change_note
+    return out
 
 
 def build_lived_answer_history_write(
@@ -824,15 +1101,43 @@ def build_lived_answer_history_write(
     own_ref = lived_worldview_evidence_ref(answer.run_id)
     if own_ref not in evidence:
         evidence.append(own_ref)
-    entry_id = f"self-lived:{answer.run_id}"
-    if per_question:
-        entry_id += f":{answer.question_id}"
+    from orion.curiosity.self_showing import (
+        SHOWING_READOUT_REF_PREFIX,
+        is_showing_question,
+        showing_surface,
+    )
+
+    if is_showing_question(answer.question_id):
+        surface = showing_surface(answer.question_id) or answer.question_id
+        entry_id = f"self-showing:{answer.run_id}"
+        if per_question:
+            entry_id += f":{surface}"
+    else:
+        entry_id = f"self-lived:{answer.run_id}"
+        if per_question:
+            entry_id += f":{answer.question_id}"
+    refs = evidence[: SELF_DEFINITION_EVIDENCE_CAP + 1]
+    if is_voice_question(answer.question_id):
+        # Orion's own citations keep the usual cap (24, as every lived answer read from the graph);
+        # the derived refs go AFTER it and are never cut, and never push a citation out (Orion on
+        # #4325, round 2 Q7): the answer's own worldview ref, the run's voice_readout ref, and one
+        # ref per built habit (the node's habit properties are the one record of the choice).
+        derived_prefixes = (HABIT_REF_PREFIX, READOUT_REF_PREFIX)
+        cited = [r for r in evidence if r != own_ref and not str(r).startswith(derived_prefixes)]
+        readout = [r for r in evidence if str(r).startswith(READOUT_REF_PREFIX)]
+        refs = cited[:SELF_DEFINITION_EVIDENCE_CAP] + [own_ref] + readout + choice_refs(answer.habits)
+    elif is_showing_question(answer.question_id):
+        # Match voice parity: keep Orion's own citations up to the 24-cite cap, and place own_ref
+        # plus showing_readout:<run_id> after the cap so they are never truncated.
+        cited = [r for r in evidence if r != own_ref and not str(r).startswith(SHOWING_READOUT_REF_PREFIX)]
+        readout = [r for r in evidence if str(r).startswith(SHOWING_READOUT_REF_PREFIX)]
+        refs = cited[:SELF_DEFINITION_EVIDENCE_CAP] + [own_ref] + readout
     return SelfConceptHistoryV1(
         entry_id=entry_id,
         concept_id=lived_concept_id(answer.question_id),
         version=max(1, int(version)),
         content=mirrored_content(answer),
-        evidence_refs=evidence[: SELF_DEFINITION_EVIDENCE_CAP + 1],
+        evidence_refs=refs,
         produced_by=SELF_DEFINITION_PRODUCER,
     )
 
@@ -856,7 +1161,313 @@ def lived_answer_to_detail(answer: Optional[LivedAnswer]) -> Optional[dict[str, 
         "revises": answer.revises,
         "written_at": answer.written_at,
         "fit_text": answer.fit_text,
+        **{habit_property(name): value for name, value in answer.habits.items()},
     }
+
+
+# --- the lived gist ----------------------------------------------------------
+#
+# Spec: docs/superpowers/specs/2026-12-02-lived-answers-gist-and-relevance-design.md, sections 1-2c.
+# After Orion answers a pinned lived question, Orion also writes a short version (the gist, one or
+# two sentences), then checks in a second short reply that the gist claims nothing the answer does
+# not say. A gist is its own self_concept_history row in its own lineage, `self:lived_gist:<qid>`,
+# tied to the answer row it speaks for by an evidence ref. Code never writes or cuts a gist: a
+# reply that fails a check is refused and nothing is shown for that answer.
+
+SELF_GIST_TAG = "curiosity_self_gist"
+SELF_GIST_CHECK_TAG = "curiosity_self_gist_check"
+LIVED_GIST_CONCEPT_PREFIX = "self:lived_gist:"
+LABEL_LIVED_GIST_RETIRE = "LivedGistRetire"
+
+# Juniper, 2026-12-02 (#4301 question 3): accept 30 to 200 characters, refuse the rest. Never cut.
+GIST_MIN_CHARS = 30
+GIST_MAX_CHARS = 200
+
+# Fixed evidence-ref prefixes Hub writes on gist rows. Readers parse these, never free text.
+GIST_ANSWER_REF_PREFIX = "self_concept_history:"
+GIST_RETIRES_REF_PREFIX = "retires:self_concept_history:"
+GIST_WRITTEN_BY_REF_PREFIX = "written_by:"
+GIST_FROM_REF_PREFIX = "gist_from:"
+# The check hop's outcome on a stored gist: "check:no" (the writer's text passed as written) or
+# "check:corrected" (the check hop rewrote it; that text was not checked a second time).
+GIST_CHECK_REF_PREFIX = "check:"
+GIST_CHECK_OUTCOMES = ("no", "corrected")
+# Where a stored gist came from: the run's own answer, the one-per-run catch-up, the one-time
+# backfill script, or Orion's retire-and-replace.
+GIST_ORIGINS = ("own", "catch_up", "backfill", "retire")
+
+# The pairing states the reader reports per question (spec section 3).
+GIST_STATE_CURRENT = "current"
+GIST_STATE_MISSING = "missing"
+GIST_STATE_STALE = "stale"
+GIST_STATE_RETIRED = "retired"
+
+
+def lived_gist_concept_id(question_id: str) -> str:
+    """The self_concept_history lineage of one pinned question's gists (and retires)."""
+    return f"{LIVED_GIST_CONCEPT_PREFIX}{question_id}"
+
+
+def lived_answer_entry_id(run_id: str, question_id: str, *, per_question: bool = False) -> str:
+    """The entry id `build_lived_answer_history_write` gives a run's answer row."""
+    return f"self-lived:{run_id}" + (f":{question_id}" if per_question else "")
+
+
+def lived_gist_entry_id(run_id: str, question_id: str, *, per_question: bool = False) -> str:
+    """The gist row's entry id: same per-question rule as the answer row it belongs to. A catch-up
+    or retire gist always carries the question (it is never the run's own answer)."""
+    return f"self-lived-gist:{run_id}" + (f":{question_id}" if per_question else "")
+
+
+def backfill_gist_entry_id(day: str, question_id: str) -> str:
+    """`self-lived-gist:backfill-<date>:<question_id>` (spec section 1)."""
+    return f"self-lived-gist:backfill-{day}:{question_id}"
+
+
+def accept_gist_text(raw: str, original: str) -> str:
+    """The gist hop's reply as a usable gist, or "" to refuse it. Never cuts.
+
+    A leading meta line ("Here is the short version:") and wrapping quotes are dropped, and lines
+    are joined with a space. Refused: empty or error text, under GIST_MIN_CHARS or over
+    GIST_MAX_CHARS, and a reply where fewer than half its content words appear in ``original``.
+    This only catches shape. It cannot see a dropped "not" or a changed claim: the check hop
+    (`resolve_gist_check`) asks Orion that."""
+    from orion.cognition.cortex_payload_extract import looks_like_error_text
+
+    text = str(raw or "").strip()
+    lead = _FIT_LEAD_IN.match(text)
+    if lead is not None:
+        # A meta line ("Here is my short version:") is dropped. A first line that uses the
+        # answer's own words is Orion's text, not a lead-in: refuse rather than drop it.
+        lead_words = _content_words(lead.group(0))
+        if lead_words and len(lead_words & _content_words(original)) / len(lead_words) > 0.5:
+            return ""
+        text = text[lead.end():].strip()
+    text = " ".join(part.strip() for part in text.splitlines() if part.strip())
+    # Only a matching pair of wrapping quotes is removed; a lone quote is Orion's text.
+    for left, right in (('"', '"'), ("“", "”")):
+        if len(text) >= 2 and text.startswith(left) and text.endswith(right):
+            text = text[1:-1].strip()
+            break
+    if not text or looks_like_error_text(text):
+        return ""
+    if len(text) < GIST_MIN_CHARS or len(text) > GIST_MAX_CHARS:
+        return ""
+    words = _content_words(text)
+    if not words or len(words & _content_words(original)) / len(words) < FIT_MIN_WORD_OVERLAP:
+        return ""
+    return text
+
+
+_CHECK_FIRST_LINE = re.compile(r"^[\s*_`>#-]*(yes|no)\b[\s*_`.,:;!-]*", re.IGNORECASE)
+# A label before a correction ("Corrected:", "Short version: ..."). The correction must be the
+# short version alone, so a labelled reply is refused rather than stored with its label.
+_CHECK_LABEL = re.compile(r"^\s*[A-Za-z][A-Za-z ]{0,39}:")
+
+
+def parse_gist_check(raw: str) -> tuple[str, str]:
+    """The check hop's reply as ``(verdict, rest)``. ``verdict`` is "yes", "no" or "" (unparsed).
+
+    The first non-empty line must be yes or no (markdown and trailing punctuation allowed). That is
+    a fixed two-value reply format, not a word list over meaning. ``rest`` is the lines AFTER the
+    first: on "yes" they hold the corrected short version. Anything else on the first line is
+    commentary and never becomes part of a correction."""
+    text = str(raw or "").strip()
+    if not text:
+        return "", ""
+    first, _, tail = text.partition("\n")
+    m = _CHECK_FIRST_LINE.match(first)
+    if m is None:
+        return "", ""
+    return m.group(1).lower(), tail.strip()
+
+
+def resolve_gist_check(raw: str, *, answer: str, gist: str) -> tuple[str, str]:
+    """``(outcome, accepted_gist)`` from the check hop's reply.
+
+    ``no`` -> ("no", gist). ``yes`` with a correction that passes `accept_gist_text` ->
+    ("corrected", correction), accepted without a second check (one round, so the hop is bounded).
+    ``yes`` with no usable correction -> ("refused", ""). Anything else -> ("unparsed", "")."""
+    verdict, rest = parse_gist_check(raw)
+    if verdict == "no":
+        return "no", gist
+    if verdict == "yes":
+        labelled = bool(rest) and _CHECK_LABEL.match(rest.splitlines()[0]) is not None
+        corrected = accept_gist_text(rest, answer) if rest and not labelled else ""
+        return ("corrected", corrected) if corrected else ("refused", "")
+    return "unparsed", ""
+
+
+def build_lived_gist_history_write(
+    *,
+    question_id: str,
+    gist: str,
+    answer_entry_id: str,
+    entry_id: str,
+    version: int,
+    model_label: str = "",
+    origin: str = "own",
+    check: str = "",
+) -> Optional[SelfConceptHistoryV1]:
+    """The gist row, or None when the gist or its pairing is missing. ``content`` is the gist
+    exactly as accepted; the first ref names the answer row it speaks for."""
+    text = str(gist or "").strip()
+    if not text or not answer_entry_id or not valid_question_id(question_id):
+        return None
+    refs = [f"{GIST_ANSWER_REF_PREFIX}{answer_entry_id}"]
+    refs.append(f"{GIST_WRITTEN_BY_REF_PREFIX}{(model_label or 'unknown').strip()[:120]}")
+    refs.append(f"{GIST_FROM_REF_PREFIX}{origin if origin in GIST_ORIGINS else 'own'}")
+    if check in GIST_CHECK_OUTCOMES:
+        refs.append(f"{GIST_CHECK_REF_PREFIX}{check}")
+    return SelfConceptHistoryV1(
+        entry_id=entry_id,
+        concept_id=lived_gist_concept_id(question_id),
+        version=max(1, int(version)),
+        content=text,
+        evidence_refs=refs,
+        produced_by=SELF_DEFINITION_PRODUCER,
+    )
+
+
+def build_lived_gist_retire_write(
+    *,
+    question_id: str,
+    reason: str,
+    retired_gist_entry_id: str,
+    answer_entry_id: str,
+    entry_id: str,
+    version: int,
+) -> Optional[SelfConceptHistoryV1]:
+    """A retire row in the gist lineage: it hides the gist it names until Orion writes a new one.
+    ``content`` is Orion's reason; `retires:` is the fixed ref prefix readers look for."""
+    if not retired_gist_entry_id or not answer_entry_id or not valid_question_id(question_id):
+        return None
+    return SelfConceptHistoryV1(
+        entry_id=entry_id,
+        concept_id=lived_gist_concept_id(question_id),
+        version=max(1, int(version)),
+        content=(str(reason or "").strip() or "retired without a reason")[:SELF_DEFINITION_TEXT_CAP],
+        evidence_refs=[
+            f"{GIST_RETIRES_REF_PREFIX}{retired_gist_entry_id}",
+            f"{GIST_ANSWER_REF_PREFIX}{answer_entry_id}",
+            f"{GIST_FROM_REF_PREFIX}retire",
+        ],
+        produced_by=SELF_DEFINITION_PRODUCER,
+    )
+
+
+def _refs(row: Any) -> list[str]:
+    raw = row.get("evidence_refs") if isinstance(row, dict) else getattr(row, "evidence_refs", None)
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            raw = [raw]
+    return [str(r) for r in (raw or []) if r]
+
+
+def gist_row_answer_entry_id(row: Any) -> str:
+    """The answer entry id a gist (or retire) row is paired to, or ""."""
+    for ref in _refs(row):
+        if ref.startswith(GIST_ANSWER_REF_PREFIX):
+            return ref.removeprefix(GIST_ANSWER_REF_PREFIX)
+    return ""
+
+
+def gist_row_retires(row: Any) -> str:
+    """The gist entry id a retire row hides, or "" when the row is a gist."""
+    for ref in _refs(row):
+        if ref.startswith(GIST_RETIRES_REF_PREFIX):
+            return ref.removeprefix(GIST_RETIRES_REF_PREFIX)
+    return ""
+
+
+def gist_row_written_by(row: Any) -> str:
+    for ref in _refs(row):
+        if ref.startswith(GIST_WRITTEN_BY_REF_PREFIX):
+            return ref.removeprefix(GIST_WRITTEN_BY_REF_PREFIX)
+    return ""
+
+
+def current_gist(answer_entry_id: str, gist_rows_newest_first: Iterable[Any]) -> tuple[str, Any]:
+    """The pairing rule (spec section 1): ``(state, row)`` for one question.
+
+    Only the NEWEST row of the gist lineage counts. It is ``current`` when it names
+    ``answer_entry_id`` and is a gist; ``retired`` when it names that answer and is a retire row;
+    ``stale`` when it names an older answer (a gist always speaks for the answer next to it);
+    ``missing`` when the lineage is empty. ``row`` is the newest row, or None."""
+    newest = next(iter(gist_rows_newest_first), None)
+    if newest is None or not answer_entry_id:
+        return GIST_STATE_MISSING, newest
+    if gist_row_answer_entry_id(newest) != answer_entry_id:
+        return GIST_STATE_STALE, newest
+    if gist_row_retires(newest):
+        return GIST_STATE_RETIRED, newest
+    return GIST_STATE_CURRENT, newest
+
+
+# `:LivedGistRetire` -- Orion retires or replaces a gist they think is wrong (spec section 2b).
+
+@dataclass(frozen=True)
+class LivedGistRetire:
+    run_id: str
+    question_id: str
+    gist_entry_id: str
+    reason: str = ""
+    replacement: str = ""
+    written_at: Optional[int] = None
+
+
+def lived_gist_retire_merge_lines(
+    *, run_id: str = "<RUN_ID>", question_id: str, gist_entry_id: str,
+) -> list[str]:
+    """The `:LivedGistRetire` MERGE offered next to each current gist, one clause per line."""
+    return [
+        f'MERGE (r:{LABEL_LIVED_GIST_RETIRE} {{run_id: "{run_id}", question_id: "{question_id}"}})',
+        "SET",
+        f'  r.gist_entry_id = "{gist_entry_id}",',
+        '  r.reason = "<why the short version is wrong>",',
+        '  r.replacement = "<a new short version, or empty>",',
+        "  r.written_at = timestamp()",
+    ]
+
+
+def lived_gist_retire_merge_cypher(**kwargs: Any) -> str:
+    return " ".join(line.strip() for line in lived_gist_retire_merge_lines(**kwargs))
+
+
+def lived_gist_retires_for_run_cypher(run_id: str) -> str:
+    rid = _check_run_id(run_id)
+    return (
+        f"MATCH (r:{LABEL_LIVED_GIST_RETIRE}) WHERE r.run_id = '{rid}' "
+        "RETURN r.run_id AS run_id, r.question_id AS question_id, "
+        "r.gist_entry_id AS gist_entry_id, r.reason AS reason, "
+        "r.replacement AS replacement, r.written_at AS written_at "
+        f"ORDER BY r.written_at DESC LIMIT {LIVED_OPEN_QUESTIONS_CAP * 4}"
+    )
+
+
+def read_lived_gist_retires(reader: WorldviewReader, run_id: str) -> list[LivedGistRetire]:
+    """One retire per question this run wrote, newest wins. Never raises."""
+    try:
+        rows = reader.query(lived_gist_retires_for_run_cypher(run_id))
+    except (WorldviewUnavailable, ValueError):
+        return []
+    out: dict[str, LivedGistRetire] = {}
+    for row in rows or []:
+        qid = valid_question_id(row.get("question_id"))
+        gist_id = str(row.get("gist_entry_id") or "").strip()
+        if not qid or not gist_id or qid in out:
+            continue
+        out[qid] = LivedGistRetire(
+            run_id=str(row.get("run_id") or run_id),
+            question_id=qid,
+            gist_entry_id=gist_id,
+            reason=str(row.get("reason") or "").strip(),
+            replacement=str(row.get("replacement") or "").strip(),
+            written_at=_as_int(row.get("written_at")),
+        )
+    return list(out.values())
 
 
 # --- the records ledger ------------------------------------------------------
@@ -887,9 +1498,24 @@ LEDGER_TS_COLUMNS: dict[str, str] = {
 # What stopped writing, when and why (2026-10-30, fold of self-study into curiosity).
 # A ledger count that freezes looks the same as a part of Orion that died. When a producer
 # is retired on purpose, the ledger says so under that table's row, so a self-inquiry run
-# reads a frozen count as a decision with a date, not as a fault to chase. Code-owned text:
-# add a line here in the same patch that retires a producer of one of these tables.
+# reads a frozen count as a decision with a date, not as a fault to chase. The same note
+# covers a count that jumps because a new row kind started (chat_stance_belief_log,
+# 2026-12-04: one classification row per successful stance_react). Code-owned text:
+# add a line here in the same patch that retires a producer of one of these tables,
+# or that adds a row kind a count would misread as more turns.
 LEDGER_RETIREMENTS: dict[str, tuple[str, ...]] = {
+    "chat_stance_belief_log": (
+        "from 2026-12-04 every successful stance_react writes a classification row "
+        "(the grounding stance step: hub chat, reading, curiosity, and outreach). "
+        "The classification row has interaction_regime or task_mode set and no anchors. "
+        "On a non-chat turn it is often the only row for that correlation id. "
+        "A chat turn may also have a belief row beside it. "
+        "A jump in this count is those classification rows, not more turns. "
+        "On a hub row raw_interaction_regime, raw_task_mode, and classification_mutated stay null. "
+        "Null means enforce did not run. It does not mean enforce ran and changed nothing.",
+        "accepted 2026-12-04: about 600 extra rows a day, append-only, no retention bound in this change. "
+        "A bound is a later follow-up (issue #4435).",
+    ),
     "self_concept_history": (
         "retired 2026-10-30: the daily self-study reflection (produced_by='layer3_reflect') "
         "no longer writes here -- nothing read it, and self-inquiry does that work now. "
@@ -901,8 +1527,7 @@ LEDGER_RETIREMENTS: dict[str, tuple[str, ...]] = {
     "self_knowledge_items": (
         "retired 2026-11: the daily repo/hardware/behavior scan no longer writes here, and "
         "Self Atlas (its clusters and its graph orion_substrate_self) is gone. The last row "
-        "shows when it stopped; old rows stay as history. For what you are made of now, run "
-        "`python -P -m orion.dig body` (your organs, live) or `python -P -m orion.dig inventory now`; "
+        "shows when it stopped; old rows stay as history. For your body now, use the dig commands; "
         "for stance, read chat_stance_belief_log.",
     ),
 }
@@ -995,7 +1620,7 @@ def disposition_naming_for_run_cypher(run_id: str) -> str:
 
 
 def disposition_naming_evidence_cypher(run_id: str) -> str:
-    """One row per evidence entry (FalkorDB can return a list property as a string)."""
+    """One row per evidence entry. Same history as `self_definition_evidence_cypher`."""
     rid = _check_run_id(run_id)
     return (
         f"MATCH (n:{LABEL_DISPOSITION_NAMING}) WHERE n.run_id = '{rid}' "
@@ -1027,12 +1652,12 @@ def read_disposition_naming(reader: WorldviewReader, run_id: str) -> Optional[di
 
 
 def pinned_floor_overdue(
-    pool: Any, *, pinned_floor_days: float, now: Any
+    pool: Any, *, pinned_floor_days: float, now: Any, door_enabled: bool = True
 ) -> bool:
     """True when a pinned lived question is overdue -- the same test `pick_question` uses for
     Juniper's floor. The naming branch yields to it: the floor is never displaced."""
     from orion.curiosity.self_question_pool import _eligible, _needs_pinned_floor
 
     return any(
-        _needs_pinned_floor(q, pinned_floor_days=pinned_floor_days, now=now) for q in _eligible(pool)
+        _needs_pinned_floor(q, pinned_floor_days=pinned_floor_days, now=now) for q in _eligible(pool, door_enabled=door_enabled)
     )

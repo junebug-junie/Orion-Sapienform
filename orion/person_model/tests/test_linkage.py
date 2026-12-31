@@ -82,7 +82,7 @@ def test_best_per_candidate_prefers_the_strongest_claim(cfg, ctx):
 
 @pytest.mark.parametrize("label,want", [
     ("orion/harness/finalize.py", True), ("orion:vision:frames", True), ("orion_identity.yaml", True),
-    ("orion_readonly user", True), ("orion-*", True), ("orion hub", False), ("Mary-Jane", False), ("juniper feld", False),
+    ("orion_readonly user", True), ("orion-*", True), ("orion hub", False), ("Mary-Jane", False), ("juniper quill", False),
 ])
 def test_code_identifier_shape_rule(label, want):
     assert L.is_code_identifier(label) is want
@@ -98,11 +98,11 @@ def test_exact_match_does_not_double_count_the_embedding(cfg):
 
 def test_name_plus_words_needs_to_have_been_written_as_a_name(cfg):
     """'claude motor' reads like a name when title-cased, but she never wrote it as one."""
-    mentioned = {"juniper feld"}
+    mentioned = {"juniper quill"}
     ctx = L.LinkageContext(is_person_name=lambda s: True, mentioned_as_person=lambda s: s.lower() in mentioned)
     a = L.Anchor("a", "juniper")
     assert L.decide(a, L.Candidate("c1", "juniper motor"), cfg, ctx).relation == "facet_of"
-    full = L.decide(a, L.Candidate("c2", "juniper feld"), cfg, ctx)
+    full = L.decide(a, L.Candidate("c2", "juniper quill"), cfg, ctx)
     assert full.relation == "same_as" and full.group == "needs_your_call"
 
 

@@ -17,9 +17,20 @@ assistant events, the resume message as a plain ``user`` event, and
 ``result`` = the tail only. So the resume message is the one reliable marker.
 
 Rule: a text piece followed by the resume message is a HEAD; the next assistant
-text continues it. Any other user event (a tool result, a compaction summary,
-a nudge) ends the continuation: the earlier piece was mid-work prose, not the
-answer. A next piece that opens the way the head opened is a rewrite from the
+text continues it. Any other user event (a tool result, a nudge) ends the
+continuation: the earlier piece was mid-work prose, not the answer.
+
+One exception, for a turn that writes one long answer (``long_answer``: Orion's day
+letter): the CLI compacted right after the cut. The model then looks up
+where it stopped (tool calls) and writes the rest, so the head is set aside, not
+dropped, and joined when the next piece opens mid-sentence after a head that
+stopped mid-sentence. Live 2026-12-21 (Orion's day letter, session 26004ae9): the
+first 13,455 characters ended "...I'd had two dreams, glass", 15 tool calls
+followed, and the stored letter began "corridors and missed timeouts". When the next
+piece neither continues nor restarts the head, ``lost_head`` says so: the draft is half
+an answer. Other turns drop the head as before; theirs may be mid-work prose.
+
+A next piece that opens the way the head opened is a rewrite from the
 top, not a continuation, and replaces the head (the model often ignores
 "resume directly": 9 of the 23 cut JSON answers in the governor's transcripts,
 2026-10-20..31; the other 14 continued mid-string).
@@ -32,7 +43,7 @@ import re
 from typing import Any, Optional
 
 from orion.core.redact import redact_secrets
-from orion.fcc.context_budget import is_provider_error_envelope
+from orion.fcc.context_budget import is_cli_error_line, is_compact_summary_draft, is_provider_error_envelope
 
 #: Fixed opening of the CLI's output-cap recovery message (Claude Code 2.1.x).
 OUTPUT_CAP_RESUME_PREFIX = "Output token limit hit."
@@ -75,6 +86,8 @@ def is_output_cap_resume_event(event: Any) -> bool:
 RESTART_PREFIX_CHARS = 32
 #: How far into the new piece the head's opening may sit (a lead-in line or fence).
 RESTART_SEARCH_CHARS = 200
+#: A set-aside piece shorter than this is a lead-in ("Let me read the day first."), not half an answer.
+LOST_HEAD_MIN_CHARS = 400
 _FENCE_OPEN = re.compile(r"^\s*```[a-zA-Z]*\s*")
 #: A fence opener line at the very top of a continuation piece (the line break is eaten too).
 #: Requires a language tag: a bare ``` at the top of a continuation is usually the
@@ -116,11 +129,22 @@ def _is_restart(head: str, tail: str) -> bool:
     return k >= 8 and a[:k] in b[: RESTART_SEARCH_CHARS + k]
 
 
+def _continues_mid_sentence(head: str, piece: str) -> bool:
+    """True when ``head`` stops inside a sentence and ``piece`` opens inside one."""
+    end, start = head.rstrip()[-1:], piece.lstrip()[:1]
+    return (end.isalnum() or end in ",;-–—(") and start.islower()
+
+
 class OutputCapStitcher:
     """Feed every stream event to ``observe``; pass the draft through ``stitch``."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, long_answer: bool = False) -> None:
+        self._long_answer = long_answer
         self._head = ""
+        #: A head that a CLI compaction came after: joined only to a piece that continues it.
+        self._set_aside = ""
+        #: Earlier set-aside heads that nothing continued before the next one was cut.
+        self._dropped: list[str] = []
         self._cur_id: Optional[str] = None
         self._cur_text = ""
         #: How many output-cap continuations this turn stitched (telemetry).
@@ -147,12 +171,36 @@ class OutputCapStitcher:
             if is_output_cap_resume_event(raw):
                 # A middle piece can re-open the fence too (cleaned before it joins the head,
                 # or the parity check would turn off for the pieces after it).
-                self._head += _drop_reopened_fence(self._head, self._cur_text)
+                if self._joins_set_aside(self._cur_text):
+                    self._head = self._join_set_aside(self._cur_text)
+                    self._set_aside = ""
+                else:
+                    self._head += _drop_reopened_fence(self._head, self._cur_text)
                 self.continuations += 1
             else:
+                if self._long_answer and self._head.strip() and is_compact_summary_draft(_text_of(_message(raw))):
+                    if self._set_aside:
+                        self._dropped.append(self._set_aside.strip())
+                    self._set_aside = self._head
                 self._head = ""
             self._cur_id = None
             self._cur_text = ""
+
+    def _joins_set_aside(self, piece: str) -> bool:
+        return bool(not self._head and self._set_aside and _continues_mid_sentence(self._set_aside, piece))
+
+    def _join_set_aside(self, piece: str) -> str:
+        # The model starts again at a word here, not at the exact character of the cut, and may repeat the last one.
+        head, last = self._set_aside.rstrip(), self._set_aside.split()[-1]
+        if piece.split()[:1] == [last]:
+            return head + piece.lstrip()[len(last):]
+        return f"{head} {piece.lstrip()}"
+
+    def lost_head(self, draft: str) -> bool:
+        """True when a cut-off first half is in no part of ``draft``, and ``draft`` is not the answer written again: it
+        opens as the half did (so does a joined one), or with a title. A short piece was a lead-in, not half an answer."""
+        return not draft.lstrip().startswith("# ") and any(
+            len(h) >= LOST_HEAD_MIN_CHARS and not _is_restart(h, draft) for h in (*self._dropped, self._set_aside.strip()))
 
     @property
     def head(self) -> str:
@@ -167,6 +215,8 @@ class OutputCapStitcher:
         mid-thought", so a stripped leading space would glue two words. The
         caller re-applies its own secret redaction to the stitched result.
         """
+        if text and self._joins_set_aside(text):
+            return self._join_set_aside(text).strip()
         head = self._head.strip()
         if not head or not text or text.lstrip().startswith(head):
             return text
@@ -208,10 +258,11 @@ class OutputCapStitcher:
         etype = raw.get("type")
         if etype == "result" and (raw.get("is_error") is True
                                   or raw.get("subtype") not in (None, "success")):
-            self._head = ""
+            self._head = self._set_aside = ""
             return text
-        if is_provider_error_envelope(text):
-            self._head = ""
+        if is_provider_error_envelope(text) or (
+                etype == "assistant" and _message(raw).get("model") == "<synthetic>" and is_cli_error_line(text)):
+            self._head = self._set_aside = ""    # the CLI's own error line is never the rest of an answer
             return text
         if etype == "result" or (etype == "assistant" and _text_of(_message(raw)).strip()):
             return self.stitch(text)

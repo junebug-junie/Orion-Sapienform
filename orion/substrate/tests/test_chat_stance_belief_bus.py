@@ -152,6 +152,9 @@ def test_publish_carries_stance_classification_when_given(monkeypatch):
     assert payload["task_mode"] == "identity_dialogue"
     assert payload["anchor_summary"] is None
     assert payload["degraded_producers"] == []
+    assert payload["raw_interaction_regime"] is None
+    assert payload["raw_task_mode"] is None
+    assert payload["classification_mutated"] is None
 
 
 def test_publish_stance_classification_fields_default_to_none(monkeypatch):
@@ -173,6 +176,42 @@ def test_publish_stance_classification_fields_default_to_none(monkeypatch):
     payload = json.loads(data.decode("utf-8"))["payload"]
     assert payload["interaction_regime"] is None
     assert payload["task_mode"] is None
+    assert payload["raw_interaction_regime"] is None
+    assert payload["raw_task_mode"] is None
+    assert payload["classification_mutated"] is None
+
+
+def test_publish_classification_payload_keeps_raw_and_null_anchor(monkeypatch):
+    """Channel chat_stance.belief.write.v1: classification row has a null
+    anchor_summary, non-null regime/mode, and the pre-mutation values."""
+    monkeypatch.setenv("ORION_BUS_ENABLED", "true")
+    fake_client = _FakeRedisClient()
+    monkeypatch.setattr(bus_module, "_sync_redis", lambda: fake_client)
+
+    bus_module.publish_chat_stance_belief_log_sync(
+        anchors=None,
+        degraded_producers=None,
+        lineage=None,
+        ctx={"correlation_id": "corr-raw", "session_id": "sess-raw"},
+        interaction_regime="relational",
+        task_mode="reflective_dialogue",
+        raw_interaction_regime="instrumental",
+        raw_task_mode="direct_response",
+        classification_mutated=True,
+    )
+
+    assert len(fake_client.published) == 1
+    channel, data = fake_client.published[0]
+    assert channel == bus_module.CHANNEL_CHAT_STANCE_BELIEF_WRITE
+    decoded = json.loads(data.decode("utf-8"))
+    assert decoded["kind"] == "chat_stance.belief.write.v1"
+    payload = decoded["payload"]
+    assert payload["anchor_summary"] is None
+    assert payload["interaction_regime"] == "relational"
+    assert payload["task_mode"] == "reflective_dialogue"
+    assert payload["raw_interaction_regime"] == "instrumental"
+    assert payload["raw_task_mode"] == "direct_response"
+    assert payload["classification_mutated"] is True
 
 
 def test_sync_redis_does_not_retry_connect_within_cooldown_after_failure(monkeypatch):

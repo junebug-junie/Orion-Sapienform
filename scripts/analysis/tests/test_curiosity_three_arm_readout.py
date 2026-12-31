@@ -109,6 +109,7 @@ def test_render_speaks_plainly_and_names_unknown_answers():
     text = ro.render(out)
     assert "replica plan" in text and "RUNNING" in text and "Answers to Prime: UNKNOWN" in text
     assert ro.render(ro.build_report([], [], now=START, permutations=10)).count("has not started") == 1
+    assert "random draw is not live yet" in ro.render(ro.build_report([], [], now=START, permutations=10))
 
 
 def test_before_the_stop_the_outcome_numbers_are_hidden():
@@ -117,6 +118,16 @@ def test_before_the_stop_the_outcome_numbers_are_hidden():
     assert "mean_nats" not in out["as_treated"]["plan_used"]
     text = ro.render(out)
     assert "nats," not in text and "As treated" not in text and "hidden until the stop" in text
+
+
+def test_the_stopped_readout_names_the_blind_guard_to_lift_and_the_running_one_does_not():
+    repo = Path(__file__).resolve().parents[3]
+    assert (repo / ro.BLIND_GUARD_SQL).is_file()
+    stopped = ro.build_report(arms_of(30, [0.0, 0.3], [0.0, 0.3], [0.0]), [], now=START + timedelta(days=181),
+                              permutations=50)
+    assert stopped["primary"]["read"] and ro.BLIND_GUARD_SQL in ro.render(stopped)
+    running = ro.build_report(arms_of(16, [0.5, 0.0], [0.0], [0.0]), [], now=START + timedelta(days=6), permutations=50)
+    assert ro.BLIND_GUARD_SQL not in ro.render(running)
 
 
 def test_runs_drawn_after_the_stop_never_change_the_verdict():
@@ -233,3 +244,18 @@ def test_no_cut_yet_is_left_out_and_a_failed_read_is_unknown_and_offsets_are_kep
     assert called == [START] and out["after"]["turns"] == 1
     assert ro.parse_cut("2026-10-30T00:00-06:00") == datetime(2026, 10, 30, 6, 0, tzinfo=timezone.utc)
     assert ro.parse_cut("2026-10-30T00:00") == datetime(2026, 10, 30, 0, 0, tzinfo=timezone.utc)
+
+
+def test_the_change_of_draw_is_read_from_the_rows_not_from_a_date():
+    """Orion's review of PR #5365: a row the old run-id rule does not explain is the proof the random draw is live."""
+    old = [dict(r, arm=ro.old_rule_arm(r)) for r in (run(i, UNC, 0.0, hours=i) for i in range(30))]
+    out = ro.build_report(old, [], now=START + timedelta(days=2), permutations=10, unrecorded=2)
+    assert out["draw"]["first_unexplained"] is None and "not live yet" in ro.render(out)
+    assert "2 finished runs since the start have no offer row" in ro.render(out)
+    wrong = {REP: VAL, VAL: UNC, UNC: REP}
+    new = [dict(r, arm=wrong[r["arm"]], decided_at=r["decided_at"] + timedelta(days=2)) for r in old[:6]]
+    census = ro.draw_census(old + new)
+    assert census == {"rows": 36, "first_unexplained": new[0]["decided_at"], "matched_before": 30, "after": 6,
+                      "matched_after": 0}
+    assert "explains all 30 runs before" in ro.render(ro.build_report(old + new, [], now=START + timedelta(days=3),
+                                                                     permutations=10))

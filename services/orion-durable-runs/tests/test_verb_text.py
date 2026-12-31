@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT), str(Path(__file__).resolve().parents[1])]
 
 from app.runner import DurableRunner, strict_final_text  # noqa: E402
+from orion.core.bus.async_service import RpcPublishedToNobody  # noqa: E402
 from orion.schemas.gpu_pool import GpuLeaseRefV1  # noqa: E402
 
 NOTE = "Yesterday I kept circling the hop written_at prior. " * 20
@@ -115,3 +116,23 @@ def test_call_verb_text_forwards_structured_output_options_but_never_lets_them_o
     assert request["options"]["policy_dispatch_only"] is True
     # No route/lease passed to _call_verb_text: the options may not smuggle one in either.
     assert "gpu_lease" not in request["options"] and request["options"]["llm_route"] == "agent"
+
+
+def test_verb_payload_runs_in_the_background_without_a_chat_stance_and_keeps_its_route():
+    """Lane routing is on live: without these a pick runs on the worker that answers Juniper and builds Orion's whole chat stance first."""
+    runner = _runner({"ok": False, "status": "fail"})
+    runner._bus = object()
+    got = asyncio.run(runner.verb_payload("explore_next_step", {"start": {}}, "quick_background", seat_wait_sec=30.0, timeout_sec=120.0,
+                                          options={"max_tokens": 64, "llm_route": "chat"}))
+    assert got == {"ok": False, "status": "fail"}       # a failed verb is an answer here
+    options = runner.sent[0][0]["options"]
+    assert (options["llm_route"], options["execution_lane"], options["llm_lane"]) == ("quick_background", "background", "chat")
+    assert options["skip_brain_reply_context"] is True and options["max_tokens"] == 64
+
+
+def test_verb_payload_without_a_bus_says_nobody_got_it():
+    runner = _runner({})
+    runner._bus = None
+    with pytest.raises(RpcPublishedToNobody):
+        asyncio.run(runner.verb_payload("explore_next_step", {}, "quick_background", seat_wait_sec=1.0, timeout_sec=1.0, options={}))
+    assert runner.sent == []

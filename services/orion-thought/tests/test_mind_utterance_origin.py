@@ -128,3 +128,11 @@ def test_build_light_mind_request_carries_the_turns_hold() -> None:
     assert req.model_dump(mode="json")["gpu_lease"] == hold.model_dump(mode="json")
     assert build_light_mind_request(_stance("hi", origin="juniper"), wall_time_ms=1000,
                                     router_profile="default").gpu_lease is None
+
+
+def test_build_light_mind_request_carries_background_metacog() -> None:
+    """Issue #4131: a round-up's stance request says background_metacog=False; the Mind request keeps it."""
+    off = _stance("round-up", origin="orion").model_copy(update={"background_metacog": False})
+    assert build_light_mind_request(off, wall_time_ms=1000, router_profile="default").background_metacog is False
+    assert build_light_mind_request(_stance("hi", origin="juniper"), wall_time_ms=1000,
+                                    router_profile="default").background_metacog is True

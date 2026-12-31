@@ -97,7 +97,7 @@ def test_thread_concerns_respect_the_letter_cap_and_max_concerns_and_replay_open
     assert [c.text for c in state.concerns] == ["a thread from my letter for 2026-11-12: one",
                                                 "a thread from my letter for 2026-11-12: two"]
     assert state.concerns[0].event_ref == "orion_day_letter:2026-11-12#thread0"
-    assert any("named 3 thread(s)" in p for p in state.pending_changes)  # wakes a thought: Prime may ask
+    assert any("named 3 thread(s)" in p.text for p in state.pending_changes)  # wakes a thought: Prime may ask
     again, opened2, _ = dl.thread_concerns(state, DAY, ["one", "", "two", "three"], NOW)
     assert opened2 == [] or set(opened2).isdisjoint(opened)
     assert len([c for c in again.concerns if c.text.endswith(": one")]) == 1

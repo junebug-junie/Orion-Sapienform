@@ -8,7 +8,7 @@
 -- (app/main.py), the same convention as 2026-08-14_biometrics_measurements.sql. This file is
 -- for operators applying schema out-of-band. Idempotent, and safe when the table is absent.
 --
---   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney \
+--   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney \
 --     < scripts/sql/2026-10-29_biometrics_summary_peak_pressure.sql
 
 ALTER TABLE IF EXISTS orion_biometrics_summary

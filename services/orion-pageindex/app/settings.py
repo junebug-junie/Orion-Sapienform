@@ -32,9 +32,7 @@ class Settings(BaseSettings):
     PAGEINDEX_TIMEOUT_SEC: int = Field(default=120)
     PAGEINDEX_ALLOW_EMPTY_REBUILD: bool = Field(default=False)
 
-    JOURNAL_PG_DSN: str = Field(
-        default="postgresql://postgres:postgres@orion-athena-sql-db:5432/conjourney"
-    )
+    JOURNAL_PG_DSN: str = Field(default="")
     PAGEINDEX_SQL_DATABASE_URL: Optional[str] = Field(default=None)
     # Denormalized journal retrieval table consumed by pageindex corpus export.
     JOURNAL_INDEX_TABLE: str = Field(default="journal_entry_index")

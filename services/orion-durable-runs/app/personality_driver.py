@@ -46,12 +46,12 @@ from orion.personality.graph import (
     apply_fade,
     apply_namings,
     choice_direction,
-    decline_text,
+    choice_excerpt,
     evidence_weight,
     fold,
-    pair_label,
 )
 from orion.personality.naming import grounding
+from orion.personality.relabel import choice_sides
 from orion.personality.situation import COMPANY_CLOSE_GRACE, situation_at
 from orion.schemas.personality import PersonalityChoiceV1
 
@@ -114,9 +114,8 @@ def _rejected(exc: BaseException) -> bool:
 def option_texts(c: PersonalityChoiceV1) -> tuple[str, list[str]]:
     """(chosen-side text, declined texts in shown order). ``declined_all`` uses the lane's decline
     phrase as the chosen side: a decline of every option."""
-    chosen = decline_text(c.lane) if c.declined_all or c.chosen is None else c.chosen.text
-    declined = sorted(c.alternatives, key=lambda o: (o.market_rank is None, o.market_rank or 0))
-    return chosen, [o.text for o in declined]
+    return choice_sides(c.lane, c.declined_all, c.chosen.text if c.chosen is not None else None,
+                        [(o.text, o.market_rank) for o in c.alternatives])
 
 
 def all_texts(c: PersonalityChoiceV1) -> list[str]:
@@ -140,9 +139,11 @@ def choice_evidence(c: PersonalityChoiceV1, vectors: dict[str, Optional[list[flo
     }
     if c.situation:
         meta["choice_situation"] = dict(c.situation)
+    # A decline of every option is labelled with its lane ("Prime waits instead of acting"), not "no move".
+    excerpt = choice_excerpt(c.lane, c.declined_all or c.chosen is None, chosen, declined)
     return Evidence(
         evidence_id=f"{EVIDENCE_PREFIX}{c.choice_id}", lane=c.lane, source_ref=c.act_id or c.choice_id,
-        occurred_at=utc(c.occurred_at), excerpt=pair_label(chosen, declined), embedding=direction or [],
+        occurred_at=utc(c.occurred_at), excerpt=excerpt, embedding=direction or [],
         weight=evidence_weight(c.chosen_market_rank, declined_all=c.declined_all, care_promoted=c.care_promoted,
                                picks_in_decision=c.picks_in_decision),
         meta=meta, text="\n".join([chosen, *declined]),
@@ -270,6 +271,14 @@ class PersonalityDriver:
         status over the retirement."""
         async with self._lock:
             return await self._store.record_juniper_verdict(disposition_id, verdict, self._now())
+
+    # --- one-time relabel (#3444) ----------------------------------------------------------------
+
+    async def relabel(self, *, apply: bool, expected: Optional[dict] = None) -> dict:
+        """Rebuild choice-node labels from their stored choices (``PersonalityStore.relabel_choice_nodes``).
+        Under the tick lock: a tick in flight would write its loaded label back over the new one."""
+        async with self._lock:
+            return await self._store.relabel_choice_nodes(apply=apply, expected=expected)
 
     # --- tick -------------------------------------------------------------------------------------
 

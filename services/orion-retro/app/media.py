@@ -5,6 +5,7 @@ Video retains libretro pixel format (0=1555, 1=XRGB8888, 2=565), without pitch.
 Audio is stereo, timestamped by cumulative sample count. Dropped packets are gaps.
 """
 import ctypes as C
+import hashlib
 import json
 import queue
 import struct
@@ -52,18 +53,61 @@ class MediaSlot:
 
 
 class MediaProbe(CoreProbe):
-    def __init__(self, *args):
+    """Streaming subclass of CoreProbe. Defers SHA-256 hashing out of retro_run to
+    refresh_frame_hash() (10 Hz status tick) and hashes the wire picture (decimated
+    when width > 512). Each new video frame clears frame_hash to None so step() never
+    returns a stale digest; replay/eval callers needing per-frame digests use CoreProbe."""
+    _hash_dirty = False
+
+    def __init__(self, *args, **kwargs):
         self.video = b''; self.pcm = bytearray(); self.geometry = (0, 0)
-        super().__init__(*args)
+        self._hash_dirty = False
+        super().__init__(*args, **kwargs)
 
     def _video(self, data, width, height, pitch):
-        super()._video(data, width, height, pitch)
-        if not data or self.error: return
-        if width > 512 or height > 512:
+        if not data: return
+        size = self._validate_video(width, height, pitch)
+        if not size: return
+        # Larger pictures are decimated by a whole factor (N64 hi-res 640x480 -> 320x240),
+        # so the wire keeps its 512x512 bound.
+        # Halve the width, then keep the console's 4:3 picture.
+        # Pictures within the bound (NES/SNES, N64 Unfiltered 320x237, hi-res 512x448) pass unchanged.
+        sx = -(-width // 512)
+        sy = 1 if sx == 1 else max(1, min(2, round(height * sx * 4 / (width * 3))))
+        if sx > 2 or -(-height // sy) > 512:
             self.error = 'media_geometry_limit'; return
-        size = width * (4 if self.pixel_format == 1 else 2)
-        self.video = b''.join(C.string_at(data + y*pitch, size) for y in range(height))
-        self.geometry = (width, height)
+        self.video_frames += 1
+        depth = 4 if self.pixel_format == 1 else 2
+        if sx == 1 and sy == 1 and pitch == size:
+            self.video = C.string_at(data, height * size)
+        else:
+            mv = memoryview((C.c_ubyte * ((height - 1) * pitch + size)).from_address(data)).cast('B')
+            if sx == 1:
+                self.video = b''.join(mv[y*pitch:y*pitch+size] for y in range(0, height, sy))
+            else:
+                code = 'I' if depth == 4 else 'H'
+                if sy == 1 and pitch == size and width % sx == 0:
+                    self.video = mv.cast(code)[::sx].tobytes()
+                else:
+                    self.video = b''.join(mv[y*pitch:y*pitch+size].cast(code)[::sx].tobytes()
+                                          for y in range(0, height, sy))
+        self.geometry = (-(-width // sx), -(-height // sy))
+        self.frame_hash = None
+        self._hash_dirty = True
+
+    def restore(self, state):
+        super().restore(state)
+        self._hash_dirty = False
+
+    def refresh_frame_hash(self):
+        if self._hash_dirty and self.video:
+            w, h = self.geometry
+            checksum = hashlib.sha256()
+            checksum.update(f'{w}:{h}:{self.pixel_format}:'.encode())
+            checksum.update(self.video)
+            self.frame_hash = checksum.hexdigest()
+            self._hash_dirty = False
+        return self.frame_hash
 
     def _audio(self, left, right):
         super()._audio(left, right)
@@ -77,6 +121,13 @@ class MediaProbe(CoreProbe):
         return result
 
     def publish(self, pipe, frame):
+        # A cold core has no picture yet (live 2026-11-21: Angrylion's first frame arrives at
+        # ~frame 64). Publishing width=0 packets makes the browser throw on a 0x0 image and
+        # close the socket, which pauses the session before the renderer ever warms up.
+        # Skipping them without draining would trip media_audio_limit in ~30 frames, killing
+        # the core instead: send nothing, but drop the buffered audio.
+        if not self.video:
+            self.pcm.clear(); return
         if frame % 2: return
         header = dict(version=1, frame=frame, width=self.geometry[0], height=self.geometry[1],
                       format=self.pixel_format, video_bytes=len(self.video),

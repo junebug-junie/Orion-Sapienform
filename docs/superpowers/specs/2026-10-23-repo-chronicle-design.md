@@ -255,7 +255,9 @@ resource_request -> resource_wait -> pick_period -> open_past (orion.dig open)
   queue, no `self_concept_history`, no personality evidence.
 - **Deterministic gate:** a CI test fails if any module outside an allowlist reads
   `reminiscence_episode` (the writer, the Hub review page, and the eval). Opening the gate means
-  changing that allowlist in a reviewed PR. That is Juniper's call (decision 3).
+  changing that allowlist in a reviewed PR. That is Juniper's call (decision 3). The built store
+  is the file ledger under `self/`; issue #4546 opened recall's named reader
+  (`services/orion-recall/app/self_ledger.py`) in a reviewed PR.
 - **Review surface:** a read-only Hub page listing episodes, with each hop's text, its source
   labels, and links to the cited PRs and commits.
 

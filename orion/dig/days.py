@@ -15,6 +15,9 @@ Sources, all Orion's own records of that time:
 Every query runs through ReadOnlyPsql (orion_readonly role, READ ONLY transaction), like
 `turn-steps`. Ids printed here are citable in a `[lived_record]` sentence as ``journal:<id>`` and
 ``chat:<id>``; the reminiscence check resolves them with ``day_sql``.
+
+It also says how many distilled memories are about these days and which command lists them
+(``orion/dig/memories.py``); it prints none of them.
 """
 
 from __future__ import annotations
@@ -63,15 +66,40 @@ def window(start: date, end: date) -> tuple[date, date, str, str]:
 
 
 _DAY = "(({col}) AT TIME ZONE 'America/Denver')::date"
-_JDAY = _DAY.format(col="created_at")
+# A lost walkway grade written days later (its source_ref ends with its night) belongs to that night, not to the day
+# it was written. created_at stays the true writing time. Entries written on their own night are not moved. The day is
+# added to the first of its month, so a date that does not exist (02-30) cannot make the whole query fail.
+# "...:2026-12-29:correction" is a second entry about that night: it counts there too, and its text says so.
+_NIGHT = "split_part(source_ref, ':', 3)"
+_JAT = ("(CASE WHEN source_ref ~ '^walkway_grade:[a-z]+:2[0-9]{3}-(0[1-9]|1[0-2])-[0-3][0-9](:correction)?$' THEN least(created_at, "
+        f"((left({_NIGHT}, 8) || '01 23:59')::timestamp + (right({_NIGHT}, 2)::int - 1) * interval '1 day') "
+        "AT TIME ZONE 'America/Denver') ELSE created_at END)")
+_JDAY = _DAY.format(col=_JAT)
+# True for an entry that a later entry corrects (scripts/backfill_walkway_grade_nights.py --correct). The first entry is never
+# changed, so every reader that shows its words to Orion selects this and says so: here, and Hub's wonder hand ``reread``.
+CORRECTED_SQL = ("(source_ref LIKE 'walkway_grade:%' AND EXISTS (SELECT 1 FROM journal_entries c "
+                 "WHERE c.source_ref = journal_entries.source_ref || ':correction'))")
+CORRECTED_WORDS = "corrected by a later entry"
 # chat_history_log.created_at is a timestamp without time zone holding UTC (the DB runs in UTC)
 _CDAY = _DAY.format(col="created_at AT TIME ZONE 'UTC'")
+
+
+def _in_window(a: str, b: str) -> str:
+    # A late grade of a night in the window is written after its end. It is looked up by name (indexed), so the cost
+    # follows the days asked for (at most MAX_DAYS), not the length of the journal.
+    d, last = (datetime.fromisoformat(x).astimezone(ZONE).date() for x in (a, b))
+    refs = []
+    while d < last:
+        refs += [f"'walkway_grade:walkway:{d}'", f"'walkway_grade:walkway:{d}:correction'"]
+        d += timedelta(days=1)
+    return (f"created_at >= '{a}' AND (created_at < '{b}' OR source_ref IN ({', '.join(refs)})) "
+            f"AND {_JAT} >= '{a}' AND {_JAT} < '{b}'")
 
 
 def counts_sql(a: str, b: str) -> str:
     return f"""
 SELECT {_JDAY} AS day, coalesce(source_kind, '?') AS kind, count(*) AS n
-  FROM journal_entries WHERE created_at >= '{a}' AND created_at < '{b}'
+  FROM journal_entries WHERE {_in_window(a, b)}
  GROUP BY 1, 2
 UNION ALL
 SELECT {_CDAY} AS day, 'chat' AS kind, count(*) AS n
@@ -85,10 +113,11 @@ def entries_sql(a: str, b: str) -> str:
     """The written kinds whole; each high-volume kind as SAMPLES_PER_DAY rows spread over the day."""
     hv = ", ".join(f"'{k}'" for k in HIGH_VOLUME)
     body = f"left(regexp_replace(body, '[[:space:]]+', ' ', 'g'), {BODY_CHARS})"
+    title = f"coalesce(title, '') || CASE WHEN {CORRECTED_SQL} THEN ' [{CORRECTED_WORDS}]' ELSE '' END"
     return f"""
-SELECT entry_id, created_at, coalesce(source_kind, '?') AS kind, coalesce(title, '') AS title, {body} AS body
+SELECT entry_id, created_at, coalesce(source_kind, '?') AS kind, {title} AS title, {body} AS body
   FROM journal_entries
- WHERE created_at >= '{a}' AND created_at < '{b}' AND coalesce(source_kind, '?') NOT IN ({hv})
+ WHERE {_in_window(a, b)} AND coalesce(source_kind, '?') NOT IN ({hv})
 UNION ALL
 (SELECT DISTINCT ON (day, kind, tile) entry_id, created_at, kind, coalesce(title, '') AS title,
         left(regexp_replace(body, '[[:space:]]+', ' ', 'g'), {BODY_CHARS}) AS body
@@ -104,7 +133,10 @@ def chats_sql(a: str, b: str) -> str:
     return f"""
 SELECT id, (created_at AT TIME ZONE 'UTC') AS created_at, coalesce(source, '') AS source,
        left(regexp_replace(coalesce(prompt, ''), '[[:space:]]+', ' ', 'g'), {CHAT_CHARS}) AS prompt,
-       left(regexp_replace(coalesce(response, ''), '[[:space:]]+', ' ', 'g'), {CHAT_CHARS}) AS response
+       left(regexp_replace(coalesce(response, ''), '[[:space:]]+', ' ', 'g'), {CHAT_CHARS}) AS response,
+       coalesce(client_meta->'external_responder'->>'participant_name', '') AS written_by,
+       CASE WHEN client_meta->>'unsolicited' = 'true' THEN 'yes' ELSE '' END AS unsolicited,
+       coalesce(client_meta->>'source', '') AS own_run
   FROM chat_history_log
  WHERE created_at >= ('{a}'::timestamptz AT TIME ZONE 'UTC') AND created_at < ('{b}'::timestamptz AT TIME ZONE 'UTC')
  ORDER BY created_at"""
@@ -139,6 +171,7 @@ class DaysRead:
     entries: list[Entry] = field(default_factory=list)
     chats: list[dict[str, str]] = field(default_factory=list)
     arcs: dict[str, list[dict[str, Any]] | str] = field(default_factory=dict)  # day -> arcs, or why UNREAD
+    memories: int | str | None = None  # distilled memories about these days, or why UNREAD; None = not asked
 
 
 def parse_counts(rows: Iterable[dict[str, str]]) -> dict[str, dict[str, int]]:
@@ -194,6 +227,11 @@ def render(r: DaysRead) -> list[str]:
     if r.clamped_from:
         lines.append(f"  from {r.start}, not {r.clamped_from}: your records start {RECORDS_FROM} (the days before "
                      "were lost in a storage failure)")
+    if isinstance(r.memories, str):
+        lines.append(f"  distilled memories about these days: UNREAD ({r.memories[:120]})")
+    elif r.memories is not None:
+        lines.append(f"  distilled memories about these days: {r.memories}. Opening them is your choice: "
+                     f"`dig days {r.start} {r.end} memories`")
     if not any(r.counts.values()):
         lines.append("  nothing recorded in these days (a gap in your records, not proof nothing happened)")
     rank = {k: i for i, k in enumerate(KIND_ORDER)}
@@ -207,7 +245,16 @@ def render(r: DaysRead) -> list[str]:
     if r.chats:
         lines.append(f"Hub chats ({len(r.chats)} turns; what was said to you -> your reply):")
         for c in r.chats[:SHOWN_CHATS]:
-            said = _cut(c["prompt"], 60) if c.get("prompt") else "(you reached out first)"
+            if c.get("prompt"):
+                said = _cut(c["prompt"], 60)
+            elif c.get("written_by"):   # Claude's replies in the chat room are stored without the question
+                said = f"({c['written_by']} wrote this, not you)"
+            elif c.get("unsolicited"):
+                said = "(you reached out first)"
+            elif c.get("own_run"):   # a message one of Orion's own runs sent, such as a finished picture
+                said = f"(your own run sent this: {c['own_run']})"
+            else:   # nothing in the row says who wrote it, so claim nothing
+                said = "(no question stored, and no writer named)"
             lines.append(f"  chat:{c['id']} {local(c['created_at'])}: {said} -> {_cut(c['response'], 80)}")
         if len(r.chats) > SHOWN_CHATS:
             lines.append(f"  ... {len(r.chats) - SHOWN_CHATS} more in the file")

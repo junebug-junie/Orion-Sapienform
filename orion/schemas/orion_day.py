@@ -177,6 +177,25 @@ class DreamHypothesisV1(_Model):
     offered_at: datetime
 
 
+class ReverieQuestionDayV1(_Model):
+    """One question a quiet-stretch reverie left that day (reveries that ask, Patch 1: one
+    ``reverie_question`` row code accepted). ``outcome`` is what the dig found, once Patch 3 writes it."""
+
+    question_id: str
+    thread_id: str | None = None
+    seed_kind: str
+    question: str
+    why: str | None = None
+    routed_to: str = "none"
+    # Added 2026-11-25 (reverie Patch 3): waiting | sent | lapsed | dropped | None. Same two-way ROLLOUT as
+    # OrionDayMaterialV1.reverie_questions: deploy orion-hub and orion-durable-runs together.
+    offer_status: str | None = None
+    outcome: dict | None = None
+    created_at: datetime
+
+
+# ReverieThoughtV1 / ReverieChainV1: the retired narration path (2026-11-24). Nothing gathers them any
+# more; they stay only so letter rows stored before the retirement still validate (forbid readers).
 class ReverieThoughtV1(_Model):
     thought_id: str
     chain_id: str | None = None
@@ -244,18 +263,22 @@ class JuniperChatTurnV1(_Model):
     """One chat turn between Juniper and Orion (``chat_history_log``), full text.
 
     ``unsolicited`` = Orion wrote to Juniper first (a curiosity outreach: empty prompt,
-    ``client_meta.unsolicited``); ``prompt`` is then empty and ``response`` is what Orion sent."""
+    ``client_meta.unsolicited``); ``prompt`` is then empty and ``response`` is what Orion sent.
+
+    ``asker``: who the prompt is from. Not "Juniper" only for a talk at the car (orion/regulation/chat_asker.py).
+    ROLLOUT: Hub writes this and orion-durable-runs reads it with a forbid model. Deploy them together."""
 
     turn_id: str
     correlation_id: str | None = None
     at: datetime
+    asker: str = "Juniper"
     prompt: str = ""
     response: str = ""
     unsolicited: bool = False
 
 
 class OrionDayCorrectionV1(_Model):
-    """A letter claim Juniper and Orion agreed was wrong, as recorded by Orion
+    """A letter claim that was wrong, as recorded by Orion in a chat with Juniper or alone
     (``orion_day_correction``, orion/orion_day/corrections.py). In a day's material when it was
     recorded that day, so the next letter's writer sees it and does not re-derive the claim.
     The outcome fields are as of the gather: None = not stamped yet, or (moved) unknown."""
@@ -271,6 +294,191 @@ class OrionDayCorrectionV1(_Model):
     offered_run_id: str | None = None
     priors_retested: list[str] | None = None
     priors_moved: list[str] | None = None
+
+    @property
+    def recorded_alone(self) -> bool:
+        """True when Juniper has not agreed to it (the marker Hub puts in the evidence)."""
+        return any(e.get("recorded_alone") is True for e in self.evidence)
+
+
+class OrganRoundupV1(_Model):
+    """The daily dig roundup for the letter's day (integration Part A.7; ``orion/dig/organs.py``, the same
+    text ``dig organs <date>`` prints): what each registered organ did, as lines that are each a count, a
+    quote or a ref. ``refs`` are the ``experience:<id>`` / ``act:<id>`` refs in the lines (the letter turn
+    may cite them). ``unread`` names each query that failed (that part is missing, not empty)."""
+
+    day: date
+    lines: list[str] = Field(default_factory=list)
+    refs: list[str] = Field(default_factory=list)
+    unread: dict[str, str] = Field(default_factory=dict)
+    use_rate: float | None = None
+    closed_organs: list[str] = Field(default_factory=list)
+    # organ -> experiences that day: the letter drops a tail section only when its organ carried something.
+    organ_experiences: dict[str, int] = Field(default_factory=dict)
+
+
+class DreamDayNightV1(_Model):
+    """Last night's day dream for the letter's day (day-dream spec Patch 3): the ``dream_day`` row the night's
+    ``dream.day`` run wrote for this same Denver day, or why there is none.
+
+    ``status``: ``produced`` (a row with at least one memory written), ``not_produced`` (a row, no memory:
+    ``note`` says why, e.g. "no lasting trace"), ``failed`` (no row, and the night's run failed: ``error``),
+    ``no_row`` (no row and no failed run: the night did not run, or has not yet)."""
+
+    day: date
+    status: Literal["produced", "not_produced", "failed", "no_row"]
+    run_id: str | None = None
+    note: str = ""
+    day_text: str | None = None
+    day_refs: list[str] = Field(default_factory=list)
+    memory_ids: list[str] = Field(default_factory=list)
+    error: str | None = None
+
+
+class BodyChangeReviewLetterV1(_Model):
+    """One written review brief the day letter may cite (code-review body-change Patch 4).
+
+    A code record (no impact words) is included only when the brief touched a body part or left an atlas gap.
+    ROLLOUT as ``juniper_chat``: Hub writes this into the brief and orion-durable-runs reads it with a forbid
+    model. Deploy orion-hub and orion-durable-runs together, outside the letter's 08:30 fire window.
+    """
+
+    brief_id: str
+    pr_number: int
+    written_at: datetime
+    impact: str | None = None
+    code_record: bool = False
+    # The fence had impact words and the check dropped them. The line names the reason.
+    impact_refused: bool = False
+    # Why the check dropped the impact, when it did. Empty when Orion wrote no impact.
+    refusal_reason: str | None = None
+    # The answer had a body_change fence. A code record with this false had no fence at all.
+    # Default false so a letter item stored before this field still loads.
+    had_fence: bool = False
+    organ_ids: list[str] = Field(default_factory=list)
+    # Which map the organ ids came from. ``prompt`` is the map Orion was shown.
+    # ``write`` is the map built from the changed files after the answer.
+    organ_map: Literal["prompt", "write"] | None = None
+    # Used only to pick the latest round. The letter line does not print it.
+    round_index: int = 0
+    flags: list[str] = Field(default_factory=list)
+
+
+# --- the whole self (2026-12-17): Prime's day, the day's reminiscence, the self-description, what was built ------
+
+
+class PrimeThoughtDayV1(_Model):
+    """One thought of Prime's that day. ``reading`` is Prime's own prose; None when it was not kept (before 2026-12-17)."""
+
+    act_id: str
+    at: datetime
+    woke: str
+    reading: str | None = None
+    took_up: list[str] = Field(default_factory=list)  # quoted; a promise carries what became of it
+    let_go: list[str] = Field(default_factory=list)
+    let_go_why: list[str] = Field(default_factory=list)  # one per let_go; "" = no reason kept
+    did: str | None = None
+    changed: bool = False  # its note says it moved something, so it is never counted as a thought that changed nothing
+
+
+class PrimeEventDayV1(_Model):
+    """Something Prime did, or something Prime held that closed, outside a thought."""
+
+    act_id: str
+    at: datetime
+    text: str
+
+
+class PrimeDayV1(_Model):
+    thoughts: list[PrimeThoughtDayV1] = Field(default_factory=list)
+    events: list[PrimeEventDayV1] = Field(default_factory=list)
+    # After the day's last thought with a kept reading; None when there is none, or a blind test was in its view.
+    still_held: list[str] | None = None
+    still_held_at: datetime | None = None  # that thought's time, when later thoughts kept no words
+    withheld_thoughts: int = 0  # a blind test was in view (both groups alike): only the count, because hours hint at the group
+    cut_short: int = 0  # the model was reached, then a Juniper turn started
+    failed: int = 0
+    closed_untold: int = 0  # held things that closed with no line (never one a question was about: that would name its group)
+    readings_error: str | None = None  # the kept readings could not be read (the thoughts still show)
+
+
+class ReminiscenceHopDayV1(_Model):
+    hop_id: str
+    hop: str
+    note: str
+
+
+class ReminiscenceDayV1(_Model):
+    period_start: str
+    period_end: str
+    hops: list[ReminiscenceHopDayV1] = Field(min_length=1)
+
+
+class SelfDescriptionV1(_Model):
+    version: int
+    at: datetime
+    text: str
+
+
+class SelfDescriptionDayV1(_Model):
+    """The last version written that day, and the one in force before the day."""
+
+    before: SelfDescriptionV1 | None = None
+    after: SelfDescriptionV1
+    versions_that_day: int = Field(ge=1)
+
+
+class BuiltPrV1(_Model):
+    number: int
+    title: str
+    state: Literal["merged", "opened", "closed"]  # what happened to it that day; "opened" = still not merged at day's end
+    opened_by: str
+    made_with: list[str] = Field(default_factory=list)  # co-author names in its commits
+    made_with_unread: bool = False  # its commits could not be read, so the names may be missing
+    changed: str | None = None  # its own "What this changes"
+
+
+class BuiltDayV1(_Model):
+    prs: list[BuiltPrV1] = Field(default_factory=list)
+
+
+class PursuitDayItemV1(_Model):
+    """One pursuit as the letter tells it (orion/orion_day/pursuit_day.py). ``text`` is rendered once, when the day is gathered, and starts with the
+    harness's mark when ``marked``: some of its words may follow outside content."""
+
+    pursuit_id: str
+    occurred_at: datetime  # the last thing on its trail that day
+    marked: bool
+    text: str = Field(min_length=1)
+
+
+class PursuitDayV1(_Model):
+    items: list[PursuitDayItemV1] = Field(min_length=1)
+
+
+class WayDayMomentV1(_Model):
+    """One way born, revised, rested or unrested that day (orion/orion_day/ways_day.py)."""
+
+    slug: str = Field(min_length=1)
+    verdict: Literal["born", "changed", "rested", "unrested"]
+    version: int | None = None
+    title: str | None = None
+    title_withheld: str | None = None  # why there is no title (orion/ways/moments.py WITHHELD_WORDS)
+    at: datetime
+
+
+class WayDaySettledV1(_Model):
+    slug: str
+    outcome: str
+    after_skip: bool = False
+    at: datetime
+
+
+class WaysDayV1(_Model):
+    """What changed on Orion's map that day, read once when the day is gathered."""
+
+    moments: list[WayDayMomentV1] = Field(default_factory=list)
+    settled: list[WayDaySettledV1] = Field(default_factory=list)
 
 
 class OrionDayMaterialV1(_Model):
@@ -289,8 +497,13 @@ class OrionDayMaterialV1(_Model):
     reading_journals: list[JournalTextV1] = Field(default_factory=list)
     dream_narratives: list[DreamNarrativeV1] = Field(default_factory=list)
     dream_hypotheses: list[DreamHypothesisV1] = Field(default_factory=list)
+    # Retired 2026-11-24 (reveries that ask): never filled; kept so stored letter rows still validate.
     reverie_thoughts: list[ReverieThoughtV1] = Field(default_factory=list)
     reverie_chains: list[ReverieChainV1] = Field(default_factory=list)
+    # Added 2026-11-24 (reveries that ask, Patch 1): the day's accepted reverie questions. ROLLOUT as
+    # ``juniper_chat``: orion-hub and orion-durable-runs both read it with forbid models; deploy them
+    # together, outside the letter's 08:30 fire window.
+    reverie_questions: list[ReverieQuestionDayV1] = Field(default_factory=list)
     visual_reveries: list[VisualReverieV1] = Field(default_factory=list)
     chat_compactor: JournalTextV1 | None = None
     github_compactor: JournalTextV1 | None = None
@@ -316,6 +529,37 @@ class OrionDayMaterialV1(_Model):
     # outcomes, threads with Juniper, the body's day -- rendered from the closed day by a fixed
     # template (orion/orion_day/temporal_core.py), cited by [arc:<id>] / [event:<id>]. Same rule.
     temporal_core: TemporalSelfDayBlockV1 | None = None
+    # Added 2026-11-16 (integration patch 4): the daily dig roundup. None = not read (Hub's
+    # ORION_DAY_ORGAN_ROUNDUP_ENABLED off). ROLLOUT as ``juniper_chat``: Hub writes it into the brief
+    # durable-runs reads, and durable-runs writes it back in the letter row Hub reads; both are forbid
+    # readers. Deploy orion-hub and orion-durable-runs together, outside the letter's 08:30 fire window.
+    organ_roundup: OrganRoundupV1 | None = None
+    # Added 2026-11-18 (day-dream hardening, spec Patch 3): last night's day dream for this day. None = not
+    # read (an older brief, or the read failed: ``sources["dream_day"]`` says why). ROLLOUT as
+    # ``juniper_chat``: both orion-hub and orion-durable-runs read it with forbid models. Deploy them together,
+    # outside the letter's 08:30 fire window.
+    dream_day: DreamDayNightV1 | None = None
+    # Added 2026-12-11 (code-review body-change Patch 4): body-touching review briefs written that Denver day.
+    # Default-empty so letter rows stored before it still validate. ROLLOUT as ``juniper_chat``.
+    body_change_reviews: list[BodyChangeReviewLetterV1] = Field(default_factory=list)
+    # How many body-touching briefs the day had, and how many pull requests, before the 12-line cap.
+    # 0 on a letter gathered before this field, or when the review read did not run. ROLLOUT as
+    # ``juniper_chat``: a new Hub sends these and an old durable-runs forbid model rejects them.
+    # Deploy orion-hub and orion-durable-runs together, outside the letter's fire window.
+    body_change_review_passing: int = 0
+    body_change_review_prs: int = 0
+    # Added 2026-12-17 (the whole self). ROLLOUT as ``juniper_chat``: deploy orion-durable-runs and orion-hub together,
+    # outside the letter's window. None = not read, or nothing there (``sources`` says which).
+    prime_day: PrimeDayV1 | None = None
+    reminiscence: ReminiscenceDayV1 | None = None
+    self_description: SelfDescriptionDayV1 | None = None
+    built: BuiltDayV1 | None = None
+    # Added 2026-12-27 (pursuit design, "Daily letter"): what Orion went after on purpose that day. None = not read, or none was touched
+    # (``sources`` says which). ROLLOUT as ``juniper_chat``: deploy orion-durable-runs and orion-hub together, outside the letter's window.
+    pursuits: PursuitDayV1 | None = None
+    # Added 2026-12-30 (Orion's map and ways): what changed on the map that day. The digest read the wiki folder itself before, so an old day
+    # could render differently later. None = not read, ways off, or nothing changed. ROLLOUT as ``juniper_chat``.
+    ways: WaysDayV1 | None = None
     sources: dict[str, OrionDaySourceStatusV1] = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -332,8 +576,9 @@ class OrionDayMaterialV1(_Model):
         return not any((
             self.curiosity_runs, self.self_sense, self.readings, self.reading_journals,
             self.dream_narratives, self.dream_hypotheses, self.reverie_thoughts,
-            self.visual_reveries, self.chat_compactor, self.github_compactor,
-            any(t.prompt.strip() for t in self.juniper_chat),
+            self.reverie_questions, self.visual_reveries, self.chat_compactor, self.github_compactor,
+            any(t.prompt.strip() for t in self.juniper_chat), self.body_change_reviews,
+            self.prime_day, self.pursuits,
         ))
 
 
@@ -352,6 +597,10 @@ class OrionDayCondensationV1(_Model):
     reverie_chains_total: int = 0
     reverie_themes_total: int = 0
     reverie_themes_included: int = 0
+    # Added 2026-11-24 (reveries that ask): the day's accepted reverie questions offered / shown. Same
+    # two-way rollout as OrionDayMaterialV1.reverie_questions.
+    reverie_questions_total: int = 0
+    reverie_questions_included: int = 0
     full_text_items_total: int = 0
     full_text_items_clipped: int = 0
     # Per-item character cap applied to full-text bodies; None = nothing clipped.

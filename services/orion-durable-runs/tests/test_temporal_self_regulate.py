@@ -591,7 +591,7 @@ def test_store_reads_and_transition_write_on_postgres():
                         DEFERRABLE_MIGRATION.read_text()):
                 await conn.execute(sql, prepare=False)
             await conn.execute("""CREATE TABLE chat_history_log (id varchar PRIMARY KEY, source varchar, prompt text,
-                                  client_meta jsonb, created_at timestamp DEFAULT now())""")
+                                  client_meta jsonb, created_at timestamp DEFAULT now(), speaker text)""")
             await conn.execute("""CREATE TABLE orion_biometrics_summary (node varchar, timestamp varchar,
                                   measurements jsonb)""")
             await conn.execute("""CREATE TABLE gpu_pool_events (event_id varchar PRIMARY KEY,

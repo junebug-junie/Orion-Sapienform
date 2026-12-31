@@ -42,7 +42,8 @@ import app.turn_surprise as ts  # noqa: E402
 PROB_FACULTIES = ("turn.self.asks_question", "turn.self.fetches_outside",
                   "turn.self.more_steps_than_usual", "turn.self.longer_reply_than_usual")
 SQL = ("SELECT correlation_id, faculty, caller, placed_at, settled_at, status, stated_p, hit "
-       "FROM prediction_turn_self_bet WHERE claim_kind = 'probability' AND placed_at >= %s ORDER BY placed_at")
+       "FROM prediction_turn_self_bet WHERE claim_kind = 'probability' AND faculty <> 'curiosity.finding' "
+       "AND placed_at >= %s ORDER BY placed_at")
 Z_SD_BAND = (0.8, 1.25)   # --check: per-turn z spread around the calibrated 1.0
 CHAT_NODE_SQL = ("SELECT observed_at, value FROM substrate_node_prediction_error_history "
                  "WHERE node_id = 'node:substrate.chat' AND observed_at >= %s ORDER BY observed_at")

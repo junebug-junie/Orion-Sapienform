@@ -642,5 +642,33 @@ class StrataChatLaneTests(unittest.TestCase):
                          {"type": "json_schema", "json_schema": {"schema": schema}})
 
 
+class LapilliDeepLaneTests(unittest.TestCase):
+    """Lapilli reads a schema only from OpenAI's named json_schema and holds the answer to it as it writes."""
+
+    @patch("app.llm_backend._common_http_client")
+    def test_every_schema_shape_arrives_as_the_named_wrapper_and_the_answer_is_left_alone(self, mock_client_factory):
+        mock_client = MagicMock()
+        mock_client_factory.return_value.__enter__.return_value = mock_client
+        mock_client.post.return_value.status_code = 200
+        # Not JSON: Strata's path would retry this. Lapilli's must pass it through after one call.
+        mock_client.post.return_value.json.return_value = {"choices": [{"message": {"content": "{'a': 1"}}]}
+        schema = {"type": "object", "properties": {"a": {"type": "string"}}, "required": ["a"]}
+        for method in ("json_object_schema", "json_schema_schema", "json_schema_nested_schema"):
+            mock_client.post.reset_mock()
+            body = ChatBody(messages=[ChatMessage(role="user", content="hi")],
+                            options={"structured_output_schema": schema, "structured_output_method": method,
+                                     "structured_output_schema_name": "Reading",
+                                     "structured_output_thinking_policy": "disabled_for_artifact"})
+            result = _execute_openai_chat(body=body, model="deep", base_url="http://hecate:8021",
+                                          backend_name="lapilli")
+            self.assertEqual(mock_client.post.call_count, 1, method)
+            sent = mock_client.post.call_args.kwargs["json"]
+            self.assertEqual(sent["response_format"], {"type": "json_schema", "json_schema": {
+                "name": "Reading", "strict": True, "schema": schema}}, method)
+            self.assertEqual(sent["messages"], [{"role": "user", "content": "hi"}], method)
+            self.assertEqual(sent["chat_template_kwargs"], {"enable_thinking": False}, method)
+            self.assertEqual(result["text"], "{'a': 1", method)
+
+
 if __name__ == "__main__":
     unittest.main()

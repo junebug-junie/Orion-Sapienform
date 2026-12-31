@@ -935,6 +935,48 @@ def test_compact_summary_is_not_juniper_prose(tmp_path: Path) -> None:
     assert [m.text for m in parse_transcript_file(transcript)] == ["ok keep going"]
 
 
+def test_harness_meta_turn_is_not_juniper_prose(tmp_path: Path) -> None:
+    """Claude Code injects notes as type=user turns with `isMeta: true` and no
+    promptSource: a usage-limit release note (seen live in 8 sessions'
+    last_prompt on 2026-12-02), an image-size caption, a retry nudge. None is
+    typed. Shapes copied from real transcript lines."""
+    transcript = tmp_path / "meta.jsonl"
+    meta_texts = [
+        "[Earlier usage-limit notes no longer apply. Continue working normally. Don't mention this to the user.]",
+        "[Usage limit reached; a short grace allowance remains, then this turn will stop.]",
+        "[Image: original 2560x1920, displayed at 2000x1500. Multiply coordinates by 1.28.]",
+        "The previous response failed to produce a valid tool call. Please retry.",
+    ]
+    _write_jsonl(
+        transcript,
+        [
+            {
+                "type": "user",
+                "message": {"role": "user", "content": text},
+                "timestamp": f"2026-12-02T10:2{i}:06.623Z",
+                "sessionId": "sess-meta",
+                "isMeta": True,
+                "turnCompanion": True,
+                "usageLimitNote": "release",
+                "userType": "external",
+                "entrypoint": "cli",
+            }
+            for i, text in enumerate(meta_texts)
+        ]
+        + [_user_line(ts="2026-12-02T10:30:00.000Z", text="ok what broke")],
+    )
+    assert [m.text for m in parse_transcript_file(transcript)] == ["ok what broke"]
+
+
+def test_is_meta_false_is_still_typed(tmp_path: Path) -> None:
+    """Only `isMeta: true` rejects. A typed turn carrying `isMeta: false` stays."""
+    line = _user_line(ts="2026-12-02T10:30:00.000Z", text="keep me")
+    line["isMeta"] = False
+    transcript = tmp_path / "meta_false.jsonl"
+    _write_jsonl(transcript, [line])
+    assert [m.text for m in parse_transcript_file(transcript)] == ["keep me"]
+
+
 def test_compact_summary_does_not_recount_quoted_swears(tmp_path: Path) -> None:
     """Why this is worse than plain denominator inflation, pinned as
     behaviour rather than left in a comment. A summary quotes Juniper's own

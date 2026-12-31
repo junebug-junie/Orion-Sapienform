@@ -1,0 +1,152 @@
+name: letter-chore-tests
+
+# One fix from a written daily letter (docs/superpowers/specs/2026-12-20-daily-letter-chore-and-prime-slots-design.md, Part 2).
+# This runs the parts no other workflow runs: the pure rules, the letter dig, the read receipts and the Cortex admission.
+# Hub's half runs in orion-hub-full-suite, Prime's in orion-prime-tests, the run family's in orion-durable-runs-tests.
+
+on:
+  pull_request:
+    paths:
+      - "orion/chores/**"
+      - "orion/dig/__main__.py"
+      - "orion/dig/day_letter.py"
+      - "orion/dig/tests/test_day_letter.py"
+      - "orion/harness/reading_receipts.py"
+      - "orion/harness/tests/test_reading_receipts.py"
+      - "orion/privacy/**"
+      - "orion/prime/intention_sources/letter_chore.py"
+      - "orion/prime/intention_sources/letter_verify.py"
+      - "orion/schemas/reading.py"
+      - "orion/schemas/intention.py"
+      - "orion/schemas/durable_run.py"
+      - "orion/temporal_self/sources.py"
+      - "services/orion-cortex-orch/app/durable_runs.py"
+      - "services/orion-cortex-orch/app/settings.py"
+      - "services/orion-cortex-orch/docker-compose.yml"
+      - "services/orion-cortex-orch/tests/test_durable_run_dispatch.py"
+      - "services/orion-hub/scripts/cortex_kickoff.py"
+      - "services/orion-hub/scripts/chore_events.py"
+      - "services/orion-hub/scripts/chore_routes.py"
+      - "services/orion-hub/scripts/intention_order.py"
+      - "services/orion-hub/scripts/pg_engine.py"
+      - "services/orion-hub/requirements.txt"
+      - "services/orion-hub/scripts/letter_*_desk.py"
+      - "services/orion-hub/tests/test_letter_*.py"
+      - "services/orion-sql-db/manual_migration_temporal_self_event_v1.sql"
+      - "scripts/check_chore_turn_live.py"
+      - "tests/test_check_chore_turn_live.py"
+      - ".github/workflows/letter-chore-tests.yml"
+  push:
+    branches: [main]
+    paths:
+      - "orion/chores/**"
+      - "orion/dig/__main__.py"
+      - "orion/dig/day_letter.py"
+      - "orion/dig/tests/test_day_letter.py"
+      - "orion/harness/reading_receipts.py"
+      - "orion/harness/tests/test_reading_receipts.py"
+      - "orion/privacy/**"
+      - "orion/prime/intention_sources/letter_chore.py"
+      - "orion/prime/intention_sources/letter_verify.py"
+      - "orion/schemas/reading.py"
+      - "orion/schemas/intention.py"
+      - "orion/schemas/durable_run.py"
+      - "orion/temporal_self/sources.py"
+      - "services/orion-cortex-orch/app/durable_runs.py"
+      - "services/orion-cortex-orch/app/settings.py"
+      - "services/orion-cortex-orch/docker-compose.yml"
+      - "services/orion-cortex-orch/tests/test_durable_run_dispatch.py"
+      - "services/orion-hub/scripts/cortex_kickoff.py"
+      - "services/orion-hub/scripts/chore_events.py"
+      - "services/orion-hub/scripts/chore_routes.py"
+      - "services/orion-hub/scripts/intention_order.py"
+      - "services/orion-hub/scripts/pg_engine.py"
+      - "services/orion-hub/requirements.txt"
+      - "services/orion-hub/scripts/letter_*_desk.py"
+      - "services/orion-hub/tests/test_letter_*.py"
+      - "services/orion-sql-db/manual_migration_temporal_self_event_v1.sql"
+      - "scripts/check_chore_turn_live.py"
+      - "tests/test_check_chore_turn_live.py"
+      - ".github/workflows/letter-chore-tests.yml"
+
+permissions:
+  contents: read
+
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  letter-chore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "off"
+      - name: Install deps
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r services/orion-cortex-orch/requirements.txt -r requirements-dev.txt httpx
+      - name: The offer, the no, the evidence gate and the verdict; the letter dig; the read receipts; the live canary
+        run: >-
+          PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider
+          orion/chores orion/dig/tests/test_day_letter.py orion/harness/tests/test_reading_receipts.py
+          tests/test_check_chore_turn_live.py
+      - name: Cortex admits the run, and says so when it is switched off
+        working-directory: services/orion-cortex-orch
+        run: >-
+          PYTHONPATH=${{ github.workspace }}/services/orion-cortex-orch:${{ github.workspace }}
+          python -m pytest -q -p no:cacheprovider tests/test_durable_run_dispatch.py
+
+  letter-rows-pg:
+    name: Letter rows in the real table (must not skip)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # packages: read lets GITHUB_TOKEN pull the private GHCR postgres copy.
+    permissions:
+      contents: read
+      packages: read
+    services:
+      postgres:
+        image: ghcr.io/junebug-junie/postgres:15  # private GHCR copy of postgres:15 (live is 15)
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: letter_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "off"
+      - name: Install
+        # Same install as orion-hub-consult-pg (faster-whisper has no build for this runner).
+        run: |
+          python -m pip install --upgrade pip
+          grep -v '^faster-whisper' services/orion-hub/requirements.txt > /tmp/hub-requirements.txt
+          python -m pip install -r /tmp/hub-requirements.txt -r requirements-dev.txt \
+            "fakeredis[lua]>=2.23,<3" "mcp>=1,<2" "pytest-timeout>=2.3,<3"
+      - name: From Prime's post to the verdict, through the real table
+        working-directory: services/orion-hub
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/letter_test
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/services/orion-hub
+        run: |
+          set -o pipefail
+          python -m pytest -q -rs -p no:cacheprovider --timeout=180 tests/test_letter_verify_pg.py | tee /tmp/letter_pg.out
+          if grep -qi "skipped" /tmp/letter_pg.out; then echo "the letter rows test skipped" >&2; exit 1; fi

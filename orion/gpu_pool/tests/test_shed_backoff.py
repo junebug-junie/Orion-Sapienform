@@ -314,3 +314,20 @@ async def test_client_probe_deadline_is_neutral(monkeypatch):
     assert exc.value.reason == "deadline"
     assert pool_client.SHED_BACKOFF.reason("background") == HOT
     assert pool_client.SHED_BACKOFF.remaining("background") == 0.0
+
+
+@pytest.mark.asyncio
+async def test_a_class_whose_host_rests_holds_nothing_else_back(monkeypatch):
+    """host_resting is about one work class: a live class at the same priority must still reach the pool."""
+    _install(monkeypatch)
+    pool = Pool("shed:host_resting")
+    bus = ScriptedBus(pool)
+    with pytest.raises(LeaseUnavailable) as refused:
+        await _try(bus)
+    assert refused.value.retry_after_sec == pool_client.RESTING_RETRY_SEC and not refused.value.local
+    pool.reason = None
+    await _try(bus)
+    assert _acquires(bus) == 2
+    # And it does not end a real heat episode either.
+    pool_client.SHED_BACKOFF.resolve("background", HOT)
+    assert pool_client.SHED_BACKOFF.check("background") is not None

@@ -165,9 +165,9 @@
       "belief_lineage": [],
       "detector": "substrate_pressure",
       "extractor": "attention_signal_pipeline_v1",
-      "signal_driver": "prediction_error",
-      "signal_id": "substrate-signal-f768c2284bcc",
-      "signal_kind": "substrate_prediction_error",
+      "signal_driver": "scene_change",
+      "signal_id": "substrate-signal-8693e76c88d6",
+      "signal_kind": "substrate_scene_change",
       "signal_source": "substrate_broadcast"
      },
      "relational_relevance": 0.18,

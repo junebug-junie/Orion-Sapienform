@@ -1,0 +1,224 @@
+{
+ "pictures": 209,
+ "people": 16,
+ "full_size": {
+  "asked": 196,
+  "found": 196,
+  "right": 154,
+  "named": 100,
+  "wrong": 8,
+  "bar": 0.418
+ },
+ "small": [
+  {
+   "face_px": 12,
+   "enlarged": 1,
+   "asked": 196,
+   "found": 12,
+   "right": 7,
+   "named": 5,
+   "wrong": 1,
+   "bar": 0.342,
+   "at_fixed_bar": {
+    "named": 3,
+    "wrong": 0
+   }
+  },
+  {
+   "face_px": 12,
+   "enlarged": 2,
+   "asked": 196,
+   "found": 150,
+   "right": 113,
+   "named": 70,
+   "wrong": 5,
+   "bar": 0.347,
+   "at_fixed_bar": {
+    "named": 36,
+    "wrong": 1
+   }
+  },
+  {
+   "face_px": 12,
+   "enlarged": 3,
+   "asked": 196,
+   "found": 161,
+   "right": 117,
+   "named": 73,
+   "wrong": 5,
+   "bar": 0.35,
+   "at_fixed_bar": {
+    "named": 41,
+    "wrong": 1
+   }
+  },
+  {
+   "face_px": 16,
+   "enlarged": 1,
+   "asked": 196,
+   "found": 147,
+   "right": 116,
+   "named": 82,
+   "wrong": 6,
+   "bar": 0.374,
+   "at_fixed_bar": {
+    "named": 63,
+    "wrong": 4
+   }
+  },
+  {
+   "face_px": 16,
+   "enlarged": 2,
+   "asked": 196,
+   "found": 179,
+   "right": 140,
+   "named": 94,
+   "wrong": 7,
+   "bar": 0.379,
+   "at_fixed_bar": {
+    "named": 74,
+    "wrong": 5
+   }
+  },
+  {
+   "face_px": 16,
+   "enlarged": 3,
+   "asked": 196,
+   "found": 186,
+   "right": 147,
+   "named": 106,
+   "wrong": 6,
+   "bar": 0.369,
+   "at_fixed_bar": {
+    "named": 81,
+    "wrong": 5
+   }
+  },
+  {
+   "face_px": 20,
+   "enlarged": 1,
+   "asked": 196,
+   "found": 178,
+   "right": 143,
+   "named": 93,
+   "wrong": 6,
+   "bar": 0.399,
+   "at_fixed_bar": {
+    "named": 85,
+    "wrong": 5
+   }
+  },
+  {
+   "face_px": 20,
+   "enlarged": 2,
+   "asked": 196,
+   "found": 193,
+   "right": 151,
+   "named": 113,
+   "wrong": 9,
+   "bar": 0.387,
+   "at_fixed_bar": {
+    "named": 88,
+    "wrong": 8
+   }
+  },
+  {
+   "face_px": 20,
+   "enlarged": 3,
+   "asked": 196,
+   "found": 194,
+   "right": 153,
+   "named": 108,
+   "wrong": 7,
+   "bar": 0.394,
+   "at_fixed_bar": {
+    "named": 94,
+    "wrong": 5
+   }
+  },
+  {
+   "face_px": 28,
+   "enlarged": 1,
+   "asked": 196,
+   "found": 192,
+   "right": 151,
+   "named": 103,
+   "wrong": 8,
+   "bar": 0.408,
+   "at_fixed_bar": {
+    "named": 101,
+    "wrong": 8
+   }
+  },
+  {
+   "face_px": 28,
+   "enlarged": 2,
+   "asked": 196,
+   "found": 193,
+   "right": 153,
+   "named": 106,
+   "wrong": 8,
+   "bar": 0.416,
+   "at_fixed_bar": {
+    "named": 106,
+    "wrong": 8
+   }
+  },
+  {
+   "face_px": 28,
+   "enlarged": 3,
+   "asked": 196,
+   "found": 195,
+   "right": 157,
+   "named": 104,
+   "wrong": 8,
+   "bar": 0.417,
+   "at_fixed_bar": {
+    "named": 104,
+    "wrong": 8
+   }
+  },
+  {
+   "face_px": 40,
+   "enlarged": 1,
+   "asked": 192,
+   "found": 189,
+   "right": 155,
+   "named": 108,
+   "wrong": 8,
+   "bar": 0.407,
+   "at_fixed_bar": {
+    "named": 101,
+    "wrong": 6
+   }
+  },
+  {
+   "face_px": 40,
+   "enlarged": 2,
+   "asked": 192,
+   "found": 190,
+   "right": 153,
+   "named": 99,
+   "wrong": 8,
+   "bar": 0.418,
+   "at_fixed_bar": {
+    "named": 99,
+    "wrong": 8
+   }
+  },
+  {
+   "face_px": 40,
+   "enlarged": 3,
+   "asked": 192,
+   "found": 192,
+   "right": 157,
+   "named": 100,
+   "wrong": 7,
+   "bar": 0.417,
+   "at_fixed_bar": {
+    "named": 100,
+    "wrong": 6
+   }
+  }
+ ]
+}

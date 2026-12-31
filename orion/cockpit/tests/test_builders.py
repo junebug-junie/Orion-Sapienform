@@ -175,6 +175,14 @@ def test_hop_from_motor_boot_carries_exact_prompt():
     assert hop.summary["prompt_char_len"] == len(prompt)
     assert str(len(prompt)) in hop.visor_line
     assert hop.producer == "orion-harness-governor"
+    # The governor's marker step carries no capsule, so it says nothing about lived lines.
+    assert "lived" not in hop.summary
+
+
+def test_hop_from_motor_boot_carries_the_lived_trace_when_given():
+    lived = {"carrier": "capsule", "gists": ["lived.alive"], "reason": "disabled"}
+    hop = hop_from_motor_boot(correlation_id="c1", seq=4, prompt="p", lived=lived)
+    assert hop.summary["lived"] == lived and hop.summary["lived"] is not lived
 
 
 def test_hop_from_situation_carries_exact_compact_text():

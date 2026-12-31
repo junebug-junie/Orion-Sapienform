@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import create_engine, text
@@ -20,8 +21,8 @@ from app.models.grammar_trace import (  # noqa: F401 -- registers the grammar ta
     GrammarEventSQL,
     GrammarTraceSQL,
 )
-from orion.grammar.act_ledger import EXPIRY_GRACE_SEC, resolve_due_acts
-from orion.grammar.acts import act_closed_event, act_opened_event, build_act
+from orion.grammar.act_ledger import _JUNIPER_CHAT_IN_WINDOW_SQL, EXPIRY_GRACE_SEC, resolve_due_acts
+from orion.grammar.acts import PRODUCER_NOTE_MAX, act_closed_event, act_opened_event, build_act
 from orion.grammar.ledger import apply_grammar_trace_batch
 
 pytestmark = pytest.mark.integration
@@ -35,7 +36,7 @@ CREATE TABLE substrate_action_outcomes (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(), baseline DOUBLE PRECISION NOT NULL,
     observed_after DOUBLE PRECISION NOT NULL, observed_delta DOUBLE PRECISION NOT NULL,
     predicted_delta DOUBLE PRECISION NOT NULL, prediction_error DOUBLE PRECISION NOT NULL,
-    surprise_nats DOUBLE PRECISION NOT NULL, posterior_mean DOUBLE PRECISION NOT NULL,
+    surprise_nats DOUBLE PRECISION NOT NULL, surprise_kind TEXT, posterior_mean DOUBLE PRECISION NOT NULL,
     posterior_variance DOUBLE PRECISION NOT NULL, posterior_n INTEGER NOT NULL,
     co_predictors INTEGER NOT NULL DEFAULT 0, latency_ms DOUBLE PRECISION, claim_upheld BOOLEAN,
     arm TEXT NOT NULL DEFAULT 'dispatched', baseline_bin SMALLINT NOT NULL DEFAULT 0,
@@ -50,7 +51,8 @@ CREATE TABLE substrate_action_effect_posterior (
     PRIMARY KEY (dispatch_kind, target_id, signal_id, baseline_bin));
 CREATE TABLE chat_history_log (
     id VARCHAR PRIMARY KEY, correlation_id VARCHAR, source VARCHAR, prompt TEXT, response TEXT,
-    client_meta JSONB, created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now());
+    client_meta JSONB, created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now(), reply_turn_id TEXT,
+    speaker TEXT, speaker_basis TEXT, door TEXT);
 """
 
 
@@ -135,6 +137,46 @@ def test_open_then_producer_close_grades_into_l10(session):
     assert row2["predicted"] == pytest.approx(mean) and row2["predicted_n"] == 1 and row2["cold_start"] is False
 
 
+PRIME_NOTE_CAP = 3967  # PrimeRuntime.note_cap; orion-mind cannot be imported here (both packages are ``app``)
+
+
+def _prime_note(length):
+    """A note as long as asked: Prime's text and the episodes shown, then a wake with more waiting than fits."""
+    from orion.prime.stretch import SHOWN_NOTE_MAX
+    from orion.prime.wake import WAKE_DATA_CAP, WAKE_MARK, change, wake_fields, wake_note
+
+    assert PRIME_NOTE_CAP == 500 + len(" | ") + SHOWN_NOTE_MAX + len(WAKE_MARK) + WAKE_DATA_CAP
+
+    at = datetime.now(timezone.utc)
+    changes = [change("x", code="promise_made", ref=f"act:{i:02d}" + "r" * 180, at=at) for i in range(20)]
+    wake = wake_note(wake_fields(changes))
+    assert WAKE_DATA_CAP - 300 < len(wake)
+    return "w" * (length - len(wake)) + wake
+
+
+@pytest.mark.parametrize("length", [PRIME_NOTE_CAP, PRODUCER_NOTE_MAX])
+@pytest.mark.parametrize("resting", [False, True])
+def test_a_long_prime_note_reaches_the_chronicle_with_why_it_woke(session, monkeypatch, resting, length):
+    """Issue #5321: the ledger kept 500 characters, so the wake data at the note's end never reached the chronicle."""
+    from orion.grammar import act_ledger
+    from orion.temporal_self.sources import prime_thought
+
+    if resting:  # a thought that failed while its body rested: the void word goes in front, and nothing falls off the end
+        monkeypatch.setattr(act_ledger, "_rest_excuses", lambda *a, **k: True)
+    note = _prime_note(length)
+    assert len(note) == length
+    act = build_act(actor="prime", verb="infer", key=f"t-{resting}-{length}", signal_id="artifact_produced", horizon_sec=780.0, basis="b")
+    common = dict(source_service="orion-mind", source_component="prime")
+    apply_grammar_trace_batch(session, [act_opened_event(act, **common)])
+    apply_grammar_trace_batch(session, [act_closed_event(act, produced=not resting, note=note, note_cap=length, **common)])
+    row = dict(_row(session, act.act_id))
+    assert row["outcome_note"].endswith(note)
+    assert row["outcome_note"].startswith("void:") is resting
+    payload = prime_thought(row).payload
+    assert (payload["wake_road"], payload["wake_reason"]) == ("change", "promise_made")
+    assert "wake_unreadable" not in payload and payload["wake_also"]
+
+
 def test_second_close_and_replay_do_not_double_count(session):
     act = _make_act()
     apply_grammar_trace_batch(session, [act_opened_event(act, source_service="orion-thought", source_component="t")])
@@ -146,6 +188,21 @@ def test_second_close_and_replay_do_not_double_count(session):
     assert _row(session, act.act_id)["outcome_value"] == 1.0
     assert session.execute(text("SELECT count(*) FROM substrate_action_outcomes")).scalar() == 1
     assert _posterior(session, "act:make", "thought.painting", "artifact_produced")[1] == 1
+
+
+def test_late_open_keeps_a_test_before_the_close_already_stored(session):
+    """A close can land before its open. An open with a null test_before must not wipe the one the close stored."""
+    act = build_act(actor="prime", verb="ask", key="ask-1", signal_id="artifact_produced",
+                    horizon_sec=3600.0, basis="ask", test_before="holdback:control", object_ref="curiosity_focus:f1")
+    apply_grammar_trace_batch(session, [act_closed_event(
+        act, produced=True, source_service="orion-mind", source_component="prime", note="a note")])
+    assert _row(session, act.act_id)["test_before"] == "holdback:control"
+    opened = act.model_copy(update={"test_before": None})
+    apply_grammar_trace_batch(session, [act_opened_event(
+        opened, source_service="orion-mind", source_component="prime")])
+    row = _row(session, act.act_id)
+    assert row["opened_at"] is not None
+    assert row["test_before"] == "holdback:control"
 
 
 def test_close_before_open_is_kept_and_open_does_not_rewrite_prediction(session):
@@ -198,6 +255,19 @@ def test_resolver_closes_say_from_chat_history(session):
     assert abs((row["closed_at"] - (t0 + timedelta(seconds=300))).total_seconds()) < 0.01
     mean, n = _posterior(session, "act:say", "hub.chat_reply", "juniper_replied")
     assert n == 3
+
+
+@pytest.mark.parametrize("speaker, replied", [(None, 1.0), ("juniper", 1.0), ("unknown", 0.0)])
+def test_only_junipers_message_counts_as_her_reply(session, speaker, replied):
+    now = datetime.now(timezone.utc)
+    t0 = now - timedelta(minutes=10)
+    act = _say_act("c-asked", horizon=300.0)
+    apply_grammar_trace_batch(session, [act_opened_event(
+        act, source_service="orion-hub", source_component="t", correlation_id="c-asked", at=t0)])
+    _chat(session, at=t0 + timedelta(seconds=60), corr="c-next")
+    session.execute(text("UPDATE chat_history_log SET speaker = :s"), {"s": speaker})
+    resolve_due_acts(session, now=now)
+    assert _row(session, act.act_id)["outcome_value"] == replied
 
 
 def test_resolver_expires_producer_signal_only_after_grace(session):
@@ -283,13 +353,15 @@ def test_resolver_zeros_are_not_counted_as_in_horizon_coverage(session):
 
 # --- "did Juniper answer" reads when her turn STARTED (follow-up to #2710) -------------
 
-def _ingress(session, *, at, corr, juniper=True):
+def _ingress(session, *, at, corr, juniper=True, message=None, sent=None):
     """The hub's seq-0 ingress hop for a unified turn, as orion-sql-writer persists it."""
     import json
 
     raw = {"session_id": "orion_journal", "user_message": "hello"}
     if juniper:
         raw["surface_context"] = {"surface": "hub_desktop", "input_modality": "typed"}
+    if message:    # a durable chat attempt: its hop names the message and when she sent it (issue #5669)
+        raw |= {"chat_correlation_id": message, "sent_at": sent if isinstance(sent, str) else sent.isoformat()}
     session.execute(text(
         "INSERT INTO cockpit_turn_sighting (correlation_id, seq, ts, stage, visor_line, status, summary, raw, "
         "producer, created_at) VALUES (:c, 0, :ts, 'ingress', 'ingress', 'ok', CAST('{}' AS jsonb), "
@@ -340,6 +412,19 @@ def test_errored_juniper_turn_still_counts_as_her_answering(session):
     assert _row(session, act.act_id)["outcome_value"] == 1.0
 
 
+@pytest.mark.parametrize("bad", ["", "yesterday", "2026-13-01T00:00:00+00:00", "2026-02-30T00:00:00+00:00",
+                                 "2026-12-24T00:00:00+99:99", "1766550000.5"])
+def test_one_hop_with_an_unreadable_send_time_does_not_stop_the_due_acts(session, bad):
+    # Orion's question on PR #5857: the cast threw for the whole statement, so no due act closed.
+    now = datetime.now(timezone.utc)
+    t0 = now - timedelta(minutes=20)
+    act = _say_act("c-bad", horizon=300.0)
+    _open_say(session, act, "c-bad", t0)
+    _ingress(session, at=t0 + timedelta(seconds=60), corr="attempt-1", message="m-bad", sent=bad)
+    assert resolve_due_acts(session, now=now).closed_replied == 1
+    assert session.execute(_JUNIPER_CHAT_IN_WINDOW_SQL, {"opened": t0, "horizon": now}).one()[0] is True
+
+
 def test_no_juniper_turn_reads_zero(session):
     now = datetime.now(timezone.utc)
     t0 = now - timedelta(minutes=20)
@@ -357,6 +442,45 @@ def test_no_juniper_turn_reads_zero(session):
     assert summary.closed_not_replied == 1 and summary.closed_replied == 0
     row = _row(session, act.act_id)
     assert row["outcome_value"] == 0.0 and row["outcome_note"].startswith("no juniper chat turn")
+
+
+def test_a_retry_of_a_message_is_not_juniper_writing_again(session):
+    """Its own message's second attempt, and a message sent before the act whose attempt started after it."""
+    now = datetime.now(timezone.utc)
+    t0 = now - timedelta(minutes=20)
+    act = _say_act("m-own", horizon=300.0)
+    _open_say(session, act, "m-own", t0)
+    _ingress(session, at=t0 + timedelta(seconds=30), corr="own-attempt-2", message="m-own", sent=t0 - timedelta(minutes=5))
+    # The two clocks can differ a little: her own message is told by its id, not by its time alone.
+    _ingress(session, at=t0 + timedelta(seconds=35), corr="own-attempt-3", message="m-own", sent=t0 + timedelta(seconds=1))
+    _ingress(session, at=t0 + timedelta(seconds=40), corr="old-attempt-1", message="m-old", sent=t0 - timedelta(minutes=1))
+    summary = resolve_due_acts(session, now=now)
+    assert summary.closed_not_replied == 1 and summary.closed_replied == 0
+
+
+def test_a_new_durable_message_counts_from_when_she_sent_it(session):
+    now = datetime.now(timezone.utc)
+    t0 = now - timedelta(minutes=20)
+    act = _say_act("m-first", horizon=300.0)
+    _open_say(session, act, "m-first", t0)
+    sent = t0 + timedelta(seconds=60)
+    _ingress(session, at=t0 + timedelta(seconds=200), corr="next-attempt-1", message="m-next", sent=sent)
+    assert resolve_due_acts(session, now=now).closed_replied == 1
+    assert abs((_row(session, act.act_id)["closed_at"] - sent).total_seconds()) < 0.01
+
+
+def test_a_saved_durable_message_counts_from_when_she_sent_it(session):
+    """The ingress hop is past the horizon; the saved row names the attempt, and that hop the send time."""
+    now = datetime.now(timezone.utc)
+    t0 = now - timedelta(minutes=20)
+    act = _say_act("m-first", horizon=300.0)
+    _open_say(session, act, "m-first", t0)
+    sent = t0 + timedelta(seconds=60)
+    _ingress(session, at=t0 + timedelta(seconds=400), corr="next-attempt-2", message="m-next", sent=sent)
+    _chat(session, at=t0 + timedelta(seconds=900), corr="m-next")
+    session.execute(text("UPDATE chat_history_log SET reply_turn_id = 'next-attempt-2' WHERE correlation_id = 'm-next'"))
+    assert resolve_due_acts(session, now=now).closed_replied == 1
+    assert abs((_row(session, act.act_id)["closed_at"] - sent).total_seconds()) < 0.01
 
 
 def test_logged_turn_without_an_ingress_hop_still_counts(session):
@@ -510,6 +634,7 @@ _ENERGY_DDL = """
 CREATE TABLE gpu_pool_events (event_id VARCHAR PRIMARY KEY, generated_at TIMESTAMPTZ NOT NULL,
     event VARCHAR NOT NULL, lease_id VARCHAR, role VARCHAR, cards JSON, turn_correlation_id VARCHAR,
     held_ms DOUBLE PRECISION, work_class VARCHAR);
+CREATE TABLE orion_biometrics_cluster (observed_at TIMESTAMPTZ PRIMARY KEY, measurements_by_node JSONB, measurements_proxied JSONB);
 CREATE TABLE orion_biometrics_summary (id VARCHAR PRIMARY KEY, "timestamp" VARCHAR NOT NULL,
     node VARCHAR, measurements JSONB);
 CREATE TABLE energy_cost_accrued (id BIGSERIAL PRIMARY KEY, interval_start TIMESTAMPTZ NOT NULL,
@@ -544,8 +669,12 @@ def test_close_fills_energy_money_and_heat_from_the_act_leases(session, monkeypa
         if stmt.strip():
             session.execute(text(stmt))
     t0 = (datetime.now(timezone.utc) - timedelta(minutes=10)).replace(microsecond=0)
-    if (t0 - timedelta(minutes=5)).date() != t0.date():
-        t0 += timedelta(minutes=6)  # keep the lease window inside one UTC day (floors are day-keyed)
+    # Keep the whole window (samples t0-2 min .. t0+3.5 min) inside one UTC day: floors are day-keyed.
+    # Both sides: a run at 00:05-00:10 UTC puts t0 at 23:55-00:00 and the window ran past midnight
+    # (CI failed 2026-11-16 00:09Z with wh_by_host None).
+    if (t0 - timedelta(minutes=5)).date() != t0.date() or (t0 + timedelta(minutes=5)).date() != t0.date():
+        t0 = (t0.replace(hour=0, minute=6, second=0) if t0.hour == 0
+              else t0.replace(hour=23, minute=54, second=0))
     # Chassis rest is pinned (rest_body.yaml); this test pins its own 600 W so a re-measure of the
     # committed file does not move it.
     from orion.physiology.rest_body import parse_rest_body
@@ -599,3 +728,107 @@ def test_close_fills_energy_money_and_heat_from_the_act_leases(session, monkeypa
     assert "share 0.75" in cost["basis"]["wh"] and cost["basis"]["wh"].startswith("whole machine above rest (chassis)")
     assert cost["basis"]["cpu"].startswith("CPU above its fitted idle")
     assert cost["gpu_slot_s_by_lane"] == {"diffusion": pytest.approx(60.0)}
+
+
+# --- #3392 option A: an outreach reply is graded against Juniper's base rate for that time of day ---
+
+def _outreach(key):
+    return build_act(actor="hub.outreach", verb="say", key=key, signal_id="juniper_replied",
+                     horizon_sec=36000.0, basis="median gap")
+
+
+def _outcome_row(sess, act_id):
+    return sess.execute(text("SELECT baseline, baseline_bin, observed_after, observed_delta, predicted_delta "
+                             "FROM substrate_action_outcomes WHERE dispatch_id = :a"), {"a": act_id}).mappings().one()
+
+
+def test_outreach_reply_where_she_always_replies_grades_as_usual(session):
+    now = datetime.now(timezone.utc)
+    t0 = now - timedelta(hours=11)
+    # A Juniper turn 2 h after this clock time on each of the last 30 days.
+    for k in range(1, 31):
+        _chat(session, at=t0 - timedelta(days=k) + timedelta(hours=2), corr=f"hist-{k}")
+    act = _outreach("msg-usual")
+    _open_say(session, act, "c-usual", t0)
+    opened = _row(session, act.act_id)
+    assert opened["predicted"] == pytest.approx(28.5 / 29) and opened["predicted_n"] == 28
+    assert opened["cold_start"] is False
+    _chat(session, at=t0 + timedelta(hours=2), corr="c-usual-answer")
+    assert resolve_due_acts(session, now=now).closed_replied == 1
+    row = _row(session, act.act_id)
+    assert row["outcome_value"] == 1.0  # her vote (weights.py) still reads the plain reply
+    assert row["error"] == pytest.approx(1.0 - 28.5 / 29)  # ~0: as usual for this hour
+    assert "usual for this time of day 0.98 (28 of 28 days)" in row["outcome_note"]
+    out = _outcome_row(session, act.act_id)
+    assert out["baseline"] == pytest.approx(28.5 / 29) and out["baseline_bin"] == 9
+    assert out["observed_after"] == 1.0 and out["observed_delta"] == pytest.approx(1.0 - 28.5 / 29)
+
+
+def test_outreach_with_no_history_keeps_the_posterior_stamp(session):
+    now = datetime.now(timezone.utc)
+    t0 = now - timedelta(hours=11)
+    act = _outreach("msg-cold")
+    _open_say(session, act, "c-cold", t0)
+    opened = _row(session, act.act_id)
+    assert opened["predicted"] == pytest.approx(0.5) and opened["cold_start"] is True
+    assert resolve_due_acts(session, now=now).closed_not_replied == 1
+    row = _row(session, act.act_id)
+    assert row["outcome_value"] == 0.0 and "usual for this time" not in row["outcome_note"]
+    out = _outcome_row(session, act.act_id)
+    assert out["baseline"] == 0.0 and out["baseline_bin"] == 0 and out["observed_delta"] == 0.0
+
+
+def test_chat_reply_acts_are_not_base_rated(session):
+    now = datetime.now(timezone.utc)
+    t0 = now - timedelta(hours=1)
+    for k in range(1, 31):
+        _chat(session, at=t0 - timedelta(days=k) + timedelta(minutes=5), corr=f"hist-{k}")
+    act = _say_act("c-chat")
+    _open_say(session, act, "c-chat", t0)
+    assert _row(session, act.act_id)["predicted"] == pytest.approx(0.5)
+
+
+def test_outreach_opened_without_a_base_rate_keeps_one_expectation_at_close(session):
+    # Opened with no history (pooled stamp); history appears before the close. The close must not
+    # mix a base-rate baseline with an error against the pooled mean.
+    now = datetime.now(timezone.utc)
+    t0 = now - timedelta(hours=11)
+    act = _outreach("msg-mixed")
+    _open_say(session, act, "c-mixed", t0)
+    for k in range(1, 31):
+        _chat(session, at=t0 - timedelta(days=k) + timedelta(hours=2), corr=f"hist-{k}")
+    resolve_due_acts(session, now=now)
+    row = _row(session, act.act_id)
+    out = _outcome_row(session, act.act_id)
+    assert row["predicted"] == pytest.approx(0.5)
+    assert out["baseline"] == 0.0 and out["observed_delta"] == row["outcome_value"]
+    assert "usual for this time" not in (row["outcome_note"] or "")
+
+
+def test_a_failing_base_rate_read_does_not_block_the_open(session, monkeypatch):
+    import orion.grammar.act_ledger as al
+
+    def boom(*a, **k):
+        raise RuntimeError("read failed")
+
+    monkeypatch.setattr(al, "juniper_reply_base_rate", boom)
+    act = _outreach("msg-boom")
+    _open_say(session, act, "c-boom", datetime.now(timezone.utc) - timedelta(hours=1))
+    assert _row(session, act.act_id)["predicted"] == pytest.approx(0.5)
+
+
+def test_base_rate_reads_naive_created_at_on_a_non_utc_server_clock(session):
+    # created_at is naive on the server clock; with TimeZone=America/Denver it holds Denver wall time.
+    session.execute(text("SET TimeZone = 'America/Denver'"))
+    now = datetime.now(timezone.utc)
+    t0 = now - timedelta(hours=11)
+    for k in range(1, 31):
+        at = (t0 - timedelta(days=k) + timedelta(hours=2)).astimezone(ZoneInfo("America/Denver"))
+        session.execute(text(
+            "INSERT INTO chat_history_log (id, correlation_id, source, prompt, response, created_at) "
+            "VALUES (:id, :c, 'hub_orion', 'hi', 'r', :at)"),
+            {"id": uuid.uuid4().hex, "c": f"tz-{k}", "at": at.replace(tzinfo=None)})
+    act = _outreach("msg-tz")
+    _open_say(session, act, "c-tz", t0)
+    assert _row(session, act.act_id)["predicted_n"] == 28
+    assert _row(session, act.act_id)["predicted"] == pytest.approx(28.5 / 29)

@@ -16,7 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Collection, Mapping
 
 import yaml
 
@@ -33,10 +33,19 @@ def load_profiles(path: str | Path | None = None) -> dict[str, dict[str, Any]]:
 
 
 def profile_model_file(profile: dict[str, Any]) -> str | None:
-    # a strata profile names the file its /props reports as model_path (the first GGUF shard)
-    block = profile.get("llamacpp") or profile.get("strata") or {}
+    # a strata or lapilli profile names the file its /props reports as model_path
+    # (strata: the first GGUF shard; lapilli: the .basalt pack)
+    block = profile.get("llamacpp") or profile.get("strata") or profile.get("lapilli") or {}
     name = block.get("hf_filename") or block.get("model_file") or block.get("model_path")
     return PurePosixPath(str(name)).name if name else None
+
+
+def swapped_in_backend(profiles: Mapping[str, Mapping[str, Any]], role: str, profile_name: str | None) -> str | None:
+    """The engine of a model that may stand in for the role's usual one, or None for any other profile. The profile says
+    so itself (``serves_role``), so swapping models is an engine change on the host: the pool and the gateway follow
+    what is announced there, and an engine nobody approved for the role still gets no work."""
+    profile = profiles.get(profile_name or "") or {}
+    return profile.get("backend") if profile.get("serves_role") == role else None
 
 
 @dataclass(frozen=True)
@@ -58,7 +67,11 @@ def resolve_roles(
     cards: dict[str, CardLive],
     now: datetime,
     announce_stale_sec: float = 120.0,
+    resting_hosts: Collection[str] = (),
+    backends: Mapping[str, str] | None = None,
 ) -> tuple[list[DiscoveredRoleV1], dict[str, RoleLive], list[str]]:
+    """``backends``: role -> the engine it runs now, where that is not the role's own: a debug session's
+    (debug_lane.py) or a swapped-in model's (swapped_in_backend)."""
     from orion.gpu_pool.scheduler import _Ctx  # evicted/loaded logic lives with the scheduler
 
     view = _Ctx(cfg, {}, cards, now, {}, {}, set(), set(), set())
@@ -70,6 +83,12 @@ def resolve_roles(
         probe = probes.get(role)
         base = dict(role=role, kind=spec.kind, cards=list(spec.cards), url=url,
                     checked_at=probe.checked_at if probe else None)
+
+        if cfg.role_host(role) in resting_hosts and not (probe and probe.ok):
+            discovered.append(DiscoveredRoleV1(**base, status="resting",
+                                               detail=f"{cfg.role_host(role)} is powered down on purpose"))
+            live[role] = RoleLive(role, False)
+            continue
 
         if not view.loaded(role):
             status = "evicted" if view.evicted(role) else "unloaded"
@@ -95,12 +114,13 @@ def resolve_roles(
             live[role] = RoleLive(role, False)
             continue
 
-        if spec.backend == "vllm":
+        backend = (backends or {}).get(role) or spec.backend
+        if backend == "vllm":
             row, role_live = _resolve_vllm(cfg, role, base, profiles, ann, probe)
             discovered.append(row)
             live[role] = role_live
             continue
-        if probe.backend != spec.backend:
+        if probe.backend != backend:
             discovered.append(DiscoveredRoleV1(**base, status="mismatch", detail="probe backend mismatch"))
             live[role] = RoleLive(role, False)
             continue

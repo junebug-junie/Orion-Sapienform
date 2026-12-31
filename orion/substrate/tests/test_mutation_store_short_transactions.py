@@ -102,6 +102,9 @@ class _FakeResult:
     def fetchone(self) -> tuple[Any, ...] | None:
         return self._rows[0] if self._rows else None
 
+    def scalar(self) -> Any:
+        return self._rows[0][0] if self._rows and self._rows[0] else None
+
 
 class _FakePostgres:
     def __init__(self) -> None:
@@ -165,6 +168,9 @@ class _FakeConn:
                     dest[r["id"]] = (ts, r["payload"])
             return _FakeResult([])
         if head.startswith("SELECT"):
+            if "TO_REGCLASS" in head:
+                rel = params.get("rel") if isinstance(params, dict) else "public.present"
+                return _FakeResult([(rel,)])
             table = re.search(r"FROM (\w+)", sql).group(1)
             stored = self.db.tables.get(table, {})
             ordered = sorted(stored.items(), key=lambda kv: str(kv[1][0]))

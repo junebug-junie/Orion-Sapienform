@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from orion.vision.zones import DEFAULT_ZONES_PATH, load_zones, may_embed, zone_for_box
 
 
@@ -77,3 +79,29 @@ def test_no_no_embed_zone_means_no_intersection_and_bad_input_fails_closed():
     assert _ine([_WALK], [0, 0, 10, 10], 1000, 1000) is False
     assert _ine([_PATIO], [0, 0, 10, 10], 0, 1000) is True
     assert _ine([_PATIO], [0, 0, 10], 1000, 1000) is True
+
+
+def test_the_laptop_keeps_crops_but_opens_no_cards():
+    from orion.vision.zones import load_no_ask_streams, load_no_rhythm_streams, load_zones, may_embed, zone_for_box
+
+    assert load_no_ask_streams() == frozenset({"carbon"})
+    assert load_no_rhythm_streams() == frozenset({"carbon"})
+    z = zone_for_box(load_zones()["carbon"], (100, 50, 500, 480), 640, 480)
+    assert z is not None and z.name == "laptop" and may_embed(z) and not z.counts_presence
+
+
+@pytest.mark.parametrize("text", [
+    None,                                             # no file
+    "",                                               # an empty one
+    'streams:\n  carbon:\n    asks: "false"\n',       # quoted: a string, not false
+    "streams:\n  carbon:\n    ask: false\n",          # misspelled
+    "streams:\n  carbon: [\n",                        # broken yaml
+])
+def test_a_quiet_camera_flag_that_cannot_be_read_is_an_error_not_an_empty_list(tmp_path, text):
+    from orion.vision.zones import load_no_ask_streams
+
+    path = tmp_path / "zones.yaml"
+    if text is not None:
+        path.write_text(text, encoding="utf-8")
+    with pytest.raises(Exception):
+        load_no_ask_streams(path)

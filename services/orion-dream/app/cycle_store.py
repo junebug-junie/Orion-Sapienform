@@ -1,7 +1,8 @@
 """Dream cycle v2 store. Reads four producer tables; writes only v2 cycle/observation tables.
 
-Read-only on every source (orion_metacog, dream_compaction_request_queue, temporal_self_arc,
-substrate_reverie_resonance_alert, memory_crystallizations, chat_history_log).
+Read-only on every source (orion_metacog, temporal_self_arc, memory_crystallizations, chat_history_log).
+dream_compaction_request_queue and substrate_reverie_resonance_alert were sources until 2026-11-24 (their
+producer, the reverie narration chain, was retired).
 Writes exactly CYCLE_WRITE_TABLES -- a test pins that no canonical memory
 table ever appears in a write statement here.
 
@@ -32,11 +33,6 @@ CYCLE_WRITE_TABLES = ("dream_cycle", "dream_replay_item", "dream_hypothesis", "d
 #                    by the producer (`transport:rpc_timeout:<channel>`). Not
 #                    `summary`: model prose, reworded per row for one event.
 #                    No reason -> the row id (counts as its own thing).
-#   compaction       the theme.   resonance  the theme_key.
-#                    Both are bare open-loop ids (`open-loop-968fda08910c`). `title` is the
-#                    loop's latest human description from attention_salience_trace
-#                    (theme_key == loop id, indexed), for replay text only: the key
-#                    stays the id, so tiredness and novelty are unchanged.
 #   crystallization  activation events (auto_activate / approve), NOT
 #                    updated_at: recall rewrites updated_at on all ~100
 #                    rendered crystallizations per retrieval (retriever.py
@@ -46,22 +42,16 @@ CYCLE_WRITE_TABLES = ("dream_cycle", "dream_replay_item", "dream_hypothesis", "d
 # (CASE, not AND: Postgres does not promise AND short-circuits).
 METACOG_KEY_RE = r"[0-9a-f]{8,}|-?[0-9]+(\.[0-9]+)?"
 
-def _title_join(theme_col: str) -> str:
-    """The open loop's latest non-empty human description before the window's end."""
-    return (
-        "\n        LEFT JOIN LATERAL (SELECT a.description AS title FROM attention_salience_trace a"
-        f" WHERE a.theme_key = {theme_col} AND coalesce(a.description, '') <> ''"
-        # As described when the window closed, not today's (titles drift: "1 message" -> "2").
-        " AND a.created_at < :until"
-        " ORDER BY a.created_at DESC LIMIT 1) t ON true"
-    )
-
-
 SOURCE_QUERIES: dict[str, str] = {
     "metacog": f"""
-        SELECT id, summary, severity, trigger_kind, tags, dedupe_key FROM (
-          SELECT DISTINCT ON (dedupe_key) id, summary, severity, trigger_kind, tags, dedupe_key, ts FROM (
+        SELECT id, summary, severity, trigger_kind, tags, dedupe_key, ts AS occurred_at, evidence FROM (
+          SELECT DISTINCT ON (dedupe_key) id, summary, severity, trigger_kind, tags, dedupe_key, ts, evidence FROM (
             SELECT id, summary, severity, trigger_kind, tags,
+                   -- The facts behind the summary ("exit_code=-9", "finalize cut after 207s"): the
+                   -- summary alone is prose the recombine model rightly declines to link (#3412).
+                   (SELECT string_agg(e, '; ') FROM jsonb_array_elements_text(
+                        CASE WHEN jsonb_typeof(what_changed->'evidence') = 'array'
+                             THEN what_changed->'evidence' ELSE '[]'::jsonb END) e) AS evidence,
                    COALESCE(regexp_replace(NULLIF(trigger_reason, ''), '{METACOG_KEY_RE}', '#', 'g'),
                             'id:' || id) AS dedupe_key,
                    CASE WHEN timestamp ~ '^\\d{{4}}-\\d{{2}}-\\d{{2}}T'
@@ -72,29 +62,8 @@ SOURCE_QUERIES: dict[str, str] = {
           ORDER BY dedupe_key, (severity = 'critical') DESC, ts DESC
         ) d ORDER BY ts DESC LIMIT :limit
     """,
-    "compaction_request": f"""
-        SELECT d.request_id, d.theme, d.reason, d.dedupe_key, t.title FROM (
-          SELECT request_id, theme, reason, dedupe_key, created_at FROM (
-            SELECT DISTINCT ON (lower(theme)) request_id, theme, reason, lower(theme) AS dedupe_key, created_at
-              FROM dream_compaction_request_queue
-             WHERE created_at > :since AND created_at < :until
-             ORDER BY lower(theme), created_at DESC
-          ) k ORDER BY created_at DESC LIMIT :limit
-        ) d{_title_join('d.theme')} ORDER BY d.created_at DESC
-    """,
-    "resonance": f"""
-        SELECT d.alert_id, d.theme_key, d.violation_count, d.dedupe_key, t.title FROM (
-          SELECT alert_id, theme_key, violation_count, dedupe_key, created_at FROM (
-            SELECT DISTINCT ON (lower(theme_key)) alert_id, theme_key, violation_count,
-                   lower(theme_key) AS dedupe_key, created_at
-              FROM substrate_reverie_resonance_alert
-             WHERE created_at > :since AND created_at < :until
-             ORDER BY lower(theme_key), violation_count DESC, created_at DESC
-          ) k ORDER BY created_at DESC LIMIT :limit
-        ) d{_title_join('d.theme_key')} ORDER BY d.created_at DESC
-    """,
     "crystallization": """
-        SELECT crystallization_id, subject, summary, salience, tags, dedupe_key FROM (
+        SELECT crystallization_id, subject, summary, salience, tags, dedupe_key, created_at AS occurred_at FROM (
           SELECT DISTINCT ON (c.crystallization_id) c.crystallization_id, c.subject, c.summary,
                  c.salience, c.tags, c.crystallization_id::text AS dedupe_key, h.created_at
             FROM memory_crystallization_history h

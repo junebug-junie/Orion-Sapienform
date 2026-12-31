@@ -2,18 +2,13 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Any, Collection, Sequence
+from typing import Any, Sequence
 
 from orion.bus.ewma import compute_ewma_update
-from orion.schemas.biometrics_projection import NodeBiometricsProjectionV1
-from orion.schemas.execution_projection import ExecutionTrajectoryProjectionV1
 from orion.schemas.transport_projection import TransportBusProjectionV1
 from orion.structural_mass.git_delta import GitChurnDelta
 from orion.structural_mass.graph_delta import GraphStructuralDelta
 from orion.structural_mass.pr_lifecycle import PrLifecycleDelta
-from orion.substrate.biometrics_loop.room_hints import machine_body_hints
-
-_THRESHOLD = 0.30
 
 # _BUS_SYNAPTIC_CALM_FLOOR (= sqrt(2/pi)) was REMOVED 2026-07-30 along with the
 # mean-based formula it corrected. It was a real fix for a real bias in that
@@ -27,41 +22,10 @@ _THRESHOLD = 0.30
 # CLAUDE.md's "kill means kill": a retired constant that still exists is one a
 # future patch reintroduces by accident.
 
-# 2026-07-28: execution_prediction_error's own EWMA baseline calibration. alpha=0.2
-# reuses services/orion-bus-mirror/app/graph_writer.py::compute_ewma_update's own
-# alpha (via the shared orion/bus/ewma.py copy) rather than inventing a new number --
-# both update per real observation (a real edge/a real execution-tick batch), not on
-# a fixed wall-clock cadence like orion-field-digester's alpha=0.02 (which runs once
-# per RECEIPT_POLL_INTERVAL_SEC tick regardless of traffic). Saturation reuses the
-# z>=3.0 "anomalous" convention of services/orion-hub/scripts/
-# bus_synaptic_graph_routes.py's anomalies() route.
-_EXECUTION_PREDICTION_ERROR_EWMA_ALPHA = 0.2
-_EXECUTION_PREDICTION_ERROR_ZSCORE_SATURATION = 3.0
-
-# 2026-07-28: domain-specific variance floor for compute_ewma_update, replacing
-# that function's own default (_MIN_VARIANCE=1e-6, calibrated for orion-bus-
-# mirror's real-time-gap-in-seconds domain). Live-confirmed via
-# orion/bus/ewma.py's own unit test data reproduced here: replaying this
-# domain's real historical raw-delta sequence (120 real `substrate.execution_
-# trajectory` receipts, 2026-07-28) through the shared default floor left the
-# EWMA's real per-tick variance settling around 4.2e-11 once warmed up -- five
-# orders of magnitude below 1e-6, so the shared floor dominated every real
-# z-score computed (max ever: 0.045, saturating error at only 0.015 across the
-# full history) instead of this domain's real spread. Set one order of
-# magnitude below that smallest real warmed-up variance -- low enough that
-# genuine signal drives the z-score rather than the floor, still nonzero to
-# guard the first non-cold-start tick's div-by-zero (prev_variance exactly
-# 0.0). Replaying the same 120-receipt history through this floor instead
-# gives a healthy, non-degenerate spread (max error 0.97, mean 0.12, no
-# saturation) -- not re-tuned per this domain's future drift, so revisit if
-# execution's real delta scale ever shifts by orders of magnitude.
-_EXECUTION_PREDICTION_ERROR_MIN_VARIANCE = 1e-10
-
-
 
 # 2026-07-30: codebase_prediction_error's EWMA baseline calibration (Phase 1 contract
 # patch, docs/superpowers/specs/2026-07-30-codebase-mass-signal-design.md). alpha=0.2
-# reuses execution_prediction_error's own alpha for all three sub-domains rather than
+# reuses the retired execution_prediction_error's alpha (0.2) for all three sub-domains rather than
 # inventing three new numbers -- each sub-domain, like execution, updates per real
 # observation (a real producer tick), not a fixed wall-clock cadence.
 _CODEBASE_PREDICTION_ERROR_EWMA_ALPHA = 0.2
@@ -338,183 +302,20 @@ def codebase_prediction_error(
     return CodebasePredictionErrorResult(score=score, baseline=new_baseline)
 
 
-def _mean(values: list[float]) -> float:
-    return sum(values) / len(values) if values else 0.0
-
-
-def _latest_run(runs) -> Any:
-    """Return the run with the most recent ``last_updated_at`` in a mapping of runs,
-    or ``None`` if the mapping is empty."""
-    best = None
-    for run in runs.values():
-        if best is None or run.last_updated_at > best.last_updated_at:
-            best = run
-    return best
-
-
-def _touched_runs(prev_runs, curr_runs) -> list[tuple[str, Any]]:
-    """Runs in ``curr_runs`` that the batch between ``prev``/``curr`` actually
-    wrote: new trace_ids, plus existing ones whose state changed at all. The
-    reducer stamps the tick's clock into ``last_updated_at`` on every run/turn it
-    creates or merges, so a written run always differs from its ``prev`` copy;
-    comparing the whole run (not just the timestamp) also catches a revision that
-    somehow kept its timestamp. Runs the batch left alone are identical and are
-    excluded, rather than scored 0.0 against themselves (the retired
-    route_prediction_error's v1 dilution defect)."""
-    touched: list[tuple[str, Any]] = []
-    for trace_id, curr_run in curr_runs.items():
-        prev_run = prev_runs.get(trace_id)
-        if prev_run is None or prev_run != curr_run:
-            touched.append((trace_id, curr_run))
-    return touched
-
-
-def _score_and_update_ewma_prediction_error(
-    prev: Any,
-    curr: Any,
-    *,
-    raw_mean_delta: float,
-    alpha: float,
-    min_variance: float,
-    zscore_saturation: float,
-) -> float:
-    """Shared EWMA-baseline scoring + update, factored out 2026-08-19 (code
-    review, rule-of-three): `execution_prediction_error`'s 2026-07-28 fix and
-    `chat_prediction_error`'s 2026-08-19 fix (retired 2026-11-13) had each independently hand-copied
-    this exact "score this tick's raw delta as a z-score against a live EWMA
-    baseline, then update that baseline" sequence, with no shared helper.
-    `biometrics_prediction_error` still uses the old fixed-`_THRESHOLD` divisor
-    and is the next domain that would need this same migration -- not done
-    here, out of scope for this patch (see that function's docstring: its
-    real dynamic range doesn't show the same near-zero-forever symptom chat
-    and execution did, so it wasn't independently confirmed broken).
-
-    `prev`/`curr` are duck-typed: any object exposing
-    `prediction_error_baseline_ewma`/`_var`/`_n` float/int attributes (every
-    projection using this pattern shares those exact field names -- see
-    `ExecutionTrajectoryProjectionV1`/`ChatSessionProjectionV1`'s matching
-    docstrings). Mutates `curr`'s three baseline fields in place -- same
-    contract every caller of this pattern already had before this extraction;
-    **callers remain responsible for persisting `curr` afterward** (this
-    function has no I/O of its own, matching this whole module's "pure
-    function" design) -- see each tick's own `worker.py` wiring for the
-    corresponding save call.
-    """
-    update = compute_ewma_update(
-        prev_ewma=prev.prediction_error_baseline_ewma,
-        prev_variance=prev.prediction_error_baseline_ewma_var,
-        prev_count=prev.prediction_error_baseline_ewma_n,
-        value=raw_mean_delta,
-        alpha=alpha,
-        min_variance=min_variance,
-    )
-    curr.prediction_error_baseline_ewma = update.ewma
-    curr.prediction_error_baseline_ewma_var = update.variance
-    curr.prediction_error_baseline_ewma_n = prev.prediction_error_baseline_ewma_n + 1
-    if update.zscore is None:
-        return 0.0
-    return min(1.0, max(0.0, update.zscore) / zscore_saturation)
-
-
-def execution_prediction_error(
-    prev: ExecutionTrajectoryProjectionV1,
-    curr: ExecutionTrajectoryProjectionV1,
-) -> float:
-    """0-1 surprise score: how much did execution pressure hints change this batch?
-
-    Diffs a ``curr`` run against the ``prev`` run sharing its ``trace_id`` where that
-    identity persists across polls (a run genuinely revised in place). Confirmed live
-    2026-07-21 against 26 real ``execution_trajectory_reducer`` receipts: every one was
-    ``operation: "create"`` with a unique ``target_id`` -- real cortex-exec runs observed
-    here are single-shot (created once, never revised), so an exact ``trace_id`` match
-    structurally never occurs for this workload shape. Falling back to "no matching prev
-    run -> contributes nothing" (the original behavior) made this instrument permanently
-    return ``0.0`` regardless of real execution volume -- not a data-scarcity gap, a wrong
-    comparison key. When no trace_id match exists, diff against ``prev``'s most-recently-
-    updated run instead (by ``last_updated_at``) -- the best available "what did we expect"
-    reference, equivalent to comparing this tick's freshest execution snapshot against last
-    tick's freshest one. A run that genuinely does get revised in place still prefers its
-    own exact match, so this is additive, not a behavior change for that (currently
-    unobserved, but schema-legal) case.
-
-    **2026-07-28 baseline fix.** Same disease as ``recent_perturbations``' old
-    fixed ``/20.0`` cap and ``bus_synaptic_prediction_error``'s pre-2026-07-26 calm
-    floor: this used to saturate via a fixed ``_mean(deltas) / _THRESHOLD`` (0.30)
-    divisor. Live-confirmed 2026-07-28 against 118 real ``substrate.execution_
-    trajectory`` receipts: mean error 0.0001, max ever observed 0.0009 -- real
-    cortex-exec pressure-hint deltas run about three orders of magnitude below
-    ``_THRESHOLD``, so this instrument reads ~0 essentially always regardless of
-    real execution turbulence. Not a calibration nit -- it is structurally
-    incapable of ever reading "surprised," the mirror-image failure of bus_
-    synaptic's old floor bug (that one couldn't read "calm"; this one can't read
-    "surprised"). Root cause is the same in both cases: a hand-picked constant
-    standing in for a self-calibrating baseline.
-
-    Fixed the same way ``recent_perturbations`` was: track this domain's own
-    EWMA mean/variance of the raw per-tick ``_mean(deltas)`` (persisted on the
-    projection itself -- ``prediction_error_baseline_ewma``/``_var``/``_n``, see
-    ``ExecutionTrajectoryProjectionV1``'s docstring) via ``orion.bus.ewma.
-    compute_ewma_update``, then score *this* tick's raw delta as a z-score against
-    that live baseline instead of dividing by a fixed constant. Passes its own
-    ``_EXECUTION_PREDICTION_ERROR_MIN_VARIANCE`` rather than that function's
-    default -- see that constant's own comment: this domain's real variance is
-    five orders of magnitude below the shared default, which would otherwise
-    silently reintroduce a milder version of this same bug one layer down.
-    Unlike bus_
-    synaptic_prediction_error, no calm-floor subtraction is needed here: bus_
-    synaptic's floor exists because it averages ``|z|`` (already-signed z-scores
-    folded to their absolute value) across many edges every tick, and
-    ``mean(|Z|)`` for a calm, zero-mean population has a strictly positive
-    expected value (``sqrt(2/pi)``) by construction. This function instead
-    produces exactly one raw z-score per tick from ``compute_ewma_update`` --
-    a single signed value, not a mean of absolutes -- so it can genuinely rest
-    at (or below) zero when calm with no bias to correct for. A below-baseline
-    tick (execution unusually *calmer* than its own recent normal) is clamped to
-    0.0 rather than reported as negative surprise, since "surprising" here means
-    "more turbulent than usual," not "different from usual" in either direction.
-
-    Returns 0.0 (not the old raw/``_THRESHOLD`` score) on the first tick with any
-    real deltas -- ``compute_ewma_update`` returns no z-score until a baseline
-    exists (``prev_count == 0``), and reporting a value here would misrepresent
-    "no baseline yet" as "measured, not anomalous" (this repo's "no empty-shell
-    cognition" rule). The baseline absorbs that tick's value regardless, so the
-    very next tick already has one observation to compare against.
-    """
-    raw = execution_raw_reading(prev, curr)
-    if raw is None:
-        return 0.0
-    return _score_and_update_ewma_prediction_error(
-        prev,
-        curr,
-        raw_mean_delta=raw,
-        alpha=_EXECUTION_PREDICTION_ERROR_EWMA_ALPHA,
-        min_variance=_EXECUTION_PREDICTION_ERROR_MIN_VARIANCE,
-        zscore_saturation=_EXECUTION_PREDICTION_ERROR_ZSCORE_SATURATION,
-    )
-
-
-def execution_raw_reading(
-    prev: ExecutionTrajectoryProjectionV1,
-    curr: ExecutionTrajectoryProjectionV1,
-) -> float | None:
-    """The raw per-tick value ``execution_prediction_error`` scores: the mean
-    absolute change in pressure hints. ``None`` when nothing comparable moved
-    (no reading this tick). Pure."""
-    deltas: list[float] = []
-    prev_fallback = _latest_run(prev.runs)
-    for trace_id, curr_run in curr.runs.items():
-        prev_run = prev.runs.get(trace_id)
-        if prev_run is None:
-            prev_run = prev_fallback
-        if prev_run is None:
-            continue
-        for key in ("cortex_exec_step_load", "execution_friction", "failure_pressure", "reasoning_load"):
-            pv = prev_run.pressure_hints.get(key, 0.0)
-            cv = curr_run.pressure_hints.get(key, 0.0)
-            deltas.append(abs(cv - pv))
-    if not deltas:
-        return None
-    return _mean(deltas)
+# execution_prediction_error(), execution_raw_reading() and their helpers (_mean,
+# _latest_run, _touched_runs, _score_and_update_ewma_prediction_error and the
+# _EXECUTION_PREDICTION_ERROR_* calibration constants) were DELETED 2026-11-24 (PE suite
+# rebuild retire step 6, #3576) -- the last fake prediction-error node. Not a forecast:
+# an EWMA z of the mean change in four cortex-exec pressure hints between two execution
+# batches, negatives clipped, /3 -- 59% exact 0 (clipping, not calm) and 22 of 45 spikes
+# to 1.0 followed three zeros (spec audit). Its successors are scored forecasts: the turn
+# self-bet "more steps than usual" inside node:prediction.chat_turn
+# (services/orion-prediction/app/turn_surprise.py) and family A's body joint surprise
+# (node:prediction.body_joint). node:substrate.execution is on
+# orion.substrate.prediction_error_freshness.RETIRED_PREDICTION_ERROR_NODE_IDS. The
+# execution trajectory reducer and projection (orion/substrate/execution_loop/) stay:
+# /projections/execution_trajectory and the chat-turn trace route read them. Git history
+# keeps the function and its 2026-07-28 calibration notes.
 
 
 # transport_prediction_error() DELETED 2026-07-31.
@@ -538,67 +339,16 @@ def execution_raw_reading(
 #
 # Its 2026-07 successor, bus_synaptic_prediction_error(), was itself retired
 # 2026-11 (see the note where it used to live, below).
-def biometrics_prediction_error(
-    prev: NodeBiometricsProjectionV1,
-    curr: NodeBiometricsProjectionV1,
-    *,
-    exclude_nodes: Collection[str] = (),
-) -> float:
-    """0-1 surprise score: how much did node biometrics pressure hints change this batch?
-
-    Unlike ``execution_prediction_error``'s fixed four-key set, biometrics
-    ``pressure_hints`` keys are not enumerable in advance -- they are populated
-    conditionally per node role by ``orion/substrate/biometrics_loop/
-    grammar_extract.py::extract_node_state_from_events()`` (``strain`` always when a
-    body_state atom carries salience, ``gpu`` only for ``local_llm_heavy`` nodes,
-    ``memory_pressure``/``thermal_pressure``/``disk_pressure`` only when the
-    matching pressure-signal atom is present). Confirmed live against real
-    ``substrate_node_biometrics_projection`` data 2026-07-21: a GPU node (``atlas``)
-    carries ``{"gpu", "strain"}`` while an orchestration node (``athena``) carries
-    ``{"strain", "disk_pressure", "memory_pressure", "thermal_pressure"}`` -- no
-    single fixed key list covers every node. So this diffs the union of keys
-    present on either side of a given node, defaulting a missing key to 0.0 the
-    same way ``execution_prediction_error`` defaults a missing fixed key.
-
-    **Definition v2 (2026-10-20): silent nodes are left out.** ``exclude_nodes`` names
-    nodes that have stopped reporting (``orion/substrate/biometrics_loop/
-    report_cadence.py::silent_nodes`` -- last report older than 6x the node's own
-    report interval). Their hints are frozen, so every key added a 0.0 delta that was
-    never observed. Live 2026-10-20: hecate in BMC-only standby since 2026-10-15
-    contributed 9 of 35 keys, so the mean read 26% lower than the reporting nodes'
-    real change. A node that reports again counts again on that tick.
-
-    **Definition v3 (2026-11-12): room sensors are left out.** athena's ``cabinet_*``
-    hints (cabinet sensor board + ambient microphone: proximity, vibration, audio,
-    climate, EM, UV, staleness) read the room, not the machines. Juniper approved
-    removing them. Live 2026-11-12 they were 8 of athena's 17 keys and 8 of the 26
-    keys in the mean. The one owner of the list is
-    ``orion/substrate/biometrics_loop/room_hints.py``. The cabinet has its own
-    attention source (``node:substrate.cabinet``).
-    """
-    excluded = set(exclude_nodes)
-    deltas: list[float] = []
-    for node_id, curr_node in curr.nodes.items():
-        if node_id in excluded:
-            continue
-        prev_node = prev.nodes.get(node_id)
-        if prev_node is None:
-            continue
-        prev_hints = machine_body_hints(prev_node.pressure_hints)
-        curr_hints = machine_body_hints(curr_node.pressure_hints)
-        keys = set(prev_hints) | set(curr_hints)
-        for key in keys:
-            # pressure_hints is typed dict[str, Any] (unlike execution's pydantic-
-            # enforced dict[str, float]), since node role gates which keys ever get
-            # set -- coerce defensively rather than let a malformed/non-numeric
-            # value raise out of a poll tick.
-            try:
-                pv = float(prev_hints.get(key, 0.0) or 0.0)
-                cv = float(curr_hints.get(key, 0.0) or 0.0)
-            except (TypeError, ValueError):
-                continue
-            deltas.append(abs(cv - pv))
-    return min(1.0, _mean(deltas) / _THRESHOLD) if deltas else 0.0
+# biometrics_prediction_error() was DELETED 2026-11-18 (PE suite rebuild retire step 6, #3575).
+# Not a forecast: the mean absolute change of the machines' pressure hints between two
+# biometrics batches over a fixed 0.30 scale -- never 0, never near 1, power pinned at 1.0 on
+# both hosts. Its successor is a scored forecast: family A's joint surprise, every raw body
+# and room reading forecast at once and scored as one whitened miss per group
+# (services/orion-prediction/app/family_a_live.py, orion/substrate/prediction_joint_surprise.py)
+# -> node:prediction.body_joint and node:prediction.room_joint (a world source).
+# node:substrate.biometrics is on RETIRED_PREDICTION_ERROR_NODE_IDS. Its silent-node rule
+# (report_cadence.py) and the fixed _THRESHOLD went with it. The biometrics grammar pipeline,
+# node projection and pressure organ stay. Git history keeps the function.
 
 
 # chat_prediction_error() and chat_raw_reading() were DELETED 2026-11-13 (PE suite
@@ -960,10 +710,6 @@ _PERCEPTION_PREDICTION_ERROR_EWMA_ALPHA = 0.2
 # against a whipsawed-low *tracked* variance, which the old floor never
 # did because it sat far beneath any real value this domain's tracked
 # variance would plausibly take.
-_PERCEPTION_PREDICTION_ERROR_ZSCORE_SATURATION = 3.0
-_PERCEPTION_PREDICTION_ERROR_MIN_VARIANCE = 2e-6
-
-
 @dataclass(frozen=True)
 class PerceptionEmbeddingBaseline:
     """Per-stream running EWMA of the embedding vector itself (not a scalar
@@ -1035,22 +781,11 @@ class PerceptionPredictionErrorResult:
     same convention every EWMA domain above follows via
     ``compute_ewma_update``'s own ``zscore=None`` first-observation case).
 
-    ``raw_surprise`` is the pre-z-score ``1 - cos(...)`` magnitude. Populated
+    ``score`` is always ``None`` after PE retire step 5b (issue #3851); the
+    clipped-z path is gone. ``raw_surprise`` is the ``1 - cos(...)`` magnitude
     whenever a real cosine comparison against a warm embedding baseline
-    happened -- including the stream's first such comparison, where
-    ``score`` is still ``None`` because the *second* (scalar surprise) EWMA
-    baseline hasn't seen enough observations yet to produce a z-score. Only
-    ``None`` when no comparison was possible at all this tick (empty/
-    zero-norm input, or the embedding baseline itself is cold/dimension-
-    mismatched). Added 2026-08-20 after the z-score migration shipped and
-    went live: the caller only ever had the final saturated ``score`` to log,
-    which made it impossible to tell "the raw magnitude genuinely moved" from
-    "the z-score stage is mis-calibrated" without re-deriving the raw value
-    by hand from ``score * _PERCEPTION_PREDICTION_ERROR_ZSCORE_SATURATION``
-    (which only works for *unsaturated* ticks -- every tick that pinned at
-    1.0 was a dead end). A real debug surface for a metric this repo's own
-    metric quality gate requires live-data sanity-checking, not a throwaway
-    field.
+    happened. ``None`` when no comparison was possible (empty/zero-norm input,
+    or the embedding baseline itself is cold/dimension-mismatched).
     """
 
     score: float | None
@@ -1080,75 +815,18 @@ def perception_prediction_error(
     *,
     alpha: float = _PERCEPTION_PREDICTION_ERROR_EWMA_ALPHA,
 ) -> PerceptionPredictionErrorResult:
-    """0-1 surprise score for one real embedding-bearing vision artifact,
-    per this stream's own recent normal.
+    """Raw frame-change magnitude for one embedding-bearing vision artifact.
 
-    Two stages, both against this stream's own running state: (1) raw
-    magnitude ``1 - cos(embedding, running_EWMA_embedding)`` -- the design
-    doc's original P2 formula, kept unchanged as the input signal; (2) that
-    magnitude z-scored against a second EWMA baseline of the magnitude
-    itself, saturating at ``_PERCEPTION_PREDICTION_ERROR_ZSCORE_SATURATION``,
-    same ``_domain_zscore`` mechanism ``codebase_prediction_error`` uses.
-    Stage (1) alone shipped 2026-08-19 as "the honest crude first version" and
-    was the actual returned score for one day; migrated to include stage (2)
-    the same day once live data showed the raw magnitude never approached
-    other domains' numeric scale (see ``_PERCEPTION_PREDICTION_ERROR_
-    ZSCORE_SATURATION``'s own comment for the real numbers).
+    Returns ``raw_surprise = clamp(1 - cos(embedding, running_EWMA_embedding), 0, 1)``
+    against this stream's own embedding EWMA. That raw value feeds camera scene
+    change stage 1 (``orion/substrate/scene_change.py``). The old clipped-z
+    ``score`` stage was deleted in PE retire step 5b (issue #3851); ``score`` is
+    always ``None``. The ``surprise`` field on the baseline is kept for rows
+    already stored in Postgres but is no longer updated.
 
-    Cold start (``baseline.n == 0``) and a dimension mismatch against the
-    prior baseline (e.g. the embedding model was swapped) are treated the
-    same way: seed a fresh baseline from this observation, report no score.
-    A dimension change is not a real optimizer for "how did this frame
-    differ" -- there is no honest way to cosine-compare vectors of different
-    length, so re-seeding (not raising, not silently truncating) is the only
-    behavior that doesn't fabricate a reading. This stream's very first real
-    comparison (embedding baseline warm, scalar surprise baseline still
-    cold) also reports no score, for the identical reason one level up --
-    see ``_domain_zscore``.
-
-    **The dimension-mismatch reseed resets `surprise` too, not just
-    `embedding_ewma` -- a deliberate choice, not an oversight** (review
-    finding, 2026-08-19: the raw `[0, 1]` surprise magnitude's scale
-    doesn't itself depend on embedding dimensionality, so an argument
-    exists for carrying the scalar calibration forward across a dimension
-    change). Kept coupled anyway: a dimension change means the embedding
-    *model* changed, and this repo already has a named lesson for exactly
-    this shape of assumption --
-    ``feedback_borrowed_calibrated_constants_dont_transfer_across_domains``
-    -- generalized here from "across domains" to "across models for the
-    same domain": a different embedding model can plausibly produce a
-    systematically different calm-state surprise distribution (different
-    training objective, different normalization, different sensitivity to
-    real scene change) even though the output magnitude happens to land in
-    the same `[0, 1]` range. Carrying the old model's calibration forward
-    would silently apply it to the new model's readings with no signal
-    that it might not transfer. Re-qualifying (one more stream-specific
-    warm-up window) is the safer default until there's real evidence two
-    models' calm-state distributions actually match closely enough to
-    share a baseline.
-
-    **A zero-norm (all-zero) observation is rejected outright, before the
-    cold-start/reseed check runs, not just on the comparison path** (review
-    finding): seeding a fresh baseline from a zero vector would make every
-    subsequent real observation permanently degenerate too, since
-    ``_cosine_similarity`` already refuses to compare against a zero-norm
-    baseline -- one bad reading at cold start would otherwise silently stall
-    the whole stream (score always ``None``, baseline never updates again)
-    instead of just skipping that one reading and staying genuinely cold
-    until a real observation arrives.
-
-    Cosine similarity of two real (non-degenerate) vectors ranges [-1, 1], so
-    the raw ``1 - cos`` magnitude ranges [0, 2] in principle; clamped to
-    [0, 1] before it ever reaches the z-score stage (SigLIP-style embeddings
-    are L2-normalized and in practice cluster in a positive cone for real
-    photographic frames, so this clamp is a safety bound, not the expected
-    operating point).
-
-    Both EWMA baselines are updated on every real, non-degenerate
-    observation -- including cold-start and dimension-mismatch reseeds --
-    the same "the baseline absorbs this tick's value regardless of whether a
-    score was reported" behavior ``execution_prediction_error`` documents
-    for its own first-tick case.
+    Cold start (``baseline.n == 0``) and a dimension mismatch against the prior
+    baseline seed a fresh embedding EWMA and report no raw value. A zero-norm
+    observation is rejected without mutating the baseline.
     """
     vec = [float(x) for x in embedding]
     if not vec:
@@ -1156,9 +834,6 @@ def perception_prediction_error(
 
     vec_norm = math.sqrt(sum(x * x for x in vec))
     if vec_norm <= 0.0:
-        # Degenerate on arrival -- do not seed/reseed the baseline from bad
-        # data, and do not report a score for it. Baseline (including a
-        # genuinely cold ``n == 0`` one) is left untouched.
         return PerceptionPredictionErrorResult(score=None, baseline=baseline)
 
     if baseline.n == 0 or len(baseline.embedding_ewma) != len(vec):
@@ -1167,38 +842,17 @@ def perception_prediction_error(
 
     cos = _cosine_similarity(vec, baseline.embedding_ewma)
     if cos is None:
-        # Degenerate (zero-norm) input -- do not update the baseline on bad
-        # data, and do not report a score for it either.
         return PerceptionPredictionErrorResult(score=None, baseline=baseline)
 
     raw_surprise = max(0.0, min(1.0, 1.0 - cos))
     new_ewma = tuple(
         alpha * e + (1.0 - alpha) * b for e, b in zip(vec, baseline.embedding_ewma)
     )
-
-    # z-score the raw cosine-distance magnitude against this stream's own
-    # recent normal, same pattern codebase_prediction_error uses per
-    # sub-domain -- see _PERCEPTION_PREDICTION_ERROR_ZSCORE_SATURATION's own
-    # comment for why the raw magnitude alone was not comparable across
-    # domains. `None` on this stream's first real comparison (surprise.n
-    # still 0 -- no baseline yet to be surprised against), same "no
-    # empty-shell cognition" convention as the cold-start case above.
-    surprise_zscore, new_surprise_baseline = _domain_zscore(
-        raw_surprise,
-        baseline.surprise,
-        alpha=alpha,
-        min_variance=_PERCEPTION_PREDICTION_ERROR_MIN_VARIANCE,
-    )
     new_baseline = PerceptionEmbeddingBaseline(
         embedding_ewma=new_ewma,
         n=baseline.n + 1,
-        surprise=new_surprise_baseline,
+        surprise=baseline.surprise,  # frozen; z-score stage deleted (issue #3851)
     )
-    if surprise_zscore is None:
-        return PerceptionPredictionErrorResult(
-            score=None, baseline=new_baseline, raw_surprise=raw_surprise
-        )
-    score = min(1.0, surprise_zscore / _PERCEPTION_PREDICTION_ERROR_ZSCORE_SATURATION)
     return PerceptionPredictionErrorResult(
-        score=score, baseline=new_baseline, raw_surprise=raw_surprise
+        score=None, baseline=new_baseline, raw_surprise=raw_surprise
     )

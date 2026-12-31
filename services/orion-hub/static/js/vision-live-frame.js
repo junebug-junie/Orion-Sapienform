@@ -9,14 +9,13 @@
   // Hub's own clock; this turns that into a visible LIVE / STALE badge and
   // dims the image once the stream stops moving.
 
-  // Dropdown value -> stream + poll cadence. Walkway publishes ~2 frames/s;
-  // carbon only every ~5s, so polling it faster would just repeat frames.
+  // Dropdown value -> stream + poll cadence. The cameras publish ~2 frames/s.
   const LIVE_FRAME_VIEWS = {
     "carbon-live": {
       streamId: "carbon",
       label: "Carbon",
-      pollMs: 5000,
-      hint: "confirm orion-vision-retina is running on carbon.",
+      pollMs: 1500,
+      hint: "the laptop may be closed, asleep, offline, or the camera paused; otherwise confirm orion-vision-retina is running on it.",
     },
     "walkway-live": {
       streamId: "walkway",
@@ -39,6 +38,15 @@
       label: "Doorbell",
       pollMs: 1500,
       hint: "the doorbell only sends frames for ~15 s after motion or a ring; if it never does, check orion-vision-retina-doorbell on athena (Ring login).",
+    },
+    // Body car (2026-12-08, body car Phase 3 spec §3.1): the Hermes car's C920,
+    // stream orion-body. Frames are sent only around a drive or a body.inspect
+    // look (no idle capture, D2), so STALE while the car sits idle is normal.
+    "body-live": {
+      streamId: "orion-body",
+      label: "Body car",
+      pollMs: 1500,
+      hint: "the car camera only sends frames around a drive or a body.inspect look; if it never does, check orion-body-retina on hermes.",
     },
   };
 
@@ -92,8 +100,7 @@
         imageClass: "",
       };
     }
-    // Two poll intervals of slack: carbon only produces a frame every ~5s
-    // and is polled every 5s, so its picture is routinely ~10s old.
+    // Two poll intervals of slack.
     const staleMs = (Number(meta.stale_after_sec) || 10) * 1000 + 2 * ((view && view.pollMs) || 0);
     const shownAgeSec = Math.max(0, (nowMs - pic.loadedAtMs) / 1000);
     if (shownAgeSec * 1000 > staleMs) {

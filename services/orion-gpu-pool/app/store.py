@@ -19,11 +19,11 @@ LEASE_COLUMNS = (
     "attempt", "generation", "operator", "min_ctx_tokens", "needs_vision", "retryable", "created_at",
     "queued_since", "granted_at", "recall_by", "not_before", "deadline_at", "expires_at",
     "turn_correlation_id", "parent_lease_id", "hold_lease_id", "reason", "updated_at",
-    "want_id", "want_net", "want_family",
+    "want_id", "want_net", "want_family", "debug_session",
 )
 CARD_COLUMNS = ("card", "lent", "swapped_in", "swap_state", "cooldown_until", "last_active_at",
                 "swap_role", "swap_generation", "swap_action", "residency_until", "loaded_at",
-                "seen_ctx", "actuation_paused_at", "actuation_paused_by", "updated_at", "updated_by")
+                "seen_ctx", "actuation_paused_at", "actuation_paused_by", "debug_session", "updated_at", "updated_by")
 TABLE_KEYS = {"gpu_pool_leases": "lease_id", "gpu_pool_cards": "card"}
 REQUIRED_COLUMNS = {"gpu_pool_leases": LEASE_COLUMNS, "gpu_pool_cards": CARD_COLUMNS}
 
@@ -49,6 +49,7 @@ class AdditiveColumn:
 _V2 = "manual_migration_gpu_pool_v2_holds.sql"             # stage 4.3
 _V3 = "manual_migration_gpu_pool_v3_actuation_pause.sql"   # stage 5.7: the emergency stop
 _V4 = "manual_migration_gpu_pool_v4_value_order.sql"       # attention patch 3b: the queue by value
+_V5 = "manual_migration_gpu_pool_v5_debug_lane.sql"        # gated debug lanes
 BOOT_ADDITIVE_COLUMNS = (
     AdditiveColumn("gpu_pool_leases", "hold_lease_id", "text", None, _V2),
     AdditiveColumn("gpu_pool_cards", "swap_role", "text", None, _V2),
@@ -62,6 +63,8 @@ BOOT_ADDITIVE_COLUMNS = (
     AdditiveColumn("gpu_pool_leases", "want_id", "text", None, _V4),
     AdditiveColumn("gpu_pool_leases", "want_net", "double precision", None, _V4),
     AdditiveColumn("gpu_pool_leases", "want_family", "text", None, _V4),
+    AdditiveColumn("gpu_pool_leases", "debug_session", "text", None, _V5),
+    AdditiveColumn("gpu_pool_cards", "debug_session", "jsonb", None, _V5),
 )
 _BOOT_BY_KEY = {(c.table, c.column): c for c in BOOT_ADDITIVE_COLUMNS}
 # Boot: nothing is serving yet, so a few seconds of queueing behind the ALTER costs no RPC. While
@@ -102,18 +105,32 @@ def pool_kwargs() -> dict[str, Any]:
 
 
 async def ensure_checkpoint_schema(conninfo: str) -> None:
-    """Before the saver's setup(): a schema missing from search_path is skipped, so setup would
-    silently create the tables in public again."""
+    """The checkpoint schema must already exist. CREATE SCHEMA IF NOT EXISTS still needs
+    CREATE on the database, which this role does not have, even when gpu_pool is there.
+    A missing schema refuses boot. The operator creates it as postgres."""
     import psycopg
+    from psycopg.rows import dict_row
 
-    async with await psycopg.AsyncConnection.connect(conninfo, autocommit=True) as conn:
-        await conn.execute("SET lock_timeout = '10s'")
-        await conn.execute(f"CREATE SCHEMA IF NOT EXISTS {CHECKPOINT_SCHEMA}")
+    from orion.postgres.checkpoint_setup import schema_is_present
+
+    async with await psycopg.AsyncConnection.connect(
+        conninfo, autocommit=True, row_factory=dict_row
+    ) as conn:
+        row = await (await conn.execute(
+            "SELECT to_regnamespace(%s) IS NOT NULL AS present", (CHECKPOINT_SCHEMA,)
+        )).fetchone()
+        if not schema_is_present(row):
+            raise RuntimeError(
+                "schema gpu_pool is missing. This role has no CREATE. "
+                "Create the schema as postgres before boot."
+            )
 
 
 class Store(Protocol):
     async def leader_alive(self) -> bool: ...
     async def upsert_lease(self, row: dict[str, Any]) -> None: ...
+    async def touch_lease(self, lease_id: str, *, expires_at: datetime | None,
+                          updated_at: datetime) -> dict[str, Any] | None: ...
     async def lease(self, lease_id: str) -> dict[str, Any] | None: ...
     async def lease_by_request(self, request_id: str) -> dict[str, Any] | None: ...
     async def live_leases(self) -> list[dict[str, Any]]: ...
@@ -121,6 +138,7 @@ class Store(Protocol):
                           since: datetime | None, until: datetime | None, limit: int) -> list[dict[str, Any]]: ...
     async def cards(self) -> list[dict[str, Any]]: ...
     async def upsert_card(self, row: dict[str, Any]) -> None: ...
+    async def upsert_cards(self, rows: list[dict[str, Any]]) -> None: ...   # all of them, or none
     async def set_actuation_paused(self, at: datetime | None, by: str | None, now: datetime, actor: str) -> None: ...
     async def prune_checkpoints(self, older_than: datetime) -> int: ...
 
@@ -137,6 +155,14 @@ class MemoryStore:
 
     async def upsert_lease(self, row):
         self.leases[row["lease_id"]] = {**self.leases.get(row["lease_id"], {}), **row}
+
+    async def touch_lease(self, lease_id, *, expires_at, updated_at):
+        row = self.leases.get(lease_id)
+        if row is None or row.get("status") not in ("granted", "recalling"):
+            return None
+        row = {**row, "expires_at": expires_at, "updated_at": updated_at}
+        self.leases[lease_id] = row
+        return row
 
     async def lease(self, lease_id):
         return self.leases.get(lease_id)
@@ -164,6 +190,10 @@ class MemoryStore:
 
     async def upsert_card(self, row):
         self._cards[row["card"]] = {**self._cards.get(row["card"], {}), **row}
+
+    async def upsert_cards(self, rows):
+        for row in rows:
+            await self.upsert_card(row)
 
     async def set_actuation_paused(self, at, by, now, actor):
         for card, row in self._cards.items():
@@ -218,8 +248,9 @@ class PostgresStore:
 
     async def adopt_public_checkpoints(self) -> int:
         """Move lease threads written before CHECKPOINT_SCHEMA existed out of public's shared
-        tables (idempotent; a no-op once done). Runs after saver.setup(), before any lease is
-        resumed, so a lease granted by the previous process keeps its history."""
+        tables (idempotent; a no-op once done). Runs after the checkpoint schema is confirmed
+        current, before any lease is resumed, so a lease granted by the previous process keeps
+        its history."""
         moved = 0
         async with self.pool.connection() as conn:
             for table in CHECKPOINT_TABLES:
@@ -463,6 +494,15 @@ class PostgresStore:
         async with self.pool.connection() as conn:
             await conn.execute(sql, [row[c] for c in cols])
 
+    async def touch_lease(self, lease_id: str, *, expires_at: datetime | None,
+                          updated_at: datetime) -> dict[str, Any] | None:
+        row = await self._one(
+            "UPDATE gpu_pool_leases SET expires_at=%s, updated_at=%s "
+            "WHERE lease_id=%s AND status IN ('granted', 'recalling') RETURNING *",
+            (expires_at, updated_at, lease_id),
+        )
+        return self._merge("gpu_pool_leases", row)
+
     async def _one(self, sql, args):
         async with self.pool.connection() as conn:
             return await (await conn.execute(sql, args)).fetchone()
@@ -505,18 +545,26 @@ class PostgresStore:
         return [self._merge("gpu_pool_cards", r) for r in rows]
 
     async def upsert_card(self, row):
-        await self._degraded_write(self._upsert_card, row)
+        await self._degraded_write(self._upsert_cards, [row])
 
-    async def _upsert_card(self, row):
+    async def upsert_cards(self, rows):
+        """One transaction: half a debug session on a two-card role would come back as a whole one after a restart."""
+        await self._degraded_write(self._upsert_cards, rows)
+
+    async def _upsert_cards(self, rows):
+        statements = [self._card_upsert(row) for row in rows]
+        async with self.pool.connection() as conn, conn.transaction():
+            for sql, values in statements:
+                await conn.execute(sql, values)
+
+    def _card_upsert(self, row):
         from psycopg.types.json import Jsonb
 
         cols = self._split("gpu_pool_cards", row)
         sets = ", ".join(f"{c}=EXCLUDED.{c}" for c in cols if c != "card")
         sql = (f"INSERT INTO gpu_pool_cards ({', '.join(cols)}) VALUES ({', '.join(['%s'] * len(cols))}) "
                f"ON CONFLICT (card) DO UPDATE SET {sets}")
-        values = [Jsonb(row[c]) if isinstance(row[c], dict) else row[c] for c in cols]
-        async with self.pool.connection() as conn:
-            await conn.execute(sql, values)
+        return sql, [Jsonb(row[c]) if isinstance(row[c], dict) else row[c] for c in cols]
 
     async def set_actuation_paused(self, at, by, now, actor):
         """The emergency stop (stage 5.7), all card rows in one statement: every row agrees, or none.

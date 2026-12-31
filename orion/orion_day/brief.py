@@ -28,12 +28,15 @@ from orion.schemas.orion_day import (
 from orion.schemas.resource_admission import ResourceRequirementV1
 
 
-# What one letter turn needs besides the record: the letter and its threads (the retired note verb's
-# 12,000-token completion budget plus room for the threads list), the instructions, and the unified
+# What one letter turn needs besides the record: the letter and its threads (the output cap
+# the turn runs under on a 131,072 window: thinking, letter and threads share it), the instructions, and the unified
 # turn's own harness prefix (situation, stance, Prime block, tool notes) and a little tool output.
-LETTER_COMPLETION_TOKENS = 13_000
+LETTER_COMPLETION_TOKENS = 16_384
 PROMPT_FRAME_TOKENS = 2_000
 HARNESS_PREFIX_TOKENS = 12_000
+# Orion's replies from concerns they took on (letter_turn.py: at most LETTER_INPUTS_MAX of LETTER_INPUT_CHARS each). The
+# run reads them after this request is sent, so room for a full section is always asked for.
+LETTER_INPUTS_TOKENS = 10_000
 
 
 def minimum_context_tokens(brief: OrionDayRunBriefV1) -> int:
@@ -42,7 +45,7 @@ def minimum_context_tokens(brief: OrionDayRunBriefV1) -> int:
     ctx_per_slot covers it): a heavy day must not be placed on the 65,536-token chat card
     (live /props 2026-09-30) when the pool spills agent work there; a light day still may."""
     return (brief.llm_view.approx_tokens + PROMPT_FRAME_TOKENS + HARNESS_PREFIX_TOKENS
-            + LETTER_COMPLETION_TOKENS)
+            + LETTER_COMPLETION_TOKENS + LETTER_INPUTS_TOKENS)
 
 
 class OrionDayEmptyError(RuntimeError):
@@ -66,7 +69,7 @@ def brief_from_material(
         window_end=material.window_end,
         material=material,
         # The honest input (living Prime design #3224, constraint 7): Juniper protected, reveries
-        # by theme, self-sense once each, readings and news as a trimmed tail.
+        # by theme, self-sense once each, the daily organ roundup, news and code changes as a trimmed tail.
         llm_view=render_day_input(material, budget_tokens=budget_tokens),
         llm_route=ORION_DAY_LLM_ROUTE,
         timeout_sec=timeout_sec,
@@ -87,9 +90,16 @@ async def build_orion_day_brief(
     prior_lookup: PriorLookup | None = None,
     prime_act_id: str | None = None,
     missed_letters: list[MissedLetterV1] | None = None,
+    organ_roundup: bool = False,
+    body_change_reviews: bool = True,
+    prime_readings: Any = None,
+    built_reader: Any = None,
+    self_dir: str | None = None,
 ) -> OrionDayRunBriefV1:
     material = await gather_orion_day(conn, letter_date, now=now, github_repo=github_repo,
-                                      temporal_day=temporal_day, prior_lookup=prior_lookup)
+                                      temporal_day=temporal_day, prior_lookup=prior_lookup,
+                                      organ_roundup=organ_roundup, body_change_reviews=body_change_reviews,
+                                      prime_readings=prime_readings, built_reader=built_reader, self_dir=self_dir)
     return brief_from_material(material, budget_tokens=budget_tokens, timeout_sec=timeout_sec,
                                prime_act_id=prime_act_id, missed_letters=missed_letters)
 

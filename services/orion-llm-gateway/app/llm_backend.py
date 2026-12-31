@@ -17,7 +17,7 @@ from app.vision import (
 )
 from orion.core.bus.async_service import OrionBusAsync
 
-from . import lane_senders, pool_placement, upstream_cancel
+from . import lane_door, lane_senders, pool_placement, upstream_cancel
 from .ctx_overflow import CONTEXT_OVERFLOW_ERROR, is_context_overflow
 from .fast_thinking import GPU3_WORK_CLASSES, with_gpu3_route_defaults
 from .models import ChatBody, ChatMessage
@@ -352,18 +352,20 @@ def _resolve_http_read_timeout_sec(body: Optional[ChatBody]) -> float:
     Callers (e.g. cortex-exec) may set options['gateway_read_timeout_sec'] so the
     gateway does not abort before the bus RPC timeout that wraps this request.
     """
-    default = float(getattr(settings, "read_timeout_sec", 60.0) or 60.0)
+    deep = getattr(body, "route", None) == "deep.thinker.v1"
+    cap = 1800.0 if deep else 900.0
+    default = 1800.0 if deep else float(getattr(settings, "read_timeout_sec", 60.0) or 60.0)
     if body is None:
-        return max(30.0, min(default, 900.0))
+        return max(30.0, min(default, cap))
     opts = getattr(body, "options", None) or {}
     raw = opts.get("gateway_read_timeout_sec")
     if raw is None:
-        return max(30.0, min(default, 900.0))
+        return max(30.0, min(default, cap))
     try:
         v = float(raw)
     except (TypeError, ValueError):
-        return max(30.0, min(default, 900.0))
-    return max(30.0, min(v, 900.0))
+        return max(30.0, min(default, cap))
+    return max(30.0, min(v, cap))
 
 
 def resolve_caller_budget_sec(body: Optional[ChatBody]) -> float:
@@ -373,6 +375,7 @@ def resolve_caller_budget_sec(body: Optional[ChatBody]) -> float:
     30s like the HTTP read: that floor protects the upstream client from a
     misconfigured tiny timeout, but an 8s caller (memory-consolidation classify)
     is gone at 8s, and queueing its request for 30s generates into the void."""
+    cap = 1800.0 if getattr(body, "route", None) == "deep.thinker.v1" else 900.0
     opts = getattr(body, "options", None) or {}
     raw = opts.get("gateway_read_timeout_sec")
     if raw is not None:
@@ -381,8 +384,8 @@ def resolve_caller_budget_sec(body: Optional[ChatBody]) -> float:
         except (TypeError, ValueError):
             v = None
         if v is not None and v > 0:
-            return max(1.0, min(v, 900.0))
-    return _resolve_http_read_timeout_sec(None)
+            return max(1.0, min(v, cap))
+    return _resolve_http_read_timeout_sec(body)
 
 
 def _common_http_client(body: Optional[ChatBody] = None) -> httpx.Client:
@@ -401,6 +404,8 @@ def _common_http_client(body: Optional[ChatBody] = None) -> httpx.Client:
             write=10.0,
             pool=10.0,
         ),
+        # The lane door in front of the granted server (app/lane_door.py): this call's lease id.
+        headers=lane_door.headers(upstream_cancel.current_lease_id()),
         **({"transport": transport} if transport is not None else {}),
     )
 
@@ -604,7 +609,7 @@ def _select_profile(profile_name: str | None) -> LLMProfile | None:
 
 # Servers that take the OpenAI request extras (response_format, chat_template_kwargs, logprobs).
 # Only "llamacpp" also has the native /apply-template + /completion path.
-OPENAI_COMPAT_BACKENDS = ("vllm", "llamacpp", "llama-cola", "strata")
+OPENAI_COMPAT_BACKENDS = ("vllm", "llamacpp", "llama-cola", "strata", "lapilli")
 
 
 def _normalize_backend_name(backend: str) -> str:
@@ -1287,7 +1292,22 @@ def _execute_openai_chat(
     # Strata only prompts and validates (no constrained decoding): the gateway does both itself so a bad
     # reply is repaired, retried once, or logged instead of vanishing in a 502 (app/strata_structured.py).
     strata_json = False
+    strata_required_keys: Tuple[str, ...] = ()
+    strata_repair_required_keys: Tuple[str, ...] = ()
     if backend_name == "strata":
+        rf = payload.get("response_format")
+        strata_required_keys = strata_structured.required_keys_of(payload)
+        # Prime sends return_json=True (response_format={"type": "json_object"}), which has no
+        # required list. Until issue #5588 lands, gate missing-closing-brace repair on
+        # reading/concerns/move for json_object calls on prime/prime_starved so a shallow early
+        # stop cannot be brace-closed as a deliberate no-move. Complete valid JSON is never
+        # rejected by route name because curiosity_replica also shares route=prime.
+        if (
+            isinstance(rf, dict)
+            and rf.get("type") == "json_object"
+            and (route or "") in {"prime", "prime_starved"}
+        ):
+            strata_repair_required_keys = ("reading", "concerns", "move")
         payload, strata_json = strata_structured.take_over(payload)
 
     # 3. Execute
@@ -1336,19 +1356,41 @@ def _execute_openai_chat(
                         route=route, served_by=served_by, spark_meta=spark_meta, trace_id=body.trace_id,
                     ), "error_body")
                 if not strata_json:
+                    # Lapilli holds an answer to its JSON format but cannot finish one that runs out of tokens. Cut or
+                    # empty JSON is a failure here as it is on Strata: cortex-exec would close the braces and pass it on.
+                    if backend_name == "lapilli" and payload.get("response_format"):
+                        content, finish = strata_structured.first_content(raw_data)
+                        if finish == "length" or not content.strip():
+                            return _upstream_failure_result(
+                                backend_name=backend_name, url=url, status=502,
+                                message=f"structured output was incomplete (finish_reason={finish}, {len(content)} characters)",
+                                route=route, served_by=served_by, spark_meta=spark_meta, trace_id=body.trace_id,
+                            )
                     break
                 content, finish = strata_structured.first_content(raw_data)
-                verdict = strata_structured.check(content, finish)
+                verdict = strata_structured.check(
+                    content,
+                    finish,
+                    required_keys=strata_required_keys,
+                    repair_required_keys=strata_repair_required_keys,
+                    repair_missing_brace=bool(
+                        getattr(settings, "llm_gateway_strata_missing_brace_repair_enabled", True)
+                    ),
+                )
                 if verdict.ok:
+                    structured_diag["strata_json_attempts"] = attempt + 1
+                    structured_diag["strata_json_repaired"] = verdict.repaired
+                    structured_diag["strata_json_key_count"] = len(verdict.keys)
                     if verdict.repaired or attempt:
                         logger.warning(
-                            "[LLM-GW] strata_json_recovered corr=%s route=%s served_by=%s attempt=%s repaired=%s",
-                            body.trace_id, route, served_by, attempt, verdict.repaired)
+                            "[LLM-GW] strata_json_recovered corr=%s route=%s served_by=%s attempt=%s repaired=%s finish_reason=%s raw_len=%s key_count=%s keys=%s",
+                            body.trace_id, route, served_by, attempt, verdict.repaired, finish, len(content),
+                            len(verdict.keys), strata_structured.format_keys_for_log(verdict.keys))
                     raw_data = strata_structured.with_content(raw_data, verdict.text)
                     break
                 logger.warning(
-                    "[LLM-GW] strata_json_rejected corr=%s route=%s served_by=%s attempt=%s error=%r raw=%r",
-                    body.trace_id, route, served_by, attempt, verdict.error,
+                    "[LLM-GW] strata_json_rejected corr=%s route=%s served_by=%s attempt=%s finish_reason=%s raw_len=%s error=%r raw=%r",
+                    body.trace_id, route, served_by, attempt, finish, len(content), verdict.error,
                     content[:strata_structured.RAW_LOG_CHARS])
                 # Same message Strata's own 502 carried, so every caller's handling is unchanged.
                 failure = json_failure or _upstream_failure_result(
@@ -1621,6 +1663,28 @@ def _route_error(error: str, route: Optional[str], details: Dict[str, Any]) -> D
     }
 
 
+def _log_if_lane_raised(chosen: str, caller_route: Optional[str], pool_routes: Dict[str, Any],
+                        *, corr: Optional[str] = None) -> None:
+    """Say so when lane routing moves a call to a route that outranks the one its caller named (#4217).
+
+    The background lane can no longer do it (its route is metacog_background). The agent and spark lanes
+    still can -- e.g. `quick_background` sent on llm_lane=agent goes to `agent` (system) -- but that also
+    moves the call to a bigger model, so it is logged, not changed (code review 2026-12-02). No live caller
+    did it in the gateway's log on 12-02. The line is the evidence if one starts."""
+    caller = str(caller_route or "").strip()
+    if not caller or caller == chosen or caller not in pool_routes or chosen not in pool_routes:
+        return
+    try:
+        priorities = list(pool_placement.pool_config().priorities)
+    except Exception:  # noqa: BLE001 -- the pool file is what pool_routes() read; this is its default order
+        from orion.gpu_pool.config import PRIORITIES
+        priorities = list(PRIORITIES)
+    want, got = pool_routes[caller].priority, pool_routes[chosen].priority
+    if want in priorities and got in priorities and priorities.index(got) < priorities.index(want):
+        logger.warning("llm_gateway_lane_route_raised_priority corr=%s caller_route=%s caller_priority=%s "
+                       "lane_route=%s lane_priority=%s", corr, caller, want, chosen, got)
+
+
 def plan_llm_chat(body: ChatBody) -> ChatDispatchPlan:
     """Lane routing (when enabled) to a route name, then the route's pool class. Cheap, no I/O."""
     pool_routes = pool_placement.pool_routes()
@@ -1673,6 +1737,7 @@ def plan_llm_chat(body: ChatBody) -> ChatDispatchPlan:
                     "client_route": body.route,
                 },
             ))
+        _log_if_lane_raised(decision.route_table_key, body.route, pool_routes, corr=corr)
         body = body.model_copy(update={"route": decision.route_table_key})
     else:
         lane_senders.record(**census, route_chosen=without if without in pool_routes else None,
@@ -1733,7 +1798,7 @@ def run_llm_chat(body: ChatBody, plan: Optional[ChatDispatchPlan] = None) -> Dic
         base_url = route_target.url
         route_url = base_url
         served_by = route_target.served_by
-        if plan.work_class in GPU3_WORK_CLASSES and backend == "llamacpp":
+        if plan.work_class in GPU3_WORK_CLASSES:
             body = body.model_copy(update={"options": with_gpu3_route_defaults(
                 body.options or {}, plan.work_class)})
         if backend == "vllm":

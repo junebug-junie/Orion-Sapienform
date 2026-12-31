@@ -9,7 +9,7 @@ from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
 from . import pool_placement
-from .passthrough_proxy import proxy_on_pool
+from .passthrough_proxy import CallerNameCollision, holder_for, proxy_on_pool, refuse_caller
 from .settings import settings
 from .resource_lease import ResourceLeaseRejected, gpu_lease_from_headers, lease_error
 
@@ -369,12 +369,18 @@ async def handle_messages_post(request: Request) -> Response:
             body=forward_body,
         )
 
+    try:
+        holder = holder_for(request, route_key, pool_placement.HOLDER_ANTHROPIC)
+    except CallerNameCollision as exc:
+        message = refuse_caller(exc, default=pool_placement.HOLDER_ANTHROPIC, route_key=route_key,
+                                correlation_id=correlation_id)
+        return JSONResponse({"error": {"type": "invalid_request", "message": message}}, status_code=400)
     return await proxy_on_pool(
         request=request,
         route_key=route_key,
         forward_body=forward_body,
         path="/v1/messages",
-        holder=pool_placement.HOLDER_ANTHROPIC,
+        holder=holder,
         hold=hold,
         correlation_id=correlation_id,
         min_ctx_tokens=pool_placement.estimate_min_ctx_tokens(
@@ -404,6 +410,10 @@ def handle_messages_options() -> Response:
         headers={
             "Allow": "GET, POST, HEAD, OPTIONS",
             "Access-Control-Allow-Methods": "POST, OPTIONS, HEAD",
+            # x-orion-caller and x-orion-operator-holder stay off this list on purpose.
+            # Those names are for a program that calls the door itself (curl, a service,
+            # Claude Code). A browser preflight must not be able to attach a caller name.
+            # The OpenAI door has no OPTIONS handler, so the same limit holds there.
             "Access-Control-Allow-Headers": "content-type, x-api-key, anthropic-version, anthropic-beta",
         },
     )

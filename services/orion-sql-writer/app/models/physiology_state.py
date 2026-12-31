@@ -23,6 +23,10 @@ class PhysiologyStateSQL(Base):
     generated_at = Column(DateTime(timezone=True), nullable=False)
     constraints = Column(JSON, nullable=False)
     warnings = Column(JSON, nullable=False)
+    # needs-not-cost Patch 1 (PhysiologyNeedsV1, SHADOW): the need vector, its drive and held concerns by origin.
+    # NULL on rows from before the field (or with ORION_PHYSIOLOGY_NEEDS_ENABLED off). Numbers and code words only.
+    # Column from manual_migration_physiology_state_needs_v1.sql.
+    needs = Column(JSON, nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     __table_args__ = (
@@ -35,4 +39,4 @@ def physiology_state_row(state) -> dict:
     """``PhysiologyStateV1`` -> row. Nested readings go in as JSON-safe dicts (datetimes as ISO)."""
     as_json = state.model_dump(mode="json")
     return dict(tick_id=state.tick_id, generated_at=state.generated_at,
-                constraints=as_json["constraints"], warnings=as_json["warnings"])
+                constraints=as_json["constraints"], warnings=as_json["warnings"], needs=as_json.get("needs"))

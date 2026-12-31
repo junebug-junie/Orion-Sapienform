@@ -37,8 +37,9 @@ import contextvars
 import logging
 from datetime import datetime, timezone
 from typing import Any, Optional
-from uuid import NAMESPACE_URL, uuid4, uuid5
+from uuid import uuid4
 
+from orion.dream.correlation import cycle_correlation_id
 from orion.schemas.grammar import ActCostV1, ActOutcomeV1, ActV1, GrammarEventV1, GrammarProvenanceV1
 
 logger = logging.getLogger("orion-dream.act_emit")
@@ -48,7 +49,7 @@ VERB = "make"
 SOURCE_SERVICE = "orion-dream"
 SOURCE_COMPONENT = "dream_cycle.act"
 
-# REM compaction runs inside the sleep with no LLM call; this is its slack on top of the
+# The persist and DB reads run inside the sleep with no LLM call; this is their slack on top of the
 # recombination calls. Live 30 d (n=81 non-empty cycles, measured 2026-10-23): wall time
 # p50 5.5 s, p90 9.7 s, max 190 s, so the horizon below is never the binding constraint
 # for a healthy cycle; it is "the deadline the cycle already gives itself".
@@ -73,11 +74,6 @@ def reset_lease_correlation(token: contextvars.Token) -> None:
     _LEASE_CORRELATION.reset(token)
 
 
-def cycle_correlation_id(cycle_id: str) -> str:
-    """A UUID (bus envelopes need one) derived only from the cycle id."""
-    return str(uuid5(NAMESPACE_URL, f"orion:dream.cycle:{cycle_id}"))
-
-
 def horizon_sec(*, hypotheses_per_cycle: int, control_per_cycle: int, llm_timeout_sec: float) -> float:
     """Recombination is sequential, one LLM call per pair, each bounded by DREAM_LLM_TIMEOUT_SEC."""
     pairs = max(1, int(hypotheses_per_cycle) + int(control_per_cycle))
@@ -88,7 +84,7 @@ def _basis(horizon: float) -> str:
     return (
         f"artifact_produced (a persisted, completed sleep with >= 1 hypothesis) by {horizon:.0f}s: "
         "upper bound from the cycle's configured pairs, one sequential LLM call per pair x "
-        f"DREAM_LLM_TIMEOUT_SEC, + {_REM_AND_PERSIST_SLACK_SEC:.0f}s slack for REM compaction, the "
+        f"DREAM_LLM_TIMEOUT_SEC, + {_REM_AND_PERSIST_SLACK_SEC:.0f}s slack for the cycle's persist, the "
         "arc/walkway reads and persistence (those DB reads have no deadline of their own); live 30d "
         "wall time p90 9.7s, max 190s (n=81, measured 2026-10-23)"
     )
@@ -96,14 +92,13 @@ def _basis(horizon: float) -> str:
 
 def cycle_act(cycle_id: str, *, horizon: float) -> ActV1:
     from orion.grammar.acts import build_act
+    from orion.grammar.output_used_families import act_signal_for
 
     return build_act(
         actor=ACTOR,
         verb=VERB,
         key=str(cycle_id),
-        signal_id="artifact_produced",
-        horizon_sec=horizon,
-        basis=_basis(horizon),
+        **act_signal_for(VERB, ACTOR, horizon_sec=horizon, basis=_basis(horizon)),
         object_ref=f"dream_cycle:{cycle_id}",
         test_before=f"dream_cycle:{cycle_id}",
     )
@@ -149,7 +144,8 @@ def cycle_outcome(cycle: Any, *, persisted: bool) -> tuple[bool, str]:
     produced = bool(persisted) and status == "completed" and n_hyp > 0
     note = (
         f"status={status} persisted={bool(persisted)} hypotheses={n_hyp} "
-        f"llm_failures={getattr(cycle, 'llm_failures', 0)} no_link={getattr(cycle, 'no_link_count', 0)}"
+        f"llm_failures={getattr(cycle, 'llm_failures', 0)} no_link={getattr(cycle, 'no_link_count', 0)} "
+        f"echo={getattr(cycle, 'echo_count', 0)}"
     )
     return produced, note
 

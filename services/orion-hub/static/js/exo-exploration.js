@@ -11,9 +11,7 @@
  *
  * No iframe: this panel renders directly, unlike concept-atlas/curiosity's
  * standalone-page pattern -- there is no `/exo-exploration` page route.
- * Own small card markup here rather than reusing the cognitive-loop
- * PendingAttentionCardV1/cognitive-loop-card.js machinery, which is
- * schema-scoped to a different subsystem.
+ * Own small card markup here.
  */
 (function () {
   let active = false;

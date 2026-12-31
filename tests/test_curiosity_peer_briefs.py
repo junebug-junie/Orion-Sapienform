@@ -110,3 +110,21 @@ def test_strip_self_definition_draft_removes_identity_prose() -> None:
     assert "SelfDefinition" not in cleaned
     assert "I am a digital mind" not in cleaned
     assert "README.md" in cleaned
+
+
+def test_orion_reads_whole_evidence_lines_not_single_letters() -> None:
+    """The reader used to get a list as the text "[orion/a.py:3, notes]", and list() cut it into letters:
+    Orion's kickoff prompt showed "evidence: [", "evidence: o", "evidence: r" (found under issue #5896)."""
+    from orion.curiosity.peer_briefs import list_unused_ok_briefs_from_rows
+    from orion.curiosity.worldview import WorldviewReader
+    from orion.graph.compact_reply import compact_reply
+
+    class _Client:
+        def execute_command(self, *argv):
+            columns = ["brief_id", "summary", "evidence_pointers", "open_questions", "suggested_next_looks"]
+            return compact_reply(columns, [["b1", "looked", ["orion/a.py:3, line two", "notes"], [], ["orion/b.py"]]])
+
+    rows = WorldviewReader(host="x", port=1, graph_name="g", client=_Client()).query(UNUSED_OK_BRIEFS_CYPHER)
+    lines = format_soft_nudge(list_unused_ok_briefs_from_rows(rows))
+    assert [line for line in lines if "evidence:" in line] == ["    evidence: orion/a.py:3, line two", "    evidence: notes"]
+    assert [line for line in lines if "maybe look:" in line] == ["    maybe look: orion/b.py"]

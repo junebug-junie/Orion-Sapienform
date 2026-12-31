@@ -75,7 +75,7 @@ import logging
 import math
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
-from typing import Iterable, Protocol, Sequence
+from typing import Iterable, Mapping, Protocol, Sequence
 
 from orion.attention.sustained import (
     EVENT_ORIENTING_WINDOW_SEC as _ORIENTING_WINDOW_SEC,
@@ -87,12 +87,18 @@ from orion.attention.sustained import (
 from orion.schemas.attention_candidate import (
     ATTENTION_MIN_BAND_BY_NODE_ID,
     PERCEPTION_NODE_ID,
+    ROOM_JOINT_NODE_ID,
+    STREET_RHYTHM_NODE_ID,
     WORLD_CHAT_SOURCE_ID,
+    REACTION_SOURCE_ID,
+    WORLD_PLAY_SOURCE_ID,
     WORLD_READING_SOURCE_ID,
     AttentionCandidateV1,
     is_world_source_id,
 )
 from orion.schemas.attention_frame import PredictionErrorMagnitudeV1
+from orion.schemas.said import speaker_is_juniper_sql, words_are_junipers_sql
+from orion.substrate.calm_band import calm_percentiles
 from orion.substrate.prediction_error_freshness import PE_STALENESS_HORIZON_SEC
 from orion.substrate.prediction_error_magnitude import (
     DEFAULT_BAND_CUTS,
@@ -138,6 +144,18 @@ READING_MIN_LINKS_7D = 5
 
 # Perception's tick writes every ~10 s; a reading older than this is stale.
 PERCEPTION_MAX_AGE_SEC: float = 180.0
+# An external source written on a slower clock keeps its reading current for two of its own write
+# intervals. node:prediction.room_joint (family A room joint surprise, #3575) is written once per scored
+# 5-min bucket; at 180 s it would read absent for 2 of every 5 minutes. 600 s = two buckets: a missed
+# bucket is tolerated, two in a row read absent. Never longer than the 1800 s PE staleness horizon.
+# node:prediction.street_rhythm (walkway rhythm forecast surprise, orion/substrate/prediction_street_rhythm.py)
+# is written per scored outcome; the rhythm learner scores in passes ~15 min apart while windows close, so
+# 600 s keeps one pass's reading current and lets it go before the next.
+EXTERNAL_MAX_AGE_SEC_BY_NODE: dict[str, float] = {ROOM_JOINT_NODE_ID: 600.0, STREET_RHYTHM_NODE_ID: 600.0}
+
+
+def external_max_age_sec(node_id: str) -> float:
+    return EXTERNAL_MAX_AGE_SEC_BY_NODE.get(node_id, PERCEPTION_MAX_AGE_SEC)
 
 # How long one event's reading stays news. Derived 2026-10-10 from 7 days of
 # substrate_node_prediction_error_history (225 isolated onsets -- top-decile,
@@ -176,7 +194,13 @@ EXTERNAL_ELIGIBLE_BANDS = frozenset({"high", "unusual"})
 # its theoretical rest point 0, every horizon, 2026-11-11). Ranked like a level against its own
 # week. Not in _CONTINUOUS_VALUE_KINDS: the value is already a 30-min mean of outcomes, written
 # once per outcome (~5 min), so a dwell rule over ~2 readings would only delay it.
-MEASUREMENT_VALUE_KINDS = frozenset({"level", "count", "trigger", "binary", "surprise_excess"})
+# scene_change_excess (2026-11-24, PE retire Patch 3): the two cameras' scene change,
+# max(0, -ln p2 - 1) nats of a calibrated two-stage rank (orion/substrate/scene_change.py). Rests at
+# 0 by theory (63% of calm intervals), ranked like a level against its own week (current-scale
+# rows only). Not a forecast miss, so not surprise_excess.
+MEASUREMENT_VALUE_KINDS = frozenset(
+    {"level", "count", "trigger", "binary", "surprise_excess", "scene_change_excess"}
+)
 
 
 class AttentionCandidateSource(Protocol):
@@ -193,12 +217,20 @@ class AttentionCandidateSource(Protocol):
 # Semantic layer: value_kind and polarity, read, never invented.
 # ---------------------------------------------------------------------------
 
+from orion.prediction.signal_history_sql import glossary_channel_for  # noqa: E402  (stdlib only)
+
 
 _SEMANTICS_CACHE: dict[str, tuple[str | None, str | None]] = {}
 
 
 def node_prediction_error_semantics(node_id: str) -> tuple[str | None, str | None]:
     """(value_kind, polarity) for a node's prediction_error, from the glossary.
+
+    The entry is looked up under the node's OWN channel (PE retire Patch 2): the three alarms
+    moved to ``channel: alarm`` (value_kind trigger, no polarity), every other node is still
+    under ``prediction_error`` (``orion.prediction.signal_history_sql.glossary_channel_for``).
+    Looking only under ``prediction_error`` would read value_kind None for an alarm, and
+    judge_candidate would then drop it as "unknown: not a measurement".
 
     Polarity is ``derived_channel_polarity("prediction_error", value_kind)``
     -- the same derivation the metric lock uses (PR #2579): prediction_error
@@ -217,13 +249,13 @@ def node_prediction_error_semantics(node_id: str) -> tuple[str | None, str | Non
     try:
         from orion.field.channel_glossary import resolve_channel_entry
 
-        entry = resolve_channel_entry("prediction_error", node=node_id)
+        entry = resolve_channel_entry(glossary_channel_for(node_id), node=node_id)
         if entry is not None and entry.node == node_id:
             value_kind = dict(entry.semantics).get("value_kind")
     except Exception as exc:  # noqa: BLE001 -- a missing file must not stop attention
         logger.warning("world_first_glossary_unreadable node_id=%s err=%s", node_id, exc)
-        return None, derived_channel_polarity("prediction_error", None)
-    result = (value_kind, derived_channel_polarity("prediction_error", value_kind))
+        return None, derived_channel_polarity(glossary_channel_for(node_id), None)
+    result = (value_kind, derived_channel_polarity(glossary_channel_for(node_id), value_kind))
     _SEMANTICS_CACHE[node_id] = result
     return result
 
@@ -275,7 +307,7 @@ def node_prediction_error_event_written(node_id: str) -> bool:
     try:
         from orion.field.channel_glossary import resolve_channel_entry
 
-        entry = resolve_channel_entry("prediction_error", node=node_id)
+        entry = resolve_channel_entry(glossary_channel_for(node_id), node=node_id)
     except Exception as exc:  # noqa: BLE001
         logger.warning("world_first_glossary_unreadable node_id=%s err=%s", node_id, exc)
         return False
@@ -317,7 +349,7 @@ def node_prediction_error_continuous(node_id: str) -> bool:
     try:
         from orion.field.channel_glossary import resolve_channel_entry
 
-        entry = resolve_channel_entry("prediction_error", node=node_id)
+        entry = resolve_channel_entry(glossary_channel_for(node_id), node=node_id)
     except Exception as exc:  # noqa: BLE001
         if node_id not in _CONTINUOUS_WARNED:
             _CONTINUOUS_WARNED.add(node_id)
@@ -432,6 +464,11 @@ class CandidateVerdict:
             "sustain_window_sec": self.candidate.sustain_window_sec,
             "hot_dwell_sec": None if self.hot_dwell_sec is None else round(self.hot_dwell_sec, 3),
             "sustained": self.sustained,
+            # Hunger sources only (world:play while watching); absent for every other source.
+            **({"hunger": round(self.candidate.hunger, 6),
+                "hunger_unfed_sec": (None if self.candidate.hunger_unfed_sec is None
+                                     else round(self.candidate.hunger_unfed_sec, 1))}
+               if self.candidate.hunger is not None else {}),
         }
 
 
@@ -446,6 +483,19 @@ def judge_candidate(
     if candidate.absent:
         return CandidateVerdict(
             candidate, False, f"absent: {candidate.absent_reason or 'no reading'}", None, "absent"
+        )
+    if candidate.hunger is not None and not candidate.not_eligible_reason:
+        # Hunger (world:play): eligible because the builder says the source may compete; ranked by its
+        # pull, not by how busy it is for its own week. The week's percentile and band stay in the trace.
+        pct = mag.percentile_now
+        band = (mag.band if pct is None or mag.band == "insufficient_history"
+                else _band_for(float(pct), band_cuts))
+        pull = float(candidate.hunger)
+        unfed = candidate.hunger_unfed_sec
+        return CandidateVerdict(
+            candidate, True,
+            f"watching; hunger {pull:.2f} ({unfed if unfed is not None else 0:.0f}s without attention this sitting)",
+            pull, band, pull,
         )
     if mag.band == "insufficient_history" or mag.percentile_now is None:
         return CandidateVerdict(
@@ -467,6 +517,10 @@ def judge_candidate(
             candidate, False, "no declared polarity in the semantic layer", None, mag.band
         )
     band = _band_for(score, band_cuts)
+    if candidate.not_eligible_reason:
+        # A measured source its builder holds out this tick (world:play while Orion is not watching): the
+        # reading, percentile and band are traced, the source does not compete.
+        return CandidateVerdict(candidate, False, candidate.not_eligible_reason, score, band)
     rank_score = bad_direction_percentile(candidate, for_ranking=True)
     # A node admitted only for its own tail (walkway camera: p99+). Judged on
     # the mid-rank percentile: the camera score saturates at 1.0 for ~1.3% of
@@ -591,11 +645,19 @@ def rank_candidates(
     return ranking
 
 
+# World sources that step aside while Juniper is talking: Orion's own reading, and a game someone plays
+# on Orion (game company patch 4: "yields to Juniper", spec section 7). Juniper's chat never yields.
+# So does what Orion's own organs made of an earlier winner (thought:reaction).
+YIELDS_TO_CHAT: tuple[str, ...] = (WORLD_READING_SOURCE_ID, WORLD_PLAY_SOURCE_ID, REACTION_SOURCE_ID)
+
+
 def yield_reading_to_chat(ranking: WorldFirstRanking) -> WorldFirstRanking:
-    """Make Juniper's eligible chat source outrank Orion's own reading.
+    """Make Juniper's eligible chat source outrank Orion's own reading and a game being played.
 
     Both background attention contests use this same post-ranking rule so a
-    reading candidate cannot win one contest while chat wins the other.
+    yielding candidate cannot win one contest while chat wins the other.
+    Nothing else yields to anything here: play does not make reading yield, nor
+    reading play (spec section 7: no rule makes reading yield to play).
     """
     if not any(
         verdict.candidate.source_id == WORLD_CHAT_SOURCE_ID
@@ -609,13 +671,13 @@ def yield_reading_to_chat(ranking: WorldFirstRanking) -> WorldFirstRanking:
             reason="yields to Juniper (world:chat eligible)",
         )
         for verdict in ranking.eligible
-        if verdict.candidate.source_id == WORLD_READING_SOURCE_ID
+        if verdict.candidate.source_id in YIELDS_TO_CHAT
     ]
     if yielded:
         ranking.eligible[:] = [
             verdict
             for verdict in ranking.eligible
-            if verdict.candidate.source_id != WORLD_READING_SOURCE_ID
+            if verdict.candidate.source_id not in YIELDS_TO_CHAT
         ]
         ranking.ineligible.extend(yielded)
     return ranking
@@ -643,6 +705,16 @@ def midrank_percentile(value: float, values: Sequence[float]) -> float | None:
     below = sum(1 for v in values if v < value)
     equal = sum(1 for v in values if v == value)
     return (below + 0.5 * equal) / len(values)
+
+
+def node_rank_percentile(node_id: str, value: float, values: Sequence[float]) -> float | None:
+    """The ranking key for one node's reading: the calm-theory mid-rank for a node with a calm
+    theory (``orion.substrate.calm_band``, #3917; no history needed), else ``midrank_percentile``
+    over its own 7 days. Pairs with ``compute_prediction_error_magnitude(node_id=...)``."""
+    calm = calm_percentiles(node_id, value)
+    if calm is not None:
+        return calm[1]
+    return midrank_percentile(value, values)
 
 
 def perception_absent_reason(
@@ -895,7 +967,7 @@ def node_candidate(
     value_kind, polarity = node_prediction_error_semantics(node_id)
     if magnitude is None:
         absent_reason = absent_reason or "no magnitude (no stored history)"
-    elif kind == "external" and magnitude.age_sec > PERCEPTION_MAX_AGE_SEC and not absent_reason:
+    elif kind == "external" and magnitude.age_sec > external_max_age_sec(node_id) and not absent_reason:
         absent_reason = f"reading {magnitude.age_sec:.0f}s old"
     sustain_window: float | None = None
     dwell: float | None = None
@@ -929,7 +1001,7 @@ def node_candidate(
         rank_percentile=(
             rank_percentile
             if rank_percentile is not None or magnitude is None or not history_values
-            else midrank_percentile(float(magnitude.value), history_values)
+            else node_rank_percentile(node_id, float(magnitude.value), history_values)
         ),
         observed_at=observed_at,
         absent=absent_reason is not None,
@@ -1072,6 +1144,87 @@ def chat_latest_message_evidence(
     }
 
 
+HUB_BROWSE_FRESH_SEC = 120.0
+HUB_BROWSING_LABEL = "Juniper is browsing the Hub"
+HUB_NOT_BROWSING_LABEL = "Hub tab quiet"
+# Designed-sparse rest for world:hub: almost always 0.0 (no browse). A fresh
+# browse is 1.0 against that calm baseline so judge_candidate can admit it
+# (empty history was permanently insufficient_history — Orion PR #4627 q1).
+# Point count = DEFAULT_MIN_READINGS (~200 one-minute ticks ≈ 3.3 h), NOT a
+# 7-day window — habituation across sittings needs a real node history
+# (deferred; Orion PR #4627 r2 q3).
+_HUB_CALM_HISTORY_POINTS = DEFAULT_MIN_READINGS
+
+
+def hub_candidate(
+    last_browse_at: datetime | None,
+    *,
+    now: datetime,
+    browse_path: str | None = None,
+    absent_reason: str | None = None,
+) -> AttentionCandidateV1:
+    """Hub UI activity (page visible / browse ping), separate from chat turns.
+
+    Competes as an external ``trigger``: quiet most of the time, unusual while
+    a browse ping is fresh (``HUB_BROWSE_FRESH_SEC``). Synthetic calm history
+    means every fresh browse is unusual by design (doorbell, not habituation).
+    """
+    from orion.schemas.attention_candidate import WORLD_HUB_SOURCE_ID
+
+    now = _aware(now)
+    if absent_reason:
+        mag = _missing_magnitude()
+        return AttentionCandidateV1(
+            candidate_id=f"attention-candidate:{WORLD_HUB_SOURCE_ID}",
+            source_id=WORLD_HUB_SOURCE_ID,
+            source_kind="external",
+            label=HUB_NOT_BROWSING_LABEL,
+            unusualness=mag,
+            rank_percentile=None,
+            observed_at=None,
+            absent=True,
+            absent_reason=absent_reason,
+            value_kind="trigger",
+            polarity=None,
+            evidence_refs=[WORLD_HUB_SOURCE_ID, "substrate_hub_presence"],
+            evidence={"browse_path": browse_path} if browse_path else None,
+        )
+    fresh = False
+    observed = None
+    if last_browse_at is not None:
+        observed = _aware(last_browse_at)
+        fresh = observed > now - timedelta(seconds=HUB_BROWSE_FRESH_SEC)
+    value = 1.0 if fresh else 0.0
+    # Synthetic calm ticks: one 0.0 per minute for DEFAULT_MIN_READINGS points
+    # (~3.3 h). Hub has no substrate node writer yet, so rest is stated here.
+    calm = [(now - timedelta(minutes=i + 1), 0.0) for i in range(_HUB_CALM_HISTORY_POINTS)]
+    mag = compute_prediction_error_magnitude(
+        value=value,
+        observed_at=observed or now,
+        history=calm,
+        now=now,
+        min_readings=DEFAULT_MIN_READINGS,
+    )
+    mid = midrank_percentile(value, [v for _, v in calm])
+    evidence = {"browse_path": browse_path} if browse_path and fresh else None
+    return AttentionCandidateV1(
+        candidate_id=f"attention-candidate:{WORLD_HUB_SOURCE_ID}",
+        source_id=WORLD_HUB_SOURCE_ID,
+        source_kind="external",
+        label=HUB_BROWSING_LABEL if fresh else HUB_NOT_BROWSING_LABEL,
+        unusualness=mag,
+        rank_percentile=mid,
+        observed_at=observed,
+        absent=False,
+        absent_reason=None,
+        value_kind="trigger",
+        polarity=None,
+        event_window_sec=HUB_BROWSE_FRESH_SEC if fresh else None,
+        evidence_refs=[WORLD_HUB_SOURCE_ID, "substrate_hub_presence"],
+        evidence=evidence,
+    )
+
+
 def chat_candidate(
     turn_times: Sequence[datetime] | None,
     *,
@@ -1208,12 +1361,316 @@ def reading_candidate(
 _CHAT_TURN_WHERE = (
     "WHERE created_at >= :since AND source LIKE 'hub%' "
     "AND coalesce(prompt, '') <> '' "
+    f"AND {speaker_is_juniper_sql()} "
 )
 CHAT_TURN_TIMES_SQL = "SELECT created_at FROM chat_history_log " + _CHAT_TURN_WHERE + "ORDER BY created_at"
 # Juniper's newest turn, same definition as the count above (shared WHERE), for
-# the world:chat evidence. Bounded text: the excerpt is cut to 200 chars anyway.
+# the world:chat evidence, when the words are known to be hers. Bounded text: the excerpt is cut to 200 chars anyway.
 CHAT_LATEST_TURN_SQL = (
     "SELECT id, created_at, left(prompt, 2000) FROM chat_history_log "
     + _CHAT_TURN_WHERE
-    + "ORDER BY created_at DESC LIMIT 1"
+    + f"AND {words_are_junipers_sql()} ORDER BY created_at DESC LIMIT 1"
+)
+
+
+# ---------------------------------------------------------------------------
+# world:play -- someone plays a game on Orion (game company patch 4).
+# ---------------------------------------------------------------------------
+#
+# Spec: docs/superpowers/specs/2026-11-16-game-company-watch-and-commentary-design.md section 7, and its
+# "Metric quality gate records: Play rate". The events are the MINUTES WITH PLAYER INPUT, read from
+# ``retro_sitting``: every whole minute from a sitting's first mask change to its newest one (a sitting closes
+# after 5 minutes without a mask change, so a minute inside it held a press or one is at most 5 minutes away).
+# The reading is how many of the last 30 minutes held play, against the same count sampled every minute over
+# the last 7 days (``chat_rate_reading``, the instrument the other world candidates use). Rest is a true 0:
+# nobody played in the last 30 minutes. Backfilled sittings (patch 1, from the game journals, counted by mask
+# changes like the live counter) are the week's baseline; they are never "open".
+#
+# Eligible only while Orion is WATCHING (``play_watch_reason``): a sitting is open, the watch in force is not
+# off, and (rule ``note``) a look note was stored in the last 3 minutes. The mode is computed here from
+# ``retro_watch_preference`` with the game page's rule; the gateway copies Orion's ``dig watch`` acts into that table
+# before its next bid, so the two can disagree for at most that copy interval (about a minute). The rule was chosen from the replay
+# (scripts/analysis/replay_world_play.py; numbers in docs/superpowers/pr-reports/2026-11-24-retro-prime-attention-pr.md).
+# Yields to Juniper (YIELDS_TO_CHAT). Absent only when the sitting table cannot be read; a watch that cannot be
+# read holds the candidate out (fail closed), it does not make it absent.
+#
+# Hunger (2026-11-25, ATTENTION_WORLD_PLAY_HUNGER_ENABLED, default on): while Orion is watching, play no longer has
+# to sit in the top tenth of its own week. It is eligible, and it ranks by its pull: the appetite drive
+# ``1 - exp(-t / PLAY_HUNGER_TAU_SEC)`` (orion.physiology.appetite.intensity), t = seconds since attention last
+# went to play in this sitting, or since the sitting began. A win resets t (``PlayHungerClock``, one per contest).
+# Live failure it fixes: two watched 6-minute SimEarth sittings (2026-11-25) read 9 play minutes against a week
+# holding 30s, "usual for itself", and never won. The minutes count stays the reading (value, percentile and band
+# are traced); it no longer decides. Spec section "Patch 4 follow-up: hunger" has the replay and the gate record.
+
+PLAY_RATE_WINDOW = timedelta(minutes=30)
+PLAY_RATE_GRID_STEP = timedelta(minutes=1)
+# Fewer play minutes than this in 7 days: insufficient_history (the same floor as chat and reading).
+PLAY_MIN_MINUTES_7D = 5
+# A sitting row with no ended_at whose newest input is older than this is not open: the gateway closes a
+# sitting 300 s after its last mask change and writes the row once a minute, so a row past 360 s is a crashed
+# writer's, not a sitting (orion/retro/sitting.py GAP_SEC_DEFAULT; services/orion-hub/scripts/retro_sitting.py).
+PLAY_OPEN_MAX_IDLE = timedelta(seconds=360)
+# "Orion is watching" on the game page: a stored note under 3 minutes old (orion/retro/watch.py
+# WATCHING_FRESH_SEC; the same number so the page and attention cannot disagree).
+PLAY_WATCHING_FRESH_SEC = 180.0
+PLAY_RULE_MODE = "mode"   # watching = a sitting is open and the watch in force is not off
+PLAY_RULE_NOTE = "note"   # ... and a look note was stored in the last PLAY_WATCHING_FRESH_SEC
+PLAY_RULES = (PLAY_RULE_MODE, PLAY_RULE_NOTE)
+PLAY_RULE_DEFAULT = PLAY_RULE_NOTE
+# Hunger (2026-11-25, replaces the top-tenth band for world:play while Orion is watching): the pull's time
+# constant, ``1 - exp(-t / tau)`` (orion.physiology.appetite.intensity). Chosen from the replay
+# (scripts/analysis/replay_world_play.py, 7 days to 2026-11-25): the largest tau that lets tonight's 6-minute
+# sitting win its 366 s tick (needs tau < ~104 s against a 0.970 rival); 30 s and 60 s cost more curiosity seeds
+# (8 vs 6) and win no more short sittings. At the broadcast's median tick gap (218 s) the pull is 0.91: one tick
+# without attention puts play level with a top-tenth source.
+PLAY_HUNGER_TAU_SEC = 90.0
+PLAY_EVIDENCE_KIND = "retro_play"
+PLAY_NOTE_EXCERPT_CHARS = 200
+PLAY_QUIET_LABEL = "nobody is playing"
+
+
+@dataclass(frozen=True)
+class PlaySitting:
+    """One ``retro_sitting`` row, as the candidate needs it."""
+
+    sitting_id: str
+    started_at: datetime
+    last_input_at: datetime
+    ended_at: datetime | None = None
+    game_title: str | None = None
+    game_id: str | None = None
+    player_stated: str | None = None
+    backfilled: bool = False
+
+
+@dataclass(frozen=True)
+class PlayWatch:
+    """What Orion's watch of the open sitting is doing: the mode in force (``orion.retro.watch.effective`` over
+    ``retro_watch_preference``), who set it and why, and the newest stored look note of that sitting."""
+
+    mode: str                                  # off | quiet | on
+    set_by: str | None = None                  # orion | juniper | None (both on)
+    why: str | None = None
+    newest_note_at: datetime | None = None
+    newest_note: str | None = None
+
+
+def play_minute_times(sittings: Iterable[PlaySitting], *, now: datetime) -> list[datetime]:
+    """One stamp per whole minute that held play, oldest first: each sitting from the minute of its first mask
+    change to the minute of its newest one (never past ``now``). Overlapping sittings count a minute once."""
+    now = _aware(now)
+    minutes: set[datetime] = set()
+    for s in sittings:
+        start = _aware(s.started_at).replace(second=0, microsecond=0)
+        end = min(_aware(s.last_input_at), now)
+        t = start
+        while t <= end:
+            minutes.add(t)
+            t += PLAY_RATE_GRID_STEP
+    return sorted(minutes)
+
+
+def open_play_sitting(sittings: Iterable[PlaySitting], *, now: datetime) -> PlaySitting | None:
+    """The live sitting open at ``now``, or None. Backfilled rows are history, never open."""
+    now = _aware(now)
+    live = [s for s in sittings
+            if not s.backfilled and s.ended_at is None and _aware(s.started_at) <= now
+            and now - _aware(s.last_input_at) <= PLAY_OPEN_MAX_IDLE]
+    return max(live, key=lambda s: _aware(s.last_input_at)) if live else None
+
+
+def play_watch_reason(
+    sitting: PlaySitting | None, watch: PlayWatch | None, *, now: datetime, rule: str = PLAY_RULE_DEFAULT
+) -> str | None:
+    """None when Orion is watching (the candidate may compete), else why not ("not watching: ...")."""
+    if rule not in PLAY_RULES:
+        raise ValueError(f"rule must be one of {PLAY_RULES}")
+    if sitting is None:
+        return "not watching: no sitting is open"
+    if watch is None:
+        return "not watching: the watch mode could not be read"
+    if watch.mode == "off":
+        who = {"orion": "Orion", "juniper": "Juniper"}.get(str(watch.set_by or ""), "the switch")
+        return f"not watching: the watch is off (set by {who}{': ' + watch.why if watch.why else ''})"
+    if rule == PLAY_RULE_NOTE:
+        at = _aware(watch.newest_note_at) if watch.newest_note_at is not None else None
+        if at is None or at > _aware(now) or (_aware(now) - at).total_seconds() >= PLAY_WATCHING_FRESH_SEC:
+            return "not watching: no look note stored in the last 3 min"
+    return None
+
+
+def play_hunger(
+    sitting: PlaySitting, last_won_at: datetime | None, *, now: datetime, tau_sec: float = PLAY_HUNGER_TAU_SEC
+) -> tuple[float, float]:
+    """(pull, unfed seconds) for the open sitting: the appetite drive (``orion.physiology.appetite.intensity``,
+    ``1 - exp(-t / tau)``) over the time since attention last went to play IN THIS SITTING, or since the
+    sitting's first input when it never has. A win older than the sitting (a stale record) does not count."""
+    from orion.physiology.appetite import intensity
+
+    now = _aware(now)
+    since = _aware(sitting.started_at)
+    if last_won_at is not None and _aware(last_won_at) >= since:
+        since = min(_aware(last_won_at), now)
+    unfed = max(0.0, (now - since).total_seconds())
+    return intensity(unfed, tau_sec), unfed
+
+
+class PlayHungerClock:
+    """When attention last went to ``world:play``, per sitting, in one contest. In memory: each contest keeps
+    its own (the broadcast and the field contest tick on different clocks). After a restart the clock is
+    empty, so the sitting's pull counts from its first input: at most one early win, never a lost sitting.
+    Only the newest sittings are kept (``max_sittings``)."""
+
+    def __init__(self, max_sittings: int = 16) -> None:
+        self._last_won: dict[str, datetime] = {}
+        self._max = max(1, int(max_sittings))
+
+    def last_won_at(self, sitting_id: str | None) -> datetime | None:
+        return self._last_won.get(str(sitting_id)) if sitting_id else None
+
+    def note_winner(self, winner_source_id: str | None, sitting_id: str | None, *, now: datetime) -> bool:
+        """Record a play win (the contest's winner is ``world:play`` with an open sitting). True if recorded."""
+        if winner_source_id != WORLD_PLAY_SOURCE_ID or not sitting_id:
+            return False
+        self._last_won.pop(str(sitting_id), None)
+        self._last_won[str(sitting_id)] = _aware(now)
+        while len(self._last_won) > self._max:
+            self._last_won.pop(next(iter(self._last_won)))
+        return True
+
+
+def play_sitting_id(candidate: AttentionCandidateV1 | None) -> str | None:
+    """The open sitting a ``world:play`` candidate was built for (its ``retro_sitting:<id>`` ref), else None."""
+    if candidate is None or candidate.source_id != WORLD_PLAY_SOURCE_ID:
+        return None
+    for ref in candidate.evidence_refs:
+        if str(ref).startswith("retro_sitting:"):
+            return str(ref).removeprefix("retro_sitting:") or None
+    return None
+
+
+def play_label(sitting: PlaySitting | None, minutes_in_window: int) -> str:
+    """The loop's description (its id is a hash of it, orion/substrate/attention/scoring.py): who and what,
+    never a count or an age, so one sitting keeps one loop (the world:chat lesson, CHAT_TALKING_LABEL)."""
+    if not minutes_in_window or sitting is None:
+        return PLAY_QUIET_LABEL if not minutes_in_window else "someone played a game in the last 30 min"
+    who = "Juniper" if str(sitting.player_stated or "") == "juniper" else "Someone"
+    title = " ".join(str(sitting.game_title or sitting.game_id or "a game").split())[:80]
+    return f"{who} is playing {title}"
+
+
+def play_candidate(
+    sittings: Sequence[PlaySitting] | None,
+    *,
+    now: datetime,
+    watch: PlayWatch | None = None,
+    rule: str = PLAY_RULE_DEFAULT,
+    absent_reason: str | None = None,
+    hunger: bool = True,
+    last_won_at: datetime | None = None,
+    hunger_tau_sec: float = PLAY_HUNGER_TAU_SEC,
+) -> AttentionCandidateV1:
+    """``world:play``. ``sittings`` None = the table could not be read: absent, never "nobody plays".
+    ``watch`` is the open sitting's watch (None: unread or no sitting); it gates eligibility only.
+
+    ``hunger`` (ATTENTION_WORLD_PLAY_HUNGER_ENABLED, default on): while Orion is watching, the candidate
+    competes on its pull (``play_hunger`` over ``last_won_at``, the contest's last play win in this
+    sitting), not on the top-tenth band of its own week. False restores the band rule exactly."""
+    now = _aware(now)
+    if sittings is None:
+        return AttentionCandidateV1(
+            candidate_id=f"attention-candidate:{WORLD_PLAY_SOURCE_ID}",
+            source_id=WORLD_PLAY_SOURCE_ID,
+            source_kind="external",
+            label="play activity unavailable",
+            unusualness=_missing_magnitude(),
+            absent=True,
+            absent_reason=absent_reason or "retro_sitting unreadable",
+            value_kind="count",
+            evidence_refs=[WORLD_PLAY_SOURCE_ID],
+        )
+    times = play_minute_times(sittings, now=now)
+    mag, mid = chat_rate_reading(
+        times, now=now, window=PLAY_RATE_WINDOW, grid_step=PLAY_RATE_GRID_STEP, min_turns=PLAY_MIN_MINUTES_7D
+    )
+    n = int(mag.value)
+    sitting = open_play_sitting(sittings, now=now)
+    gate = play_watch_reason(sitting, watch, now=now, rule=rule) if n else None
+    pull = unfed = None
+    if hunger and n and gate is None and sitting is not None and absent_reason is None:
+        pull, unfed = play_hunger(sitting, last_won_at, now=now, tau_sec=hunger_tau_sec)
+    evidence = None
+    refs = [WORLD_PLAY_SOURCE_ID]
+    if sitting is not None:
+        refs.append(f"retro_sitting:{sitting.sitting_id}")
+    if n and absent_reason is None:
+        note, truncated = chat_message_excerpt(watch.newest_note or "", PLAY_NOTE_EXCERPT_CHARS) if watch else ("", False)
+        evidence = {
+            "kind": PLAY_EVIDENCE_KIND,
+            "sitting_id": sitting.sitting_id if sitting else None,
+            "game_title": (sitting.game_title or sitting.game_id) if sitting else None,
+            "player_stated": sitting.player_stated if sitting else None,
+            "minutes_in_window": n,
+            "window_min": int(PLAY_RATE_WINDOW.total_seconds() // 60),
+            "watch_mode": watch.mode if watch else None,
+            "watch_set_by": watch.set_by if watch else None,
+            "newest_note": note or None,
+            "newest_note_at": _aware(watch.newest_note_at).isoformat() if watch and watch.newest_note_at else None,
+            "truncated": truncated,
+        }
+    return AttentionCandidateV1(
+        candidate_id=f"attention-candidate:{WORLD_PLAY_SOURCE_ID}",
+        source_id=WORLD_PLAY_SOURCE_ID,
+        source_kind="external",
+        label=play_label(sitting, n),
+        unusualness=mag,
+        rank_percentile=mid,
+        observed_at=max(times, default=None),
+        absent=absent_reason is not None,
+        absent_reason=absent_reason,
+        value_kind="count",
+        polarity=None,
+        evidence_refs=refs,
+        evidence=evidence,
+        not_eligible_reason=gate,
+        hunger=pull,
+        hunger_unfed_sec=unfed,
+    )
+
+
+def play_watch_from_rows(
+    sitting: PlaySitting | None, prefs: Sequence[Mapping[str, object]] | None,
+    newest_note: tuple[datetime, str] | None,
+) -> PlayWatch | None:
+    """The open sitting's watch from ``retro_watch_preference`` rows ({scope, scope_id, set_by, mode, why,
+    set_at}) and its newest stored note, with the game page's own rule (``orion.retro.watch.effective``: the
+    lower of Orion's and Juniper's settings). None when there is no sitting or the preferences were not read."""
+    if sitting is None or prefs is None:
+        return None
+    from orion.retro.watch import effective, orion_choice
+
+    rows = [dict(r) for r in prefs]
+    mine = orion_choice([r for r in rows if r.get("set_by") == "orion"], sitting.sitting_id, sitting.game_id)
+    jun = [r for r in rows if r.get("set_by") == "juniper" and r.get("scope") == "all"]
+    jun_last = max(jun, key=lambda r: r.get("set_at")) if jun else None
+    m = effective(mine.get("mode") if mine else None, jun_last.get("mode") if jun_last else None,
+                  orion_why=mine.get("why") if mine else None, juniper_why=jun_last.get("why") if jun_last else None)
+    at, text_ = newest_note if newest_note else (None, None)
+    return PlayWatch(mode=m.mode, set_by=m.set_by, why=m.why, newest_note_at=at, newest_note=text_)
+
+
+# The SQL every contest uses, so the definition cannot drift between them. Sittings that can still speak into
+# the 7-day grid; the preferences that can apply to an open sitting; its newest stored note.
+PLAY_SITTINGS_SQL = (
+    "SELECT sitting_id, game_id, game_title, started_at, last_input_at, ended_at, player_stated, backfilled "
+    "FROM retro_sitting WHERE last_input_at >= :since ORDER BY started_at"
+)
+PLAY_PREFS_SQL = (
+    "SELECT scope, scope_id, set_by, mode, why, set_at FROM retro_watch_preference "
+    "WHERE (set_by = 'orion' AND ((scope = 'sitting' AND scope_id = :sitting_id) "
+    "OR (scope = 'game' AND scope_id = :game_id))) OR (set_by = 'juniper' AND scope = 'all')"
+)
+PLAY_NEWEST_NOTE_SQL = (
+    "SELECT looked_at, note FROM retro_watch_look WHERE sitting_id = :sitting_id AND outcome = 'stored' "
+    "ORDER BY looked_at DESC LIMIT 1"
 )

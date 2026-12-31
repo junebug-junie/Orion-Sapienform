@@ -19,9 +19,11 @@ from app.db import Base
 from app.models.cockpit_turn_sighting import CockpitTurnSightingSQL
 from app.models.grammar_trace import GrammarActSQL, GrammarEventSQL, GrammarTraceSQL  # noqa: F401
 from orion.grammar import act_ledger
-from orion.grammar.act_ledger import resolve_due_acts
+from orion.grammar.act_ledger import resolve_due_acts, write_orion_loop_outcome
 from orion.grammar.acts import act_closed_event, act_opened_event, build_act
+from orion.grammar.body_act_build import build_traverse_act
 from orion.grammar.ledger import apply_grammar_trace_batch
+from orion.substrate.attention.scoring import open_loop_id
 from test_act_ledger_integration import L10_DDL
 
 pytestmark = pytest.mark.integration
@@ -183,6 +185,78 @@ def test_kill_switch_stops_stamping_and_verdicts(session):
     _juniper_turn(session, t0 + timedelta(seconds=60))
     resolve_due_acts(session, now=now)
     assert _ws(session, act.act_id) is None and _orion_verdicts(session) == []
+
+
+def _hold_broadcast(sess, *, at, hold, nodes, loop="open-loop-chat1", salience=0.9):
+    """A real jsonb row. held_node_ids is stored as an array, the shape the live driver reads."""
+    projection = {
+        "selected_action_type": "watch",
+        "selected_open_loop_id": loop,
+        "attended_node_ids": ["world:chat"],
+        "dwell_ticks": 3,
+        "generated_at": at.isoformat(),
+        "frame": {"open_loops": [{"id": loop, "salience": salience}]},
+        "held_open_loop_id": hold,
+        "held_node_ids": list(nodes),
+        "held_since": at.isoformat(),
+    }
+    sess.execute(text("INSERT INTO substrate_attention_broadcast_log (log_id, generated_at, projection_json) "
+                      "VALUES (:id, :at, CAST(:p AS jsonb))"),
+                 {"id": f"broadcast-{uuid.uuid4().hex[:8]}", "at": at, "p": json.dumps(projection)})
+
+
+def test_a_body_act_stamps_the_hold_from_a_real_jsonb_row(session):
+    """The fake bind tests never run this SQL. A real row must stamp the newest hold."""
+    t0 = datetime.now(timezone.utc) - timedelta(minutes=2)
+    hold = open_loop_id("world:body lease-arm-1")
+    older = open_loop_id("world:body lease-old")
+    _hold_broadcast(session, at=t0 - timedelta(seconds=400), hold=older, nodes=["world:body", "lease-old"])
+    _hold_broadcast(session, at=t0 - timedelta(seconds=30), hold=hold, nodes=["world:body", "lease-arm-1"])
+    act = build_traverse_act("move-hold")
+    _open(session, act, t0, "move-hold")
+    assert _ws(session, act.act_id) == hold
+    kind = session.execute(text(
+        "SELECT jsonb_typeof(projection_json->'held_node_ids') FROM substrate_attention_broadcast_log "
+        "WHERE projection_json->>'held_open_loop_id' = :h"), {"h": hold}).scalar()
+    assert kind == "array"
+
+
+def test_a_newer_clear_hold_does_not_stamp_an_older_one(session):
+    t0 = datetime.now(timezone.utc) - timedelta(minutes=2)
+    older = open_loop_id("world:body lease-old")
+    _hold_broadcast(session, at=t0 - timedelta(seconds=80), hold=older, nodes=["world:body", "lease-old"])
+    _hold_broadcast(session, at=t0 - timedelta(seconds=10), hold=None, nodes=[])
+    act = build_traverse_act("move-clear")
+    _open(session, act, t0, "move-clear")
+    assert _ws(session, act.act_id) is None
+
+
+def test_a_hold_missing_from_open_loops_does_not_store_salience_zero(session):
+    """A lookup miss must not become 0.0. A loop that is actually in the frame keeps its salience."""
+    t0 = datetime.now(timezone.utc) - timedelta(minutes=2)
+    hold = open_loop_id("world:body lease-arm-1")
+    _hold_broadcast(session, at=t0 - timedelta(seconds=20), hold=hold, nodes=["world:body", "lease-arm-1"])
+    skipped = write_orion_loop_outcome(
+        session, loop_id=hold, act=build_traverse_act("move-hold"), value=1.0, error=None, nats=None,
+        source="test", opened_at=t0, closed_at=t0 + timedelta(seconds=5))
+    assert skipped == ""
+    assert _orion_verdicts(session) == []
+
+    present = open_loop_id("world:body lease-in-frame")
+    projection_id = f"broadcast-{uuid.uuid4().hex[:8]}"
+    session.execute(text(
+        "INSERT INTO substrate_attention_broadcast_log (log_id, generated_at, projection_json) "
+        "VALUES (:id, :at, CAST(:p AS jsonb))"),
+        {"id": projection_id, "at": t0 - timedelta(seconds=15),
+         "p": json.dumps({"frame": {"open_loops": [{"id": present, "salience": 0.4}]}})})
+    wrote = write_orion_loop_outcome(
+        session, loop_id=present, act=build_traverse_act("move-seen"), value=1.0, error=None, nats=None,
+        source="test", opened_at=t0, closed_at=t0 + timedelta(seconds=5))
+    assert wrote
+    rows = _orion_verdicts(session)
+    assert len(rows) == 1
+    assert rows[0]["loop_id"] == present
+    assert rows[0]["salience_at_close"] == pytest.approx(0.4)
 
 
 def test_missing_broadcast_table_never_blocks_the_act(session):

@@ -47,7 +47,14 @@ def resolve_execution_lane(req: CortexClientRequest) -> ExecutionLaneDecision:
     if verb == "introspect_spark":
         return ExecutionLaneDecision(lane="spark", reason="verb_spark", explicit=False, requested=None)
 
-    if verb in {"dream_cycle", "log_orion_metacognition", "journal.compose"}:
+    if verb in {
+        "dream_cycle",
+        "log_orion_metacognition",
+        "journal.compose",
+        "memory_turn_classify",
+        "topic_foundry_extract",
+        "vision_council_interpret",
+    }:
         return ExecutionLaneDecision(lane="background", reason="verb_background", explicit=False, requested=None)
 
     if mode in {"quick", "brain"}:

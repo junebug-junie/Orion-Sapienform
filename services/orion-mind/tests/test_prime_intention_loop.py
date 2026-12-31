@@ -11,14 +11,15 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 from orion.prime import intention as it
+from orion.prime.wake import PrimeChangeV1
 from orion.prime.state import PrimeConcernV1, PrimeStateV1
-from orion.schemas.intention import IntentionDeliverV1, IntentionOrderV1, intention_run_id
+from orion.schemas.intention import INTENTION_TURN_TIMEOUT_SEC, IntentionDeliverV1, IntentionOrderV1, intention_run_id
 from test_prime_loop import T0, runtime
 
 CID = "d8db9d7b1bba4cf7"
 CORR = "a129b72f-e698-425a-a435-3388cd7cd759"
 ORDER = "http://hub:8080/api/intention/run"
-DELIVER = "http://hub:8080/api/intention/deliver"
+DELIVER = "http://hub:8080/api/intention/deliver?reads=found"
 RUN = f"http://dr:8121/runs/{intention_run_id(CID)}"
 SESSION = "9c91d646-cbd0-4977-8cdd-d2c82045c7f9"
 HORIZON = T0 + timedelta(hours=70)
@@ -118,6 +119,19 @@ def test_take_on_opens_the_act_orders_one_run_delivers_the_reply_and_closes_it_c
     assert len(rt.orders) == 1 and len(rt.deliveries) == 2  # one run per take-on, never re-ordered
 
 
+def test_what_the_run_found_is_on_the_act_and_in_prime_s_next_thought():
+    rt = rt_with(take_on(), run={"status": "completed"},
+                 deliver={"status": "already_delivered", "stored": True, "found": "The folder is scratch, so nothing was lost."})
+    asyncio.run(rt.tick())
+    held = rt.state.concerns[0].text
+    at(rt, 4)
+    closed = make_acts(rt.bus)[1][1]
+    assert closed["outcome"]["value"] == 1.0 and closed["outcome"]["note"].startswith("carried: the reply is")
+    assert closed["outcome"]["note"].endswith(" | found: The folder is scratch, so nothing was lost.")
+    [line] = [o for o in rt.state.recent_outcomes if o.startswith("what I took on")]
+    assert held[:40] in line and "The folder is scratch" in line
+
+
 def test_a_reply_held_by_quiet_hours_still_counts_when_it_is_stored_in_the_thread():
     rt = rt_with(take_on(), run={"status": "completed"},
                  deliver=lambda n: {"status": "published", "pinged": False, "ping_reason": "quiet_hours",
@@ -128,6 +142,42 @@ def test_a_reply_held_by_quiet_hours_still_counts_when_it_is_stored_in_the_threa
     closed = make_acts(rt.bus)[-1][1]
     assert closed["outcome"]["value"] == 1.0 and "quiet_hours" in closed["outcome"]["note"]
     assert rt.intentions.done[-1].pinged is False
+
+
+def test_the_order_carries_the_carry_turn_budget_from_settings():
+    """#3354: the carry turn's budget per attempt rides on the order (the attempt timer and the FCC motor's limit
+    derive from it). The default is 3600 s; the setting overrides it."""
+    rt = rt_with(take_on())
+    asyncio.run(rt.tick())
+    [order] = rt.orders
+    assert order.timeout_sec == INTENTION_TURN_TIMEOUT_SEC == 3600.0
+
+    rt = rt_with(take_on())
+    rt.s = SimpleNamespace(**{**vars(rt.s), "PRIME_INTENTION_TURN_TIMEOUT_SEC": 2400.0})
+    asyncio.run(rt.tick())
+    [order] = rt.orders
+    assert order.timeout_sec == 2400.0
+
+
+def test_a_chore_order_is_two_hours_even_when_the_promise_budget_is_shorter():
+    """A chore sends TIMEOUT_SEC. The settings cap stays 3600 and does not shrink this order."""
+    opened = T0 - timedelta(hours=2)
+    chore = PrimeConcernV1(concern_id=CID, text="Taking one a day is strongly encouraged.",
+                           event_ref="chore:4991", opened_at=opened, last_evidence_at=opened)
+    rt = rt_with(take_on())
+    rt.state = PrimeStateV1(concerns=[chore], pending_changes=["a chore was offered"])
+    rt.s = SimpleNamespace(**{**vars(rt.s), "PRIME_INTENTION_TURN_TIMEOUT_SEC": 2400.0})
+    asyncio.run(rt.tick())
+    [order] = rt.orders
+    assert order.event_ref == "chore:4991"
+    assert order.horizon_at is None  # only a letter_chore names one: an older orion-hub answers 422 to the field
+    assert order.timeout_sec == 7200.0
+
+
+def test_the_settings_default_matches_the_contract_default():
+    from app.settings import Settings
+
+    assert Settings.model_fields["PRIME_INTENTION_TURN_TIMEOUT_SEC"].default == INTENTION_TURN_TIMEOUT_SEC
 
 
 def test_not_before_holds_the_order_until_its_time():
@@ -145,7 +195,7 @@ def test_dropping_a_concern_taken_on_lets_it_go_and_nothing_is_ordered_or_delive
     asyncio.run(rt.tick())
     rt.llm.answer = {"reading": "Juniper said never mind", "concerns": {"drop": [{"concern_id": CID,
                                                                                   "why": "she said never mind"}]}}
-    rt.state = rt.state.model_copy(update={"pending_changes": ["Juniper wrote"]})
+    rt.state = rt.state.model_copy(update={"pending_changes": [PrimeChangeV1(text="Juniper wrote")]})
     at(rt, 5)
     closed = make_acts(rt.bus)[-1]
     assert closed[0] == "act_closed" and closed[1]["outcome"]["value"] == 0.0
@@ -230,7 +280,7 @@ def test_a_failed_close_publish_retries_only_the_close_never_the_lifecycle():
 
     rt._close = flaky
     rt.llm.answer = {"reading": "never mind", "concerns": {"drop": [{"concern_id": CID, "why": "never mind"}]}}
-    rt.state = rt.state.model_copy(update={"pending_changes": ["Juniper wrote"]})
+    rt.state = rt.state.model_copy(update={"pending_changes": [PrimeChangeV1(text="Juniper wrote")]})
     at(rt, 5)
     assert rt.intentions.open[0].pending_close["outcome"] == "let_go"
     at(rt, 200)   # past not_before: still no order, only the close retried
@@ -246,7 +296,7 @@ def test_dropping_a_concern_its_turn_already_answered_still_delivers_the_reply()
     asyncio.run(rt.tick())
     rt.state, _ = settle_concern(rt.state, CID, arm="treated", produced=True, now=T0, note="answered in carry turn")
     rt.llm.answer = {"reading": "done", "concerns": {"drop": [{"concern_id": CID, "why": "already settled"}]}}
-    rt.state = rt.state.model_copy(update={"pending_changes": ["a carry turn answered my concern"]})
+    rt.state = rt.state.model_copy(update={"pending_changes": [PrimeChangeV1(text="a carry turn answered my concern")]})
     at(rt, 3)
     assert rt.intentions.open[0].detached is True and [k for k, _ in make_acts(rt.bus)] == ["act_opened"]
     rt.pages[RUN] = {"status": "completed"}
@@ -270,6 +320,56 @@ def test_a_concern_taken_on_frees_the_turn_concern_slot_for_the_next_promise():
     rt._fold_turns(at_)
     [turn] = rt.turn_record.recent
     assert turn.opened_concern_id is not None and turn.thread_refused is None
+
+
+def test_a_project_step_closes_produced_from_the_step_log_without_a_chat_ping():
+    """Hub's already_delivered for notes_only is the step row. produced follows step_produced, not a chat ping."""
+    delivered = {"status": "already_delivered", "stored": True, "pinged": False, "step_produced": True,
+                 "detail": "project step closed produced=1 artifact=abc; no chat ping"}
+    rt = rt_with(take_on(), run={"status": "completed"}, deliver=delivered)
+    opened = T0 - timedelta(hours=2)
+    rt.state = PrimeStateV1(concerns=[PrimeConcernV1(
+        concern_id=CID, text="Ridge map: the next ridge is unmapped",
+        event_ref="project:proj_aaaaaaaaaaaa", opened_at=opened, last_evidence_at=opened)],
+        pending_changes=["a project is waiting"])
+    orig = rt.post_json
+
+    def post_json(url, body):
+        data = orig(url, body)
+        if url == ORDER and data.get("status") == "submitted":
+            data = {**data, "source": "project_step", "route": "notes_only", "route_target": None}
+        return data
+
+    rt.post_json = post_json
+    asyncio.run(rt.tick())
+    at(rt, 2)
+    assert rt.deliveries[-1].route == "notes_only" and rt.deliveries[-1].route_target is None
+    assert rt.intentions.done[-1].outcome == "carried" and rt.intentions.done[-1].pinged is False
+    assert "no chat ping" in rt.intentions.done[-1].note
+    assert make_acts(rt.bus)[-1][1]["outcome"]["value"] == 1.0
+    assert rt.state.concerns[0].graded == "settled"
+
+    quiet = {**delivered, "step_produced": False,
+             "detail": "project step closed produced=0 (no lasting trace); no chat ping"}
+    rt = rt_with(take_on(), run={"status": "completed"}, deliver=quiet)
+    rt.state = PrimeStateV1(concerns=[PrimeConcernV1(
+        concern_id=CID, text="Ridge map: the next ridge is unmapped",
+        event_ref="project:proj_aaaaaaaaaaaa", opened_at=opened, last_evidence_at=opened)],
+        pending_changes=["a project is waiting"])
+    orig = rt.post_json
+
+    def post_json_quiet(url, body):
+        data = orig(url, body)
+        if url == ORDER and data.get("status") == "submitted":
+            data = {**data, "source": "project_step", "route": "notes_only", "route_target": None}
+        return data
+
+    rt.post_json = post_json_quiet
+    asyncio.run(rt.tick())
+    at(rt, 2)
+    assert rt.intentions.done[-1].outcome == "carried" and rt.intentions.done[-1].pinged is False
+    assert make_acts(rt.bus)[-1][1]["outcome"]["value"] == 0.0
+    assert rt.state.concerns[0].graded is None
 
 
 def test_a_run_that_cannot_be_read_for_long_closes_not_carried():

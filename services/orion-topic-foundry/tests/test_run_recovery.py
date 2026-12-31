@@ -408,3 +408,28 @@ def test_the_enrich_route_actually_calls_the_predicate() -> None:
     text = source.read_text()
     assert "enrich_refusal_reason(row)" in text
     assert "status_code=409" in text
+
+
+def test_main_does_not_start_a_live_mill_reaper() -> None:
+    """Issue #4479 is the holder age bound, not a live-process reaper."""
+    source = pathlib.Path(__file__).resolve().parents[1] / "app" / "main.py"
+    text = source.read_text()
+    assert "_mill_reaper_loop" not in text
+    assert "aged_only=True" not in text
+
+def test_recovery_keeps_mill_hold_stage_on_failed_close() -> None:
+    """Drift holds must not become ordinary failed/failed trains (Orion R2)."""
+    decision = recovery_module.recovery_decision(
+        {
+            "run_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            "status": "running",
+            "stage": "mill_hold",
+            "spec_hash": "mill-hold-drift-deadbeef",
+        },
+        segment_count=0,
+        enriched_count=0,
+    )
+    assert decision is not None
+    assert decision.status == "failed"
+    assert decision.stage == "mill_hold"
+

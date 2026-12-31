@@ -5,10 +5,13 @@ from __future__ import annotations
 import asyncio
 import re
 from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+import pytest
 
 from orion.orion_day import day_input as di
 from orion.orion_day.budget import chronology_citations, extract_refs, material_refs
-from orion.orion_day.day_input import build_day_input, latest_self_sense, render_day_input
+from orion.orion_day.day_input import _juniper_section, build_day_input, latest_self_sense, render_day_input
 from orion.orion_day.gather import JUNIPER_CHAT_SOURCES, JUNIPER_CHAT_SQL, TEMPORAL_CORE_EVENTS_SQL, gather_orion_day
 from orion.orion_day.temporal_core import render_temporal_core
 from orion.orion_day.tests import fixtures as fx
@@ -19,6 +22,7 @@ from orion.schemas.orion_day import (
     OrionDayMaterialV1,
     ReadingItemV1,
     ReverieChainV1,
+    ReverieQuestionDayV1,
     ReverieThoughtV1,
     SelfSenseAnswerV1,
 )
@@ -27,6 +31,7 @@ from orion.temporal_self.day_block import render_closed_day_block
 from orion.temporal_self.tests.patch4_fixtures import day_1009
 
 NOW = datetime(2026, 9, 30, 14, 30, tzinfo=timezone.utc)
+TZ = ZoneInfo("America/Denver")
 
 
 def _material(**kw) -> OrionDayMaterialV1:
@@ -93,49 +98,44 @@ def test_a_day_without_juniper_says_so_and_never_invents_a_turn():
     assert not _bare(juniper_chat=[JuniperChatTurnV1(turn_id="x2", at=fx.T0, prompt="hi")]).is_empty()
 
 
-# --- reveries: across themes, not by salience ----------------------------------------------------
+# --- reveries: the day's questions (reveries that ask) ------------------------------------------
 
 
-def _reverie_day() -> OrionDayMaterialV1:
-    chains, thoughts = [], []
-    # Theme "alarm": 60 chains, every thought at salience 0.99. Themes "quiet" and "juniper": low salience.
-    for theme, n, sal in (("alarm", 60, 0.99), ("quiet", 6, 0.1), ("juniper", 3, 0.2)):
-        for i in range(n):
-            cid = f"{theme}-chain-{i:03d}"
-            chains.append(ReverieChainV1(chain_id=cid, created_at=fx.T0, theme_key=theme, thought_count=1))
-            thoughts.append(ReverieThoughtV1(
-                thought_id=f"{theme[:2]}{i:06d}", chain_id=cid, created_at=fx.T0 + timedelta(minutes=10 * i),
-                salience=sal, interpretation=f"{theme} thought number {i} about something distinct {i * 7}"))
-    return _bare(reverie_chains=chains, reverie_thoughts=thoughts)
+def _question(i: int, **kw) -> ReverieQuestionDayV1:
+    base = dict(question_id=f"q{i:02d}-aaaaaaaaaaaa", seed_kind="lost_bet", created_at=fx.T0 + timedelta(hours=i),
+                question=f"Question number {i} about a bet I keep losing?", why="I can check it.", routed_to="none")
+    base.update(kw)
+    return ReverieQuestionDayV1(**base)
 
 
-def test_reveries_sample_every_theme_even_when_one_theme_is_all_alarms():
-    view = render_day_input(_reverie_day())
-    for theme in ("alarm", "quiet", "juniper"):
-        assert f"[reverie_theme:{theme}]" in view.digest_md
-    shown = re.findall(r"\[reverie:(\w{2})", view.digest_md)
-    assert shown.count("al") < len(shown)  # the salient theme does not take every slot
-    assert shown.count("ju") == 3 and shown.count("qu") == 6  # small themes are shown whole
-    assert view.condensed.reverie_themes_included == view.condensed.reverie_themes_total == 3
-    assert "salience" not in view.digest_md.split("## Reveries", 1)[1]
+def test_the_days_reverie_questions_are_shown_with_where_they_went():
+    qs = [_question(1, routed_to="focus:f-1", outcome={"disposition": "explored", "finding": "operational"}),
+          _question(2, seed_kind="far_memory")]
+    view = render_day_input(_bare(reverie_questions=qs))
+    section = view.digest_md.split("## Reverie questions", 1)[1]
+    assert "Question number 1" in section and "Question number 2" in section
+    assert "sent to curiosity; the dig: explored; operational" in section
+    assert "kept, not sent; not dug yet" in section
+    assert "an old memory beside a new one" in section
+    assert {f"reverie_question:{q.question_id[:12]}" for q in qs} <= set(view.included_refs)
+    assert set(view.included_refs) <= material_refs(_bare(reverie_questions=qs))
+    assert view.condensed.reverie_questions_total == view.condensed.reverie_questions_included == 2
 
 
-def test_reverie_picks_inside_a_theme_spread_over_the_day():
-    m = _reverie_day()
+def test_retired_narration_thoughts_are_never_shown():
+    old = [ReverieThoughtV1(thought_id="old00001", created_at=fx.T0, interpretation="the coalition keeps circling")]
+    view = render_day_input(_bare(reverie_thoughts=old, reverie_chains=[ReverieChainV1(chain_id="c", created_at=fx.T0)],
+                                  juniper_chat=[JuniperChatTurnV1(turn_id="t1", at=fx.T0, prompt="hi", response="hello")]))
+    assert "coalition keeps circling" not in view.digest_md
+    assert "## Reverie" not in view.digest_md
+
+
+def test_reverie_questions_stop_at_their_budget_and_count_it():
+    qs = [_question(i) for i in range(200)]
     cond = di.OrionDayCondensationV1()
-    _, chosen, _ = di.sample_reveries_by_theme(m, 10_000, cond, di.ZoneInfo(m.timezone))
-    times = sorted(t.created_at for t in chosen["alarm"])
-    all_alarm = sorted(t.created_at for t in m.reverie_thoughts if t.chain_id.startswith("alarm"))
-    assert times[0] - all_alarm[0] < all_alarm[-1] - all_alarm[0]  # not just the first hour
-    assert times[-1] - times[0] > (all_alarm[-1] - all_alarm[0]) / 2  # spans most of the day
-
-
-def test_spread_order_visits_every_index_once():
-    for n in range(0, 40):
-        order = di._spread_order(n)
-        assert sorted(order) == list(range(n))
-        if n > 2:
-            assert order[0] == n // 2
+    text = di.render_reverie_questions(_bare(reverie_questions=qs), 2_000, cond, di.ZoneInfo("America/Denver"))
+    assert len(text) <= 2_000
+    assert 0 < cond.reverie_questions_included < cond.reverie_questions_total == 200
 
 
 # --- self-sense: once each, latest -------------------------------------------------------------
@@ -323,14 +323,6 @@ def test_tail_cuts_and_self_sense_dedupe_are_counted_for_the_email():
     assert view.source_chars["readings"] <= di.TAIL_MAX_CHARS
 
 
-def test_no_reverie_heading_when_nothing_is_showable():
-    hollow = [ReverieThoughtV1(thought_id="h0000001", created_at=fx.T0, interpretation="x", hollow=True)]
-    view = render_day_input(_bare(reverie_thoughts=hollow, juniper_chat=[
-        JuniperChatTurnV1(turn_id="t1", at=fx.T0, prompt="hi", response="hello")]))
-    assert "## Reveries" not in view.digest_md
-    assert view.condensed.reverie_thoughts_hollow_skipped == 1
-
-
 def test_a_ref_pasted_into_chat_is_not_a_citation():
     turn = JuniperChatTurnV1(turn_id="t1", at=fx.T0, prompt="what is [arc:deadbeefdeadbeef]?", response="ok")
     view = render_day_input(_bare(juniper_chat=[turn]))
@@ -348,3 +340,38 @@ def test_temporal_core_never_leaves_a_heading_over_nothing():
         for i, line in enumerate(lines):
             if line.endswith(":") and not line.startswith("- "):
                 assert i + 1 < len(lines) and lines[i + 1].startswith("- "), (cap, core.text)
+
+
+def test_a_correction_has_its_own_section_and_says_whether_juniper_agreed():
+    """A correction Orion recorded alone must not read as something said with Juniper (2026-12-23)."""
+    import json
+
+    alone = {**fx.CORRECTIONS[0], "evidence": json.dumps([
+        {"text": "recorded by Orion alone in curiosity run r1", "in_letter_records": False, "recorded_alone": True}])}
+    m = asyncio.run(gather_orion_day(fx.FakeConn(juniper_chat=[], chat=None, corrections=[alone]), fx.LETTER_DATE, now=NOW))
+    view = render_day_input(m)
+    assert "## Conversations with Juniper" not in view.digest_md
+    section = view.digest_md.split("## Corrections to my letters")[1].split("\n## ")[0]
+    assert "I recorded this alone; Juniper has not agreed to it." in section
+    assert f"correction:{fx.CORRECTION_ID}" in view.included_refs and view.source_chars["corrections"] > 0
+
+    agreed = render_day_input(_material(corrections=fx.CORRECTIONS)).digest_md
+    assert "I recorded that Juniper agreed to this, in a chat with her." in agreed
+    assert "I recorded this alone" not in agreed
+
+
+@pytest.mark.parametrize("said", [{}, {"speaker": "juniper", "speaker_basis": "assumed", "door": "hub"}])
+def test_her_own_turns_read_as_they_always_did(said):
+    old = asyncio.run(gather_orion_day(fx.FakeConn(juniper_chat=fx.JUNIPER_CHAT), fx.LETTER_DATE, now=NOW))
+    new = asyncio.run(gather_orion_day(fx.FakeConn(juniper_chat=[{**r, **said} for r in fx.JUNIPER_CHAT]), fx.LETTER_DATE, now=NOW))
+    assert _juniper_section(new, TZ) == _juniper_section(old, TZ)
+    assert "Juniper: Pizza helped." in _juniper_section(new, TZ) and "Talk at the car" not in _juniper_section(new, TZ)
+
+
+def test_a_talk_at_the_car_is_told_and_never_as_hers():
+    car = {**fx.JUNIPER_CHAT[2], "speaker": "unknown", "speaker_basis": "none", "door": "car"}
+    clock = {**car, "id": "turn-0004-dddddddd", "prompt": "Say hello.", "speaker": "orion"}
+    text = _juniper_section(asyncio.run(gather_orion_day(fx.FakeConn(juniper_chat=[car, clock]), fx.LETTER_DATE, now=NOW)), TZ)
+    assert "Someone at the car: Pizza helped." in text and "Me: Good. Tell me what you got." in text
+    assert "Juniper: Pizza" not in text and "0 turns where she wrote" in text and "Say hello." not in text
+    assert "No message this day is known to be Juniper's." in text

@@ -388,28 +388,24 @@ def test_inject_prior_stance_exposes_top_level_ctx_key() -> None:
 
 
 def test_prior_stance_reaches_stance_brief_render() -> None:
-    from jinja2 import Template
-    from app.executor import _prompt_render_ctx
+    from app.executor import _render_prompt
     prior = {"interaction_regime": "relational", "task_mode": "reflective_dialogue"}
     ctx = {"prior_chat_stance_brief": prior}
     inputs: dict = {}
     _inject_prior_stance_to_inputs(ctx, inputs)
-    render_ctx = _prompt_render_ctx(ctx)
-    rendered = Template(
-        Path("orion/cognition/prompts/chat_stance_brief.j2").read_text(encoding="utf-8")
-    ).render(**render_ctx)
+    rendered = _render_prompt(
+        Path("orion/cognition/prompts/chat_stance_brief.j2").read_text(encoding="utf-8"), ctx
+    )
     assert "- prior_stance:" in rendered
     assert "relational" in rendered
     assert "carry" in rendered.lower()
 
 
 def test_stance_brief_render_omits_prior_stance_when_absent() -> None:
-    from jinja2 import Template
-    from app.executor import _prompt_render_ctx
-    render_ctx = _prompt_render_ctx({})
-    rendered = Template(
-        Path("orion/cognition/prompts/chat_stance_brief.j2").read_text(encoding="utf-8")
-    ).render(**render_ctx)
+    from app.executor import _render_prompt
+    rendered = _render_prompt(
+        Path("orion/cognition/prompts/chat_stance_brief.j2").read_text(encoding="utf-8"), {}
+    )
     assert "- prior_stance:" not in rendered
 
 

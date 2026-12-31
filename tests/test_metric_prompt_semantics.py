@@ -170,15 +170,17 @@ def test_cli_prompt_semantics_gate_passes():
 
 
 @pytest.mark.parametrize(
-    "node_id,kind",
+    "node_id,channel,kind",
     [
-        ("node:substrate.cabinet", "trigger"),
-        ("node:substrate.execution", "level"),
+        # The alarms have their own channel since PE retire Patch 2 (2026-11-24).
+        ("node:substrate.cabinet", "alarm", "trigger"),
+        # The cameras have their own channel since PE retire Patch 3 (2026-11-24).
+        ("node:substrate.perception", "scene_change", "scene_change_excess"),
     ],
 )
-def test_node_qualified_prediction_error_entries_carry_semantics(node_id, kind):
+def test_node_qualified_prediction_error_entries_carry_semantics(node_id, channel, kind):
     nodes = {n.name: n for n in resolve_field_channels()}
-    node = nodes[f"{node_id}.prediction_error"]
+    node = nodes[f"{node_id}.{channel}"]
     assert node.value_kind == kind
     assert node.rest and node.sparsity
     assert node.producer_service == "orion-substrate-runtime"
@@ -224,8 +226,9 @@ def test_channel_in_neither_merge_set_gets_no_polarity(channel):
 def test_trigger_gets_no_polarity():
     assert derived_channel_polarity("prediction_error", "trigger") is None
     nodes = {n.name: n for n in resolve_field_channels()}
-    assert nodes["node:substrate.cabinet.prediction_error"].polarity is None
-    assert nodes["node:substrate.execution.prediction_error"].polarity == "higher_is_worse"
+    assert nodes["node:substrate.cabinet.alarm"].polarity is None
+    # Camera scene change: more change = the direction that earns attention (PRESSURE_CHANNELS).
+    assert nodes["node:substrate.perception.scene_change"].polarity == "higher_is_worse"
 
 
 def test_glossary_entry_declaring_polarity_is_rejected(tmp_path):
@@ -272,7 +275,8 @@ def test_inner_state_field_semantics_reach_the_node():
         "#coalition_stability_score"
     ]
     assert node.value_kind == "bucket"
-    assert node.prompt_sites == ("services.orion-thought.app.reverie:build_reverie_context",)
+    # The narration reverie's prompt (build_reverie_context) was its only prompt site; retired 2026-11-24.
+    assert node.prompt_sites == ()
 
 
 # ------------------------------------------------------------ lock + drift

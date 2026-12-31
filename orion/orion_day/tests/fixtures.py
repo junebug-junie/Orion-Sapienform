@@ -11,7 +11,8 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from orion.dream import introspect_sql
-from orion.orion_day import gather
+from orion.orion_day import gather, pursuit_day
+from orion.reverie.questions import ACCEPTED_SQL_ASYNCPG
 from orion.world_pulse_read import introspect as wp_introspect
 from orion.world_pulse_read import findings as wp_findings
 from orion.world_pulse_read.resonance_findings import RESONANCE_FINDINGS_SQL
@@ -55,7 +56,7 @@ CURIOSITY_OUTCOMES = [
 SELF_SENSE = [
     {"run_id": "selfsense0001", "question_key": "what_are_you", "question": "What are you?",
      "answer_text": "A persistent mind made of services and memory.", "answer_source": "turn",
-     "self_label_score": 2, "grounded_record_score": 1, "created_at": _t(40)},
+     "self_label_score": 2, "grounded_record_score": 1, "notes": None, "created_at": _t(40)},
 ]
 READING_ROWS = [
     {"seed_id": "reading:07d283a9", "request_id": None, "url": "https://example.org/gguf",
@@ -111,6 +112,20 @@ REVERIE_CHAINS = [
      "thought_count": 3}
     for j in range(100)
 ]
+# The day's accepted reverie questions (reveries that ask; orion/reverie/questions.py ACCEPTED_SQL_ASYNCPG).
+REVERIE_QUESTIONS = [
+    {"question_id": f"rq-{i:02d}-cccccccccccc", "thread_id": f"thr-{i}", "seed_kind": kind,
+     "seed_refs": [ref], "question": q, "why": "It is in my own records and I can check it.",
+     "none_reason": None, "refused_reason": None, "routed_to": routed, "outcome": outcome,
+     "created_at": _t(200 + 60 * i)}
+    for i, (kind, ref, q, routed, outcome) in enumerate([
+        ("lost_bet", "self_bet_bin:more_steps_than_usual:0.1-0.2",
+         "Why do turns I call unlikely to run long run long 37% of the time?", "focus:f-1",
+         {"disposition": "explored", "finding": "operational"}),
+        ("far_memory", "episode_memory:abc",
+         "What links the flashing-disk evening to the older GPU limits memory?", "none", None),
+    ])
+]
 VISUAL_REVERIES = [
     {"sha256": "a550f6957904e7ec" + "0" * 48, "chain_id": "vchain-1", "step_index": 0, "created_at": _t(7),
      "mime": "image/png", "width": 1024, "height": 1024, "bytes": 123456,
@@ -135,7 +150,7 @@ JUNIPER_CHAT = [
      "prompt": "", "response": "I found something in my reading queue I wanted to show you. " + "More detail. " * 80,
      "unsolicited": True},
     {"id": "turn-0002-bbbbbbbb", "correlation_id": "turn-0002-bbbbbbbb", "created_at": _t(130).replace(tzinfo=None),
-     "prompt": "The dog had surgery yesterday, I am wiped out.",
+     "prompt": "The quilt fair was yesterday, I am wiped out.",
      "response": "That is a long night on top of a long day. " + "I am here. " * 300, "unsolicited": False},
     {"id": "turn-0003-cccccccc", "correlation_id": "turn-0003-cccccccc", "created_at": _t(140).replace(tzinfo=None),
      "prompt": "Pizza helped.", "response": "Good. Tell me what you got.", "unsolicited": False},
@@ -166,7 +181,11 @@ class FakeConn:
                  corrections: list[dict] | None = None, temporal_day: dict | None = None,
                  read_links: list[dict] | None = None, prior_moves: list[dict] | None = None,
                  immune: list[dict] | None = None, walkway: dict | None = None,
-                 juniper_chat: list[dict] | None = None, temporal_events: list[dict] | None = None):
+                 juniper_chat: list[dict] | None = None, temporal_events: list[dict] | None = None,
+                 dream_day: dict | None = None, dream_day_failed: dict | None = None,
+                 reviews: list[dict] | None = None, prime_acts: list[dict] | None = None,
+                 self_versions: list[dict] | None = None, pursuits: list[dict] | None = None,
+                 pursuit_moments: list[dict] | None = None, pursuit_steps: list[dict] | None = None):
         self.calls: list[tuple[str, tuple]] = []
         self.fail = fail or set()
         self.fetch_map = {
@@ -179,8 +198,7 @@ class FakeConn:
             gather.JOURNALS_BY_PREFIX_SQL: ("reading_journals", READING_JOURNALS),
             introspect_sql.NARRATIVE_WINDOW_SQL: ("dream_narratives", DREAM_NARRATIVES),
             gather.DREAM_HYPOTHESES_SEEN_SQL: ("dream_hypotheses", DREAM_HYPOTHESES),
-            gather.REVERIE_THOUGHTS_SQL: ("reverie_thoughts", REVERIE_THOUGHTS),
-            gather.REVERIE_CHAINS_SQL: ("reverie_chains", REVERIE_CHAINS),
+            ACCEPTED_SQL_ASYNCPG: ("reverie_questions", REVERIE_QUESTIONS),
             gather.VISUAL_REVERIES_SQL: ("visual_reveries", VISUAL_REVERIES),
             gather.CORRECTIONS_SQL: ("corrections", corrections or []),
             RESONANCE_FINDINGS_SQL: ("reading_resonance", []),
@@ -192,11 +210,19 @@ class FakeConn:
             gather.JUNIPER_CHAT_SQL: ("juniper_chat", juniper_chat or []),
             # temporal_self_event rows for the closed day's frame ids (temporal core).
             gather.TEMPORAL_CORE_EVENTS_SQL: ("temporal_core", temporal_events or []),
+            gather.BODY_CHANGE_REVIEWS_SQL: ("reviews", reviews or []),
+            gather.PRIME_DAY_SQL: ("prime_day", prime_acts or []),
+            gather.SELF_DESCRIPTION_SQL: ("self_description", self_versions or []),
+            pursuit_day.PURSUITS_SQL: ("pursuits", pursuits or []),
+            pursuit_day.PURSUIT_MOMENTS_SQL: ("pursuits", pursuit_moments or []),
+            pursuit_day.PURSUIT_STEPS_SQL: ("pursuits", pursuit_steps or []),
         }
         self.github = github
         self.chat = chat
         self.temporal_day = temporal_day  # a temporal_self_day.day_json, or None (day not closed)
         self.walkway = walkway  # a vision_rollup day row (stream_id, line, complete), or None
+        self.dream_day = dream_day  # a dream_day row (run_id, produced, note, day_text, day_refs, memory_ids), or None
+        self.dream_day_failed = dream_day_failed  # a failed dream.day run state (run_id, generated_at, error), or None
 
     async def fetch(self, sql: str, *args: Any):
         self.calls.append((sql, args))
@@ -215,6 +241,12 @@ class FakeConn:
             if "temporal_day" in self.fail:
                 raise RuntimeError("relation temporal_self_day does not exist")
             return FakeRecord({"day_json": self.temporal_day}) if self.temporal_day is not None else None
+        if sql == gather.DREAM_DAY_ROW_SQL:
+            if "dream_day" in self.fail:
+                raise RuntimeError("relation dream_day does not exist")
+            return FakeRecord(self.dream_day) if self.dream_day is not None else None
+        if sql == gather.DREAM_DAY_FAILED_SQL:
+            return FakeRecord(self.dream_day_failed) if self.dream_day_failed is not None else None
         if sql == gather.WALKWAY_DAY_SQL:
             if "walkway_day" in self.fail:
                 raise RuntimeError("relation vision_rollup does not exist")
@@ -264,10 +296,12 @@ REREAD_CARRY = """Threads for tomorrow:
 
 
 def reread_letter(*, letter_date: date = LETTER_DATE, material=None, created_at: datetime | None = None):
-    """An ``OrionDayLetterV1`` over the fixture day with REREAD_NOTE / REREAD_CARRY."""
+    """An ``OrionDayLetterV1`` over the fixture day with REREAD_NOTE / REREAD_CARRY. A STORED letter from
+    before 2026-11-24: its material still carries the retired narration's thoughts and chains, which a
+    reread must keep resolving."""
     import asyncio
 
-    from orion.schemas.orion_day import OrionDayLetterSourcesV1, OrionDayLetterV1
+    from orion.schemas.orion_day import OrionDayLetterSourcesV1, OrionDayLetterV1, ReverieChainV1, ReverieThoughtV1
 
     if material is None:
         material = asyncio.run(gather.gather_orion_day(
@@ -276,7 +310,11 @@ def reread_letter(*, letter_date: date = LETTER_DATE, material=None, created_at:
         first = material.curiosity_runs[0].model_copy(update={
             "run_id": REREAD_RUN_ID, "journal_title": "Dream organ gap", "journal_body": REREAD_RUN_BODY,
         })
-        material = material.model_copy(update={"curiosity_runs": [first, *material.curiosity_runs[1:]]})
+        material = material.model_copy(update={
+            "curiosity_runs": [first, *material.curiosity_runs[1:]],
+            "reverie_thoughts": [ReverieThoughtV1(**t) for t in REVERIE_THOUGHTS],
+            "reverie_chains": [ReverieChainV1(**c) for c in REVERIE_CHAINS],
+        })
     if letter_date != material.letter_date:
         material = material.model_copy(update={"letter_date": letter_date})
     created = created_at or (material.window_end + timedelta(hours=10))
@@ -338,10 +376,23 @@ class CorrectionTable:
         self.now += timedelta(seconds=1)
         return self.now
 
+    def stored(self, cid: Any) -> dict | None:
+        """SELECT_CORRECTION_SQL."""
+        return next((dict(r) for r in self.rows if r["correction_id"] == cid), None)
+
     async def fetchval(self, sql: str, *args: Any):
         from orion.orion_day import corrections as oc
 
         self.statements.append(sql)
+        if sql == oc.AGREE_CORRECTION_SQL:
+            cid, chat, evidence, prior_ids = args
+            for r in self.rows:
+                if r["correction_id"] == cid and r["chat_correlation_id"] is None:
+                    r.update(chat_correlation_id=chat, evidence=evidence, prior_ids=list(prior_ids),
+                             created_at=self._tick(), offered_at=None, offered_run_id=None,
+                             priors_retested=None, priors_moved=None, outcome_stamped_at=None)
+                    return cid
+            return None
         assert sql == oc.INSERT_CORRECTION_SQL, sql[:60]
         cid, letter_date, ref, claim, correction, evidence, prior_ids, chat = args
         if any(r["correction_id"] == cid for r in self.rows):
@@ -361,7 +412,7 @@ class CorrectionTable:
         if sql == oc.TAKE_CORRECTIONS_SQL:
             run_id, limit = args
             free = sorted((r for r in self.rows if r["offered_at"] is None),
-                          key=lambda r: (r["created_at"], str(r["correction_id"])))[:limit]
+                          key=lambda r: (r["chat_correlation_id"] is None, r["created_at"], str(r["correction_id"])))[:limit]
             for r in free:
                 r["offered_at"], r["offered_run_id"] = self._tick(), run_id
             return [dict(r) for r in reversed(free)]  # RETURNING has no order

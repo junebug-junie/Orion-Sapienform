@@ -77,8 +77,12 @@ class FrameRouterService:
         if self.settings.VISION_ORGAN_GRAMMAR_ENABLED:
             # Expected streams = the policy file's `streams:` block. A listed stream
             # that never sends a frame is reported as absent, not as calm.
+            # A selected-frames-only stream (require_selection, e.g. orion-body)
+            # is silent between drives by design, so it is not expected to deliver.
             grammar_emit.install_recorder(
-                sid for sid, cfg in self.policy.streams_cfg.items() if (cfg or {}).get("enabled", True)
+                sid
+                for sid, cfg in self.policy.streams_cfg.items()
+                if (cfg or {}).get("enabled", True) and (cfg or {}).get("require_selection") is None
             )
             self._organ_task = asyncio.create_task(
                 grammar_emit.run_window_publisher(

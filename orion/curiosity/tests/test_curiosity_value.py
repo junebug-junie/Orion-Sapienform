@@ -29,7 +29,6 @@ from orion.curiosity.value import (
     index_states,
     kl_nats,
     draw_offer_arm,
-    offer_arm,
     prior_tests_from_rows,
     raw_yield,
     revision_agreement,
@@ -384,83 +383,57 @@ def test_prior_tests_from_rows_keeps_only_scorable_tests() -> None:
 # --- the arm ---------------------------------------------------------------------
 
 
-def test_offer_arm_is_off_by_default_shape() -> None:
-    assert offer_arm(RUN, enabled=False, propensity=0.5) == (ARM_UNCERTAINTY_ORDER, 0.0)
-    assert offer_arm(RUN, enabled=True, propensity=0.0) == (ARM_UNCERTAINTY_ORDER, 0.0)
-    assert offer_arm(RUN, enabled=True, propensity=1.0) == (ARM_VALUE_ORDER, 1.0)
+GRID = [i / 6000 for i in range(6000)]  # evenly spaced draws in [0, 1)
 
 
-def test_offer_arm_is_deterministic_per_run_and_roughly_fair() -> None:
-    assert offer_arm(RUN, enabled=True, propensity=0.5) == offer_arm(RUN, enabled=True, propensity=0.5)
-    ids = [f"{i:012x}" for i in range(2000)]
-    share = sum(offer_arm(i, enabled=True, propensity=0.5)[0] == ARM_VALUE_ORDER for i in ids) / len(ids)
-    assert 0.45 < share < 0.55
+def test_a_switched_off_value_arm_is_never_drawn_and_a_certain_one_always_is() -> None:
+    for u in GRID:
+        for kw in ({"value_enabled": False, "value_propensity": 0.5}, {"value_enabled": True, "value_propensity": 0.0}):
+            off = draw_offer_arm(**kw, u=u)
+            assert (off.arm, off.value_arm_propensity) == (ARM_UNCERTAINTY_ORDER, 0.0)
+        assert draw_offer_arm(value_enabled=True, value_propensity=1.0, u=u).arm == ARM_VALUE_ORDER
 
 
-def test_offer_arm_at_propensity_one_is_always_the_value_arm() -> None:
-    # The draw is in [0, 1) -- its largest value is 0xffffffff / 2**32 -- so
-    # a recorded propensity of 1.0 can never have assigned the other arm.
-    assert 0xFFFFFFFF / float(2**32) < 1.0
-    ids = [f"{i:012x}" for i in range(5000)]
-    assert all(offer_arm(i, enabled=True, propensity=1.0) == (ARM_VALUE_ORDER, 1.0) for i in ids)
+def test_the_draw_takes_nothing_from_the_run() -> None:
+    """The run's offer row is the only record: no argument names the run, and the source is the system's."""
+    import inspect
+    import random
+
+    from orion.curiosity import value
+
+    assert set(inspect.signature(draw_offer_arm).parameters) == {
+        "value_enabled", "value_propensity", "replica_enabled", "replica_propensity", "u"}
+    assert isinstance(value._RANDOM, random.SystemRandom)
+    arms = {draw_offer_arm(value_enabled=True, value_propensity=0.5).arm for _ in range(200)}
+    assert arms == {ARM_VALUE_ORDER, ARM_UNCERTAINTY_ORDER}
 
 
 # --- the three-way draw (curiosity replica, 2026-11-04 design section 5) ---------------------
 
 
-def _old_two_arm(run_id: str, enabled: bool, propensity: float) -> tuple[str, float]:
-    """The two-arm draw exactly as it was before the replica arm existed (PR history), as a reference."""
-    import hashlib
-
-    p = min(1.0, max(0.0, float(propensity))) if enabled else 0.0
-    if p <= 0.0:
-        return ARM_UNCERTAINTY_ORDER, 0.0
-    digest = hashlib.sha256(f"curiosity-offer-arm:{run_id}".encode("utf-8")).hexdigest()
-    draw = int(digest[:8], 16) / float(2**32)
-    return (ARM_VALUE_ORDER if draw < p else ARM_UNCERTAINTY_ORDER), p
+def test_the_replica_at_zero_is_a_two_arm_draw() -> None:
+    draws = [draw_offer_arm(value_enabled=True, value_propensity=0.5, u=u) for u in GRID]
+    assert draws[0].propensities == {ARM_VALUE_ORDER: 0.5, ARM_REPLICA_ORDER: 0.0, ARM_UNCERTAINTY_ORDER: 0.5}
+    assert [d.arm for d in draws] == [ARM_VALUE_ORDER] * 3000 + [ARM_UNCERTAINTY_ORDER] * 3000
 
 
-def test_with_no_replica_propensity_every_run_keeps_its_two_arm_assignment() -> None:
-    ids = [f"{i:032x}" for i in range(3000)]
-    for enabled, p in ((True, 0.5), (False, 0.5), (True, 0.0), (True, 1.0), (True, 0.3333)):
-        for i in ids:
-            draw = draw_offer_arm(i, value_enabled=enabled, value_propensity=p)
-            assert (draw.arm, draw.value_arm_propensity) == _old_two_arm(i, enabled, p)
-            assert offer_arm(i, enabled=enabled, propensity=p) == _old_two_arm(i, enabled, p)
-            assert draw.arm != ARM_REPLICA_ORDER
-            assert draw.propensities[ARM_REPLICA_ORDER] == 0.0
-
-
-def test_the_live_hub_config_records_a_fifty_fifty_draw_with_the_replica_at_zero() -> None:
-    draw = draw_offer_arm(RUN, value_enabled=True, value_propensity=0.5)
-    assert draw.propensities == {ARM_VALUE_ORDER: 0.5, ARM_REPLICA_ORDER: 0.0, ARM_UNCERTAINTY_ORDER: 0.5}
-
-
-def test_three_way_draw_is_roughly_a_third_each_and_deterministic() -> None:
-    ids = [f"{i:032x}" for i in range(6000)]
+def test_three_way_draw_is_a_third_each() -> None:
     third = 1 / 3
-    draws = [draw_offer_arm(i, value_enabled=True, value_propensity=third,
-                            replica_enabled=True, replica_propensity=third) for i in ids]
+    draws = [draw_offer_arm(value_enabled=True, value_propensity=third,
+                            replica_enabled=True, replica_propensity=third, u=u) for u in GRID]
     for arm in OFFER_ARMS:
-        share = sum(d.arm == arm for d in draws) / len(draws)
-        assert 0.30 < share < 0.37, (arm, share)
-    assert draws[0] == draw_offer_arm(ids[0], value_enabled=True, value_propensity=third,
-                                      replica_enabled=True, replica_propensity=third)
+        assert abs(sum(d.arm == arm for d in draws) / len(draws) - third) < 0.001, arm
     assert abs(sum(draws[0].propensities.values()) - 1.0) < 1e-12
-    # Value band unchanged by adding the replica: a run on the value arm before stays there.
-    for i, d in zip(ids, draws):
-        if _old_two_arm(i, True, third)[0] == ARM_VALUE_ORDER:
-            assert d.arm == ARM_VALUE_ORDER
 
 
 def test_replica_switch_off_ignores_its_propensity_and_overfull_propensities_scale_down() -> None:
-    off = draw_offer_arm(RUN, value_enabled=True, value_propensity=0.5,
+    off = draw_offer_arm(value_enabled=True, value_propensity=0.5,
                          replica_enabled=False, replica_propensity=0.9)
     assert off.propensities[ARM_REPLICA_ORDER] == 0.0
-    full = draw_offer_arm(RUN, value_enabled=True, value_propensity=0.75,
+    full = draw_offer_arm(value_enabled=True, value_propensity=0.75,
                           replica_enabled=True, replica_propensity=0.75)
     assert full.propensities == {ARM_VALUE_ORDER: 0.5, ARM_REPLICA_ORDER: 0.5, ARM_UNCERTAINTY_ORDER: 0.0}
     assert full.arm in (ARM_VALUE_ORDER, ARM_REPLICA_ORDER)
-    only = draw_offer_arm(RUN, value_enabled=False, value_propensity=0.5,
+    only = draw_offer_arm(value_enabled=False, value_propensity=0.5,
                           replica_enabled=True, replica_propensity=1.0)
     assert only.arm == ARM_REPLICA_ORDER and only.value_arm_propensity == 0.0

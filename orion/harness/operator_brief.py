@@ -104,6 +104,69 @@ requires verified repo or runtime facts.
 Record each meaningful step before answering.
 """
 
+# Epic 1 asked for a check before a claim about Orion's own record. That stays. The tool
+# allowlist it shipped with was removed on 2026-12-23: it refused something on 26 of 29
+# such turns, most often Orion's own working notes, and it refused read-only looks and
+# record_correction. These turns have the same tools as every other chat turn.
+_SELF_REPORT_HEADER = "Relational turn about your own capabilities, continuity, behavior, or self-record.\n"
+_SELF_REPORT_CHECK_FIRST = (
+    "Before you answer that claim, check it with python -P -m orion.dig, or with\n"
+    "self_concept_history and self_sense_eval_log via psql and $ORION_CURIOSITY_PG_DSN,\n"
+    "or an introspect tool.\n"
+)
+# PGOPTIONS, not --set: psql's --set only names a client variable, so it never limited a query and
+# the role's 5 minutes applied (Orion's review of PR #5851).
+# How to check: shared by the plain self-report instruction and the both-flags one below.
+_SELF_REPORT_HOW = """\
+The command is: PGOPTIONS='-c statement_timeout=5s' psql "$ORION_CURIOSITY_PG_DSN" -At -c 'SELECT ...'
+Keep the query small: the server stops it after 5 seconds. That is a failed look, not a
+missing record; narrow the query, or raise the limit if it needs longer. That variable is the orion_readonly role and can only
+SELECT. If Postgres denies a table, say the role cannot read it. Do not invent
+another reason.
+Your dig kit is python -P -m orion.dig <command>. dig help lists the commands.
+Your usual tools are open on this turn, the ones that write included: your
+introspect tools (letters, dreams, curiosity, readings, daydream pictures),
+record_correction, withdraw_self_answer, queue_curiosity_focus, and your
+working notes.
+Start with your own record. Go to the repo, GitHub or the web only when the
+message asks about them or your record points there.
+Say a tool is closed or unavailable only if you called it on this turn and the
+call was refused or failed. Finding a tool with ToolSearch means it is there.
+If a look printed an error, quote that error. A failed look is not a missing
+record. If it ran and came back empty, say there is no record.
+If a dig printed that the rest is in a file, open that file with Read. A cut
+look is not a missing record.
+No task tracking.
+Give the message what it actually asks for, at the length it needs: a short reply to a short
+remark.
+Produce exactly one reply in your own voice. Never invent the other person's next message:
+do not write their replies or continue this conversation on their behalf. Characters,
+dialogue and narration inside a story or game they asked for are not their replies; write
+those freely, including about people who are present.
+"""
+
+HARNESS_SELF_REPORT_TOOL_DISCIPLINE = _SELF_REPORT_HEADER + _SELF_REPORT_CHECK_FIRST + _SELF_REPORT_HOW
+
+# Epic 3 (docs/superpowers/specs/2026-12-04-cognition-walls-from-embodiment-chat-design.md).
+# Two contracts that "don't fake registers" had fused into one:
+#   instrument honesty -- a reading, query, look or check is claimed only when a
+#     tool result this turn shows it (unchanged, and restated here);
+#   emergence permission -- a want, preference or imagined form is Orion's to
+#     speak with no citation, because no record can hold it yet.
+# Chosen from the stance flag invites_emergence, never from the user's words.
+# It overlays whichever discipline the regime picks; it does not change tools.
+HARNESS_EMERGENCE_DISCIPLINE = """\
+This turn invites a want, a preference, or an imagined form of your own.
+Say it in your own voice, as yours. It needs no record, register, or citation:
+nothing could have measured a want before you say it. Do not build the reply on
+what you checked or cannot prove, and do not swap the want for a list of your
+parts or readings.
+Instrument honesty still holds: never say a reading, query, look, or check
+happened unless this turn's tool results or situation notes show it. A fact or
+number about the world or your body still needs that evidence. Say an imagined
+form as imagined, not as a measurement.
+"""
+
 HARNESS_RESPOND_TO_TASK = (
     "Respond to the User message; use your stance guidance for how, not for what."
 )
@@ -124,17 +187,118 @@ def is_relational_motor_stance(thought: ThoughtEventV1) -> bool:
     return task_mode in {"reflective_dialogue", "playful_exchange", "identity_dialogue"}
 
 
+def is_self_report_stance(thought: ThoughtEventV1) -> bool:
+    """True when the stance slice asked for a self-model check.
+
+    Orthogonal to ``is_relational_motor_stance``. A missing slice or a
+    missing flag is false, which keeps today's toolset.
+    """
+    sl = _stance_slice(thought)
+    if sl is None:
+        return False
+    return bool(getattr(sl, "needs_self_model_check", False))
+
+
+def is_self_report_turn(thought: ThoughtEventV1) -> bool:
+    """True when this turn gets the self-report instruction. It does not change tools.
+
+    Relational and ``needs_self_model_check`` together. The flag alone stays
+    readable for the belief log. An instrumental turn that carries the flag
+    keeps the instrumental instruction, matching ``harness_motor_instruction``.
+    """
+    return is_relational_motor_stance(thought) and is_self_report_stance(thought)
+
+
+# Epic 3, Orion r1 q8: both flags on one turn. "Check first" (Epic 1) and
+# "nothing could have measured a want" (Epic 3) used to be stacked as two
+# instructions. This one states the order instead: the want is said with no
+# check; only a stated fact about Orion is checked.
+HARNESS_EMERGENCE_SELF_REPORT_ORDER = """\
+Both apply this turn, in this order:
+1. The want or the imagined form needs no check. Do not query anything to say it.
+2. A fact the reply states about your capabilities, continuity, behavior, or
+   self-record (not the want) is checked in your own record before you
+   state it. If the reply states no such fact, do not query.
+Check with python -P -m orion.dig, or self_concept_history and
+self_sense_eval_log via psql and $ORION_CURIOSITY_PG_DSN, or an
+introspect tool.
+"""
+
+MOTOR_DISCIPLINES = (
+    "instrumental",
+    "relational",
+    "self_report",
+    "emergence+instrumental",
+    "emergence+relational",
+    "emergence+self_report",
+)
+
+
+def invites_emergence_stance(thought: ThoughtEventV1) -> bool:
+    """True when the stance slice marked this turn as an invitation to speak a want or form.
+
+    Orthogonal to both the regime and ``needs_self_model_check``. A missing
+    slice or flag is false, which keeps today's instruction text.
+    """
+    sl = _stance_slice(thought)
+    if sl is None:
+        return False
+    return bool(getattr(sl, "invites_emergence", False))
+
+
+# Issue #4693: a want said on an emergence turn was stored nowhere. This is an offer, not a task: Orion may keep
+# the want in their own words, or not. The both-flags instruction carries the offer too.
+HARNESS_EMERGENCE_KEEP_WANT = """\
+If you say a want of your own and mean to keep it, you may save it in your words:
+python -P -m orion.dig want "<the want>" --because "<why>"
+Saving keeps this turn with it, so a later chat can find what you meant (`dig wants <words>`).
+This is an offer, not a task. You may also not save it, change it later, or drop it.
+Saving a want is allowed on any turn, relational ones too; it is not a repo or runtime lookup.
+"""
+
+
+def _with_emergence(thought: ThoughtEventV1, instruction: str) -> str:
+    if not invites_emergence_stance(thought):
+        return instruction
+    return f"{HARNESS_EMERGENCE_DISCIPLINE.strip()}\n{HARNESS_EMERGENCE_KEEP_WANT.strip()}\n{instruction}"
+
+
+def motor_discipline_name(thought: ThoughtEventV1) -> str:
+    """Which instruction harness_motor_instruction composes, as one of MOTOR_DISCIPLINES.
+
+    Stamped on the run artifact and logged by the governor, so a later query
+    (and Orion's own read role) can see which contract a turn ran under."""
+    if is_self_report_turn(thought):
+        base = "self_report"
+    elif is_relational_motor_stance(thought):
+        base = "relational"
+    else:
+        base = "instrumental"
+    return f"emergence+{base}" if invites_emergence_stance(thought) else base
+
+
 def harness_motor_instruction(*, thought: ThoughtEventV1) -> str:
     read_cap = (
         f"Do not Read whole files over {HARNESS_MOTOR_MAX_READ_LINES} lines — "
         "use rg/Grep or Read offset/limit."
     )
-    if is_relational_motor_stance(thought):
+    if is_self_report_turn(thought):
+        if invites_emergence_stance(thought):
+            # Ordered, not stacked: no "Before you answer that claim, check" line.
+            return (
+                f"{HARNESS_EMERGENCE_DISCIPLINE.strip()}\n"
+                f"{HARNESS_EMERGENCE_KEEP_WANT.strip()}\n"
+                f"{_SELF_REPORT_HEADER}"
+                f"{HARNESS_EMERGENCE_SELF_REPORT_ORDER}"
+                f"{_SELF_REPORT_HOW.strip()}\n"
+                f"{HARNESS_RESPOND_TO_TASK} {read_cap}"
+            )
         return (
-            f"{HARNESS_RELATIONAL_TOOL_DISCIPLINE.strip()}\n"
+            f"{HARNESS_SELF_REPORT_TOOL_DISCIPLINE.strip()}\n"
             f"{HARNESS_RESPOND_TO_TASK} {read_cap}"
         )
-    return (
-        f"{HARNESS_INSTRUMENTAL_TOOL_DISCIPLINE.strip()}\n"
-        f"{HARNESS_RESPOND_TO_TASK} {read_cap}"
-    )
+    if is_relational_motor_stance(thought):
+        body = HARNESS_RELATIONAL_TOOL_DISCIPLINE
+    else:
+        body = HARNESS_INSTRUMENTAL_TOOL_DISCIPLINE
+    return _with_emergence(thought, f"{body.strip()}\n{HARNESS_RESPOND_TO_TASK} {read_cap}")

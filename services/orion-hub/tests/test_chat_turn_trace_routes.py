@@ -213,3 +213,15 @@ def test_load_thought_decision_returns_day_citations(monkeypatch) -> None:
     assert "day_citations" in engine.seen[0]
     assert out["day_citations"]["label"] == "UNVERIFIED"
     assert out["day_citations"]["uncited_day_sentences"] == 1
+
+
+def test_every_source_is_read_under_the_attempt_that_wrote_the_saved_reply(monkeypatch) -> None:
+    """Issue #5655: a durable chat turn has its own id per attempt; the caller only knows the message id."""
+    _patch_sources(monkeypatch)
+    asked: list[str] = []
+    monkeypatch.setattr(chat_turn_trace_routes, "_saved_turn_id", lambda corr: {"m1": "t2"}.get(corr, corr))
+    for name in ("_load_thought_decision", "_load_harness_turn_trace", "_load_execution_run"):
+        monkeypatch.setattr(chat_turn_trace_routes, name, lambda corr: asked.append(corr))
+    out = asyncio.run(chat_turn_trace_routes.get_fused_chat_turn_trace("m1"))
+    assert (out["correlation_id"], out["turn_id"]) == ("m1", "t2")
+    assert len(asked) == 3 and all("t2" in corr for corr in asked)

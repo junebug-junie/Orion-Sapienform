@@ -87,11 +87,11 @@ def logged_nodes(frame: dict) -> list[SimpleNamespace]:
 
 
 def compete(nodes: list[SimpleNamespace], min_salience: float) -> tuple[str | None, str]:
-    """Bottom-up winner (node id, action type) through the real pipeline, verdict lookup off."""
+    """Bottom-up winner (node id, action type) through the real pipeline."""
     signals = substrate_pressure_signals(nodes, min_salience=min_salience, limit=24)
     merged = merge_signals(signals, limit=15)
     loops = build_open_loops(signals=merged, ctx={}, inputs={}, belief_lineage=[], direct_turn=False,
-                             stale_thread_active=False, max_open=5, verdict_lookup=None)
+                             stale_thread_active=False, max_open=5)
     _, selected, _, _ = select_actions(open_loops=loops, suppressions=[], min_ask=0.65, max_asks=0,
                                        stale_thread_active=False)
     if selected is None or not selected.open_loop_id:

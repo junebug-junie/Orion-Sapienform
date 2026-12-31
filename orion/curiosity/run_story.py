@@ -59,8 +59,9 @@ from uuid import NAMESPACE_URL, uuid5
 
 from orion.curiosity.journal import OUTREACH_TAG
 from orion.curiosity.self_inquiry import LINE_INVESTIGATE, LINE_SELF_INQUIRY
-from orion.curiosity.worldview import _as_bool, _as_float, _as_int, hop_order_key
-from orion.schemas.self_sense import SELF_SENSE_QUESTIONS
+from orion.curiosity.wonder import LINE_WONDER
+from orion.curiosity.worldview import _as_bool, _as_float, _as_int, flat_text, hop_order_key
+from orion.schemas.self_sense import SELF_SENSE_QUESTIONS, not_scored_reason, scores_are_measurement
 
 logger = logging.getLogger("orion.curiosity.run_story")
 
@@ -69,11 +70,12 @@ logger = logging.getLogger("orion.curiosity.run_story")
 # test_curiosity_routes_runs.py` pins the two equal.
 LINE_SELF_SENSE_EVAL = "self_sense_eval"
 
-# Plain words for the three lines -- the only vocabulary the page shows.
+# Plain words for the four lines -- the only vocabulary the page shows.
 LINE_LABELS: dict[str, str] = {
     LINE_INVESTIGATE: "World question",
     LINE_SELF_INQUIRY: "Self question",
     LINE_SELF_SENSE_EVAL: "Self-sense check",
+    LINE_WONDER: "Wonder sitting",
 }
 LINES = tuple(LINE_LABELS)
 
@@ -213,7 +215,7 @@ def _iso(ms: Optional[int]) -> Optional[str]:
 
 
 def _text(value: Any, limit: int = _TEXT_LIMIT) -> str:
-    return str(value or "").strip()[:limit]
+    return flat_text(value)[:limit]
 
 
 def _ellipsize(value: str, limit: int) -> str:
@@ -783,6 +785,13 @@ def _outcome_kind(*, status: str, reach: ReachOut, wrote: int) -> str:
     return OUTCOME_FINISHED
 
 
+def _measured_score(row: dict[str, Any], key: str) -> Optional[int]:
+    """None when the row says its scores are not a measurement (issue #5600)."""
+    if row.get(key) is None or not scores_are_measurement(row["notes"]):
+        return None
+    return _as_int(row[key], 0)
+
+
 def _starting_prior_for_slot(
     *,
     help_rows: list[dict[str, Any]],
@@ -995,10 +1004,13 @@ def _about_for(
                 elif isinstance(item, str):
                     detail.append(_text(item))
             detail = [d for d in detail if d]
+        text = f"{len(detail)} fixed self-sense questions"
         if not detail:
-            detail = [text for _, text in SELF_SENSE_QUESTIONS]
+            # No brief found: list what the rows recorded, never today's set (it has grown twice).
+            detail = [q for q in (_text(r.get("question")) for r in slot["self_sense"]) if q]
+            text = f"{len(detail)} self-sense questions on record; no brief found, so how many were asked is unknown"
         return {
-            "text": "Four fixed self-sense questions",
+            "text": text,
             "detail": detail,
             "source": "self_sense_questions",
             "prior_id": None,
@@ -1221,8 +1233,9 @@ def build_stories(rows: RunStoryRows) -> dict[str, RunStory]:
                 "question": _text(s.get("question"), 500),
                 "answer_text": _text(s.get("answer_text"), _NOTE_LIMIT),
                 "answer_source": _text(s.get("answer_source"), 60),
-                "self_label_score": _as_int(s["self_label_score"], 0) if s.get("self_label_score") is not None else None,
-                "grounded_record_score": _as_int(s["grounded_record_score"], 0) if s.get("grounded_record_score") is not None else None,
+                "self_label_score": _measured_score(s, "self_label_score"),
+                "grounded_record_score": _measured_score(s, "grounded_record_score"),
+                "not_scored": _text(not_scored_reason(s["notes"]), 300),
             }))
 
         journals = sorted(slot["journals"], key=lambda r: _ms(r.get("created_at")) or 0)
@@ -1265,6 +1278,20 @@ def build_stories(rows: RunStoryRows) -> dict[str, RunStory]:
         else:
             started_at, started_from = None, "none"
 
+        answered_sense_rows = [
+            r for r in sense_rows if _text(r.get("answer_source"), 60).lower() != "none"
+        ]
+        # The run's own brief says how many questions it was asked: the fixed set has grown twice, and
+        # a run from before a new question was never asked it. With no brief (a hand run, or one from
+        # before 2026-09-23) the count is known only when every question of today's set left a row;
+        # otherwise it is None, unknown -- never today's count. A paged-back list can also miss the
+        # brief of a run accepted just before its window; the run's own page finds it.
+        asked = _obj(_obj((slot.get("admission") or {}).get("request")).get("brief")).get("questions")
+        questions_expected: Optional[int] = None
+        if isinstance(asked, list) and asked:
+            questions_expected = len(asked)
+        elif {_text(r.get("question_key"), 60) for r in sense_rows} >= {k for k, _ in SELF_SENSE_QUESTIONS}:
+            questions_expected = len(SELF_SENSE_QUESTIONS)
         if life.status in _TERMINAL:
             status, finished_at = life.status, life.finished_at
         elif life.status == STATUS_RUNNING:
@@ -1275,7 +1302,8 @@ def build_stories(rows: RunStoryRows) -> dict[str, RunStory]:
             # is the authority and it is missing.
             status, finished_at = STATUS_UNKNOWN, _ms(outcome.get("written_at"))
         elif sense_rows:
-            status = STATUS_COMPLETED if len(sense_rows) >= len(SELF_SENSE_QUESTIONS) else STATUS_UNKNOWN
+            complete = questions_expected is not None and len(answered_sense_rows) >= questions_expected
+            status = STATUS_COMPLETED if complete else STATUS_UNKNOWN
             finished_at = max(sense_stamps) if sense_stamps else None
         else:
             status, finished_at = STATUS_UNKNOWN, None
@@ -1317,18 +1345,24 @@ def build_stories(rows: RunStoryRows) -> dict[str, RunStory]:
 
         self_sense: Optional[dict[str, Any]] = None
         if sense_rows:
+            sense_scores = [
+                {"question_key": _text(r.get("question_key"), 60),
+                 "self_label_score": _measured_score(r, "self_label_score"),
+                 "grounded_record_score": _measured_score(r, "grounded_record_score")}
+                for r in answered_sense_rows
+            ]
             self_sense = {
-                "questions_answered": len(sense_rows),
-                "questions_expected": len(SELF_SENSE_QUESTIONS),
+                "questions_answered": len(answered_sense_rows),
+                # An answered row can still carry no measured score (issue #5600).
+                "questions_scored": sum(
+                    1 for s in sense_scores
+                    if s["self_label_score"] is not None or s["grounded_record_score"] is not None),
+                "questions_recorded": len(sense_rows),
+                "questions_expected": questions_expected,
                 "self_definition_version": next(
                     (_as_int(r.get("self_definition_version"), 0) for r in sense_rows
                      if r.get("self_definition_version") is not None), None),
-                "scores": [
-                    {"question_key": _text(r.get("question_key"), 60),
-                     "self_label_score": _as_int(r["self_label_score"], 0) if r.get("self_label_score") is not None else None,
-                     "grounded_record_score": _as_int(r["grounded_record_score"], 0) if r.get("grounded_record_score") is not None else None}
-                    for r in sense_rows
-                ],
+                "scores": sense_scores,
             }
 
         harness: Optional[dict[str, Any]] = None
@@ -1339,7 +1373,7 @@ def build_stories(rows: RunStoryRows) -> dict[str, RunStory]:
             }
 
         wrote = (len(slot["hops"]) + len(slot["findings"]) + len(revisions)
-                 + len(sense_rows) + len(self_writes))
+                 + len(answered_sense_rows) + len(self_writes))
         finding_text = _text(detail.get("finding_text"))
         about = _about_for(
             line=line,

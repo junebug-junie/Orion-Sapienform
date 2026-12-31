@@ -45,18 +45,30 @@ EXPECTED_ORIGIN = {
     # Juniper unless the payload is a relayed external social room (is_third_party_room).
     ("services/orion-hub/scripts/api_routes.py", "handle_chat_request", "execute_unified_turn"): ["if:None|else:juniper"],
     ("services/orion-hub/scripts/api_routes.py", "handle_chat_request", "build_chat_request"): ["juniper"],
-    ("orion/hub/turn_orchestrator.py", "run_unified_turn", "execute_unified_turn"): ["juniper"],
+    # Juniper's socket turn; None only for a guest typing in the game page's chat box (game company patch 3).
+    ("orion/hub/turn_orchestrator.py", "run_unified_turn", "execute_unified_turn"): ["if:juniper|else:None"],
     # run_unified_turn hardcodes "juniper" (above): every caller of it inherits Juniper's mark.
-    ("services/orion-hub/scripts/websocket_handler.py", "websocket_endpoint", "run_unified_turn"): [None],  # juniper inside
-    ("services/orion-hub/scripts/websocket_handler.py", "websocket_endpoint", "build_chat_request"): ["juniper"],
-    ("services/orion-hub/scripts/curiosity_investigation.py", "_generate", "execute_unified_turn"): ["orion"],
+    # juniper, except a guest on the game page (scripts/retro_commentary.py prepare_retro_turn)
+    ("services/orion-hub/scripts/websocket_handler.py", "_run_lane", "run_unified_turn"): ["if:juniper|else:None"],
+    # The explore-talk quiet clock (issue #5034): Orion's unprompted line at the car.
+    # None, not "orion" — same reasoning as outreach above: "orion" switches on the
+    # curiosity role-teach splice and the self-authored-subject stance note, neither
+    # of which belongs to a spoken clock question. Memory still credits the line to
+    # Orion through turn_origin=car_clock (sql-writer _memory_turn_initiator).
+    ("services/orion-hub/scripts/websocket_handler.py", "run_car_clock_line", "run_unified_turn"): [None],
+    ("services/orion-hub/scripts/websocket_handler.py", "_run_lane", "build_chat_request"): ["if:juniper|else:None"],
+    # Orion's own runs are "orion". A durable chat turn passes on who typed it (ChatOrionTurnBriefV1).
+    ("services/orion-hub/scripts/curiosity_investigation.py", "_generate", "execute_unified_turn"): [
+        "if:chat_utterance_origin|else:orion"],
+    # The same turn when it has a page to write to (scripts/durable_chat_delivery.py).
+    ("services/orion-hub/scripts/curiosity_investigation.py", "_generate", "run_unified_turn"): ["if:juniper|else:None"],
     ("services/orion-hub/scripts/reading_turn_listener.py", "_execute", "execute_unified_turn"): [None],
     ("services/orion-hub/scripts/endogenous_outreach.py", "_attempt_unified_turn", "execute_unified_turn"): [None],
     ("services/orion-hub/scripts/collapse_mirror_chat_reply.py", "_run_chat_lane_turn", "execute_unified_turn"): [None],
     ("services/orion-hub/scripts/memory_graph_suggest.py", "suggest_with_escalation", "build_chat_request"): [None],
     ("orion/social/scenario_replay.py", "_run_fixture", "build_chat_request"): [None],
     # Direct stance-request builders: the origin rides stance_inputs, not a kwarg.
-    ("orion/hub/turn_orchestrator.py", "execute_unified_turn", "StanceReactRequestV1"): [None],
+    ("orion/hub/turn_orchestrator.py", "_execute_unified_turn_body", "StanceReactRequestV1"): [None],
     ("services/orion-hub/scripts/unified_turn_stub.py", "run_orion_unified_turn_stub", "StanceReactRequestV1"): [None],
 }
 _TARGETS = ("execute_unified_turn", "run_unified_turn", "build_chat_request", "build_cortex_chat_request",
@@ -79,8 +91,10 @@ def _origin_literal(node: ast.Call) -> object:
             if isinstance(kw.value, ast.Constant):
                 return kw.value.value
             v = kw.value
-            if isinstance(v, ast.IfExp) and isinstance(v.body, ast.Constant) and isinstance(v.orelse, ast.Constant):
-                return f"if:{v.body.value}|else:{v.orelse.value}"
+            if isinstance(v, ast.IfExp) and isinstance(v.orelse, ast.Constant):
+                # A non-literal "if" side is reported by its expression, so it is pinned too.
+                body = v.body.value if isinstance(v.body, ast.Constant) else ast.unparse(v.body)
+                return f"if:{body}|else:{v.orelse.value}"
             return "<non-literal>"
     return None
 

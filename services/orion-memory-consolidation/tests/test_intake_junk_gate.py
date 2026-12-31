@@ -1,8 +1,8 @@
 """Stage 0A: greetings and Hub skill commands never become memories.
 
-Every prompt here is a real one from the live intake (memory_crystallizations
-auto-activated rows, 2026-09-01..09-29), not an invented example. Real memories
-that must keep passing come from the redesign spec's Austin day.
+Every junk prompt here is a real one from the live intake (memory_crystallizations
+auto-activated rows, 2026-09-01..09-29), not an invented example. The messages
+that must keep passing are made up, in the redesign spec's shapes.
 """
 
 from __future__ import annotations
@@ -32,17 +32,17 @@ COMMANDS = [
     ("hey orion, run github compactor please", "github_compactor_pass"),
 ]
 
-# Real memories (spec, Austin day 2026-09-28) plus the shapes the spec says
-# must survive: health and family updates. The health/family lines are
-# written for this test, not copied from chat -- the repo is public.
+# Messages worth remembering, in the shapes the spec says must survive: a trip,
+# a feeling, health and family updates. Trip, feeling, health and family lines
+# are written for this test, not copied from chat -- the repo is public.
 REAL = [
-    "Thanks. Headed to Austin and will fly back on Wednesday.",
-    "It's a team offsite for AI/ML. I'll be meeting my peers for the first time. "
-    "It's nice to meet them, but super draining for me--I'm an introvert :)",
-    "yup I'll be away from home :(",
+    "Thanks. Off to Dayton now and should be home by Thursday.",
+    "It's a choir festival with four towns. I'll be singing with the altos at last. "
+    "They are lovely, but it wears me right out--I'm a homebody :)",
+    "yep, away all week :(",
     "My labs came back and the doctor wants a follow-up next month.",
     "My sister is visiting this weekend with the kids.",
-    "I've got the blues.",
+    "I've got the hiccups.",
     "no, that literal title is incorrect.",
     # Contains a workflow alias but is a sentence, not a command.
     "I keep wondering what have we been building, and whether the curiosity work is worth it.",
@@ -131,7 +131,7 @@ def test_short_real_statement_survives_the_ack_and_question_rules(prompt):
 
 
 def test_row_summary_skips_a_trailing_greeting():
-    # The gate keeps ["Headed to Austin...", "sup yo"] for the Austin line; the
+    # The gate keeps ["Off to Dayton...", "sup yo"] for the Dayton line; the
     # row used to be summarised by the last prompt, i.e. saved as "sup yo".
     from orion.memory.crystallization.intake_consolidation_window import _window_summary
 
@@ -147,7 +147,7 @@ NON_LATIN = ["мама умерла сегодня", "母が亡くなった", "�
 # Finding 2: negations were stopwords, so a short bad day read as filler.
 SHORT_FEELINGS = ["I'm not ok", "not good", "not great", "I'm sad", "rough day", "I can't sleep", "no"]
 # Finding 3: a command followed by real content is also a memory.
-COMMAND_PLUS_CONTENT = ["Do a journal pass about my labs", "run a self review on my divorce"]
+COMMAND_PLUS_CONTENT = ["Do a journal pass about my garden", "run a self review on my divorce"]
 # Finding 4: short questions about real things are kept.
 REAL_QUESTIONS = ["when is the surgery?", "where is mom?", "who is Sarah?", "hey, which queue?"]
 # Still junk after the fixes.
@@ -180,6 +180,12 @@ def test_pure_social_question_is_still_junk(prompt):
 )
 def test_command_with_only_politeness_is_still_a_command(prompt):
     assert prompt_junk_reason(prompt) == "hub_command"
+
+
+def test_a_pr_review_ask_is_a_command_and_a_pr_mention_is_not():
+    link = "https://github.com/junebug-junie/Orion-Sapienform/pull/4200"
+    assert hub_command_workflow(f"please review {link}") == "pr_review_claim"
+    assert hub_command_workflow(f"implement this {link}") is None
 
 
 def test_command_with_content_is_not_a_command():

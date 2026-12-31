@@ -59,7 +59,9 @@ from datetime import datetime, timezone
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Optional, Sequence
 
+from orion.curiosity.returned_bets import BeliefBets
 from orion.curiosity.value import valid_confidence
+from orion.graph.compact_reply import read_rows
 
 logger = logging.getLogger("orion.curiosity.worldview")
 
@@ -117,6 +119,13 @@ def _as_float(value: Any) -> Optional[float]:
         return float(value) if value is not None else None
     except (TypeError, ValueError):
         return None
+
+
+def flat_text(value: Any) -> str:
+    """One line for a property that may hold a list: Orion writes this graph by hand."""
+    if isinstance(value, (list, tuple)):
+        value = "; ".join(str(item) for item in value if item)
+    return str(value or "").strip()
 
 
 def _as_int(value: Any, default: int = 0) -> int:
@@ -186,6 +195,11 @@ class Prior:
     # the offer log so the order experiment can tell the two apart.
     coverage: bool = False
     strain_note: str = ""
+    # Graded bets that named this belief ("3 held, 1 missed"), and the note of a lost one that brought it back
+    # with the run that placed it (orion/curiosity/returned_bets.py).
+    bets: str = ""
+    lost_bet_note: str = ""
+    lost_bet_run_id: str = ""
 
     @property
     def uncertainty(self) -> float:
@@ -238,6 +252,10 @@ class Prior:
         line += f"\n      prior_id: {self.prior_id}"
         if self.strain_note:
             line += "\n      " + self.strain_note
+        if self.lost_bet_note:
+            line += "\n      " + self.lost_bet_note
+        if self.bets:
+            line += f"\n      bets: {self.bets}"
         if self.formed_from:
             # `formed_from`, not "formed from": these labelled lines are now
             # load-bearing, and an earlier run scraped `prior_id: "curation
@@ -450,6 +468,7 @@ class WorldviewSnapshot:
     # read that could differ. Not part of equality or repr.
     prior_rows: tuple = field(default=(), repr=False, compare=False)
     strain_notes: dict = field(default_factory=dict, repr=False, compare=False)
+    belief_bets: BeliefBets = field(default_factory=BeliefBets, repr=False, compare=False)
 
     @property
     def is_unavailable(self) -> bool:
@@ -510,31 +529,9 @@ class WorldviewReader:
     def query(self, cypher: str) -> list[dict[str, Any]]:
         """Run one read-only Cypher and return rows as name-keyed dicts."""
         try:
-            reply = self._redis().execute_command(
-                "GRAPH.RO_QUERY", self.graph_name, cypher
-            )
+            return read_rows(self._redis(), self.graph_name, cypher)
         except Exception as exc:  # noqa: BLE001 -- surfaced as a typed failure
             raise WorldviewUnavailable(f"{type(exc).__name__}: {exc}") from exc
-        return rows_from_reply(reply)
-
-
-def rows_from_reply(reply: Any) -> list[dict[str, Any]]:
-    """`[header, rows, stats]` -> `[{col: value}]`. Empty on any other shape.
-
-    Kept a module-level function rather than a method so the reply parsing is
-    testable without a Redis at all -- the shape is the contract with FalkorDB,
-    and it is the part most likely to change under us.
-    """
-    if not isinstance(reply, (list, tuple)) or len(reply) < 2:
-        return []
-    header = reply[0] if isinstance(reply[0], (list, tuple)) else []
-    names = [str(h[-1]) if isinstance(h, (list, tuple)) and h else str(h) for h in header]
-    out: list[dict[str, Any]] = []
-    for row in reply[1] or []:
-        if not isinstance(row, (list, tuple)):
-            continue
-        out.append({names[i]: row[i] for i in range(min(len(names), len(row)))})
-    return out
 
 
 # --- Cypher. Static except for a validated run_id. --------------------------
@@ -568,6 +565,10 @@ _CLOSED_WHERE = f"(p.status IN [{', '.join(repr(s) for s in CLOSED_STATUSES)}])"
 # `_as_float` in Python tolerates the same value. So: a bound high enough not
 # to bite, and loud when it is reached.
 LIVE_PRIORS_LIMIT = 2000
+
+# Every live id and no LIMIT: a bet's belief link is checked against this (finding_bet.read_bet), and a cut list
+# would call a real belief unknown.
+LIVE_PRIOR_IDS_CYPHER = f"MATCH (p:{LABEL_PRIOR}) WHERE {_LIVE_WHERE} RETURN DISTINCT p.prior_id AS prior_id"
 
 LIVE_PRIORS_CYPHER = (
     f"MATCH (p:{LABEL_PRIOR}) WHERE {_LIVE_WHERE} "
@@ -725,24 +726,46 @@ def build_concepts(
 # `written_at` is sorted in PYTHON, not here: run `32b42392f495` wrote an ISO
 # string where the prompt asks for `timestamp()`, so a Cypher ORDER BY mixes a
 # string and an integer and the oldest run sorts first.
-# NO `collect()`. With `decode_responses=True` FalkorDB hands a collected list
-# back as one flat STRING -- `'[claim one, claim two]'` -- and claims contain
-# commas, so there is nothing reliable to split on. Same family as the
-# floats-come-back-as-strings note at the top of this module. One row per
-# (run, claim), grouped in Python where the types are real.
-# Named so a caller reading past this row bound (orion/curiosity/supervisor.py
-# :build_run_order, which repurposes this row-per-(run,claim) read as a
-# run_id -> written_at map for the WHOLE history rather than "recent") can
-# tell it was hit, the same way LIVE_PRIORS_LIMIT/HOPS_LIMIT are named for
-# their own truncation warnings elsewhere in this module.
-RECENT_RUNS_LIMIT = 200
+# NO `collect()`: it was written when this reader got a list as one flat string.
+# The reader has had real lists since issue #5896. One row per (run, claim),
+# grouped in Python, still works and is kept.
+# TWO reads, not one join (#3398). The old query joined every TurnOutcome to its
+# priors and took `LIMIT 200` with no ORDER BY. Once the graph held 752 joined
+# rows the 200 kept were the oldest, so "your last runs" stayed frozen near
+# 2026-09-29 and the supervisor's run order lost every run after it.
+#
+# Read 1 is one row per TurnOutcome, newest first, no join. ORDER BY in Cypher
+# only decides WHICH rows survive the bound: FalkorDB sorts integer stamps
+# ahead of ISO strings under DESC (read live 2026-11-15: 543 integer, 8 string),
+# so a cut drops the oldest and the hand-written ISO ones, never the newest.
+# The real order is still decided in Python by `_stamp_ms`, which reads both.
+# Read 2 fetches the claims of only the runs that will be shown.
+RECENT_RUNS_LIMIT = 2000
 
 RECENT_RUNS_CYPHER = (
     f"MATCH (t:{LABEL_TURN_OUTCOME}) "
-    f"OPTIONAL MATCH (p:{LABEL_PRIOR} {{run_id: t.run_id}}) "
     "RETURN t.run_id AS run_id, t.written_at AS written_at, "
-    f"t.continue_note AS continue_note, p.claim AS claim LIMIT {RECENT_RUNS_LIMIT}"
+    "t.continue_note AS continue_note "
+    f"ORDER BY t.written_at DESC LIMIT {RECENT_RUNS_LIMIT}"
 )
+
+
+def recent_run_claims_cypher(run_ids: Sequence[str]) -> Optional[str]:
+    """Claims for the named runs, one row per (run, claim). None when no id is usable.
+
+    The reader takes no parameters, so ids go into the query text. Only ids that
+    match `_RUN_ID_RE` (hex) are used; a run with any other id is shown by its
+    continue note instead of its claims.
+    """
+    safe = [r for r in run_ids if _RUN_ID_RE.match(r)]
+    if not safe:
+        return None
+    id_list = ", ".join(f"'{r}'" for r in safe)
+    return (
+        f"MATCH (p:{LABEL_PRIOR}) WHERE p.run_id IN [{id_list}] "
+        "RETURN p.run_id AS run_id, p.claim AS claim"
+    )
+
 
 # Priors Orion has closed, newest first. `last_tested_at` is a string Orion
 # writes by hand, so this ordering is only as good as what it wrote -- which is
@@ -961,7 +984,7 @@ def build_prior(row: dict[str, Any]) -> Optional[Prior]:
         confidence=_as_float(row.get("confidence")),
         status=str(row.get("status") or STATUS_OPEN).strip() or STATUS_OPEN,
         times_tested=_as_int(row.get("times_tested"), 0),
-        formed_from=str(row.get("formed_from") or "").strip(),
+        formed_from=flat_text(row.get("formed_from")),
         last_tested_at=str(row.get("last_tested_at") or "").strip(),
     )
 
@@ -1156,6 +1179,7 @@ def select_priors(
     coverage_slots: int = 0,
     head_ids: Sequence[str] = (),
     strained: Optional[dict] = None,
+    bets: Optional[BeliefBets] = None,
 ) -> tuple[list[Prior], list[Prior], int]:
     """Split LIVE priors into (offered, stale, dropped_count).
 
@@ -1214,13 +1238,34 @@ def select_priors(
     # live AND closed reads together -- `read_snapshot` owns the census.
     priors, _ = collapse_duplicate_priors(priors)
 
+    bets = bets or BeliefBets()
+    priors = [replace(p, bets=bets.tally[p.prior_id]) if p.prior_id in bets.tally else p for p in priors]
+
     strain_picks = []
     for p in priors:
         note = (strained or {}).get(p.prior_id)
         if note and (_stamp_ms(p.last_tested_at) or 0) < int(note.strained_at.timestamp() * 1000):
             strain_picks.append(replace(p, strain_note=note.preview()))
     strain_picks.sort(key=lambda p: (-(strained[p.prior_id].strained_at.timestamp()), p.prior_id))
-    strain_picks = strain_picks[:min(2, max(0, sample - max(0, coverage_slots)))]
+    places = min(2, max(0, sample - max(0, coverage_slots)))
+    strain_picks = strain_picks[:places]
+    strain_ids = {p.prior_id for p in strain_picks}
+    # Lost bets take only the places the article challenges leave empty. A miss no run has been shown goes before
+    # one that was, then the biggest surprise first (Orion's rule, PR #5850: one turn each before any repeats). And
+    # they lengthen the list instead of pushing another belief off it: a replica plan's picks would lose their last
+    # place otherwise, on that arm only. A miss is over once the belief was tested after its grade; a belief shows one,
+    # by the same rule.
+    lost = []
+    for p in priors:
+        open_misses = [n for n in bets.lost.get(p.prior_id, ())
+                       if (_stamp_ms(p.last_tested_at) or 0) < int(n.settled_at.timestamp() * 1000)]
+        if open_misses and p.prior_id not in strain_ids:
+            lost.append(max(open_misses, key=lambda n: (not n.shown, n.surprise, n.settled_at)))
+    lost.sort(key=lambda n: (n.shown, -n.surprise, -n.settled_at.timestamp(), n.prior_id))
+    by_prior = {p.prior_id: p for p in priors}
+    lost_picks = [replace(by_prior[n.prior_id], lost_bet_note=n.preview(), lost_bet_run_id=n.bet_run_id)
+                  for n in lost[:places - len(strain_picks)]]
+    strain_picks += lost_picks
     strain_ids = {p.prior_id for p in strain_picks}
     priors = [p for p in priors if p.prior_id not in strain_ids]
     stale = [p for p in priors if stale_after > 0 and p.times_tested >= stale_after]
@@ -1259,7 +1304,8 @@ def select_priors(
         picked_ids = {p.prior_id for p in picks}
         fresh = picks + [p for p in fresh if p.prior_id not in picked_ids]
     fresh = strain_picks + fresh
-    head, tail = fresh[: sample - k], fresh[sample - k :]
+    ordered = sample - k + len(lost_picks)
+    head, tail = fresh[:ordered], fresh[ordered:]
     # Coverage slots: the order above only ever reaches priors near 0.5, so a confident prior with
     # a few tests ranked past the sample is never shown and never re-checked (live 2026-10-16: 72
     # of 119 live self-priors never offered in 140 runs). These slots draw from the rest by the
@@ -1313,6 +1359,25 @@ def build_recent_runs(
     return built[: max(0, limit)]
 
 
+def read_recent_runs(reader: "WorldviewReader", *, limit: int) -> list[RecentRun]:
+    """The newest `limit` runs with their claims. Raises `WorldviewUnavailable`."""
+    stamp_rows = reader.query(RECENT_RUNS_CYPHER)
+    if len(stamp_rows) >= RECENT_RUNS_LIMIT:
+        logger.warning(
+            "curiosity_worldview_recent_runs_truncated limit=%s -- more run "
+            "outcomes than one read holds; the oldest are cut, and a run whose "
+            "written_at is an ISO string can be cut ahead of older integer ones",
+            RECENT_RUNS_LIMIT,
+        )
+    newest = build_recent_runs(stamp_rows, limit=limit)
+    cypher = recent_run_claims_cypher([r.run_id for r in newest])
+    if cypher is None:
+        return newest
+    shown = {r.run_id for r in newest}
+    kept = [row for row in stamp_rows if str(row.get("run_id") or "").strip() in shown]
+    return build_recent_runs(kept + list(reader.query(cypher)), limit=limit)
+
+
 def read_snapshot(
     reader: WorldviewReader,
     *,
@@ -1325,6 +1390,7 @@ def read_snapshot(
     expected_nats_for: Optional[Callable[[Prior], float]] = None,
     coverage_slots: int = 0,
     strained: Optional[dict] = None,
+    bets: Optional[BeliefBets] = None,
     read_concepts: bool = True,
 ) -> WorldviewSnapshot:
     """One read of everything the next prompt needs. Never raises.
@@ -1349,7 +1415,7 @@ def read_snapshot(
         concept_rows = reader.query(CONCEPT_COUNT_CYPHER)
         concept_list_rows = reader.query(CONCEPTS_CYPHER) if read_concepts else []
         settled_rows = reader.query(RECENT_SETTLED_CYPHER)
-        recent_rows = reader.query(RECENT_RUNS_CYPHER)
+        recent = read_recent_runs(reader, limit=recent_runs)
     except WorldviewUnavailable as exc:
         return WorldviewSnapshot(unavailable_reason=str(exc)[:200])
     if len(concept_list_rows) >= CONCEPTS_READ_LIMIT:
@@ -1388,6 +1454,7 @@ def read_snapshot(
         expected_nats_for=expected_nats_for,
         coverage_slots=coverage_slots,
         strained=strained,
+        bets=bets,
     )
     if dropped:
         logger.warning(
@@ -1396,7 +1463,6 @@ def read_snapshot(
             "schema the prompt states",
             dropped,
         )
-    recent = build_recent_runs(recent_rows, limit=recent_runs)
     counts = count_rows[0] if count_rows else {}
     live_total = _as_int(counts.get("live_total"), len(offered))
     closed_total = _as_int(counts.get("closed_total"), 0)
@@ -1430,6 +1496,7 @@ def read_snapshot(
         concepts=build_concepts(concept_list_rows) if read_concepts else [],
         prior_rows=tuple(prior_rows),
         strain_notes=strained or {},
+        belief_bets=bets or BeliefBets(),
     )
 
 
@@ -1464,6 +1531,7 @@ def with_head(
         coverage_slots=coverage_slots,
         head_ids=head_ids,
         strained=view.strain_notes,
+        bets=view.belief_bets,
     )
     return replace(view, live_priors=offered, stale_priors=stale)
 
@@ -1519,10 +1587,9 @@ def read_finding_connectivity(
     real ROW, verified against the live graph: a run_id with no findings at
     all returns `(total=0, connected=0)`, not an empty result.
 
-    Which is why NO ROWS is `None` and not `(0, 0)`. `rows_from_reply` returns
-    `[]` only when the reply does not have the shape it expects -- a driver or
-    protocol change under us -- so an empty list here is an INSTRUMENT
-    FAILURE, and the first version of this function rendered it as the benign
+    Which is why NO ROWS is `None` and not `(0, 0)`. This query always yields
+    one row, so an empty list here is an INSTRUMENT FAILURE (a reply with no
+    rows part at all raises in `rows_from_reply`), and the first version of this function rendered it as the benign
     `no findings`. That is the unreadable-vs-empty conflation this module
     refuses everywhere else, arriving in the one reader built to keep those
     apart: every run would have logged a healthy-looking string while the

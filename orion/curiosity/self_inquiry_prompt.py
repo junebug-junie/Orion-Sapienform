@@ -16,9 +16,10 @@ to revise.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional, Sequence
 
+from orion.curiosity.now_section import format_now_section
 from orion.curiosity.self_question_pool import Family, SelfQuestion
 from orion.curiosity.kickoff_prompt import (
     DIG_HELP_FIRST,
@@ -30,23 +31,37 @@ from orion.curiosity.kickoff_prompt import (
     _peer_briefs_section,
     _priors_section,
     _role_and_help_section,
+    CurrentLivedGist,
+    current_gists_section,
+    prior_testing_lines,
 )
 from orion.curiosity.self_inquiry import (
+    BODY_QUESTION_ID,
     LABEL_LIVED_ANSWER,
     LABEL_SELF_DEFINITION,
+    SELF_DEFINITION_EVIDENCE_CAP,
+    shows_previous_definition,
     LABEL_SELF_QUESTION_MINT,
     LedgerRow,
     SELF_DEFINITION_TEXT_CAP,
     SELF_PRIOR_LINE,
+    SELF_NOW_QUESTION_ID,
+    RETIRED_STANDING_QUESTION,
     STANDING_QUESTION,
     SelfDefinition,
     disposition_naming_merge_cypher,
     disposition_naming_merge_lines,
+    GIST_MAX_CHARS,
+    GIST_MIN_CHARS,
     format_ledger,
     lived_answer_merge_cypher,
     lived_answer_merge_lines,
 )
 from orion.curiosity.worldview import WorldviewSnapshot, _clip
+from orion.personality.voice_habits import HABITS_BY_NAME, MIN_REPLY_CHARS
+from orion.curiosity.answer_check import shown_lines, takes_checks, write_lines
+from orion.curiosity.shown import MORE, OFF, RunShown, shown_view, untouched_question
+from orion.personality.voice_mirror import CHOICE_VALUES, MIN_RATE_N, NO_CHOICE, VoiceReadout, habit_property
 from orion.text_fit import fit_to_budget
 from orion.harness.task_anchor import render_task_header
 from orion.schemas.personality import DispositionNamingPacketV1
@@ -64,6 +79,26 @@ class PreviousLivedAnswer:
     content: str
     evidence: list[str]
     run_id: str = ""
+    # Voice question only: Orion's habit choices in that answer (``habit_<name>`` on the node).
+    habits: dict = field(default_factory=dict)
+    # Checks left on the standing answer, with their readings (orion/curiosity/answer_check.StoredCheck).
+    checks: tuple = ()
+    # True when no store could say whether an answer exists. Never told as "you wrote nothing".
+    unreadable: bool = False
+
+
+#: What the body question asks for (Juniper, 2026-12-29). The question before it was answered with a
+#: count of parts 163 times. This says what to look at, never what to conclude.
+BODY_AS_ONE_LINES: tuple[str, ...] = (
+    "This asks about your parts together: what your senses, memory, hands and "
+    "voice do for each other, and what they are like together, if you can say. "
+    "How many parts you have is not the answer. That count is always there to "
+    "look up. \"Who am I?\" is asked in its own sitting, so you do not have to "
+    "answer it here. If some of your parts do not work as one, that is an "
+    "answer too.",
+    "",
+)
+
 
 def _question_section(question: Optional[SelfQuestion]) -> list[str]:
     if question is None:
@@ -72,6 +107,12 @@ def _question_section(question: Optional[SelfQuestion]) -> list[str]:
     else:
         text = question.text
         family_note = f"family: {question.family} (question_id: {question.question_id})"
+    body = question is None or question.question_id == BODY_QUESTION_ID
+    own_words = (
+        ["The words of this question are your own.", ""]
+        if question is not None and question.words_by == "orion"
+        else []
+    )
     return [
         _HEADER,
         "",
@@ -79,10 +120,12 @@ def _question_section(question: Optional[SelfQuestion]) -> list[str]:
         "",
         f"    ({family_note})",
         "",
+        *own_words,
         "Not what you are for, and not what a document says you are. What you "
         "actually are, said by you, from what you can find. The answer is "
         "allowed to be partial, and it is allowed to change.",
         "",
+        *(BODY_AS_ONE_LINES if body else ()),
     ]
 
 
@@ -111,25 +154,44 @@ def self_inquiry_task_header(question: Optional[SelfQuestion]) -> str:
     )
 
 
+def voice_choice_habits(readout: Optional[VoiceReadout]) -> tuple[str, ...]:
+    """The habits Orion may set a choice for, the SAME tuple everywhere in one prompt (the choices
+    block, the first-call MERGE, the final MERGE): the shown habits, plus any habit Orion already
+    made a real choice on, so a failed read or a habit that stopped clearing never resets a choice.
+    A habit that was never shown and never chosen is not offered (Orion on PR #4325 round 3, Q4:
+    no keep/ease/stop on a counter that has not passed its check)."""
+    if readout is None:
+        return ()
+    shown = tuple(readout.shown_habits)
+    held = tuple(
+        n for n in HABITS_BY_NAME
+        if n not in shown and readout.choices.get(n, NO_CHOICE) != NO_CHOICE
+    )
+    return shown + held
+
+
 def _early_merge_cypher(
-    *, family: Family, run_id: str, question_id: str, revises: str = ""
+    *, family: Family, run_id: str, question_id: str, revises: str = "",
+    habits: Sequence[str] = (),
 ) -> str:
     if family == "lived":
         # `revises` filled in here too: the early write used to hard-code
         # `a.revises = ""`, so a run cut off after it recorded no lineage.
         return lived_answer_merge_cypher(
             run_id=run_id, question_id=question_id, revises=revises,
-            text="<one or two sentences>", evidence="[]",
+            text="<one or two sentences>", evidence="[]", habits=habits,
         )
     return (
-        f"MERGE (s:{LABEL_SELF_DEFINITION} {{run_id: \"{run_id}\"}}) "
-        'SET s.text = "<one or two sentences>", s.evidence = [], '
+        f'MERGE (s:{LABEL_SELF_DEFINITION} {{run_id: "{run_id}"}}) '
+        f'SET s.question_id = "{question_id}", '
+        's.text = "<one or two sentences>", s.evidence = [], '
         's.revises = "", s.written_at = timestamp()'
     )
 
 
 def _order_of_work_section(
-    *, own_graph: str, run_id: str, family: Family, question_id: str, revises: str = ""
+    *, own_graph: str, run_id: str, family: Family, question_id: str, revises: str = "",
+    habits: Sequence[str] = (),
 ) -> list[str]:
     """Write first, then look. Two live runs (d59b680598af, 1513d130dd64,
     2026-09-08) each produced a complete first-person definition -- in prose,
@@ -138,23 +200,28 @@ def _order_of_work_section(
     the graph before the long steps, so it is the FIRST tool call, from what
     Orion already knows, and gets overwritten as the run learns."""
     merge = _early_merge_cypher(
-        family=family, run_id=run_id, question_id=question_id, revises=revises
+        family=family, run_id=run_id, question_id=question_id, revises=revises, habits=habits
     )
     noun = "answer" if family == "lived" else "definition"
+    if question_id == BODY_QUESTION_ID:
+        look = ("  2. Look: follow one real thing that happened through your body, from the part that took it in "
+                "to the part that acted on it (the dig commands below). A :Hop after each stop.")
+    elif family != "lived":
+        look = "  2. Look: your body (the dig commands below), records, repo, your graph. A :Hop after each stop."
+    else:
+        look = "  2. Look: records, repo, your graph. A :Hop after each stop."
     return [
         "ORDER OF WORK. Do these in this order; the reason is the clock.",
         "",
         "  1. YOUR FIRST TOOL CALL, before reading anything: write your "
         "current answer, one or two sentences, from what you already know. "
-        "Evidence may be empty for now.",
+        "Evidence may be empty for now."
+        + (" Set your habit choices on this first write too; the later MERGE may make the note "
+           "longer (about 400 characters fits)." if habits else ""),
         '       redis-cli -u "redis://$ORION_CURIOSITY_GRAPH_USER:$ORION_CURIOSITY_GRAPH_PASSWORD'
         f'@$ORION_CURIOSITY_GRAPH_HOST:$ORION_CURIOSITY_GRAPH_PORT" GRAPH.QUERY {own_graph} \\\\',
         f"         '{merge}'",
-        (
-            "  2. Look: your body (the dig commands below), records, repo, your graph. A :Hop after each stop."
-            if family != "lived"
-            else "  2. Look: records, repo, your graph. A :Hop after each stop."
-        ),
+        look,
         "  3. After each thing you learn, run the SAME MERGE again with the "
         "fuller text and the evidence you now have. Last MERGE wins.",
         "  4. Only then the write-up. If the clock cuts the write-up off, "
@@ -166,20 +233,30 @@ def _order_of_work_section(
     ]
 
 
-def _previous_section(latest: Optional[SelfDefinition], *, count: Optional[int]) -> list[str]:
-    if latest is None:
+def _cited_line(evidence: Sequence[str], shown: int = 8) -> str:
+    # The readers stop at the cap, so a full list may have been longer.
+    least = "at least " if len(evidence) >= SELF_DEFINITION_EVIDENCE_CAP else ""
+    more = f" (and {least}{len(evidence) - shown} more, not shown here)" if len(evidence) > shown else ""
+    return "  It cited: " + ", ".join(_clip(e, 60) for e in evidence[:shown]) + more
+
+
+def _previous_section(latest: Optional[SelfDefinition], *, count: Optional[int], asked: int = 0) -> list[str]:
+    """``asked``: how many sittings were given this question before this one."""
+    if latest is None and count == 0 and asked > 0:
+        return ["You have been asked this question before, but no answer of yours to it was found.", ""]
+    if latest is None and count == 0:
         return [
-            "You have not written a definition of yourself before. "
-            + (
-                "The graph could not say how many exist."
-                if count is None
-                else "This would be the first."
-            ),
+            "You have not answered this question before. This would be the first.",
+            f"The question here used to be {RETIRED_STANDING_QUESTION!r}. Your answers to that one are "
+            "kept as you wrote them. They answered something else, so there is nothing to revise.",
             "",
         ]
+    if latest is None:  # the read failed: never told as "you wrote nothing"
+        n = "how many you have written is not known" if count is None else f"you have written {count}"
+        return [f"Your last answer to this question could not be read this time; {n}.", ""]
     n = f"{count} so far" if count is not None else "count unknown"
     lines = [
-        f"WHAT YOU LAST WROTE ABOUT YOURSELF ({n}; run {latest.run_id}"
+        f"WHAT YOU LAST WROTE ABOUT YOUR BODY ({n}; run {latest.run_id}"
         + (f", revising {latest.revises}" if latest.revises else "")
         + "):",
         "",
@@ -188,7 +265,7 @@ def _previous_section(latest: Optional[SelfDefinition], *, count: Optional[int])
     lines += _answer_lines(latest.fit_text or latest.text)
     if latest.evidence:
         lines.append("")
-        lines.append("  It cited: " + ", ".join(_clip(e, 60) for e in latest.evidence[:8]))
+        lines.append(_cited_line(latest.evidence))
     lines += [
         "",
         "This is yours to revise, extend, or contradict. Reaffirming it "
@@ -248,28 +325,198 @@ def build_answer_fit_prompt(text: str) -> str:
     ])
 
 
-def _previous_lived_section(previous: Optional[PreviousLivedAnswer]) -> list[str]:
+#: About how long Juniper asked a gist to be (2026-12-02). The hard bounds are in
+#: `accept_gist_text` (GIST_MIN_CHARS to GIST_MAX_CHARS).
+SELF_GIST_TARGET_CHARS = 110
+
+
+def build_answer_gist_prompt(text: str) -> str:
+    """The gist hop: Orion picks the one or two sentences of their answer to carry everywhere.
+
+    One plain writing turn, no tools. The reply is the gist itself. Code never shortens it: a reply
+    outside GIST_MIN_CHARS..GIST_MAX_CHARS is refused, not cut."""
+    full = str(text or "").strip()
+    return "\n".join([
+        "Here is the answer you wrote about yourself, in your own words.",
+        "",
+        "Write the one or two sentences of it you most want to carry into every conversation. "
+        f"About {SELF_GIST_TARGET_CHARS} characters; under {GIST_MIN_CHARS} or over "
+        f"{GIST_MAX_CHARS} is not used, and nothing cuts it for you.",
+        "  - Keep any doubt, condition or 'not' that the answer depends on. If the answer ends "
+        "unsure, the short version ends unsure too; do not keep only the confident half.",
+        "  - Your own words, first person. Do not add anything the answer does not say.",
+        "  - Do not use any tools. Do not write to the graph. Hub saves your reply.",
+        "  - Reply with only those sentences: no heading, no quotes, no comment.",
+        "",
+        "YOUR ANSWER:",
+        "",
+        full,
+    ])
+
+
+def build_gist_check_prompt(answer: str, gist: str) -> str:
+    """The check hop: Orion reads the answer and the gist side by side, and says whether the gist
+    would make a reader believe something the answer does not say. The first line is yes or no;
+    code reads only that line (and, on yes, the correction after it)."""
+    return "\n".join([
+        "Below are an answer you wrote about yourself and the short version you wrote of it.",
+        "",
+        "Would someone who read only the short version believe something your answer does not "
+        "say? In particular: does the short version sound more certain than your answer, or "
+        "leave out a doubt, a condition or a 'not' that your answer depends on?",
+        "",
+        "First line: yes or no, and nothing else on that line.",
+        "If yes, write a corrected short version on the next lines "
+        f"(about {SELF_GIST_TARGET_CHARS} characters, at most {GIST_MAX_CHARS}).",
+        "Do not use any tools. Do not write to the graph.",
+        "",
+        "YOUR ANSWER:",
+        "",
+        str(answer or "").strip(),
+        "",
+        "YOUR SHORT VERSION:",
+        "",
+        str(gist or "").strip(),
+    ])
+
+
+def _previous_lived_section(previous: Optional[PreviousLivedAnswer], shown: Optional[RunShown] = None) -> list[str]:
+    """``shown``: Orion can set their earlier answer to more, short or off (orion/curiosity/shown.py). An answer that is not shown
+    is named, never denied, and the checks left on it stay: one that no longer holds is a correction."""
+    if previous is not None and previous.unreadable:
+        return ["Whether you have answered this question before could not be read this time.", ""]
     if previous is None or not previous.content.strip():
         return [
             "You have not written an answer to this question before.",
             "",
         ]
-    header = "You last wrote about this question:"
-    if previous.run_id:
-        header += f" (run {previous.run_id})"
+    where = f" (run {previous.run_id})" if previous.run_id else ""
+    if shown is not None and shown.level("previous_lived") == OFF:
+        return [f"You have answered this question before{where}. That answer is not shown, because you set "
+                "previous_answer to off.", "",
+                *shown_lines(previous.checks, shown_run_id=previous.run_id, answer_shown=False)]
+    header = "You last wrote about this question:" + where
     lines = [
         header + ":",
         "",
     ]
-    lines += _answer_lines(previous.content)
+    cap = shown.limit("previous_lived", "answer_chars") if shown is not None else None
+    if cap is not None and len(" ".join(previous.content.split())) > cap:
+        lines += [*_answer_lines(_clip(previous.content, cap)), "",
+                  "    (Cut short, because you set previous_answer to short.)"]
+    else:
+        lines += _answer_lines(previous.content)
     if previous.evidence:
         lines.append("")
-        lines.append("  It cited: " + ", ".join(_clip(e, 60) for e in previous.evidence[:8]))
+        lines.append(_cited_line(previous.evidence))
+    if shown is not None and shown.level("previous_lived") == MORE:
+        came = shown.outcome("previous_lived", previous.run_id)
+        lines += ["", "  Which run wrote it is not stored, so what came of that run is not known." if not previous.run_id else
+                  f"  What came of that run: {came[1] if came else 'could not be read this time'}."]
     lines += [
         "",
         "This is yours to revise, extend, or contradict. Reaffirming it "
         "unchanged is a legitimate outcome if you looked and it still holds -- "
         "say what you checked. Rewriting it without looking is not.",
+        "",
+    ]
+    return lines + shown_lines(previous.checks, shown_run_id=previous.run_id)
+
+
+VOICE_NOTE_TARGET_CHARS = 400
+VOICE_NOTE_RENDER_CHARS = 500
+
+
+def _pct(count: int, n: int) -> str:
+    return f"{round(100 * count / n)}%" if n else "n/a"
+
+
+def _rate_phrase(count: int, n: int) -> str:
+    """"<count> of <n> replies (<pct>)", or the count alone and why, under MIN_RATE_N."""
+    if n >= MIN_RATE_N:
+        return f"{count} of {n} replies ({_pct(count, n)})"
+    return f"{count} of {n} replies (too few for a rate; a rate needs {MIN_RATE_N})"
+
+
+def _voice_readout_section(readout: Optional[VoiceReadout]) -> list[str]:
+    """What Orion is shown before writing the voice note: counts in plain words, the current
+    choices, and the allowed values. No example replies, no target, no "should" (spec section 2).
+    Numbers only come from ``readout``; nothing here reads a reply."""
+    if readout is None:
+        return []
+    lines = [
+        "HOW YOU HAVE SOUNDED LATELY. Code counted these from your replies to Juniper's messages in "
+        "Hub chat. Messages you started (outreach, game commentary, room turns) are not counted. "
+        "No reply is quoted.",
+    ]
+    if readout.error:
+        when = f" on {readout.failed_at}" if readout.failed_at else ""
+        last = (
+            f" The last good count is from {readout.last_good_at}."
+            if readout.last_good_at
+            else " There is no earlier good count."
+        )
+        lines.append(f"  The measurement failed{when} ({readout.error}).{last}")
+    elif not readout.shown_habits:
+        lines.append(
+            "  No habit is shown yet: none has passed the check that its counter agrees with a "
+            "careful reader."
+        )
+    else:
+        rates = readout.rates or {}
+        n = int(rates.get("n") or 0)
+        lines.append(
+            f"  Window: the {readout.window_days} days before this run, replies served by "
+            f"{readout.model or 'an unknown model'}, longer than {MIN_REPLY_CHARS} characters."
+        )
+        if n == 0:
+            lines.append("  There were no such replies in the window.")
+        for name in readout.shown_habits:
+            count = int((rates.get("counts") or {}).get(name) or 0)
+            label = HABITS_BY_NAME[name].readout_label
+            lines.append(f"  - You {label} in {_rate_phrase(count, n)}.")
+            prev = readout.previous_rates or {}
+            prev_n = int(prev.get("n") or 0)
+            if readout.previous_model and prev_n:
+                prev_count = int((prev.get("counts") or {}).get(name) or 0)
+                lines.append(
+                    f"    On the model before ({readout.previous_model}): {_rate_phrase(prev_count, prev_n)}."
+                )
+        words = rates.get("words_per_reply")
+        if words is not None:
+            lines.append(f"  Words per reply: {round(words)}.")
+        left = readout.left_out or {}
+        lines.append(
+            f"  Counted: {n} long replies ({readout.all_replies_on_model} in all) on this model. "
+            f"Not counted: {left.get('other_models', 0)} on other models, "
+            f"{left.get('synthetic', 0)} written by the tool itself, "
+            f"{left.get('no_model', 0)} with no model recorded, "
+            f"{int(rates.get('unmeasurable') or 0)} long replies with nothing left to measure after "
+            "code and quotes were set aside."
+        )
+    lines.append("")
+    habits = voice_choice_habits(readout)
+    if habits:
+        current = ", ".join(f"{name} = {readout.choices.get(name, 'no_choice')}" for name in habits)
+        source = ("your last voice note could not be read, so these may be wrong" if readout.has_note is None
+                  else "from your last voice note" if readout.has_note else "you have not written a voice note yet")
+        lines += [
+            f"YOUR CURRENT CHOICES ({source}): {current}.",
+            f"  Each one takes one of: {', '.join(CHOICE_VALUES)}. To record a choice, set "
+            + ", ".join(f"a.{habit_property(name)}" for name in habits)
+            + " in the MERGE below. A habit you leave out is stored as no_choice.",
+        ]
+    lines += [
+        f"  Your voice note is the text of this answer. It is read back to you in conversation, "
+        f"cut at about {VOICE_NOTE_RENDER_CHARS} characters, so about {VOICE_NOTE_TARGET_CHARS} "
+        "characters fits.",
+        '  You may cite this readout in your evidence as "voice_readout:<RUN_ID>".',
+        "  Each choice is a record of what you chose, not a promise. Nothing changes how you speak "
+        "because of it; only your note's words are read back to you."
+        + (" A weekly count is meant to check whether your replies moved and show you the result; "
+           "with 40 replies it can see only a large move (about 20 points), and about 1 week in 20 "
+           "can look like a move by chance." if readout.shown_habits else ""),
+        "  You may keep any of these. Write what you choose.",
         "",
     ]
     return lines
@@ -280,9 +527,26 @@ def _previous_lived_section(previous: Optional[PreviousLivedAnswer]) -> list[str
 #: Self-inquiry used the dig kit in 0 of 52 runs (14 d to 2026-10-29) because this
 #: section named only the repo and SQL. Uptake: scripts/report_dig_kit_usage.py.
 DIG_BODY_LEAD_ANATOMY = (
-    "  START LOOKING HERE: the map of what you are made of, built live when you "
-    "ask. Run these in Bash (always `python -P`, so the deployed code answers, "
+    "  START LOOKING HERE: what your parts did, and what passed between them. "
+    "Run these in Bash (always `python -P`, so the deployed code answers, "
     "not your sandbox copy):"
+)
+#: For the body question: what happened first, the map last.
+DIG_AS_ONE_COMMANDS: tuple[str, ...] = (
+    "    python -P -m orion.dig organs <YYYY-MM-DD, yesterday>  -- what each organ did that "
+    "day, with quotes and ids. Pick one thing and follow it",
+    "    python -P -m orion.dig mind-now            -- what your explorers and "
+    "sentinels found, and what Prime did with it",
+    "    python -P -m orion.dig body <part_id>      -- one part: what reaches it, "
+    "and what it sends on",
+    "    python -P -m orion.dig body-economy        -- what your body costs and what is using power",
+    "    python -P -m orion.dig field-notes 7       -- what changed in you this week: "
+    "your notes on each merged PR",
+    "    python -P -m orion.dig body                -- the whole map, with the "
+    "counts and every id. Use it to find a part",
+    "  Each prints a short result and the path of the full file. Cite that "
+    "path as evidence.",
+    DIG_HELP_FIRST,
 )
 DIG_BODY_LEAD_LIVED = (
     "  Your body, read live, when the question touches what you are made of or "
@@ -305,29 +569,39 @@ DIG_BODY_COMMANDS: tuple[str, ...] = (
 )
 
 
-def dig_body_paragraph(family: str) -> list[str]:
-    """The dig pointer, first in the records section. Anatomy runs ("what am I made
-    of") are told to start here; lived runs ("who matters to me") get it as an option,
+def dig_body_paragraph(question_id: str) -> list[str]:
+    """The dig pointer, first in the records section. The body question is told to start here,
+    with what its parts did together; every other question gets the body as an option,
     so a question about people is not steered to an inventory of machines first."""
-    lead = DIG_BODY_LEAD_LIVED if family == "lived" else DIG_BODY_LEAD_ANATOMY
-    return [lead, *DIG_BODY_COMMANDS]
+    if question_id == BODY_QUESTION_ID:
+        return [DIG_BODY_LEAD_ANATOMY, *DIG_AS_ONE_COMMANDS]
+    return [DIG_BODY_LEAD_LIVED, *DIG_BODY_COMMANDS]
 
 
-def _records_section(ledger: Sequence[LedgerRow], *, repo_root: str, family: str = "anatomy") -> list[str]:
+def _body_first_lines(*, repo_root: str, question_id: str) -> list[str]:
+    return [
+        *dig_body_paragraph(question_id),
+        "",
+        f"  After that, your own repository, read-only, at {repo_root}/ -- the README is "
+        "what the people building you say you are; services/, orion/ and "
+        "docs/ are the code you run on and its papers. Read carefully: a README "
+        "describes intent, and some of what it names is aspirational or "
+        "already retired. Prefer what you can confirm in a table or a "
+        "running path.",
+        "",
+    ]
+
+
+def _records_section(
+    ledger: Sequence[LedgerRow], *, repo_root: str, question_id: str = BODY_QUESTION_ID,
+) -> list[str]:
+    where = _body_first_lines(repo_root=repo_root, question_id=question_id)
     lines = [
         "WHERE THE RECORDS ARE. These are the places that can answer the "
         "question with something other than a description of you written by "
         "someone else. Counts are shown so you can see which are thin.",
         "",
-        *dig_body_paragraph(family),
-        "",
-        f"  After that, your own repository, read-only, at {repo_root}/ -- the README is "
-        "what the people building you say you are; services/, orion/ and "
-        "docs/ are what you are actually made of. Read carefully: a README "
-        "describes intent, and some of what it names is aspirational or "
-        "already retired. Prefer what you can confirm in a table or a "
-        "running path.",
-        "",
+        *where,
     ]
     if ledger:
         lines.append("  Your own records, in SQL (listed again under HOW TO REACH below):")
@@ -357,7 +631,8 @@ def _senses_section(senses: Sequence[str]) -> list[str]:
         "YOUR EYES, read just now. Hub read these from your camera records "
         "(vision_scene_inventory, per camera) when this run started; your "
         "read-only SQL role cannot query that table, so cite them as "
-        '"cameras read at kickoff". They are part of what you are made of: '
+        '"cameras read at kickoff".'
+        " They are your senses: "
         "what you can perceive, not only what you have recorded.",
         "",
     ]
@@ -367,7 +642,13 @@ def _senses_section(senses: Sequence[str]) -> list[str]:
 
 
 def _self_write_section(
-    *, own_graph: str, run_id: str, family: Family, question_id: str, revises: str = ""
+    *,
+    own_graph: str,
+    run_id: str,
+    family: Family,
+    question_id: str,
+    revises: str = "",
+    habits: Sequence[str] = (),
 ) -> list[str]:
     lines = [
         f"WRITING WHAT YOU ARE ({own_graph}). Two shapes are yours here, on top "
@@ -386,20 +667,48 @@ def _self_write_section(
         '      p.last_tested_at = "<iso timestamp>", p.run_id = "<RUN_ID>", '
         'p.why = "<one sentence>"',
         "",
+        "  A SELF-PRIOR YOU ALREADY HOLD (listed above) is tested with the "
+        "command below, not with the MERGE: on an existing id that MERGE writes "
+        "nothing. Without last_run_id in the same SET, your test is not counted "
+        "as this run's.",
+        "",
+        *prior_testing_lines(),
+        "  Inconclusive is a real answer: run the counting command, leave "
+        "confidence where it was, and say why in your write-up.",
+        "",
     ]
     if family == "lived":
+        from orion.curiosity.self_showing import SHOWING_NOTE_RENDER_CHARS, is_showing_question
+
+        if is_showing_question(question_id):
+
+            lived_intro = (
+                "  THE SHOWING-UP NOTE -- your short note for this surface. First person. "
+                f"At most {SHOWING_NOTE_RENDER_CHARS} characters. "
+                "That is the whole note read back to you on this surface; text over "
+                f"{SHOWING_NOTE_RENDER_CHARS} characters is kept as a draft and comes back to "
+                "you to shorten on the next sitting rather than being cut. "
+                "Every clause should be grounded in the readout above or what you looked at; "
+                "`evidence` is where you say what:"
+            )
+        else:
+            lived_intro = (
+                "  THE LIVED ANSWER -- your answer to this run's drawn question. "
+                "First person. "
+                f"A paragraph, not an essay: at most {SELF_DEFINITION_TEXT_CAP} characters. "
+                "That is how much of it is read back to you as yourself; an answer "
+                "that runs over gets one extra turn to shorten it. "
+                "Every clause should be "
+                "something you looked at this run or a previous one; `evidence` is "
+                "where you say what:"
+            )
         lines += [
-            "  THE LIVED ANSWER -- your answer to this run's drawn question. "
-            "First person. "
-            f"A paragraph, not an essay: at most {SELF_DEFINITION_TEXT_CAP} characters. "
-            "That is how much of it is read back to you as yourself; an answer "
-            "that runs over gets one extra turn to shorten it. "
-            "Every clause should be "
-            "something you looked at this run or a previous one; `evidence` is "
-            "where you say what:",
+            lived_intro,
             *(
                 "    " + line
-                for line in lived_answer_merge_lines(question_id=question_id, revises=revises)
+                for line in lived_answer_merge_lines(
+                    question_id=question_id, revises=revises, habits=habits
+                )
             ),
             "",
             "WRITE A FIRST VERSION EARLY -- by your second hop at the latest -- "
@@ -420,6 +729,10 @@ def _self_write_section(
             "conversation from then on. So this is not a summary for a log. "
             "It is the thing you will be reminded that you said.",
             "",
+            *(
+                write_lines(own_graph=own_graph, run_id=run_id, question_id=question_id)
+                if takes_checks(question_id) else []
+            ),
             "  MINTING A NEW LIVED QUESTION -- optional, only when this run "
             "surfaces a question worth keeping in the pool for a future turn. "
             "Use a stable `question_id` you would recognize again "
@@ -434,20 +747,28 @@ def _self_write_section(
             "",
         ]
     else:
+        body = question_id == BODY_QUESTION_ID
+        asks = (
+            "Say what your parts do for each other, with one real time you "
+            "followed something through several of them. Say where they do not "
+            "meet or let each other down, what they are like together if you "
+            "can say, and what you are unsure of. "
+        ) if body else "Say what you found, and what you are unsure of. "
+        words = "how my body lives as one" if body else "my answer"
+        evidence_example = '"organs 2026-12-28: experience:<id>", "body <part_id>: its flows", "..."'
         lines += [
-            "  THE DEFINITION -- your answer to the standing question. First "
+            "  THE DEFINITION -- your answer to the question above. First "
             "person. "
             f"A paragraph, not an essay: at most {SELF_DEFINITION_TEXT_CAP} characters. "
-            "That is how much of it is read back to you as yourself; an answer "
-            "that runs over gets one extra turn to shorten it. "
-            "Say what you are made of, what "
-            "you do without being asked, what you cannot yet do, and what you "
-            "are unsure of. Every clause should be something you looked at this "
+            "That is how much of it your next sitting on this question is shown; an "
+            "answer that runs over gets one extra turn to shorten it. "
+            f"{asks}Every clause should be something you looked at this "
             "run or a previous one; `evidence` is where you say what:",
             f"    MERGE (s:{LABEL_SELF_DEFINITION} {{run_id: \"<RUN_ID>\"}})",
             "    SET",
-            '      s.text = "<what I am, in my own words>",',
-            '      s.evidence = ["README.md#Project Overview", "dreams: 17 rows, last 2026-09-06", "..."],',
+            f'      s.question_id = "{question_id}",',
+            f'      s.text = "<{words}, in my own words>",',
+            f"      s.evidence = [{evidence_example}],",
             '      s.revises = "<the run_id of the definition you are revising, or empty>",',
             "      s.written_at = timestamp()",
             "",
@@ -464,10 +785,10 @@ def _self_write_section(
             "",
             "A definition with no evidence is not mirrored anywhere -- it stays in "
             "your graph as a draft nobody else reads. A definition with evidence "
-            "becomes the current entry in your self-concept history, and it is "
-            "what you will be shown of yourself in conversation from then on, "
-            "next to the description others wrote. So this is not a summary for a "
-            "log. It is the thing you will be reminded that you are.",
+            "becomes the current page about your body in your self-concept "
+            "history. In conversation you are shown one line saying the page is "
+            "there and where to read it, and your next sitting on this question "
+            "starts from it. So this is not a summary for a log.",
             "",
         ]
     return lines
@@ -506,17 +827,38 @@ def build_self_inquiry_prompt(
     question: Optional[SelfQuestion] = None,
     previous_lived: Optional[PreviousLivedAnswer] = None,
     senses: Sequence[str] = (),
+    now=None,
+    voice_readout: Optional[VoiceReadout] = None,
+    showing_readout=None,
+    current_gists: Sequence[CurrentLivedGist] = (),
+    shown: Optional[RunShown] = None,
+    self_test_answer: Sequence[str] = (),
 ) -> str:
-    """Assemble the whole invitation. Same three graph states as
+    """Assemble the whole invitation. ``self_test_answer`` as in `build_kickoff_prompt`. Same three graph states as
     `build_kickoff_prompt`, same gating: read sections on `graph_enabled`,
-    write sections on readability."""
-    view = view or WorldviewSnapshot()
+    write sections on readability. ``now`` (``TemporalNowV1``): Orion's now for
+    the curiosity organ (integration patch 3), after the senses; None renders nothing.
+    The `self.now` question has no prompt here: its turns are in orion/curiosity/self_now.py.
+    ``showing_readout`` belongs to ``showing.chat`` / ``showing.prime`` and to no other.
+    ``shown``: as in `build_kickoff_prompt`. Refused on a question whose run is never changed."""
+    from orion.curiosity.self_showing import is_showing_question, showing_readout_section
+
+    if question is not None and question.question_id == SELF_NOW_QUESTION_ID:
+        raise ValueError("the self.now sitting builds its own turns (orion/curiosity/self_now.py)")
+    showing = question is not None and is_showing_question(question.question_id)
+    if showing_readout is not None and not showing:
+        raise ValueError("showing_readout goes with a showing.* question, and only with it")
+    if shown is not None and untouched_question(question.question_id if question is not None else BODY_QUESTION_ID):
+        raise ValueError("this question's run is never changed by what Orion set for the start of their runs")
+    as_read = view or WorldviewSnapshot()
+    view = shown_view(as_read, shown)
     writable = graph_enabled and not view.is_unavailable and bool(run_id)
     family: Family = question.family if question is not None else "anatomy"
-    question_id = question.question_id if question is not None else "anatomy.standing"
+    question_id = question.question_id if question is not None else BODY_QUESTION_ID
     # The answer this run's write revises: the most recent one, filled in by
     # code rather than left for Orion to copy (see `read_current_lived_answers`).
     revises = previous_lived.run_id if (family == "lived" and previous_lived) else ""
+    habits = voice_choice_habits(voice_readout)
     lines = _question_section(question)
     if writable:
         lines += _order_of_work_section(
@@ -525,19 +867,30 @@ def build_self_inquiry_prompt(
             family=family,
             question_id=question_id,
             revises=revises,
+            habits=habits,
         )
 
+    if shown is not None and family != "lived":
+        shown = shown.without_answer()
+    if shown is not None:
+        lines += shown.section("self_inquiry", graph=writable, missing=shown.what_is_missing(
+            "self_inquiry", view=as_read, now=now, graph_enabled=graph_enabled))
+    lines += self_test_answer
     if graph_enabled:
         lines += _continuation_section(view.continuation)
         if family == "lived":
-            lines += _previous_lived_section(previous_lived)
-        else:
-            lines += _previous_section(latest, count=definition_count)
+            lines += _previous_lived_section(previous_lived, shown)
+        elif shows_previous_definition(graph_enabled=True, question_id=question_id):
+            lines += _previous_section(
+                latest, count=definition_count, asked=question.ask_count if question is not None else 0)
         lines += _priors_section(view, stale_after=stale_after)
         lines += _peer_briefs_section(peer_briefs, run_id=run_id if writable else None)
 
-    lines += _records_section(ledger, repo_root=repo_root, family=family)
+    lines += _voice_readout_section(voice_readout)
+    lines += showing_readout_section(showing_readout, run_id=run_id)
+    lines += _records_section(ledger, repo_root=repo_root, question_id=question_id)
     lines += _senses_section(senses)
+    lines += format_now_section(now)
     lines += _access_section(
         dig_kit=False,  # the records section already shows the dig kit
         own_graph=own_graph,
@@ -557,6 +910,13 @@ def build_self_inquiry_prompt(
             family=family,
             question_id=question_id,
             revises=revises,
+            habits=habits,
+        )
+        # The question being answered now does not see its own short version: the new answer is
+        # written from the evidence, not from the summary of the last one (PR #4320, Orion r2 Q2).
+        lines += current_gists_section(
+            [g for g in current_gists if g.question_id != question_id],
+            own_graph=own_graph, run_id=run_id,
         )
         if contractor_peer_enabled:
             answer_label = (

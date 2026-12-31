@@ -247,6 +247,17 @@ def test_chat_episodes_rebuild_fails_without_markdown(monkeypatch, tmp_path: Pat
     assert "not found" in (build.build_error or "").lower()
 
 
+def test_journal_pg_dsn_does_not_open_the_journal_read(monkeypatch) -> None:
+    """The role URL lands in JOURNAL_PG_DSN. The journal read uses the other three keys.
+    A set JOURNAL_PG_DSN must not start that read. Those three stay empty on purpose.
+    """
+    monkeypatch.setenv("JOURNAL_PG_DSN", "postgresql://orion_pageindex:secret@db/conjourney")
+    monkeypatch.delenv("PAGEINDEX_SQL_DATABASE_URL", raising=False)
+    monkeypatch.delenv("ENDOGENOUS_RUNTIME_SQL_DATABASE_URL", raising=False)
+    monkeypatch.delenv("SQL_DATABASE_URL", raising=False)
+    assert JournalPageIndexService._resolve_db_dsn() == (None, None)
+
+
 def test_health_degrades_when_db_url_missing(monkeypatch, tmp_path: Path) -> None:
     repo = _fake_repo(tmp_path)
     from app import service as service_module

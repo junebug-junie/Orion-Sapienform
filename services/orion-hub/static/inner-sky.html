@@ -1,0 +1,388 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Orion's Inner Sky</title>
+<!--
+  Inner Sky: the Hub's Cognitive EKG. Every light is one stored row (see scripts/inner_sky_routes.py):
+  comets = temporal_self_event experiences, gold arcs = experience_use bindings, stars + blue pulses =
+  the bus synaptic graph's services and cause-and-effect links at their measured message rates.
+  Narrower than 1100 px (the Hub drawer when open) it shows the compact view; wide, the full one.
+-->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600&family=IBM+Plex+Sans:wght@400;500&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+:root {
+  --void: #05060d;
+  --glass: rgba(14, 17, 34, 0.72);
+  --line: #262c4a;
+  --text: #dfe5ff;
+  --muted: #8790b8;
+  --gold: #ffc44d;
+  --live: #9cc8ff;
+  --warn: #ff8a5c;
+  --amber: #ffa62b;
+  --red: #ff3b4e;
+  --f-display: "Chakra Petch", "Segoe UI", system-ui, sans-serif;
+  --f-body: "IBM Plex Sans", system-ui, sans-serif;
+  --f-mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+  color-scheme: dark;
+}
+html, body { height: 100%; margin: 0; }
+body { background: var(--void); color: var(--text); font-family: var(--f-body); overflow: hidden; }
+#sky { position: fixed; inset: 0; display: block; width: 100%; height: 100%; transform-origin: 0 0; transition: transform 0.6s cubic-bezier(0.5, 0, 0.2, 1), opacity 0.6s; }
+/* The switch. Mind lies over the sky, and the sky folds into the box that holds these same rows ("Orion's now"). */
+#viewSwitch { position: fixed; z-index: 12; top: calc(env(safe-area-inset-top, 0px) + 12px); left: 50%; transform: translateX(-50%); display: flex; padding: 3px; border-radius: 999px; background: #10142b; border: 1px solid var(--line); }
+#viewSwitch button { font: 500 12px var(--f-mono); color: var(--muted); background: none; border: 0; border-radius: 999px; padding: 6px 12px; cursor: pointer; }
+#viewSwitch button[aria-pressed="true"] { background: var(--live); color: var(--void); }
+#viewSwitch button:focus-visible { outline: 2px solid var(--live); outline-offset: 2px; }
+#mindFrame { position: fixed; inset: 0; z-index: 10; width: 100%; height: 100%; border: 0; opacity: 0; visibility: hidden; transition: opacity 0.5s, visibility 0.5s; }
+body.mind-on #mindFrame { opacity: 1; visibility: visible; }
+body.mind-on #sky { opacity: 0; transform: translate(calc(var(--now-x, 50vw) - 3vw), calc(var(--now-y, 60vh) - 3vh)) scale(0.06); }
+body.mind-on .hud, body.mind-on .label, body.mind-on #card, body.mind-on #tip { visibility: hidden; }
+body.voyage-on #sky, body.voyage-on #mindFrame { opacity: 0; visibility: hidden; }
+body.voyage-on .hud, body.voyage-on .label, body.voyage-on #card, body.voyage-on #tip { visibility: hidden; }
+#voyagePane { position: fixed; inset: 0; z-index: 11; overflow: hidden; background: radial-gradient(ellipse at 50% 42%, #0e1118 0%, #050608 72%, #020305 100%); color: #e8edf5; font-family: var(--f-mono); }
+#voyagePane[hidden] { display: none; }
+#voyagePane .bav-viewport { position: absolute; inset: 0; overflow: hidden; }
+#voyagePane #bavCanvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+#voyagePane #bavOverlay { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+#voyagePane #bavSchematic { position: absolute; inset: 0; overflow: hidden; display: none; }
+#voyagePane #bavTimeView { position: absolute; inset: 0; display: none; flex-direction: column; justify-content: space-between; padding: 58px 28px 64px; box-sizing: border-box; gap: 14px; pointer-events: none; }
+#voyagePane .bav-top-bar { position: fixed; z-index: 14; top: calc(env(safe-area-inset-top, 0px) + 14px); left: 18px; right: 18px; display: flex; justify-content: space-between; align-items: center; pointer-events: none; }
+#voyagePane .bav-top-left { pointer-events: auto; display: flex; align-items: center; gap: 8px; min-width: 0; }
+#voyagePane .bav-back-btn { background: rgba(14, 18, 28, 0.86); color: #dce6f8; border: 1px solid rgba(156, 200, 255, 0.35); border-radius: 999px; padding: 5px 12px; font: 500 11px var(--f-mono); cursor: pointer; backdrop-filter: blur(8px); }
+#voyagePane .bav-back-btn:hover { border-color: rgba(156, 200, 255, 0.78); color: #ffffff; }
+#voyagePane .bav-back-btn[hidden] { display: none; }
+#voyagePane .bav-stale-banner { position: fixed; z-index: 14; top: 52px; left: 50%; transform: translateX(-50%); max-width: min(760px, calc(100vw - 40px)); padding: 6px 16px; border-radius: 999px; border: 1px solid rgba(224, 150, 36, 0.65); background: rgba(30, 20, 6, 0.9); color: #f5b342; font: 500 11.5px var(--f-mono); letter-spacing: 0.02em; text-align: center; pointer-events: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#voyagePane .bav-stale-banner[hidden] { display: none; }
+#voyagePane.has-stale-banner .bav-title-pill, #voyagePane.has-stale-banner .bav-hairline-top { top: 94px; }
+#voyagePane.has-stale-banner #bavTimeView { padding-top: 96px; }
+#voyagePane .bav-counts { position: absolute; z-index: 5; top: 56px; right: 18px; max-width: min(420px, 40vw); text-align: right; font: 400 11.5px/1.5 var(--f-mono); color: #9ea8ba; pointer-events: none; text-shadow: 0 1px 6px #000; }
+#voyagePane .bav-counts .is-cut { color: #f0b45a; }
+#voyagePane .bav-counts.is-inline { position: static; max-width: none; text-align: left; margin-left: 14px; }
+#voyagePane.has-stale-banner .bav-counts { top: 94px; }
+#voyagePane .bav-counts.is-low { top: auto; bottom: 150px; max-width: 60vw; }
+#voyagePane .bav-pill-btn:disabled { opacity: 0.34; cursor: not-allowed; }
+#voyagePane .bav-parts-diff { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; overflow-y: auto; max-height: 300px; font: 400 12px var(--f-mono); }
+#voyagePane .bav-parts-diff-item { padding: 4px 8px; border-radius: 5px; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.1); }
+#voyagePane .bav-parts-diff-item.is-born { border-color: rgba(76, 232, 120, 0.45); color: #64f08d; }
+#voyagePane .bav-parts-diff-item.is-gone { border-color: rgba(255, 107, 107, 0.45); color: #ff8585; }
+#voyagePane .bav-lens-bar { position: fixed; z-index: 15; top: 52px; right: 18px; width: min(340px, calc(100vw - 36px)); background: rgba(8, 10, 15, 0.95); border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 10px; padding: 12px 14px; backdrop-filter: blur(12px); font: 400 11px var(--f-mono); color: #cfd7e6; }
+#voyagePane .bav-lens-bar[hidden] { display: none; }
+#voyagePane .bav-lens-group { margin-bottom: 10px; }
+#voyagePane .bav-lens-group:last-child { margin-bottom: 0; }
+#voyagePane .bav-lens-group-title { font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; color: #7e8799; margin-bottom: 6px; }
+#voyagePane .bav-pill-row { display: flex; flex-wrap: wrap; gap: 5px; }
+#voyagePane .bav-pill-btn { background: rgba(255, 255, 255, 0.04); color: #aeb8ca; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 999px; padding: 4px 9px; font: 500 11px var(--f-mono); cursor: pointer; }
+#voyagePane .bav-pill-btn:hover { color: #eef3ff; border-color: rgba(156, 200, 255, 0.45); }
+#voyagePane .bav-pill-btn[aria-pressed="true"] { background: #dfe7f7; color: #05070c; border-color: #dfe7f7; }
+#voyagePane .bav-lbl.is-clickable { pointer-events: auto; cursor: pointer; transition: color 0.15s, border-color 0.15s, transform 0.15s; }
+#voyagePane .bav-lbl.is-clickable:hover { color: #ffffff; border-color: rgba(156, 200, 255, 0.85); }
+#voyagePane .bav-inferred-badge { display: inline-block; margin-top: 8px; padding: 4px 10px; border-radius: 6px; border: 1px solid rgba(90, 204, 240, 0.55); background: rgba(12, 34, 46, 0.72); color: #8de4ff; font: 500 11.5px var(--f-mono); }
+#voyagePane .bav-cutover-toggle { background: none; border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 999px; color: #9ea7b8; font: 400 11px var(--f-mono); padding: 3px 10px; cursor: pointer; pointer-events: auto; }
+#voyagePane .bav-cutover-toggle:hover { color: #eef3ff; border-color: rgba(255, 255, 255, 0.4); }
+#voyagePane .bav-meta { pointer-events: auto; font: 400 11px var(--f-mono); color: #7e8799; letter-spacing: 0.03em; background: rgba(7, 9, 13, 0.72); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 999px; padding: 5px 11px; backdrop-filter: blur(8px); max-width: min(36vw, 380px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#voyagePane .bav-tools { pointer-events: auto; display: flex; gap: 6px; align-items: center; }
+#voyagePane .bav-tool-btn { background: rgba(10, 13, 20, 0.78); color: #aeb7c9; border: 1px solid rgba(255, 255, 255, 0.11); border-radius: 999px; padding: 5px 11px; font: 500 11px var(--f-mono); cursor: pointer; backdrop-filter: blur(8px); transition: border-color 0.2s, color 0.2s; }
+#voyagePane .bav-tool-btn:hover, #voyagePane .bav-tool-btn[aria-expanded="true"] { border-color: rgba(156, 200, 255, 0.55); color: #edf2ff; }
+#voyagePane .bav-drawer { position: fixed; z-index: 15; top: 52px; right: 18px; width: min(360px, calc(100vw - 36px)); max-height: calc(100vh - 130px); overflow-y: auto; background: rgba(8, 10, 15, 0.94); border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 10px; padding: 12px 14px; backdrop-filter: blur(12px); font: 400 11.5px/1.5 var(--f-mono); color: #cfd7e6; }
+#voyagePane .bav-drawer[hidden] { display: none; }
+#voyagePane .bav-drawer h3 { margin: 0 0 8px; font: 500 11px var(--f-mono); letter-spacing: 0.1em; text-transform: uppercase; color: #7e8799; }
+#voyagePane .bav-lens { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 10px; }
+#voyagePane .bav-chip { border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 4px; padding: 2px 7px; background: rgba(255, 255, 255, 0.04); font-size: 10.5px; color: #c7d1e4; }
+#voyagePane .bav-note { margin: 0 0 8px; color: #b7c2d6; font-size: 11.5px; line-height: 1.45; }
+#voyagePane .bav-ids { margin: 0 0 8px; color: #808ba0; font-size: 10.5px; line-height: 1.5; word-break: break-word; }
+#voyagePane .bav-dock { position: fixed; z-index: 14; left: 50%; bottom: calc(env(safe-area-inset-bottom, 0px) + 12px); transform: translateX(-50%); display: flex; align-items: center; gap: 4px; padding: 4px 6px; background: rgba(8, 10, 15, 0.84); border: 1px solid rgba(255, 255, 255, 0.11); border-radius: 999px; backdrop-filter: blur(10px); max-width: calc(100vw - 24px); overflow-x: auto; }
+#voyagePane .bav-nav { display: flex; gap: 3px; align-items: center; }
+#voyagePane .bav-nav button, #voyagePane .bav-step { background: transparent; color: #8c95a8; border: 1px solid transparent; border-radius: 999px; padding: 4px 9px; cursor: pointer; font: 500 11px var(--f-mono); white-space: nowrap; transition: color 0.15s, background 0.15s, border-color 0.15s; }
+#voyagePane .bav-nav button:hover, #voyagePane .bav-step:hover { color: #eef3ff; background: rgba(255, 255, 255, 0.06); }
+#voyagePane .bav-nav button[aria-current="true"] { color: #05070c; background: #dfe7f7; border-color: #dfe7f7; }
+#voyagePane .bav-title-pill { position: absolute; top: 54px; left: 50%; transform: translateX(-50%); text-align: center; pointer-events: none; z-index: 4; }
+#voyagePane .bav-whole-box { display: inline-block; padding: 9px 44px; border: 1px solid rgba(255, 255, 255, 0.34); border-radius: 5px; background: rgba(12, 15, 22, 0.48); font: 500 20px var(--f-mono); letter-spacing: 0.06em; color: #f2f6ff; }
+#voyagePane .bav-subtitle { margin-top: 8px; font: 400 13px var(--f-mono); letter-spacing: 0.14em; color: #8e97a9; }
+#voyagePane .bav-hairline-top { position: absolute; top: 56px; left: 50%; transform: translateX(-50%); text-align: center; pointer-events: none; z-index: 4; }
+#voyagePane .bav-hairline-top .bav-hl-txt { font: 400 17px var(--f-mono); letter-spacing: 0.2em; color: #d7deeb; }
+#voyagePane .bav-hairline-top .bav-hl-bar { width: 320px; height: 1px; margin: 10px auto 0; background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.35), transparent); }
+#voyagePane .bav-caption-bottom { position: absolute; bottom: 56px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 14px; font: 400 13px var(--f-mono); letter-spacing: 0.12em; color: #c7d0df; pointer-events: none; z-index: 4; white-space: nowrap; }
+#voyagePane .bav-caption-bottom .bav-rule { width: 72px; height: 1px; background: rgba(255, 255, 255, 0.28); position: relative; }
+#voyagePane .bav-caption-bottom .bav-rule::before { content: ""; position: absolute; top: -2px; left: 0; width: 5px; height: 5px; border-radius: 50%; background: rgba(255, 255, 255, 0.45); }
+#voyagePane .bav-caption-bottom .bav-rule.right::before { left: auto; right: 0; }
+#voyagePane .bav-caption-left { position: absolute; bottom: 58px; left: 28px; display: flex; align-items: center; gap: 12px; font: 400 12.5px var(--f-mono); letter-spacing: 0.04em; color: #aeb7c9; pointer-events: none; z-index: 4; }
+#voyagePane .bav-caption-left::before { content: ""; display: inline-block; width: 1.5px; height: 18px; background: rgba(255, 255, 255, 0.45); }
+#voyagePane .bav-caption-left::after { content: ""; display: inline-block; width: 200px; height: 1px; background: linear-gradient(90deg, rgba(255, 255, 255, 0.32), transparent); }
+#voyagePane .bav-lbl { position: absolute; transform: translate(-50%, -50%); pointer-events: none; text-align: center; white-space: nowrap; font: 400 12.5px/1.38 var(--f-mono); color: #eef3ff; text-shadow: 0 2px 10px rgba(0, 0, 0, 0.95), 0 0 4px rgba(0, 0, 0, 0.9); user-select: none; }
+#voyagePane .bav-lbl.is-dim { color: #9098a8; }
+#voyagePane .bav-lbl.is-right { transform: translate(12px, -50%); text-align: left; }
+#voyagePane .bav-lbl.is-left { transform: translate(calc(-100% - 12px), -50%); text-align: right; }
+#voyagePane .bav-lbl.is-below { transform: translate(-50%, 8px); }
+#voyagePane .bav-lbl .bav-sub { display: block; font-size: 11px; color: #9ea8ba; }
+#voyagePane .bav-lbl.is-organ-title { font-size: 18px; font-weight: 500; letter-spacing: 0.03em; color: #f6f9ff; }
+#voyagePane .bav-lbl.is-pill { padding: 5px 12px; border-radius: 4px; background: rgba(10, 12, 18, 0.88); border: 1px solid rgba(255, 255, 255, 0.22); font-size: 11.5px; }
+#voyagePane .bav-lbl.is-pill.is-violet { border-color: rgba(164, 108, 255, 0.65); color: #e8d8ff; box-shadow: 0 0 18px rgba(139, 72, 232, 0.18); }
+#voyagePane .bav-lbl.is-pill.is-muted { border-color: rgba(160, 166, 178, 0.34); color: #b5bcc9; }
+#voyagePane .bav-lbl.is-sphere-face { text-align: left; font-size: 15px; line-height: 1.65; color: #f1f5fc; text-shadow: 0 2px 14px rgba(0, 0, 0, 0.92); }
+#voyagePane .bav-lbl.is-sphere-face .bav-face-id { font-size: 18px; font-weight: 500; padding-bottom: 6px; margin-bottom: 6px; border-bottom: 1px solid rgba(255, 255, 255, 0.65); }
+#voyagePane .bav-lbl.is-sphere-face .bav-face-kv { display: flex; gap: 22px; font-size: 13.5px; color: #dce3f0; }
+#voyagePane .bav-lbl.is-plinth-face { text-align: left; font-size: 12px; line-height: 1.45; color: #dfe6f2; }
+#voyagePane .bav-lbl.is-host-note { font-size: 12px; color: #c4ccd9; line-height: 1.45; }
+#voyagePane .bav-lbl.is-born { text-align: left; color: #56f07e; font-size: 12.5px; line-height: 1.42; text-shadow: 0 0 12px rgba(48, 240, 100, 0.35), 0 1px 6px #000; }
+#voyagePane .bav-lbl.is-gone { text-align: left; color: #ff7a7a; font-size: 12px; line-height: 1.42; text-shadow: 0 1px 6px #000; }
+#voyagePane .bav-divider-mid { position: absolute; left: 4%; right: 4%; top: 55%; display: flex; align-items: center; gap: 12px; pointer-events: none; z-index: 3; }
+#voyagePane .bav-divider-mid::before, #voyagePane .bav-divider-mid::after { content: ""; flex: 1; border-top: 1px dashed rgba(255, 255, 255, 0.24); }
+#voyagePane .bav-divider-mid span { font: 400 11.5px var(--f-mono); color: #9ea7b8; letter-spacing: 0.08em; }
+#voyagePane .bav-legend-pill { position: absolute; bottom: 56px; left: 50%; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 22px; padding: 7px 20px; border-radius: 6px; background: rgba(11, 13, 18, 0.88); border: 1px solid rgba(255, 255, 255, 0.16); font: 400 12px var(--f-mono); color: #cfd6e4; pointer-events: none; z-index: 4; }
+#voyagePane .bav-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 7px; vertical-align: -1px; }
+#voyagePane .bav-dot.violet { background: #a862ff; box-shadow: 0 0 10px #a862ff; }
+#voyagePane .bav-dot.muted { background: #6b707a; }
+#voyagePane .bav-unread-amber { position: absolute; bottom: 96px; left: 50%; transform: translateX(-50%); max-width: calc(100vw - 48px); padding: 10px 32px; border-radius: 7px; border: 1.5px solid #e09624; background: rgba(28, 19, 6, 0.88); color: #f5aa34; font: 500 15px var(--f-mono); letter-spacing: 0.04em; text-align: center; pointer-events: none; z-index: 5; box-shadow: 0 0 28px rgba(224, 150, 36, 0.16); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#voyagePane .bav-time-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; flex: 1; min-height: 0; pointer-events: none; }
+#voyagePane .bav-time-card { position: relative; border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 10px; background: rgba(6, 7, 10, 0.25); padding: 18px 22px; display: flex; flex-direction: column; justify-content: flex-start; pointer-events: auto; cursor: grab; min-height: 220px; }
+#voyagePane .bav-time-card:active { cursor: grabbing; }
+#voyagePane .bav-time-head { font: 600 18px var(--f-mono); color: #f4f7fc; letter-spacing: 0.03em; text-shadow: 0 2px 10px rgba(0, 0, 0, 0.9); }
+#voyagePane .bav-time-sub { margin-top: 6px; font: 400 13.5px var(--f-mono); color: #b9c1cf; text-shadow: 0 2px 8px rgba(0, 0, 0, 0.9); }
+#voyagePane .bav-time-sub .is-green { color: #4ce878; }
+#voyagePane .bav-time-sub .is-red { color: #ff6b6b; }
+#voyagePane .bav-time-banner { pointer-events: auto; display: flex; align-items: center; gap: 14px; padding: 12px 18px; border-radius: 8px; border: 1px solid rgba(212, 62, 62, 0.52); background: rgba(110, 18, 22, 0.30); color: #f0655d; font: 500 14.5px var(--f-mono); letter-spacing: 0.02em; }
+#voyagePane .bav-time-banner svg { flex: none; }
+#voyagePane .bav-scrubber { pointer-events: auto; padding: 6px 8px 0; overflow-x: auto; scrollbar-width: thin; }
+#voyagePane .bav-scrub-track { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 18px; min-width: max-content; width: 100%; box-sizing: border-box; padding: 8px 18px 2px; }
+#voyagePane .bav-scrub-track::before { content: ""; position: absolute; left: 24px; right: 24px; top: 18px; height: 1px; background: rgba(255, 255, 255, 0.34); z-index: 0; }
+#voyagePane .bav-scrub-stop { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; gap: 10px; background: none; border: 0; padding: 0; cursor: pointer; color: #9ea6b5; font: 400 12px var(--f-mono); }
+#voyagePane .bav-scrub-stop .bav-pip { width: 10px; height: 10px; border-radius: 50%; background: #7f8694; border: 2px solid #06070a; transition: transform 0.15s, background 0.15s; }
+#voyagePane .bav-scrub-stop:hover .bav-pip, #voyagePane .bav-scrub-stop[aria-current="true"] .bav-pip { background: #edf3ff; transform: scale(1.3); }
+#voyagePane .bav-scrub-stop[aria-current="true"] { color: #f0f4ff; }
+#voyagePane .bav-scrub-stop.is-now .bav-pip { width: 15px; height: 15px; background: #06070a; border: 2.5px solid #ffffff; }
+#voyagePane .bav-scrub-stop.is-now { color: #ffffff; font-weight: 600; font-size: 13px; }
+#voyagePane .bav-time-foot { pointer-events: none; display: flex; align-items: center; justify-content: space-between; font: 400 12px var(--f-mono); color: #8c95a6; padding: 0 4px; }
+#voyagePane .bav-time-foot-left { display: inline-flex; align-items: center; gap: 8px; }
+#voyagePane .bav-time-foot-mid { font-size: 13px; color: #b7c0d0; letter-spacing: 0.08em; }
+#voyagePane .bav-warn-center { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); padding: 16px 24px; border-radius: 8px; border: 1px solid rgba(224, 150, 36, 0.55); background: rgba(24, 16, 6, 0.9); color: #f0ad4e; font: 500 13px var(--f-mono); text-align: center; max-width: min(560px, 88vw); z-index: 6; }
+#voyagePane .bav-sch-svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+@media (max-width: 720px) {
+  #voyagePane #bavTimeView { padding: 54px 12px 62px; }
+  #voyagePane .bav-time-grid { grid-template-columns: 1fr; }
+  #voyagePane .bav-meta { display: none; }
+}
+.hud { position: fixed; z-index: 2; pointer-events: none; }
+.hud > * { pointer-events: auto; }
+#top { top: calc(env(safe-area-inset-top, 0px) + 18px); left: max(18px, env(safe-area-inset-left, 0px)); max-width: min(560px, 60vw); }
+h1 { margin: 0; font-family: var(--f-display); font-weight: 600; font-size: 26px; letter-spacing: 0.06em; text-transform: uppercase; }
+.sub { margin-top: 4px; color: var(--muted); font-size: 13px; }
+.mode { display: inline-block; margin-left: 8px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--live); color: var(--live); font: 500 11px var(--f-mono); letter-spacing: 0.08em; vertical-align: 3px; }
+.mode.replay { border-color: var(--gold); color: var(--gold); }
+.stats { display: flex; flex-wrap: wrap; gap: 18px; margin-top: 14px; font-family: var(--f-mono); font-size: 12px; color: var(--muted); }
+.stats b { display: block; font-size: 20px; font-weight: 500; color: var(--text); font-variant-numeric: tabular-nums; }
+.stats .gold b { color: var(--gold); }
+#problems { margin-top: 10px; font: 12px var(--f-mono); color: var(--warn); }
+#feed { top: calc(env(safe-area-inset-top, 0px) + 18px); right: max(18px, env(safe-area-inset-right, 0px)); bottom: 150px; width: 340px; display: flex; flex-direction: column; background: var(--glass); border: 1px solid var(--line); border-radius: 12px; backdrop-filter: blur(6px); }
+#feed h2 { margin: 0; padding: 12px 14px 8px; font-family: var(--f-display); font-size: 12px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); font-weight: 500; }
+#feedList { list-style: none; margin: 0; padding: 0 8px 8px; overflow-y: auto; min-height: 0; flex: 1; }
+#feedList li { display: grid; grid-template-columns: 10px 44px 1fr; gap: 8px; align-items: baseline; padding: 6px; border-radius: 6px; font-size: 12.5px; line-height: 1.35; animation: arrive 0.6s ease-out; overflow-wrap: anywhere; }
+#feedList li .dot { width: 8px; height: 8px; border-radius: 50%; transform: translateY(1px); }
+#feedList li time { font-family: var(--f-mono); font-size: 11px; color: var(--muted); }
+#feedList li .organ { font-family: var(--f-mono); font-size: 11px; color: var(--muted); margin-right: 6px; }
+#feedList li.bind { background: rgba(255, 196, 77, 0.12); }
+#feedList li.bind .what { color: var(--gold); }
+#feedList li.sev-amber { box-shadow: inset 3px 0 0 var(--amber); }
+#feedList li.sev-red { box-shadow: inset 3px 0 0 var(--red); background: rgba(255, 59, 78, 0.08); }
+.stats .trouble b { color: var(--amber); }
+@keyframes arrive { from { background: rgba(156, 200, 255, 0.16); } to { background: transparent; } }
+#focus { left: 50%; transform: translateX(-50%); bottom: 132px; text-align: center; font-family: var(--f-mono); font-size: 12px; color: var(--muted); white-space: nowrap; max-width: calc(100vw - 32px); overflow: hidden; text-overflow: ellipsis; }
+#focus span { color: var(--text); }
+#bar { left: max(18px, env(safe-area-inset-left, 0px)); right: max(18px, env(safe-area-inset-right, 0px)); bottom: calc(env(safe-area-inset-bottom, 0px) + 16px); display: flex; gap: 12px; align-items: center; background: var(--glass); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; backdrop-filter: blur(6px); }
+#bar button { font: 500 12px var(--f-mono); color: var(--text); background: #171c38; border: 1px solid var(--line); border-radius: 7px; padding: 6px 10px; cursor: pointer; }
+#bar button[aria-pressed="true"] { border-color: var(--live); color: var(--live); }
+#bar button:focus-visible, #timeline:focus-visible, #openFull:focus-visible { outline: 2px solid var(--live); outline-offset: 2px; }
+.speeds { display: flex; gap: 6px; }
+#timeline { flex: 1; min-width: 0; height: 64px; cursor: pointer; display: block; }
+#clock { font: 500 13px var(--f-mono); min-width: 64px; text-align: right; font-variant-numeric: tabular-nums; }
+.label { position: fixed; z-index: 1; pointer-events: none; transform: translate(-50%, -170%); font-family: var(--f-mono); font-size: 11px; letter-spacing: 0.04em; white-space: nowrap; text-shadow: 0 0 6px #000, 0 0 2px #000; }
+#tip { position: fixed; z-index: 3; pointer-events: none; max-width: 300px; background: rgba(10, 12, 26, 0.94); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12px; line-height: 1.4; }
+#tip b { font-family: var(--f-mono); font-weight: 500; }
+#legend { left: max(18px, env(safe-area-inset-left, 0px)); bottom: 150px; font-size: 12px; color: var(--muted); line-height: 1.7; max-width: 300px; }
+#legend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 7px; vertical-align: -1px; }
+#openFull { display: none; pointer-events: auto; right: 12px; bottom: 12px; cursor: pointer; font: 500 12px var(--f-mono); color: var(--live); background: var(--glass); border: 1px solid var(--line); border-radius: 7px; padding: 5px 9px; text-decoration: none; }
+#card { position: fixed; z-index: 4; pointer-events: auto; top: 56px; /* under the switch */ right: 372px; /* left of the feed, so feed lines stay clickable */ width: min(360px, calc(100vw - 24px)); max-height: calc(100vh - 68px); overflow-y: auto; box-sizing: border-box; background: rgba(10, 12, 26, 0.96); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere; }
+#card .card-head { display: flex; gap: 8px; align-items: flex-start; }
+#card h2 { flex: 1; margin: 0; font: 600 14px var(--f-display); letter-spacing: 0.03em; }
+#card button { font: 500 12px var(--f-mono); color: var(--text); background: #171c38; border: 1px solid var(--line); border-radius: 7px; padding: 5px 9px; cursor: pointer; }
+#card button:disabled { opacity: 0.45; cursor: default; }
+#card button:focus-visible, #feedList li:focus-visible { outline: 2px solid var(--live); outline-offset: 2px; }
+#card .ref { margin-top: 2px; font: 11px var(--f-mono); color: var(--muted); }
+#card .status { margin-top: 8px; font: 12px var(--f-mono); }
+#card .status.sev-red { color: var(--red); } #card .status.sev-amber { color: var(--amber); }
+#card .detail { margin-top: 6px; padding: 6px 8px; border-radius: 6px; background: rgba(255, 59, 78, 0.1); }
+#card .detail.sev-amber { background: rgba(255, 166, 43, 0.1); }
+#card .plain { margin-top: 8px; }
+#card h3 { margin: 10px 0 4px; font: 500 11px var(--f-display); letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
+#card ul { list-style: none; margin: 0; padding: 0; }
+#card li { padding: 2px 0; }
+#card li small { color: var(--muted); font-family: var(--f-mono); font-size: 10.5px; }
+#card li button.hop { padding: 1px 6px; text-align: left; }
+#card .gaps li { color: var(--warn); }
+#card .card-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+#card .note { margin-top: 6px; min-height: 1em; font: 11px var(--f-mono); color: var(--muted); }
+#feedList li[data-ref] { cursor: pointer; }
+#feedList li[data-ref]:hover { background: rgba(156, 200, 255, 0.08); }
+#feedList li.picked { outline: 1px solid var(--live); }
+#err { position: fixed; z-index: 9; left: 50%; top: 40%; transform: translate(-50%, -50%); max-width: min(560px, calc(100vw - 32px)); background: #1a0f14; border: 1px solid #ff5d73; color: #ffd6dc; border-radius: 10px; padding: 14px 16px; font: 13px/1.5 var(--f-mono); white-space: pre-wrap; }
+body.embed #card { right: 12px; }
+body.embed #viewSwitch { left: auto; right: 12px; top: 8px; transform: none; }
+body.embed #voyagePane .bav-top-bar { top: calc(env(safe-area-inset-top, 0px) + 46px); }
+body.embed #voyagePane .bav-drawer, body.embed #voyagePane .bav-lens-bar { top: 84px; }
+body.embed #voyagePane .bav-stale-banner { top: 84px; }
+body.embed #voyagePane .bav-title-pill, body.embed #voyagePane .bav-hairline-top { top: 86px; }
+body.embed #voyagePane.has-stale-banner .bav-title-pill, body.embed #voyagePane.has-stale-banner .bav-hairline-top { top: 124px; }
+body.embed #voyagePane.has-stale-banner #bavTimeView { padding-top: 126px; }
+body.embed #viewSwitch button { padding: 5px 9px; }
+body.embed #feed, body.embed #legend, body.embed #bar, body.embed .sub, body.embed #focus { display: none; }
+body.embed #top { top: 10px; left: 12px; }
+body.embed h1 { font-size: 15px; }
+body.embed .stats { margin-top: 6px; gap: 12px; }
+body.embed .stats b { font-size: 15px; }
+body.embed.framed #openFull { display: block; }
+body.embed .label { font-size: 10px; }
+@media (max-width: 860px) {
+  #feed, #legend { display: none; }
+  #card { right: 12px; }
+  #top { max-width: calc(100vw - 32px); }
+  h1 { font-size: 20px; }
+  .speeds button:first-child { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { #feedList li { animation: none; } #sky, #mindFrame { transition: none; } }
+</style>
+</head>
+<body>
+<canvas id="sky" aria-label="Orion's experiences, bindings and services, drawn live"></canvas>
+<div id="viewSwitch" role="group" aria-label="View"><button id="viewSky" type="button" aria-pressed="true">Inner Sky</button><button id="viewMind" type="button" aria-pressed="false" title="The same rows, drawn as the parts of the mind that made them">Mind</button><button id="viewBody" type="button" aria-pressed="false" title="Walk Orion's body atlas as eight lenses">Body</button></div>
+<div id="voyagePane" hidden>
+  <div class="bav-viewport">
+    <canvas id="bavCanvas" aria-label="Orion's body atlas in 3D"></canvas>
+    <div id="bavSchematic"></div>
+    <div id="bavTimeView"></div>
+    <div id="bavOverlay"></div>
+  </div>
+  <div class="bav-top-bar">
+    <div class="bav-top-left">
+      <button type="button" id="bavBackBtn" class="bav-back-btn" hidden aria-label="Climb back one step">← Back</button>
+      <div class="bav-meta">Live atlas</div>
+    </div>
+    <div class="bav-tools">
+      <button type="button" id="bavLensBtn" class="bav-tool-btn" aria-expanded="false" aria-controls="bavLensBar">Lens</button>
+      <button type="button" id="bavIdsBtn" class="bav-tool-btn" aria-expanded="false" aria-controls="bavDrawer">IDs &amp; lens</button>
+    </div>
+  </div>
+  <div id="bavStaleBanner" class="bav-stale-banner" hidden role="status"></div>
+  <aside id="bavLensBar" class="bav-lens-bar" hidden aria-label="Rung and projection controls"></aside>
+  <aside id="bavDrawer" class="bav-drawer" hidden aria-label="Current lens ids and details"></aside>
+  <div class="bav-dock">
+    <button type="button" id="bavPrev" class="bav-step" aria-label="Previous lens">‹</button>
+    <nav class="bav-nav" aria-label="Voyage frames">
+      <button type="button" data-frame="1" aria-current="true">1 Portrait</button>
+      <button type="button" data-frame="2">2 Capacity</button>
+      <button type="button" data-frame="3">3 Holder</button>
+      <button type="button" data-frame="4">4 Organ</button>
+      <button type="button" data-frame="5">5 Members</button>
+      <button type="button" data-frame="6">6 Flows</button>
+      <button type="button" data-frame="7">7 Placement</button>
+      <button type="button" data-frame="8">8 Time</button>
+    </nav>
+    <button type="button" id="bavNext" class="bav-step" aria-label="Next lens">›</button>
+  </div>
+</div>
+
+<div class="hud" id="top">
+  <h1>Orion's Inner Sky <span id="mode" class="mode">LIVE</span></h1>
+  <div class="sub">Every light is one stored row. Last 12 hours.</div>
+  <div class="stats">
+    <div><b id="sExp">0</b>experiences</div>
+    <div class="gold"><b id="sBind">0</b>bindings</div>
+    <div class="trouble" title="Experiences whose own outcome says something broke (red) or went wrong (amber)"><b id="sTrouble">0</b>trouble</div>
+    <div><b id="sLive">–</b>services live</div>
+  </div>
+  <div id="problems" hidden></div>
+</div>
+
+<div class="hud" id="legend">
+  <div><i style="background:#d6e6ff"></i>Outer stars: services. Each flash and spark is one message it sent. Dim = silent over an hour.</div>
+  <div><i style="background:#9cc8ff"></i>Blue pulse: one real hop, a message from one service followed by another's.</div>
+  <div><i style="background:#fff1c4"></i>Center: Orion's now, the shared stream every part reads.</div>
+  <div><i style="background:#ff3b4e"></i>Red / <i style="background:#ffa62b;margin-left:2px"></i>amber: an outcome that broke / went wrong; red: a service that just went silent; amber: a link far slower than its own usual. Click one for the reason. A guard that didn't fire is not trouble.</div>
+  <div><i style="background:#5cf2c4"></i>Comets: one experience each, flying inward.</div>
+  <div><i style="background:#ffc44d"></i>Gold arc: one part used another part's experience.</div>
+</div>
+
+<aside class="hud" id="feed" aria-label="Experience feed">
+  <h2>Experiences as they happen</h2>
+  <ul id="feedList"></ul>
+</aside>
+
+<div class="hud" id="focus">Attending to: <span id="attn">—</span> · field held by: <span id="fieldHeld">—</span></div>
+
+<div class="hud" id="bar">
+  <button id="liveBtn" type="button" aria-pressed="true">Live</button>
+  <button id="replayBtn" type="button" aria-pressed="false">Replay 12 h</button>
+  <div class="speeds" role="group" aria-label="Replay speed">
+    <button type="button" data-speed="60" aria-pressed="false">60×</button>
+    <button type="button" data-speed="240" aria-pressed="true">240×</button>
+    <button type="button" data-speed="960" aria-pressed="false">960×</button>
+  </div>
+  <canvas id="timeline" tabindex="0" aria-label="Last 12 hours. Click to replay from that moment. Bars are experiences per five minutes; gold lines are bindings."></canvas>
+  <div id="clock">--:--</div>
+</div>
+
+<a class="hud" id="openFull" href="/static/inner-sky.html" target="_top">Widen ▶</a>
+<div id="tip" hidden></div>
+<!-- Click a comet, feed line, organ, service or link: its dossier (GET /api/inner-sky/explain). Pocket and
+     Ask Orion hand the ref to the Hub (static/js/sky-pocket.js); this page writes nothing to the server. -->
+<aside id="card" hidden aria-label="Selected item" aria-live="polite">
+  <div class="card-head"><h2 id="cardTitle"></h2><button id="cardClose" type="button" aria-label="Close">×</button></div>
+  <div id="cardRef" class="ref"></div>
+  <div id="cardBody"></div>
+  <div class="card-actions">
+    <button id="cardMind" type="button" title="Follow this one through the parts of the mind" hidden>Replay in Mind</button>
+    <button id="cardPocket" type="button" title="Keep this in the Hub's pocket for 24 h">Pocket</button>
+    <button id="cardAsk" type="button" title="Put a short quote of this into the Hub chat box (not sent)">Ask Orion</button>
+    <button id="cardCopy" type="button">Copy ref</button>
+  </div>
+  <div id="cardNote" class="note"></div>
+</aside>
+<div id="err" hidden></div>
+
+<script>
+  // Layout: in the Hub drawer the Hub says which state it is in (compact unless wide; the widen link only
+  // where widening does something). Opened on its own, or before the Hub answers, it goes by width.
+  (function () {
+    var framed = window.parent !== window, drawerState = null, phone = false;
+    var fit = function () {
+      var compact = drawerState ? drawerState !== 'wide' : innerWidth < 1100;
+      document.body.classList.toggle('embed', compact);
+      document.body.classList.toggle('framed', framed && drawerState !== 'wide' && !phone);
+    };
+    fit(); addEventListener('resize', fit);
+    if (framed) {
+      addEventListener('message', function (ev) {
+        if (ev.origin !== location.origin || ev.source !== window.parent || !ev.data || ev.data.type !== 'orion-inner-sky-drawer') return;
+        drawerState = ev.data.state; phone = !!ev.data.phone; fit();
+      });
+      window.parent.postMessage({ type: 'orion-inner-sky-drawer?' }, location.origin);
+    }
+    document.getElementById('openFull').addEventListener('click', function (ev) {
+      if (!framed) return; // on its own the link simply opens the full page
+      ev.preventDefault();
+      window.parent.postMessage({ type: 'orion-inner-sky-widen' }, location.origin);
+    });
+  })();
+  function showErr(msg) { var el = document.getElementById('err'); el.hidden = false; el.textContent = 'The sky could not start:\n' + msg; }
+  window.addEventListener('error', function (e) { showErr((e.message || 'script error') + (e.filename ? '\n' + e.filename : '')); });
+  window.addEventListener('unhandledrejection', function (e) { showErr(String(e.reason && (e.reason.stack || e.reason.message) || e.reason)); });
+  setTimeout(function () { if (!window.__skyStarted) showErr('Nothing started after 15 s. The 3D library or the feed did not load.'); }, 15000);
+</script>
+<script src="/static/js/inner-sky-core.js?v=7"></script>
+<script src="/static/js/body-voyage-core.js?v=2"></script>
+<script type="module" src="/static/js/body-voyage.js?v=10"></script>
+<script type="module" src="/static/js/inner-sky.js?v=9"></script>
+</body>
+</html>

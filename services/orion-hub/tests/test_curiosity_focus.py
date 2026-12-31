@@ -21,6 +21,7 @@ import scripts.curiosity_focus_listener as fl
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.curiosity import focus as cf
 from orion.curiosity.tests.focus_fixtures import FocusPool, FocusTable
+from orion.hub import turn_pictures
 from orion.introspect.transport import REQUEST_KIND, RESULT_KIND, RESULT_PREFIX
 from orion.schemas.introspect import IntrospectResultV1, IntrospectToolBindingV1
 
@@ -116,6 +117,17 @@ def test_the_same_call_twice_is_one_row_and_the_same_id():
     first, again = _ask(listener, ARGS), _ask(listener, ARGS)
     assert first.items[0].id == again.items[0].id and len(table.rows) == 1
     assert again.items[0].extra["already_queued"] is True
+
+
+def test_a_retried_durable_message_queues_its_focus_once_under_the_message_id():
+    listener, table = _listener()
+    for attempt in ("attempt-1", "attempt-2"):
+        turn = turn_pictures.begin(attempt, can_show=False, message_id="message-1")
+        out = _ask(listener, ARGS, binding=CHAT.model_copy(update={"parent_trace_id": attempt}))
+        turn_pictures.end(turn)
+    assert out.items[0].extra["already_queued"] is True
+    [row] = table.rows
+    assert row["chat_correlation_id"] == "message-1"
 
 
 def test_a_new_focus_replaces_the_pending_one_and_the_reply_names_it():
@@ -487,6 +499,41 @@ def test_schedule_carries_the_pending_focus_and_unreadable_is_not_none(monkeypat
     assert asyncio.run(cr._read_pending_focus()) == {"available": False, "focus": None, "enabled": got["enabled"]}
 
 
+def test_the_pending_focus_route_reads_only_the_focus_never_the_dashboard(monkeypatch):
+    # #3366: Prime's move check timed out on /api/runs (4-44 s). This route is its cheap read.
+    import scripts.curiosity_routes as cr
+
+    def no_dashboard(*_a, **_k):
+        raise AssertionError("the pending-focus route must not build the dashboard")
+
+    monkeypatch.setattr(cr, "_read_schedule", no_dashboard)
+    monkeypatch.setattr(cr, "_run_store", no_dashboard)
+    monkeypatch.setattr(cr, "_build_reader", no_dashboard)
+    [route] = [r for r in cr.router.routes if getattr(r, "path", None) == cf.PENDING_FOCUS_PATH]
+    assert route.methods == {"GET"}
+
+    table = FocusTable()
+    pool = FocusPool(table)
+    monkeypatch.setattr(cr, "_get_memory_pg_pool", lambda: pool)
+
+    def body():
+        resp = asyncio.run(cr.curiosity_focus_pending_api())
+        assert resp.status_code == 200 and "no-store" in resp.headers["cache-control"]
+        return json.loads(resp.body)
+
+    got = body()
+    assert got["available"] is True and got["focus"] is None
+    focus = _queue(pool)
+    got = body()
+    assert got["available"] is True and got["focus"]["focus_id"] == focus.focus_id
+    assert got == asyncio.run(cr._read_pending_focus())  # the same payload the schedule carries
+    # Unreadable is "unknown", never "none pending", and never a 500.
+    table.fail_with = RuntimeError("relation does not exist")
+    assert body() == {"available": False, "focus": None, "enabled": got["enabled"]}
+    monkeypatch.setattr(cr, "_get_memory_pg_pool", lambda: None)
+    assert body()["available"] is False
+
+
 def test_runs_that_took_a_focus_are_marked(monkeypatch):
     import scripts.curiosity_routes as cr
 
@@ -626,3 +673,79 @@ def test_prime_refs_are_stored_on_the_row_and_echoed_and_a_bad_ref_writes_nothin
     # A caller that cites nothing (every chat turn) is unchanged: no refs stored.
     plain, plain_table = _listener()
     assert _ask(plain, ARGS).ok is True and plain_table.rows[0]["refs"] is None
+
+
+# --- Reveries that ask (2026-11-18 spec, Patch 1): orion-thought's quiet-stretch reverie ----------------
+
+REVERIE = IntrospectToolBindingV1(
+    invocation_context="reverie", parent_run_id="q1", parent_trace_id="reverie:q1", memory_allowed=False,
+)
+
+
+class ReverieTable(FocusTable):
+    """FocusTable plus the one count Hub runs for the reverie cap (curiosity_focus_listener.REVERIE_COUNT_SQL)."""
+
+    async def fetchval(self, sql, *args):
+        assert sql == fl.REVERIE_COUNT_SQL, sql[:80]
+        return sum(1 for r in self.rows if str(r.get("chat_correlation_id") or "").startswith("reverie:")
+                   and r["created_at"] > self.now - timedelta(hours=24))
+
+
+def _reverie_listener(cap=3):
+    listener, table = _listener(table=ReverieTable())
+    listener.reverie_daily_cap = cap
+    return listener, table
+
+
+def _reverie_binding(qid):
+    return REVERIE.model_copy(update={"parent_run_id": qid, "parent_trace_id": f"reverie:{qid}"})
+
+
+def test_a_reverie_question_queues_with_origin_forced_to_self():
+    listener, table = _reverie_listener()
+    out = _ask(listener, {**ARGS, "origin": "juniper"}, binding=REVERIE)
+    assert out.ok is True
+    [row] = table.rows
+    assert row["origin"] == "self" and row["chat_correlation_id"] == "reverie:q1" and row["status"] == "pending"
+
+
+def test_a_reverie_never_replaces_a_pending_focus():
+    listener, table = _reverie_listener()
+    chat = _ask(listener, ARGS)
+    mine = _ask(listener, {"question": "why did nobody pass this morning?", "why": "a routine broke"},
+                binding=REVERIE)
+    assert chat.ok and mine.ok is False and cf.PENDING_KEPT in mine.error
+    assert [r["status"] for r in table.rows] == ["pending"] and table.rows[0]["chat_correlation_id"] == "chat-corr-1"
+
+
+def test_the_reverie_daily_cap_holds():
+    listener, table = _reverie_listener(cap=2)
+    for i in range(2):
+        out = _ask(listener, {"question": f"question {i} about a routine", "why": "w"}, binding=_reverie_binding(f"q{i}"))
+        assert out.ok is True
+        table.rows[-1]["status"] = cf.RAN  # a run took it; the slot is free again
+    third = _ask(listener, {"question": "a third question", "why": "w"}, binding=_reverie_binding("q2"))
+    assert third.ok is False and "cap is reached (2 of 2" in third.error
+    assert len(table.rows) == 2
+
+
+def test_reverie_cap_zero_refuses_and_a_bare_trace_id_is_refused():
+    off, table = _reverie_listener(cap=0)
+    out = _ask(off, ARGS, binding=REVERIE)
+    assert out.ok is False and "switched off" in out.error and table.rows == []
+    listener, table = _reverie_listener()
+    out = _ask(listener, ARGS, binding=REVERIE.model_copy(update={"parent_trace_id": "q1"}))
+    assert out.ok is False and "reverie:<question_id>" in out.error and table.rows == []
+
+
+def test_offer_rows_record_the_reverie_focus_switch_without_touching_the_arms():
+    """#3183 one switch moment: the investigate offer row's constants carry reverie_focus="v1" while the
+    reverie caller is on. Static check: the arm draw and select_priors never read it."""
+    src = (HUB / "scripts" / "curiosity_investigation.py").read_text()
+    assert '**({"reverie_focus": self.reverie_focus_version} if self.reverie_focus_version else {})' in src
+    tree = ast.parse(src)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and ("arm" in node.name or node.name == "select_priors"):
+            assert "reverie_focus" not in ast.get_source_segment(src, node), node.name
+    main_src = (HUB / "scripts" / "main.py").read_text()
+    assert "reverie_daily_cap=settings.ORION_REVERIE_FOCUS_MAX_PER_DAY" in main_src

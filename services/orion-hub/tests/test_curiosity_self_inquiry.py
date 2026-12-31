@@ -28,9 +28,11 @@ import pytest
 from orion.core.bus.bus_schemas import ServiceRef
 from orion.curiosity.journal import build_investigation_journal_entry, MaterialCounts
 from orion.curiosity.self_inquiry import (
+    LATEST_BODY_SELF_DEFINITION_CYPHER,
     LATEST_SELF_DEFINITION_CYPHER,
     LINE_SELF_INQUIRY,
     LIVE_SELF_PRIORS_CYPHER,
+    SELF_BODY_CONCEPT_ID,
     SELF_CONCEPT_ID,
     SELF_DEFINITION_PRODUCER,
     SELF_INQUIRY_PG_TABLES,
@@ -182,7 +184,7 @@ def test_prompt_lists_the_granted_tables_only_when_told_they_are_granted() -> No
 def test_prompt_shows_the_previous_definition_as_orions_own_to_revise() -> None:
     latest = SelfDefinition("000000aaaaaa", "I am a distributed thing.", ["README.md"], revises="")
     text = _prompt(latest=latest, definition_count=2)
-    assert "WHAT YOU LAST WROTE ABOUT YOURSELF (2 so far; run 000000aaaaaa)" in text
+    assert "WHAT YOU LAST WROTE ABOUT YOUR BODY (2 so far; run 000000aaaaaa)" in text
     assert "I am a distributed thing." in text
     assert "yours to revise" in text
     first = _prompt(latest=None, definition_count=0)
@@ -232,6 +234,10 @@ class _GrantConn(_FakeConn):
         self.missing = list(missing)
         self.version_lookups = 0
         self.recent_lived_asks = recent_lived_asks
+        # entry_id -> stored content. Empty means the rendered prior was never mirrored.
+        # None means the row exists and its text could not be read.
+        # Must not fall through to _FakeConn, which answers every other fetchval with 356.
+        self.entries: dict[str, str | None] = {}
 
     async def execute(self, sql, *args):
         return None
@@ -265,9 +271,18 @@ class _GrantConn(_FakeConn):
         return None
 
     async def fetchval(self, sql, *args):
+        if "durable_admission_runs" in sql:
+            return None  # no self-inquiry run is open
         if "MAX(version)" in sql:
             self.version_lookups += 1
             return 3
+        if "WHERE entry_id" in sql:
+            entry_id = args[0] if args else None
+            if entry_id not in self.entries:
+                return None
+            if "SELECT content" in sql:
+                return self.entries[entry_id]
+            return 1
         return await super().fetchval(sql, *args)
 
 
@@ -430,6 +445,8 @@ def test_the_grant_query_treats_a_missing_table_as_missing_not_as_an_error() -> 
     # CASE, not OR: SQL does not guarantee OR short-circuits, and
     # has_table_privilege raises on a relation that does not exist.
     assert SELF_INQUIRY_GRANTS_SQL.index("CASE WHEN to_regclass") < SELF_INQUIRY_GRANTS_SQL.index("has_table_privilege")
+    # The arm-blind view is checked first. A missing view falls through to the public table.
+    assert SELF_INQUIRY_GRANTS_SQL.index("orion_scope.") < SELF_INQUIRY_GRANTS_SQL.index("public.")
 
 
 def test_no_pool_yet_reads_as_stores_not_ready_for_the_self_line() -> None:
@@ -448,7 +465,7 @@ def test_a_definition_with_evidence_is_mirrored_with_the_next_version() -> None:
     mirrored = _mirrors(bus)
     assert len(mirrored) == 1
     payload = mirrored[0][1].payload
-    assert payload["concept_id"] == SELF_CONCEPT_ID
+    assert payload["concept_id"] == SELF_BODY_CONCEPT_ID
     assert payload["produced_by"] == SELF_DEFINITION_PRODUCER
     assert payload["version"] == 3, "MAX(version)+1 from the real table, not a guess"
     assert payload["content"] == "I am a mesh of services."
@@ -510,7 +527,7 @@ def test_the_self_run_reads_only_self_priors_and_the_latest_definition() -> None
     loop = _self_loop(bus, reader=reader, conn=_GrantConn(), kickoff_via_cortex=False)
     assert asyncio.run(loop.tick_self_inquiry()) is None
     assert any("p.line = 'self'" in q for q in reader.queries)
-    assert LATEST_SELF_DEFINITION_CYPHER in reader.queries
+    assert LATEST_BODY_SELF_DEFINITION_CYPHER in reader.queries
     from orion.curiosity.self_inquiry import SELF_COUNTS_CYPHER
 
     assert SELF_COUNTS_CYPHER in reader.queries, "the prompt's live_total is the self line's"
@@ -565,6 +582,86 @@ def test_the_durable_finish_event_mirrors_a_self_inquiry_definition() -> None:
     mirrored = _mirrors(bus)
     assert len(mirrored) == 1
     assert mirrored[0][1].payload["content"] == "I am a mesh."
+    # No rendered prior on an old finish detail: the edge is no_prior, and the
+    # model's revises field is not consulted because the detail did not carry one.
+    assert mirrored[0][1].payload["retest_outcome"] == "no_prior"
+    assert "prior_entry_id" not in mirrored[0][1].payload
+
+
+def test_a_durable_finish_stores_the_rendered_prior_and_ignores_revises() -> None:
+    bus = _FakeBus()
+    conn = _GrantConn()
+    conn.entries = {"self-definition:priorrun0001": "I am   a mesh."}
+    loop = _self_loop(bus, reader=_DefinitionReader(), conn=conn, kickoff_via_cortex=True)
+    definition = SelfDefinition(RUN, "I am a mesh.", ["README.md"], revises="modelclaimed99")
+    _deliver(
+        loop,
+        _finish_event(
+            RUN,
+            {
+                "line": "self_inquiry",
+                "self_question_family": "anatomy",
+                "self_definition": self_definition_to_detail(definition),
+                "rendered_prior_run_id": "priorrun0001",
+                "reach_out": False,
+            },
+        ),
+    )
+    payload = _mirrors(bus)[0][1].payload
+    assert payload["prior_entry_id"] == "self-definition:priorrun0001"
+    assert payload["retest_outcome"] == "unchanged"
+    assert "modelclaimed99" not in payload["prior_entry_id"]
+
+
+def test_an_unmirrored_rendered_prior_is_no_prior(caplog) -> None:
+    bus = _FakeBus()
+    loop = _self_loop(bus, reader=_DefinitionReader(), conn=_GrantConn(), kickoff_via_cortex=True)
+    definition = SelfDefinition(RUN, "I am a mesh.", ["README.md"], revises="priorrun0001")
+    with caplog.at_level("INFO"):
+        _deliver(
+            loop,
+            _finish_event(
+                RUN,
+                {
+                    "line": "self_inquiry",
+                    "self_question_family": "anatomy",
+                    "self_definition": self_definition_to_detail(definition),
+                    "rendered_prior_run_id": "priorrun0001",
+                    "reach_out": False,
+                },
+            ),
+        )
+    payload = _mirrors(bus)[0][1].payload
+    assert payload["retest_outcome"] == "no_prior"
+    assert "prior_entry_id" not in payload
+    assert "curiosity_self_definition_prior_unmirrored" in caplog.text
+    assert "priorrun0001" in caplog.text
+
+
+def test_an_unreadable_rendered_prior_keeps_the_link(caplog) -> None:
+    bus = _FakeBus()
+    conn = _GrantConn()
+    conn.entries = {"self-definition:priorrun0001": None}
+    loop = _self_loop(bus, reader=_DefinitionReader(), conn=conn, kickoff_via_cortex=True)
+    definition = SelfDefinition(RUN, "I am a mesh.", ["README.md"])
+    with caplog.at_level("INFO"):
+        _deliver(
+            loop,
+            _finish_event(
+                RUN,
+                {
+                    "line": "self_inquiry",
+                    "self_question_family": "anatomy",
+                    "self_definition": self_definition_to_detail(definition),
+                    "rendered_prior_run_id": "priorrun0001",
+                    "reach_out": False,
+                },
+            ),
+        )
+    payload = _mirrors(bus)[0][1].payload
+    assert payload["prior_entry_id"] == "self-definition:priorrun0001"
+    assert payload["retest_outcome"] == "unreadable"
+    assert "curiosity_self_definition_prior_unreadable" in caplog.text
 
 
 def test_the_durable_finish_event_mirrors_a_lived_answer() -> None:
@@ -593,6 +690,48 @@ def test_the_durable_finish_event_mirrors_a_lived_answer() -> None:
     assert len(mirrored) == 1
     assert mirrored[0][1].payload["concept_id"] == lived_concept_id("lived.care")
     assert mirrored[0][1].payload["content"] == answer.text
+
+
+class _VoiceReader(_DefinitionReader):
+    """The run's lived.voice node carries Orion's habit choice."""
+
+    def query(self, cypher: str):
+        rows = super().query(cypher)
+        if re.search(r"\(a:LivedAnswer\) WHERE a\.run_id = ", cypher):
+            for row in rows:
+                if isinstance(row, dict) and "question_id" in row:
+                    row["habit_contrast_not"] = "stop"
+        return rows
+
+
+def test_durable_finish_of_a_voice_note_takes_habits_from_the_graph_node() -> None:
+    """A durable-runs build older than the voice mirror sends a lived_answer detail with no habit_*
+    keys. Hub must not mirror that as no_choice while the node says stop (review of Patch 2)."""
+    bus = _FakeBus()
+    loop = _self_loop(
+        bus,
+        reader=_VoiceReader(write_definition=False, write_lived_answer=True, lived_question_id="lived.voice"),
+        conn=_GrantConn(),
+        kickoff_via_cortex=True,
+    )
+    old_detail = LivedAnswer(RUN, "lived.voice", "lived", "Plain and warm.", ["journal_entries:1"])
+    _deliver(
+        loop,
+        _finish_event(
+            RUN,
+            {
+                "line": "self_inquiry",
+                "self_question_family": "lived",
+                "lived_answer": lived_answer_to_detail(old_detail),
+                "reach_out": False,
+            },
+        ),
+    )
+    mirrored = _mirrors(bus)
+    assert len(mirrored) == 1
+    refs = mirrored[0][1].payload["evidence_refs"]
+    assert "voice_habit:contrast_not=stop" in refs
+    assert "voice_habit:contrast_not=no_choice" not in refs
 
 
 def test_self_inquiry_finish_without_family_still_mirrors_graph_lived_answer() -> None:
@@ -645,6 +784,12 @@ def test_the_durable_brief_for_a_self_run_names_its_line() -> None:
     assert brief.source_tag == "curiosity_self_inquiry"
     plain = loop._run_brief(prompt="q", material=StudyMaterial(generated_at=datetime.now(timezone.utc)))
     assert plain.line == "investigate" and plain.source_tag == "curiosity_investigation"
+    assert "rendered_prior_run_id" not in plain.model_dump(mode="json")
+    stamped = loop._run_brief(
+        prompt="q", material=StudyMaterial(generated_at=datetime.now(timezone.utc)),
+        line=LINE_SELF_INQUIRY, rendered_prior_run_id="priorrun0001",
+    )
+    assert stamped.model_dump(mode="json")["rendered_prior_run_id"] == "priorrun0001"
 
 
 def test_paced_self_cooldown_derives_from_the_self_cap_not_the_investigation_cap() -> None:
@@ -676,7 +821,9 @@ def test_evidence_is_read_element_wise_because_falkordb_stringifies_lists() -> N
     assert d.evidence == ["README.md#Project Overview: raised toward personhood", "dreams (18 rows, 2026-07-31->09-08)"]
 
 
-def test_evidence_falls_back_to_the_stringified_list_when_unwind_fails() -> None:
+@pytest.mark.parametrize("raw, kept", [(["a, b", "c"], ["a, b", "c"]), ("[a, b]", ["[a, b]"])])
+def test_evidence_falls_back_to_the_first_read_when_unwind_fails(raw, kept) -> None:
+    """The reader sends a real list; a run may still have written one string."""
     from orion.curiosity.self_inquiry import read_self_definition
     from orion.curiosity.worldview import WorldviewUnavailable
 
@@ -685,11 +832,11 @@ def test_evidence_falls_back_to_the_stringified_list_when_unwind_fails() -> None
             if "UNWIND s.evidence" in cypher:
                 raise WorldviewUnavailable("boom")
             if "(s:SelfDefinition) WHERE" in cypher:
-                return [{"run_id": RUN, "text": "I am", "evidence": "[a, b]", "revises": "", "written_at": 1}]
+                return [{"run_id": RUN, "text": "I am", "evidence": raw, "revises": "", "written_at": 1}]
             return []
 
     d = read_self_definition(_R(), RUN)
-    assert d is not None and d.evidence == ["[a, b]"], "still substantive: the citations are all there, in one string"
+    assert d is not None and d.evidence == kept
 
 
 def test_generate_uses_stashed_appraisal_for_self_inquiry_source() -> None:
@@ -781,10 +928,15 @@ def test_the_grant_script_grants_exactly_the_tables_the_gate_requires() -> None:
 
     from orion.curiosity.self_inquiry import SELF_INQUIRY_PG_TABLE_NAMES, LEDGER_TS_COLUMNS
 
-    sql = (Path(__file__).resolve().parents[3] / "scripts/sql/2026-09-08_grant_orion_readonly_self_inquiry.sql").read_text()
+    root = Path(__file__).resolve().parents[3]
+    sql = (root / "scripts/sql/2026-09-08_grant_orion_readonly_self_inquiry.sql").read_text()
     body = sql.split("GRANT SELECT ON", 1)[1].split("TO orion_readonly", 1)[0]
     granted = set(re.findall(r"public\.([a-z_]+)", body))
-    assert granted == set(SELF_INQUIRY_PG_TABLE_NAMES)
+    # harness_turn_trace left the public grant. The view is the read, and a public grant reopens the arm key.
+    view_sql = (root / "scripts/sql/2026-12-11_blind_turn_record_arm_keys.sql").read_text()
+    assert "GRANT SELECT ON orion_scope.harness_turn_trace TO orion_readonly;" in view_sql
+    assert "harness_turn_trace" in SELF_INQUIRY_PG_TABLE_NAMES
+    assert granted == set(SELF_INQUIRY_PG_TABLE_NAMES) - {"harness_turn_trace"}
     assert set(LEDGER_TS_COLUMNS) == set(SELF_INQUIRY_PG_TABLE_NAMES)
 
 
@@ -939,3 +1091,412 @@ def test_self_inquiry_outcomes_off_writes_no_decision_row() -> None:
                       self_inquiry_outcomes_enabled=False)
     assert asyncio.run(loop.tick_self_inquiry()) is None
     assert _decision_rows(conn) == []
+
+
+# --- self.now ("Who am I now?") mirroring & cite checks (Patch 1) -------------
+
+
+def test_anatomy_durable_finish_mirrors_to_self_body_and_prefers_self_body_prior() -> None:
+    bus = _FakeBus()
+    conn = _GrantConn()
+    conn.entries = {
+        "self-body:priorbody01": "I am a mesh.",
+        "self-definition:priorbody01": "Different legacy text.",
+    }
+    loop = _self_loop(bus, reader=_DefinitionReader(), conn=conn, kickoff_via_cortex=True)
+    sd = SelfDefinition(RUN, "I am a mesh.", ["README.md"], question_id="anatomy.as_one")
+    _deliver(
+        loop,
+        _finish_event(
+            RUN,
+            {
+                "line": "self_inquiry",
+                "self_question_family": "anatomy",
+                "self_question_id": "anatomy.as_one",
+                "self_definition": self_definition_to_detail(sd),
+                "rendered_prior_run_id": "priorbody01",
+                "reach_out": False,
+            },
+        ),
+    )
+    payload = _mirrors(bus)[0][1].payload
+    assert payload["concept_id"] == SELF_BODY_CONCEPT_ID
+    assert payload["entry_id"] == f"self-body:{RUN}"
+    assert payload["prior_entry_id"] == "self-body:priorbody01"
+    assert payload["retest_outcome"] == "unchanged"
+
+
+def test_read_self_context_excludes_mirrored_self_now_run_ids_from_body_queries() -> None:
+    seen_queries: list[str] = []
+
+    class _CapturingReader:
+        def query(self, cypher: str):
+            seen_queries.append(cypher)
+            if "count(s)" in cypher:
+                return [{"n": 2}]
+            return [{
+                "run_id": "body00000001",
+                "text": "I am a mesh of services.",
+                "evidence": ["README.md"],
+                "revises": "",
+                "written_at": 100,
+                "question_id": "anatomy.as_one",
+            }]
+
+    from orion.curiosity.self_now_gather import SELF_NOW_ENTRY_IDS_SQL
+
+    class _SelfNowEntryConn(_GrantConn):
+        async def fetch(self, sql, *args):
+            if sql == SELF_NOW_ENTRY_IDS_SQL:
+                return [{"entry_id": "self-definition:aabbcc112233", "reaffirmed_run_id": None}]
+            return await super().fetch(sql, *args)
+
+    loop = _self_loop(_FakeBus(), reader=_CapturingReader(), conn=_SelfNowEntryConn())
+    asyncio.run(loop._record_self_now_run_id("ddeeff445566"))
+    latest, count = asyncio.run(loop._read_self_context())
+    assert latest is not None and latest.run_id == "body00000001"
+    assert count == 2
+    assert len(seen_queries) == 2
+    for q in seen_queries:
+        assert "aabbcc112233" in q and "ddeeff445566" in q
+        assert "s.still_stands IS NULL" in q
+        assert "s.change_note IS NULL" in q
+
+
+def test_an_answer_whose_node_left_the_question_out_is_still_the_next_sittings_prior(caplog) -> None:
+    from orion.curiosity.self_inquiry import BODY_RUN_IDS_SQL
+
+    class _UnlabelledReader:
+        """The graph as it answers: the node has no question_id, so only its run_id finds it."""
+
+        def query(self, cypher: str):
+            found = "s.run_id IN ['0dd0ab0de001']" in cypher.split(" AND ")[0]
+            if "count(s)" in cypher:
+                return [{"n": int(found)}]
+            return [{"run_id": "0dd0ab0de001", "text": "My eyes hand on to my memory.", "evidence": ["organs"],
+                     "revises": "", "written_at": 1, "question_id": None}] if found else []
+
+    class _Conn(_GrantConn):
+        broken = False
+
+        async def fetch(self, sql, *args):
+            if sql == BODY_RUN_IDS_SQL:
+                assert args == ("anatomy.as_one",)
+                if self.broken:
+                    raise ConnectionError("pg hiccup")
+                return [{"run_id": "0dd0ab0de001"}]
+            return await super().fetch(sql, *args)
+
+    conn = _Conn()
+    loop = _self_loop(_FakeBus(), reader=_UnlabelledReader(), conn=conn)
+    latest, count = asyncio.run(loop._read_self_context())
+    assert latest is not None and latest.run_id == "0dd0ab0de001" and count == 1
+
+    conn.broken = True
+    with caplog.at_level("WARNING"):
+        # Not 0: the prompt would say "you have not answered this before", which is not known.
+        assert asyncio.run(loop._read_self_context()) == (None, None)
+    assert "curiosity_body_run_ids_read_failed" in caplog.text
+
+
+def test_read_self_context_declines_prior_when_exclusion_guard_fails(caplog) -> None:
+    from orion.curiosity.self_now_gather import SELF_NOW_ENTRY_IDS_SQL
+
+    class _FailingConn(_GrantConn):
+        async def fetch(self, sql, *args):
+            if sql == SELF_NOW_ENTRY_IDS_SQL:
+                raise ConnectionError("pg hiccup")
+            return await super().fetch(sql, *args)
+
+    loop = _self_loop(_FakeBus(), reader=_DefinitionReader(), conn=_FailingConn())
+    with caplog.at_level("WARNING"):
+        latest, count = asyncio.run(loop._read_self_context())
+    assert latest is None and count is None
+    assert "curiosity_self_now_run_ids_pg_read_failed" in caplog.text
+    assert "curiosity_self_context_skipped" in caplog.text
+
+
+def test_self_now_excluded_run_ids_includes_reaffirmed_run_id_from_postgres() -> None:
+    """Even after a Redis flush, Postgres SELF_NOW_ENTRY_IDS_SQL excludes reaffirmed_run_id too."""
+    from orion.curiosity.self_now_gather import SELF_NOW_ENTRY_IDS_SQL
+
+    class _ReaffExcludedConn(_GrantConn):
+        async def fetch(self, sql, *args):
+            if sql == SELF_NOW_ENTRY_IDS_SQL:
+                return [
+                    {
+                        "entry_id": "self-definition:moved01",
+                        "reaffirmed_run_id": "reaff03",
+                        "reaffirmed_run_ids": ["reaff02", "reaff03"],
+                    },
+                    {"entry_id": "self-definition:moved00", "reaffirmed_run_id": None, "reaffirmed_run_ids": None},
+                ]
+            return await super().fetch(sql, *args)
+
+    loop = _self_loop(_FakeBus(), reader=_DefinitionReader(), conn=_ReaffExcludedConn(), self_now_enabled=True)
+    ids, ok = asyncio.run(loop._self_now_excluded_run_ids())
+    assert ok is True
+    assert set(ids) >= {"moved01", "moved00", "reaff02", "reaff03"}
+
+
+def test_showing_pool_gated_by_flag() -> None:
+    from orion.curiosity.self_question_pool import load_seed_questions
+    from orion.curiosity.self_showing import SHOWING_CHAT_QUESTION_ID, SHOWING_PRIME_QUESTION_ID
+
+    seed = load_seed_questions()
+    bus = _FakeBus()
+    loop_off = _self_loop(bus, reader=_DefinitionReader(), conn=_GrantConn(), self_showing_enabled=False)
+    ids_off = {q.question_id for q in loop_off._showing_pool(seed)}
+    assert SHOWING_CHAT_QUESTION_ID not in ids_off
+    assert SHOWING_PRIME_QUESTION_ID not in ids_off
+
+    loop_on = _self_loop(bus, reader=_DefinitionReader(), conn=_GrantConn(), self_showing_enabled=True)
+    ids_on = {q.question_id for q in loop_on._showing_pool(seed)}
+    assert SHOWING_CHAT_QUESTION_ID in ids_on
+    assert SHOWING_PRIME_QUESTION_ID in ids_on
+
+
+def test_blind_showing_sitting_aborts_before_burning_cooldown_or_dispatching(monkeypatch, caplog) -> None:
+    from orion.curiosity.self_question_pool import SelfQuestion
+    from orion.curiosity.self_showing import SHOWING_CHAT_QUESTION_ID, ShowingReadout
+
+    bus = _FakeBus()
+    loop = _self_loop(bus, reader=_DefinitionReader(), conn=_GrantConn(), self_showing_enabled=True)
+    ask_recorded: list[str] = []
+    dispatched: list[str] = []
+
+    async def _pick_pool(self, pool, *, now):
+        return [
+            SelfQuestion(
+                SHOWING_CHAT_QUESTION_ID,
+                "How have I been showing up in chat?",
+                "lived",
+                True,
+                "juniper",
+                "open",
+                1,
+                None,
+            )
+        ]
+
+    async def _blind_readout(self, surface, *, now):
+        return ShowingReadout(
+            surface=surface,
+            now_day="2026-12-20",
+            counts=(),
+            unreadable={"chat replies": "ConnectionError", "chat stances": "ConnectionError"},
+        )
+
+    async def _record_ask(self, q, *, now):
+        ask_recorded.append(q.question_id)
+
+    async def _dispatch(self, **kwargs):
+        dispatched.append("dispatched")
+        return True
+
+    monkeypatch.setattr(type(loop), "_self_now_pool", _pick_pool)
+    monkeypatch.setattr(type(loop), "_gather_showing_readout", _blind_readout)
+    monkeypatch.setattr(type(loop), "_record_self_question_ask", _record_ask)
+    monkeypatch.setattr(type(loop), "_dispatch_durable_run", _dispatch)
+
+    with caplog.at_level("WARNING"):
+        err = asyncio.run(
+            loop._self_inquire(
+                now=datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc),
+                run_id=RUN,
+                correlation_id="corr-blind-showing",
+                done_today=0,
+            )
+        )
+    assert err == "self_showing_readout_unreadable"
+    assert "curiosity_self_showing_skipped" in caplog.text
+    assert ask_recorded == []
+    assert dispatched == []
+    assert loop._self_done_today == 0
+
+
+def test_showing_mirror_writes_self_showing_concept_and_refuses_over_limit() -> None:
+    from orion.curiosity.self_showing import (
+        SHOWING_CHAT_CONCEPT_ID,
+        SHOWING_CHAT_QUESTION_ID,
+        SHOWING_NOTE_RENDER_CHARS,
+    )
+
+    bus = _FakeBus()
+    loop = _self_loop(bus, reader=_DefinitionReader(), conn=_GrantConn(), self_showing_enabled=True)
+
+    # 1. Over-limit draft is refused, not truncated, and stores a refusal note for the next sitting.
+    over_answer = LivedAnswer(
+        run_id=RUN,
+        question_id=SHOWING_CHAT_QUESTION_ID,
+        family="lived",
+        text="x" * (SHOWING_NOTE_RENDER_CHARS + 25),
+        evidence=[f"showing_readout:{RUN}"],
+    )
+    ok_over = asyncio.run(
+        loop._mirror_lived_answer(over_answer, run_id=RUN, correlation_id="corr-over")
+    )
+    assert ok_over is False
+    assert _mirrors(bus) == []
+    refusal = asyncio.run(loop._read_showing_refusal("chat"))
+    assert str(SHOWING_NOTE_RENDER_CHARS + 25) in refusal
+    assert str(SHOWING_NOTE_RENDER_CHARS) in refusal
+
+    # 2. per_question=True is rejected for showing questions.
+    ok_answer = LivedAnswer(
+        run_id=RUN,
+        question_id=SHOWING_CHAT_QUESTION_ID,
+        family="lived",
+        text="Direct and plain in chat this week.",
+        evidence=[f"showing_readout:{RUN}"],
+    )
+    ok_pq = asyncio.run(
+        loop._mirror_lived_answer(ok_answer, run_id=RUN, correlation_id="corr-pq", per_question=True)
+    )
+    assert ok_pq is False
+    assert _mirrors(bus) == []
+
+    # 3. Within-limit draft mirrors to self:showing:chat and clears the refusal note.
+    ok = asyncio.run(loop._mirror_lived_answer(ok_answer, run_id=RUN, correlation_id="corr-ok"))
+    assert ok is True
+    mirrors = _mirrors(bus)
+    assert len(mirrors) == 1
+    payload = mirrors[0][1].payload
+    assert payload["concept_id"] == SHOWING_CHAT_CONCEPT_ID
+    assert payload["entry_id"] == f"self-showing:{RUN}"
+    assert payload["content"] == "Direct and plain in chat this week."
+    assert asyncio.run(loop._read_showing_refusal("chat")) == ""
+
+
+def test_showing_refusal_redis_expiry_and_graph_over_limit_preview(monkeypatch) -> None:
+    from orion.curiosity.self_showing import (
+        SHOWING_CHAT_QUESTION_ID,
+        SHOWING_NOTE_RENDER_CHARS,
+        SHOWING_PRIME_CONCEPT_ID,
+        SHOWING_PRIME_QUESTION_ID,
+    )
+
+    class _FakeRedis:
+        def __init__(self) -> None:
+            self.store: dict[str, str] = {}
+
+        async def set(self, k: str, v: str, ex: int | None = None) -> None:
+            self.store[k] = v
+
+        async def get(self, k: str):
+            return self.store.get(k)
+
+        async def delete(self, k: str) -> None:
+            self.store.pop(k, None)
+
+    bus = _FakeBus()
+    bus.redis = _FakeRedis()
+    loop = _self_loop(bus, reader=_DefinitionReader(), conn=_GrantConn(), self_showing_enabled=True)
+
+    # Record refusal in Redis, then simulate TTL expiry / external clear -> must not return stale memory.
+    asyncio.run(loop._record_showing_refusal("chat", "Draft was 520 chars."))
+    assert asyncio.run(loop._read_showing_refusal("chat")) == "Draft was 520 chars."
+    bus.redis.store.clear()
+    assert asyncio.run(loop._read_showing_refusal("chat")) == ""
+
+    # Graph-first _read_previous_lived applies showing_note_as_rendered for >500-char drafts.
+    over_text = "p" * (SHOWING_NOTE_RENDER_CHARS + 10)
+    over_ans = LivedAnswer(
+        run_id="prev01",
+        question_id=SHOWING_CHAT_QUESTION_ID,
+        family="lived",
+        text=over_text,
+        evidence=["showing_readout:prev01"],
+    )
+    ci_globals = loop._read_previous_lived.__globals__
+    monkeypatch.setitem(
+        ci_globals,
+        "read_current_lived_answers",
+        lambda reader, qids, exclude_run_id="": {SHOWING_CHAT_QUESTION_ID: over_ans},
+    )
+    prev = asyncio.run(loop._read_previous_lived(SHOWING_CHAT_QUESTION_ID, run_id=RUN))
+    assert prev is not None
+    assert over_text in prev.content
+    assert str(SHOWING_NOTE_RENDER_CHARS) in prev.content
+
+    # _fit_run_answers skips over-budget showing answers, and showing.prime mirrors via _mirror_self_inquiry_write.
+    huge_showing = LivedAnswer(
+        run_id=RUN,
+        question_id=SHOWING_PRIME_QUESTION_ID,
+        family="lived",
+        text="q" * 1500,
+        evidence=[f"showing_readout:{RUN}"],
+    )
+    monkeypatch.setitem(
+        ci_globals,
+        "read_self_definition",
+        lambda reader, run_id: None,
+    )
+    monkeypatch.setitem(
+        ci_globals,
+        "read_lived_answers_for_run",
+        lambda reader, run_id: [huge_showing],
+    )
+    assert asyncio.run(loop._fit_run_answers(RUN, "corr-fit", source_tag="self_inquiry")) == 0
+
+    prime_ok = LivedAnswer(
+        run_id=RUN,
+        question_id=SHOWING_PRIME_QUESTION_ID,
+        family="lived",
+        text="In Prime I held two concerns and let one go with a reason.",
+        evidence=[f"showing_readout:{RUN}"],
+    )
+    asyncio.run(
+        loop._mirror_self_inquiry_write(
+            run_id=RUN, correlation_id="corr-prime", family="lived", lived_answer=prime_ok
+        )
+    )
+    mirrors = _mirrors(bus)
+    assert len(mirrors) == 1
+    assert mirrors[0][1].payload["concept_id"] == SHOWING_PRIME_CONCEPT_ID
+    assert mirrors[0][1].payload["entry_id"] == f"self-showing:{RUN}"
+
+    # Foreign showing_readout refs are stripped and this run's own ref is attached.
+    prime_foreign_ref = LivedAnswer(
+        run_id="run-new-99",
+        question_id=SHOWING_PRIME_QUESTION_ID,
+        family="lived",
+        text="In Prime I settled two concerns.",
+        evidence=["showing_readout:stale_run_01"],
+    )
+    assert asyncio.run(
+        loop._mirror_lived_answer(prime_foreign_ref, run_id="run-new-99", correlation_id="corr-f")
+    )
+    latest_payload = _mirrors(bus)[-1][1].payload
+    assert "showing_readout:run-new-99" in latest_payload["evidence_refs"]
+    assert "showing_readout:stale_run_01" not in latest_payload["evidence_refs"]
+
+
+def test_self_now_backoff_survives_a_hub_restart_through_redis() -> None:
+    from datetime import timedelta
+    from orion.curiosity.self_question_pool import SelfQuestion
+    from scripts.curiosity_investigation import _SELF_QUESTION_BACKOFF_PREFIX, SELF_QUESTION_START_BACKOFF_SEC
+
+    class _Redis:
+        def __init__(self):
+            self.store, self.ttl = {}, {}
+
+        async def get(self, k):
+            return self.store.get(k)
+
+        async def set(self, k, v, ex=None):
+            self.store[k] = v
+            self.ttl[k] = ex
+
+    bus = _FakeBus()
+    bus.redis = _Redis()
+    now = datetime(2026, 12, 22, 4, 0, tzinfo=timezone.utc)
+    first = _self_loop(bus, reader=_DefinitionReader(), conn=_GrantConn(), self_now_enabled=True)
+    sn = SelfQuestion("self.now", "Who am I now?", "anatomy", True, "juniper", "open", 0, None, words_by="orion")
+    anat = SelfQuestion("anatomy.as_one", STANDING_QUESTION, "anatomy", True, "juniper", "open", 1, now, words_by="juniper")
+    asyncio.run(first._step_self_question_aside(sn, now=now, seconds=SELF_QUESTION_START_BACKOFF_SEC, reason="r"))
+    assert bus.redis.ttl[_SELF_QUESTION_BACKOFF_PREFIX + "self.now"] == SELF_QUESTION_START_BACKOFF_SEC
+
+    # A fresh process (restart) holds nothing in memory but reads the step-aside from Redis.
+    second = _self_loop(bus, reader=_DefinitionReader(), conn=_GrantConn(), self_now_enabled=True)
+    assert [q.question_id for q in asyncio.run(second._drop_stepped_aside([sn, anat], now=now + timedelta(hours=1)))] == ["anatomy.as_one"]

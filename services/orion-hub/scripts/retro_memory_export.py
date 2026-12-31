@@ -24,7 +24,10 @@ What it writes, in order:
 
 The summary is facts and counts only (``build_session_summary``). No model writes it, and it never
 says "fun" or "learned". A session where a human drove more than half of the frames is "played
-together", never Orion's achievement (#2751 section 7.4). Not exported: frames, RAM, ROM, raw journals.
+together", never Orion's achievement (#2751 section 7.4). Not exported in this summary: frames, RAM, ROM, raw
+journals. (That is about the summary only: since game company patch 2 Hub's gateway also looks at a person's game
+through scripts/retro_watch.py, which sends up to 4 stills per look to the percept store for an hour and keeps only
+the note; a human_play row carries the count of those notes as ``looks``.)
 Nothing here feeds phi, arousal, reward or training. Kill switch: HUB_RETRO_MEMORY_EXPORT_ENABLED
 (shipped on); off -> nothing is written, and a leisure act still closes (0, ``export_disabled``).
 
@@ -277,7 +280,8 @@ def _place_words(place: str) -> str | None:
     parts = place.split(":")
     if len(parts) != 4 or parts[0] != "zelda" or parts[3] not in _DIR_WORDS:
         return None
-    where = f"Room {parts[2]}" if parts[1] == "0" else f"Level {parts[1]} room {parts[2]}"
+    level, second, _ = parts[1].partition("q2")
+    where = f"Room {parts[2]}" if level == "0" else f"Level {level}{' (second quest)' if second else ''} room {parts[2]}"
     return f"{where}'s {_DIR_WORDS[parts[3]]} side"
 
 
@@ -427,17 +431,27 @@ _COLUMNS = ("session_id", "retro_session_id", "lineage_id", "game_id", "game_tit
             "played_together", "rooms_new", "caves_new", "items_gained", "deaths", "death_rooms", "decisions",
             "predictions_met", "predictions_refuted", "predictions_unknown", "human_interventions", "summary")
 _JSON_COLUMNS = {"control", "items_gained", "death_rooms"}
-INSERT_SQL = (
-    f"INSERT INTO {TABLE} ({', '.join(_COLUMNS)}) VALUES ("
-    + ", ".join(f"${i + 1}::jsonb" if c in _JSON_COLUMNS else f"${i + 1}" for i, c in enumerate(_COLUMNS))
-    + ") ON CONFLICT (session_id) DO NOTHING RETURNING session_id"
-)
 
 
-def _row_values(s: RetroPlaySessionSummaryV1) -> list[Any]:
+def insert_sql(extra: tuple[str, ...] = ()) -> str:
+    """The idempotent insert of one play row. ``extra``: columns another writer of this table also
+    fills (scripts/retro_sitting.py: ``player_stated``), after the exporter's own."""
+    columns = _COLUMNS + tuple(extra)
+    return (
+        f"INSERT INTO {TABLE} ({', '.join(columns)}) VALUES ("
+        + ", ".join(f"${i + 1}::jsonb" if c in _JSON_COLUMNS else f"${i + 1}" for i, c in enumerate(columns))
+        + ") ON CONFLICT (session_id) DO NOTHING RETURNING session_id"
+    )
+
+
+INSERT_SQL = insert_sql()
+
+
+def row_values(s: RetroPlaySessionSummaryV1, extra: tuple[str, ...] = ()) -> list[Any]:
+    """The values of ``insert_sql(extra)`` for one summary, in column order."""
     data = s.model_dump(mode="python")
     data["control"] = [c.model_dump() for c in s.control]
-    return [json.dumps(data[c]) if c in _JSON_COLUMNS else data[c] for c in _COLUMNS]
+    return [json.dumps(data[c]) if c in _JSON_COLUMNS else data[c] for c in _COLUMNS + tuple(extra)]
 
 
 @dataclass(frozen=True)
@@ -505,9 +519,24 @@ def _close_note(s: RetroPlaySessionSummaryV1) -> str:
 _table_ready = False
 
 
+_REQUIRED_OBJECTS = (
+    f"public.{TABLE}",
+    f"public.{TABLE}_ended_idx",
+)
+
+
 async def _ensure_table(conn: Any) -> None:
     global _table_ready
     if _table_ready:
+        return
+    present = True
+    for rel in _REQUIRED_OBJECTS:
+        if await conn.fetchval("SELECT to_regclass($1)", rel) is None:
+            present = False
+            break
+    if present:
+        logger.info("boot_ddl_skipped store=retro_memory_export reason=objects_present")
+        _table_ready = True
         return
     async with conn.transaction():
         await conn.execute("SET LOCAL lock_timeout = '3s'")
@@ -566,7 +595,7 @@ async def export_session(
     try:
         async with pool.acquire() as conn:
             await _ensure_table(conn)
-            claimed = await conn.fetchval(INSERT_SQL, *_row_values(s))
+            claimed = await conn.fetchval(INSERT_SQL, *row_values(s))
     except Exception as exc:  # noqa: BLE001
         await close(produced=False, note="session_row_failed")
         logger.warning("retro_memory_export_failed session_id=%s reason=session_row error=%s", session_id, exc)
@@ -652,4 +681,5 @@ def make_session_end_sink(*, pool_provider, bus_provider):
 
 __all__ = ["CARD_SOURCE", "fetch_learned_lines", "learned_lines_from", "export_leisure_outcome", "export_session_end", "make_session_end_sink", "make_session_start_sink", "coplay_key",
            "session_end_inputs", "DDL", "ExportResult", "INSERT_SQL", "TABLE", "build_session_summary", "export_session",
+           "insert_sql", "row_values",
            "game_title", "item_words", "memory_card_for"]

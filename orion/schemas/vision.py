@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Union, Literal
+from typing import Annotated, Any, Dict, List, Optional, Union, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -44,6 +44,15 @@ class VisionObject(BaseModel):
     embedding_model_id: Optional[str] = None
     osnet_embedding: Optional[List[float]] = None
     osnet_model_id: Optional[str] = None
+    # Additive (2026-12-23, face teaches body step 1): shadow AdaFace vector of the most
+    # confident face an extra, looser finder saw in the crop (512-d, unit), the weights and recipe that made it,
+    # its length before scaling, the face's short side in frame pixels and the finder's confidence. The model id
+    # alone means "looked, found no face". "failed:<model id>" means it tried and crashed. No model id: it did not look. Otherwise all five or none. Can exist where ``face_embedding`` does not. Scored offline, read by nothing live.
+    adaface_embedding: Optional[List[float]] = None
+    adaface_model_id: Optional[str] = None
+    adaface_norm: Optional[float] = None
+    adaface_face_px: Optional[float] = None
+    adaface_face_prob: Optional[float] = None
 
 
 # Alias for explicit requirement
@@ -170,6 +179,13 @@ class VisionFramePointerPayload(BaseModel):
     width: Optional[int] = None
     height: Optional[int] = None
     format: Optional[str] = None
+    # Why this frame was sent, for streams that send only selected frames
+    # (body car Phase 3 spec §3.2, stream orion-body): "drive_window" (a
+    # before/after frame around a drive, action_id set) or "inspect_look"
+    # (body.inspect look=true). None for continuous streams. The frame router
+    # analyzes an orion-body frame only when this is set (require_selection).
+    selection: Optional[Literal["drive_window", "inspect_look"]] = None
+    action_id: Optional[str] = None
 
     @model_validator(mode="after")
     def _require_an_address(self) -> "VisionFramePointerPayload":
@@ -283,6 +299,39 @@ class RetinaClipCaptureResultPayload(BaseModel):
     error_code: Optional[str] = None
 
 
+class RetinaCameraSwitchRequestPayload(BaseModel):
+    """Bus RPC request: turn one webcam off or on, or ask how it stands (Hub's vision card, 2026-12-23).
+
+    ``target_stream_id`` is required for the same reason as on the clip request above: only the
+    camera that is named may act on it.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    target_stream_id: str = Field(..., min_length=1)
+    action: Literal["off", "on", "status"]
+    # A laptop that was asleep can receive this long after Hub gave up. Later than this, off and on are refused.
+    # On the laptop's own clock: Hub shifts it by the ``laptop_time`` of a status answer.
+    expires_at: datetime
+
+
+class RetinaCameraSwitchResultPayload(BaseModel):
+    """Reply to RetinaCameraSwitchRequestPayload. ``ok`` with ``paused`` true is only sent after the
+    camera was let go, never on the switch file alone."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ok: bool
+    stream_id: str
+    paused: Optional[bool] = None
+    laptop_time: datetime
+    # The last off/on requests this camera program carried out: correlation id -> did it change the switch.
+    taken: Dict[str, bool] = Field(default_factory=dict)
+    eye_state: Optional[str] = None
+    error: Optional[str] = None
+    error_code: Optional[str] = None
+
+
 class VisionEdgeActivityPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     stream_id: str
@@ -322,9 +371,16 @@ class VisionEventBundleItem(BaseModel):
     event_id: str
     event_type: str
     narrative: str
-    entities: List[str]
+    # Usually a list of object names. ``named_scene`` rows (issue #4537) store a
+    # structured dict here (arrival_event_id, face fields, grounded, …).
+    entities: Union[List[str], Dict[str, Any]] = Field(default_factory=list)
     tags: List[str]
-    confidence: float
+    # None = no measurement stands behind this row. The council sets it from
+    # the detector's score for the labels the row names, and leaves it None
+    # when the detector saw none of them (2026-11-15, #3387). It was a
+    # required float, and 96% of council rows carried 0.8 copied from the
+    # prompt example.
+    confidence: Optional[float] = None
     salience: float
     evidence_refs: List[str]
     # Additive (2026-09-24, walkway camera). Which camera this narrative is
@@ -394,7 +450,8 @@ class VisionEventCandidateV1(BaseModel):
     narrative: str
     entities: list[str] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)
-    confidence: float = 0.5
+    # None = not measured (see VisionEventBundleItem.confidence).
+    confidence: Optional[float] = None
     salience: float = 0.5
     evidence_refs: list[str] = Field(default_factory=list)
 
@@ -565,6 +622,13 @@ class VisionCropV1(BaseModel):
     embedding_model_id: Optional[str] = None
     osnet_embedding: Optional[List[float]] = None
     osnet_model_id: Optional[str] = None
+    # Additive (2026-12-23, face teaches body step 1): see VisionObject.adaface_embedding. Same deploy
+    # order as OSNet: orion-sql-writer before orion-vision-window before orion-vision-host.
+    adaface_embedding: Optional[List[float]] = None
+    adaface_model_id: Optional[str] = None
+    adaface_norm: Optional[float] = None
+    adaface_face_px: Optional[float] = None
+    adaface_face_prob: Optional[float] = None
 
 
 class VisionCropObservationV1(BaseModel):
@@ -580,6 +644,74 @@ class VisionCropObservationV1(BaseModel):
     frame_width: Optional[int] = None
     frame_height: Optional[int] = None
     crops: List[VisionCropV1] = Field(default_factory=list)
+
+
+# Deleting saved pictures (issue #5753). Hub asks orion-sql-writer (it owns the rows); orion-sql-writer
+# asks orion-vision-host (it owns the files) and deletes the rows only after the files are confirmed gone.
+SAVED_PICTURES_DELETE_CHANNEL = "orion:vision:saved_pictures:delete"
+SAVED_PICTURES_DELETE_REPLY_PREFIX = "orion:vision:saved_pictures:delete:reply:"
+SAVED_PICTURES_DELETE_KIND = "vision.saved_pictures.delete.v1"
+SAVED_PICTURES_DELETE_RESULT_KIND = "vision.saved_pictures.delete.result.v1"
+PICTURE_FILES_DELETE_CHANNEL = "orion:vision:picture_files:delete"
+PICTURE_FILES_DELETE_REPLY_PREFIX = "orion:vision:picture_files:delete:reply:"
+PICTURE_FILES_DELETE_KIND = "vision.picture_files.delete.v1"
+PICTURE_FILES_DELETE_RESULT_KIND = "vision.picture_files.delete.result.v1"
+PICTURE_FILES_MAX_PER_REQUEST = 500
+
+
+class VisionSavedPicturesDeleteV1(BaseModel):
+    """Delete one crop, or everything saved of one individual or one person. Cannot be undone."""
+
+    model_config = ConfigDict(extra="forbid")
+    scope: Literal["crop", "individual", "person"]
+    target_id: str = Field(min_length=1, max_length=300)
+
+
+class VisionSavedPicturesDeleteResultV1(BaseModel):
+    """``ok`` is true only when the files AND the rows are confirmed gone. On a failure the rows are
+    kept (some files may already be gone), so the same request can be sent again."""
+
+    model_config = ConfigDict(extra="forbid")
+    ok: bool
+    error: Optional[str] = None      # not_found | busy | picture_files_not_deleted:... | rows_not_deleted:...
+    crops_deleted: int = Field(default=0, ge=0)
+    pictures_deleted: int = Field(default=0, ge=0)
+    # Still used by another saved crop (files are named by their content), so left in place.
+    pictures_kept_shared: int = Field(default=0, ge=0)
+    face_vectors_deleted: int = Field(default=0, ge=0)
+    story_pictures_deleted: int = Field(default=0, ge=0)
+    face_frames_deleted: int = Field(default=0, ge=0)
+    individuals_deleted: int = Field(default=0, ge=0)
+    individuals_emptied: int = Field(default=0, ge=0)   # a named one keeps its name and dates, no vectors
+    warnings: List[str] = Field(default_factory=list)
+
+
+class VisionFaceFrameSpanV1(BaseModel):
+    """A stretch of time on one camera whose saved face-check frames must go."""
+
+    model_config = ConfigDict(extra="forbid")
+    stream_id: str = Field(min_length=1, max_length=200)
+    start: datetime
+    end: datetime
+
+
+class VisionPictureFilesDeleteV1(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    refs: List[Annotated[str, Field(pattern=r"^thumb:[0-9a-f]{64}$")]] = Field(
+        default_factory=list, max_length=PICTURE_FILES_MAX_PER_REQUEST)
+    face_frames: List[VisionFaceFrameSpanV1] = Field(default_factory=list, max_length=PICTURE_FILES_MAX_PER_REQUEST)
+
+
+class VisionPictureFilesDeleteResultV1(BaseModel):
+    """``ok`` is true only when every asked-for file was checked and is not on disk."""
+
+    model_config = ConfigDict(extra="forbid")
+    ok: bool
+    error: Optional[str] = None
+    deleted: int = Field(default=0, ge=0)
+    already_gone: int = Field(default=0, ge=0)
+    face_frames_deleted: int = Field(default=0, ge=0)
+    failed: List[str] = Field(default_factory=list)
 
 
 class PerceptExpectationV1(BaseModel):
@@ -680,3 +812,65 @@ class StreetEventV1(BaseModel):
     arrival_log_score: Optional[float] = None
     evidence_refs: List[str] = Field(default_factory=list)
     correlation_id: str
+
+
+class RoomArrivalEventV1(BaseModel):
+    """Someone walked into the room and stayed (debounced onset).
+
+    Spec: docs/superpowers/specs/2026-11-03-room-arrival-attention-event-design.md
+    Channel: ``orion:vision:room:events``. Producer: orion-vision-window.
+    Consumer: orion-substrate-runtime (node:substrate.room_arrival).
+
+    ``extra="forbid"``: consumer-first.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal["vision.room.arrival.v1"] = "vision.room.arrival.v1"
+    event_id: str
+    stream_id: str
+    appeared_at: datetime
+    confirmed_at: datetime
+    absent_before_sec: float = Field(ge=0.0)
+    transition_id: Optional[str] = None
+    # Only when the people record has a probable face match at confirm time.
+    identity_label: Optional[str] = None
+    # Street event that passed in the 10 minutes before this arrival (decision 3).
+    preceded_by_street_event_id: Optional[str] = None
+    correlation_id: str
+    evidence_refs: List[str] = Field(default_factory=list)
+
+
+class RoomArrivalLookRequestV1(BaseModel):
+    """Ask orion-vision-council to run one priced look for a room-arrival win.
+
+    Channel: ``orion:vision:room:look:request``. Producer: orion-substrate-runtime.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal["vision.room.look.request.v1"] = "vision.room.look.request.v1"
+    arrival_event_id: str
+    stream_id: str = "cam0"
+    correlation_id: str
+    requested_at: datetime
+    # Optional body-economy decline without running (priced_out stub for patch 3).
+    decline_reason: Optional[str] = None
+
+
+class NamedSceneEntitiesV1(BaseModel):
+    """Structured ``vision_events.entities`` payload for ``event_type=named_scene``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    arrival_event_id: str
+    act_id: str
+    still_id: str
+    face_label: Optional[str] = None
+    face_strength: Optional[str] = None
+    face_score: Optional[float] = None
+    model: Optional[str] = None
+    lane: Optional[str] = None
+    grounded: bool
+    grounding_reason: str
+    observed_at: datetime

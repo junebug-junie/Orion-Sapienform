@@ -14,7 +14,9 @@ reverie arcs first when it is over ``ARCS_IN_FRAME_CAP``, so a truncated frame's
 
 Same render gate as the stance cue (``stance_cue.project_stance_cue``): nothing (``text == ""``,
 with ``skip_reason``) when the frame is missing or invalid, is for another local day, is older
-than ``max_age_sec``, or is from the future. A fresh frame with no closed arc renders nothing
+than ``max_age_sec``, or is from the future. A dict that fails the frame model because one
+arc or one event ref will not parse drops that item and keeps the rest
+(``stance_cue.coerce_temporal_frame``). A fresh frame with no closed arc renders nothing
 too (``skip_reason="no_closed_arcs"``): there is no history to show, and saying so adds nothing
 reverie can use. ``arcs_today`` is capped upstream, so "today" means the frame's own arcs.
 """
@@ -26,8 +28,7 @@ from datetime import datetime, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from pydantic import ValidationError
-
+from orion.retro.sitting import SITTING_SUBJECT_PREFIX
 from orion.schemas.temporal_self import ArcSummaryV1, TemporalSelfFrameV1
 from orion.self_monitor.names import faculty_arc_words
 from orion.temporal_self.day import DEFAULT_TZ, as_utc, day_id_for
@@ -36,6 +37,7 @@ from orion.temporal_self.stance_cue import (
     DEFAULT_MAX_AGE_SEC,
     MAX_FUTURE_SKEW_SEC,
     binding_words,
+    coerce_temporal_frame,
     span_words,
     strain_cause_text,
 )
@@ -67,7 +69,8 @@ def _what(arc: ArcSummaryV1) -> str:
     if arc.kind == "attention":
         return f"attention on {label}"
     if arc.kind == "play":
-        return f"played {label}"
+        # A person's own sitting says who played in its label ("Someone played ... for 2 h 22 min").
+        return label if arc.subject_ref.startswith(SITTING_SUBJECT_PREFIX) else f"played {label}"
     if arc.kind == "street":
         return f"saw {label}"  # the label already says "Outside (<camera>): ..."
     if arc.kind == "company" and any(f" in {p}" in label for p in ROOM_PLACE_WORDS.values()):
@@ -80,6 +83,14 @@ def _what(arc: ArcSummaryV1) -> str:
         return f"strained ({causes})" if causes else "strained"
     if arc.kind == "binding" and arc.binding is not None:
         return f"binding: {binding_words(arc.binding, short=True)}"
+    if arc.kind == "review":
+        return f"PR review: {label}"
+    if arc.kind == "pursuit":
+        return f"pursuit: {label}"
+    if arc.kind == "roam":
+        return f"car roam: {label}"
+    if arc.kind == "carry":
+        return f"carried work: {label}"
     return f"{arc.kind}: {label}"
 
 
@@ -118,10 +129,12 @@ def project_recent_arcs(
     if frame is None:
         return RecentArcsBlock(skip_reason="fetch_failed")
     if not isinstance(frame, TemporalSelfFrameV1):
-        try:
-            frame = TemporalSelfFrameV1.model_validate(frame)
-        except ValidationError:
+        if not isinstance(frame, dict):
             return RecentArcsBlock(skip_reason="invalid_frame")
+        parsed = coerce_temporal_frame(frame)
+        if parsed is None:
+            return RecentArcsBlock(skip_reason="invalid_frame")
+        frame = parsed
     if frame.day_id != day_id_for(now, tz_name):
         return RecentArcsBlock(skip_reason="wrong_day", day_id=frame.day_id)
     as_of = as_utc(frame.as_of)
@@ -138,11 +151,18 @@ def project_recent_arcs(
     n = max(1, min(int(limit), MAX_LIMIT))
     tz = ZoneInfo(tz_name)
     dreams = [a for a in closed if a.kind == "reverie"]
-    # Street arcs (passers-by) are about the outside world: only the latest one may take a line, so
-    # a busy walkway never pushes Orion's own arcs out of the block.
+    # Street arcs (passers-by) and busy review/carry bursts: only the latest one of each may take a line,
+    # so a busy walkway, 19 PR reviews, or a stretch of chores never pushes Orion's other arcs out of the block.
     latest_street = next((a for a in closed if a.kind == "street"), None)
-    others = [a for a in closed if a.kind != "reverie" and (a.kind != "street" or a is latest_street)][
-        : n - 1 if dreams else n]
+    latest_review = next((a for a in closed if a.kind == "review"), None)
+    latest_carry = next((a for a in closed if a.kind == "carry"), None)
+    others = [
+        a for a in closed
+        if a.kind != "reverie"
+        and (a.kind != "street" or a is latest_street)
+        and (a.kind != "review" or a is latest_review)
+        and (a.kind != "carry" or a is latest_carry)
+    ][: n - 1 if dreams else n]
     # (line, cited arc, sort key) -- the daydream line sits where its latest daydream ended
     rows = [(_line(a, tz), a, as_utc(a.ended_at)) for a in others]
     if dreams:

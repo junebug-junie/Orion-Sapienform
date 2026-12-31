@@ -1,14 +1,13 @@
-"""Bounded retries for the nightly daily_pulse_v1 / daily_metacog_v1 jobs.
+"""Bounded retries for the daily daily_pulse_v1 job.
 
 Before this, the scheduler loop (every 45s) re-ran a failed daily job on every
 tick until local midnight, because only a success sets the job's done-today
-cursor. A deterministic failure (daily_metacog_prompt_over_limit, 2026-09-03 to
-09-30) therefore ran 230-280 times a night.
+cursor. A deterministic failure therefore ran 230-280 times a night (2026-09-03 to 09-30).
 
 Retries now depend on what kind of failure it was (``classify_daily_failure``):
 
-- deterministic (the same input will fail the same way: prompt over limit,
-  JSON parse/validation, truncated output): at most 3 tries per scheduled local
+- deterministic (the same input will fail the same way: JSON
+  parse/validation, truncated output): at most 3 tries per scheduled local
   date, 10 then 30 minutes apart, then give up for that date;
 - transient (timeouts, GPU pool / gateway capacity refusals, notify down):
   retry every 60 minutes until the local date ends -- an outage at 20:15 should
@@ -24,6 +23,10 @@ State (counts, last failure time, gave_up) is persisted to a small JSON file
 next to the scheduler cursors, so a restart neither resets the counts nor
 reopens retries for a date that already gave up. Timestamps are wall-clock
 epoch seconds for that reason.
+
+A caller may pass an ``AttemptPolicy`` instead (the walkway journal does,
+app/walkway_forecast.py): then every failure counts the same, whatever its
+class, against one flat cap with its own waits. Same store, same file.
 """
 
 from __future__ import annotations
@@ -51,7 +54,6 @@ DAILY_ATTEMPT_STATE_FILENAME = "daily_attempts.json"
 # errors (30 days to 2026-10-01) and the RuntimeErrors raised in
 # orion-actions' _execute_daily / _run_plan.
 _DETERMINISTIC_MARKERS = (
-    "prompt_over_limit",
     "truncated_generation",
     "daily_json_parse_unavailable",
     "llm output must be a json object",
@@ -80,6 +82,23 @@ def classify_daily_failure(reason: str | None) -> FailureClass:
     if any(m in text for m in _TRANSIENT_MARKERS):
         return "transient"
     return "unknown"
+
+
+@dataclass(frozen=True)
+class AttemptPolicy:
+    """A flat cap: ``max_attempts`` failures per date, of any class, then give up.
+
+    ``backoff_seconds[i]`` is the wait after failure ``i + 1``; the last value
+    repeats if the cap is higher than the list is long.
+    """
+
+    max_attempts: int
+    backoff_seconds: tuple[float, ...]
+
+    def wait_after(self, failures: int) -> float:
+        if not self.backoff_seconds:
+            return 0.0
+        return self.backoff_seconds[min(max(failures, 1), len(self.backoff_seconds)) - 1]
 
 
 @dataclass
@@ -152,6 +171,10 @@ class DailyAttemptGate:
         state = self._jobs.get(job_key)
         return bool(state and state.local_date == local_date and state.gave_up)
 
+    def last_failure_reason(self, job_key: str, local_date: str) -> str | None:
+        state = self._jobs.get(job_key)
+        return state.last_failure_reason if state and state.local_date == local_date else None
+
     def roll_over(self, job_key: str, local_date: str) -> GaveUp | None:
         """Start ``local_date``. Returns the previous date's give-up if it ended
         with failures that were never recorded (e.g. transient all evening)."""
@@ -165,14 +188,18 @@ class DailyAttemptGate:
         self._persist()
         return expired
 
-    def may_attempt(self, job_key: str, local_date: str, now: float) -> tuple[bool, str]:
+    def may_attempt(
+        self, job_key: str, local_date: str, now: float, policy: AttemptPolicy | None = None
+    ) -> tuple[bool, str]:
         state = self._jobs.get(job_key)
         if state is None or state.local_date != local_date:
             return True, "ok"
-        if state.gave_up:
+        if state.gave_up or (policy is not None and state.attempts >= policy.max_attempts):
             return False, "gave_up"
         if state.last_failure_at is not None:
-            if state.last_failure_class == "deterministic":
+            if policy is not None:
+                wait = policy.wait_after(state.attempts)
+            elif state.last_failure_class == "deterministic":
                 idx = min(state.deterministic - 1, len(DETERMINISTIC_BACKOFF_SECONDS) - 1)
                 wait = DETERMINISTIC_BACKOFF_SECONDS[max(0, idx)]
             else:
@@ -181,7 +208,9 @@ class DailyAttemptGate:
                 return False, "backoff"
         return True, "ok"
 
-    def record_failure(self, job_key: str, local_date: str, now: float, reason: str | None) -> GaveUp | None:
+    def record_failure(
+        self, job_key: str, local_date: str, now: float, reason: str | None, policy: AttemptPolicy | None = None
+    ) -> GaveUp | None:
         """Count one failure. Returns a GaveUp when this failure ends the date."""
         state = self._jobs.get(job_key)
         if state is None or state.local_date != local_date:
@@ -192,9 +221,11 @@ class DailyAttemptGate:
         state.last_failure_at = now
         state.last_failure_class = klass
         state.last_failure_reason = (reason or "")[:1000] or None
-        if not state.gave_up and (
-            state.deterministic >= MAX_DETERMINISTIC_ATTEMPTS or state.unknown >= MAX_UNKNOWN_ATTEMPTS
-        ):
+        if policy is not None:
+            spent = state.attempts >= policy.max_attempts
+        else:
+            spent = state.deterministic >= MAX_DETERMINISTIC_ATTEMPTS or state.unknown >= MAX_UNKNOWN_ATTEMPTS
+        if not state.gave_up and spent:
             state.gave_up = True
             self._persist()
             return GaveUp(local_date, state.attempts, state.last_failure_reason, klass)
@@ -216,8 +247,12 @@ async def run_gated_daily_tick(
     execute: Callable[[], Awaitable[DailyAttemptResult]],
     on_completed: Callable[[str], Awaitable[None]],
     on_gave_up: Callable[[GaveUp], Awaitable[None]],
+    resting: Callable[[], Awaitable[bool]] | None = None,
 ) -> str:
     """One scheduler tick for one daily job. Returns what happened, for logs/tests.
+
+    ``resting``: is Orion's model host powered down on purpose (orion/rest_mode)? Then the job is not tried, spends no
+    attempt and never gives up; the first tick after the wake runs it, while its date is still due.
 
     ``due`` and ``local_date`` come from the caller's ``should_run_daily`` (plus
     its run-on-startup rule); ``on_completed`` sets the done-today cursor.
@@ -230,6 +265,8 @@ async def run_gated_daily_tick(
     allowed, why = gate.may_attempt(job_key, local_date, now)
     if not allowed:
         return why
+    if resting is not None and await resting():
+        return "resting"
     result = await execute()
     if result.completed:
         gate.record_success(job_key)

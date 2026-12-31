@@ -23,13 +23,15 @@ on:
       - 'tests/test_biometrics_grammar_extract.py'
       - 'tests/test_fleet_roster_coverage.py'
       - 'tests/test_offline_node_stuck_pressure.py'
-      - 'tests/test_biometrics_silent_node_exclusion.py'
       - 'tests/test_biometrics_room_hints_excluded.py'
       - 'orion/schemas/prediction_error_definitions.py'
       - 'orion/telemetry/biometrics_pipeline.py'
       - 'tests/test_act_energy_measurements.py'
       - 'services/orion-biometrics/app/metrics.py'
       - 'services/orion-biometrics/app/settings.py'
+      - 'services/orion-biometrics/app/utils.py'
+      - 'orion/sensors/gpu_host_stats.sh'
+      - 'services/orion-biometrics/tests/test_gpu_collector.py'
       - 'services/orion-biometrics/tests/test_container_cpu.py'
       - '.github/workflows/biometrics-loop-tests.yml'
   push:
@@ -50,26 +52,36 @@ on:
       - 'tests/test_biometrics_grammar_extract.py'
       - 'tests/test_fleet_roster_coverage.py'
       - 'tests/test_offline_node_stuck_pressure.py'
-      - 'tests/test_biometrics_silent_node_exclusion.py'
       - 'tests/test_biometrics_room_hints_excluded.py'
       - 'orion/schemas/prediction_error_definitions.py'
       - 'orion/telemetry/biometrics_pipeline.py'
       - 'tests/test_act_energy_measurements.py'
       - 'services/orion-biometrics/app/metrics.py'
       - 'services/orion-biometrics/app/settings.py'
+      - 'services/orion-biometrics/app/utils.py'
+      - 'orion/sensors/gpu_host_stats.sh'
+      - 'services/orion-biometrics/tests/test_gpu_collector.py'
       - 'services/orion-biometrics/tests/test_container_cpu.py'
       - '.github/workflows/biometrics-loop-tests.yml'
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   biometrics-loop:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
-          python-version: '3.12'
+          python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: services/orion-biometrics/requirements.txt
       - run: pip install pytest pydantic PyYAML requests
       - name: Reducers, organ, catalog, retired-host prune
         run: |
@@ -83,16 +95,21 @@ jobs:
             tests/test_biometrics_grammar_extract.py \
             tests/test_fleet_roster_coverage.py \
             tests/test_offline_node_stuck_pressure.py \
-            tests/test_biometrics_silent_node_exclusion.py \
             tests/test_biometrics_room_hints_excluded.py
       # Act energy cost (2026-10-29): per-card watts/VRAM, per-container CPU watt split, and the
       # collector's cgroup read.
       - name: Per-card and per-container energy measurements
         run: python -m pytest -q -p no:cacheprovider tests/test_act_energy_measurements.py
-      - name: Collector per-container CPU
+      # test_gpu_collector.py: a failed or partial GPU read (issue #5345).
+      - name: Collector per-container CPU and GPU reads
         working-directory: services/orion-biometrics
         env:
           PYTHONPATH: .:../..
         run: |
           pip install -r requirements.txt
-          python -m pytest -q -p no:cacheprovider tests/test_container_cpu.py
+          python -m pytest -q -p no:cacheprovider tests/test_container_cpu.py tests/test_gpu_collector.py
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: services/orion-biometrics/requirements.txt

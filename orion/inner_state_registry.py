@@ -61,8 +61,6 @@ from orion.schemas.field_state import FieldStateV1
 from orion.schemas.repair_pressure_appraisal import RepairPressureAppraisalV1
 from orion.schemas.telemetry.biometrics import BiometricsClusterV1
 from orion.schemas.telemetry.system_health import EquilibriumSnapshotV1
-from orion.schemas.telemetry.field_channel_corpus import FieldChannelCorpusRowV1
-from orion.schemas.telemetry.field_channel_anomaly_score import FieldChannelAnomalyScoreV1
 from orion.schemas.telemetry.mood_arc import MoodArcCorpusRowV1, MoodArcEncoderManifestV1
 from orion.schemas.telemetry.transport_baseline_hourly import TransportBaselineHourlyV1
 from orion.schemas.self_signal_outcome import SelfSignalOutcomeAssociationV1
@@ -257,7 +255,8 @@ REGISTRY: tuple[InnerStateSignal, ...] = (
                         "substrate-runtime restart."
                     ),
                     polarity="higher_is_better",
-                    prompt_sites=("services.orion-thought.app.reverie:build_reverie_context",),
+                    # Shown to reverie until 2026-11-24 (reverie_narrate's context, retired).
+                    prompt_sites=(),
                 ),
             ),
         ),
@@ -270,8 +269,9 @@ REGISTRY: tuple[InnerStateSignal, ...] = (
             "listed below."
         ),
         cognition_consumers=(
-            "services.orion-thought.app.broadcast_reader:read_latest_broadcast",
-            "services.orion-thought.app.chain:run_reverie_chain",
+            # Reveries that ask (2026-11-24): the quiet gate reads the log's last tick with a winner;
+            # a winner no longer starts a reverie (the coalition-narration chain was retired).
+            "services.orion-thought.app.store:load_quiet_gate_rows",
         ),
         notes=(
             "Rung 3: the selected coalition of the latest workspace "
@@ -335,9 +335,10 @@ REGISTRY: tuple[InnerStateSignal, ...] = (
                     absent_means="None when the broadcast lane is stale.",
                 ),
             ),
-            # :175-217 _unconditional_prediction_error_confidence = 1 - mean
-            # PE over active domains; None with no active domain. Live 3
-            # days: median 0.977, p5 0.79.
+            # _unconditional_prediction_error_confidence = 1 - mean PE over
+            # ACTIVE_INFERENCE_DOMAINS; None with no active domain. Since
+            # 2026-11-24 (#3576, execution retired) the set is empty, so this
+            # reads None on every tick. Before: median 0.977, p5 0.79.
             (
                 "prediction_error_confidence",
                 MetricSemantics(
@@ -351,7 +352,9 @@ REGISTRY: tuple[InnerStateSignal, ...] = (
                     absent_means=(
                         "None when no active domain has a fresh reading (each "
                         "drops after 1800 s, orion/substrate/"
-                        "prediction_error_freshness.py:26)."
+                        "prediction_error_freshness.py:26). Since 2026-11-24 "
+                        "ACTIVE_INFERENCE_DOMAINS is empty (execution retired, "
+                        "#3576), so it is None on every tick."
                     ),
                     polarity="higher_is_better",
                 ),
@@ -884,116 +887,9 @@ REGISTRY: tuple[InnerStateSignal, ...] = (
             "transport_baseline_hourly.timeout_count (gpu_pool_wait keys excluded). "
             "Circular pairs (signal computed from, or sharing a short upstream with, "
             "the outcome) are verdict excluded_circular and never rendered: "
-            "execution x turn_failed / response_repair, chat x response_repair "
-            "(CIRCULAR_PAIRS; bus_synaptic x rpc_timeout left with the retired node, 2026-11)."
-        ),
-    ),
-    InnerStateSignal(
-        signal_id="field_channel_anomaly_score.v1",
-        schema=FieldChannelAnomalyScoreV1,
-        producer_service="orion-field-digester",
-        cadence=Cadence.PER_TICK,
-        composition_status=CompositionStatus.SHADOW,
-        shadow_reason=(
-            "Reaches cognition through the telemetry_anomaly metacog trigger "
-            "(one LLM metacog entry per anomaly episode), not through a "
-            "composed self-state."
-        ),
-        cognition_consumers=(
-            "services.orion-equilibrium-service.app.telemetry_anomaly_metacog_gate:evaluate_telemetry_anomaly_episode",
-            # Brain frame field_anomaly region (worker._field_channel_anomaly_listener_loop,
-            # a method -- named by service, the form the lineage resolver supports).
-            "orion-substrate-runtime",
-        ),
-        # Semantics (2026-10-13), read from services/orion-field-digester/app/
-        # anomaly_scorer.py:score_latest and the v4 manifest's training stats.
-        semantics=(
-            (
-                "recon_loss",
-                MetricSemantics(
-                    value_kind="level",
-                    rest=(
-                        "mean squared reconstruction error of the latest 30-row "
-                        "(~60s) window of 37 field channels under the active "
-                        "mood-arc encoder. Calm = near the encoder's held-out "
-                        "median (v4: p50 0.0016, p95 0.0048); never exactly 0. "
-                        "The telemetry_anomaly trigger flags > p95 x "
-                        "EQUILIBRIUM_METACOG_TELEMETRY_ANOMALY_THRESHOLD_MULTIPLIER "
-                        "(3.0, uncalibrated)."
-                    ),
-                    sparsity="per_tick",
-                    absent_means=(
-                        "no row for a minute = scorer not loaded, inside its "
-                        "startup grace, or the buffer has under 30 rows -- not calm."
-                    ),
-                    polarity="higher_is_worse",
-                ),
-            ),
-            (
-                "mean_signed_deviation",
-                MetricSemantics(
-                    value_kind="level",
-                    rest=(
-                        "0.0 = reconstruction errors cancel (the 'mixed' "
-                        "direction); positive = channels above what the encoder "
-                        "expects (elevated), negative = below (depressed). "
-                        "0.0 is also the fallback when attribution_ok is false."
-                    ),
-                    sparsity="per_tick",
-                ),
-            ),
-        ),
-        notes=(
-            "One score per 60s scoring window (FIELD_CHANNEL_ANOMALY_CHECK_"
-            "INTERVAL_SEC) on orion:field_channel:anomaly_score. Since "
-            "2026-10-13 EVERY score -- flagged or not -- is persisted by "
-            "orion-sql-writer to field_channel_anomaly_score; before that only "
-            "flagged windows survived (as metacog_trigger rows), so the "
-            "threshold multiplier could not be fit from the calm side of the "
-            "distribution. Consumers: orion-equilibrium-service's episode gate "
-            "(orion/metacog/anomaly_episode.py -- one trigger per anomaly "
-            "episode, task_execution-led windows during a harness turn left to "
-            "the chat_turn trigger) and orion-substrate-runtime's brain frame "
-            "(field_anomaly region). Replay: scripts/analysis/"
-            "replay_telemetry_anomaly_episodes.py."
-        ),
-    ),
-    InnerStateSignal(
-        signal_id="field_channel_corpus.v1",
-        schema=FieldChannelCorpusRowV1,
-        producer_service="orion-field-digester",
-        cadence=Cadence.PER_TICK,
-        composition_status=CompositionStatus.REHEARSAL,
-        cognition_consumers=(),
-        notes=(
-            "Item 1 v2 of docs/superpowers/specs/2026-07-13-felt-state-arc-"
-            "roadmap-spec.md -- the corrected raw-substrate corpus "
-            "collector, superseding mood_arc_corpus.v1 as roadmap item 2's "
-            "intended input. Same session finding: a full pass at item 2 "
-            "(a windowed autoencoder, feat/mood-arc-encoder-cli) found that "
-            "any 'trajectory structure' detected in mood_arc_corpus.v1 was "
-            "almost entirely explained by orion-field-digester's own "
-            "apply_decay(0.92) leaky-integrator mechanism, not anything "
-            "emergent -- because that corpus captured "
-            "_phi_from_self_state()'s OUTPUT (four already-smoothed, "
-            "already hand-weighted scalars: coherence/energy/novelty/"
-            "valence), not raw substrate. This corpus instead captures "
-            "collect_field_channel_pressures()'s flat channel-name-keyed "
-            "dict (orion/self_state/scoring.py) -- the merged node_vectors/"
-            "capability_vectors pressures BEFORE any dimension-level hand-"
-            "weighting is applied. It still carries apply_decay(0.92) "
-            "(baked in at the point FieldStateV1 itself is computed -- "
-            "unavoidable without touching the digester's own decay "
-            "mechanism, out of scope here), but it is NOT additionally "
-            "hand-composited into 4 scalars, which is the corrected layer "
-            "to test for genuine emergent structure. mood_arc_corpus.v1 "
-            "keeps running, untouched, real data for what it is -- this is "
-            "additive, not a replacement in the running-system sense. Off "
-            "by default (FIELD_CHANNEL_CORPUS_PATH empty). Row width is "
-            "NOT fixed -- channels is a variable-key dict, not four named "
-            "float fields; a future rework of scripts/fit_mood_arc_"
-            "encoder.py (not this patch) will need to handle that directly "
-            "rather than assume MoodArcCorpusRowV1's fixed shape."
+            "none live today (CIRCULAR_PAIRS is empty: execution x turn_failed / "
+            "response_repair left with node:substrate.execution 2026-11-24, #3576; "
+            "chat and bus_synaptic pairs left with their retired nodes, 2026-11)."
         ),
     ),
     InnerStateSignal(
@@ -1110,7 +1006,12 @@ REGISTRY: tuple[InnerStateSignal, ...] = (
             "and its v4 section. Since 2026-11-07 (ladder retirement PR 6) "
             "action_warrant is computed in-process by orion-field-digester "
             "(its source table, substrate_proposal_frames, retired); the live "
-            "lookup carries the other 5."
+            "lookup carries the other 5. "
+            "LIVE CONSUMER RETIRED 2026-12-02 (#4310): the anomaly scorer above, "
+            "its bus channel, the brain-frame field_anomaly region, the Hub "
+            "Mood Arc Status tab and the telemetry_anomaly metacog trigger were "
+            "all deleted after v4 flagged 100% of windows every day. This entry "
+            "now names only the offline CLI and the trained artifacts on disk."
         ),
     ),
     InnerStateSignal(
@@ -1167,11 +1068,10 @@ REGISTRY: tuple[InnerStateSignal, ...] = (
             "Persisted log of the per-loop salience stamped on OpenLoopV1 "
             "(orion/substrate/attention/scoring.py:192-200). The same value "
             "reaches the stance prompt through the chat attention frame; the "
-            "trace table itself is read by Hub's attention-loops view."
+            "trace table itself is read by the temporal self and the decay digest."
         ),
         cognition_consumers=(
             "services.orion-cortex-exec.app.chat_stance:build_chat_stance_inputs",
-            "services.orion-thought.app.reverie:build_reverie_context",
         ),
         semantics=(
             # orion/substrate/attention/salience.py:128-178
@@ -1197,9 +1097,10 @@ REGISTRY: tuple[InnerStateSignal, ...] = (
         ),
         notes=(
             "Writers: services/orion-cortex-exec/app/"
-            "chat_attention_salience_trace.py (chat lane) and services/"
-            "orion-thought/app/store.py:284-305 (reverie lane), table "
-            "attention_salience_trace."
+            "chat_attention_salience_trace.py (chat lane), table "
+            "attention_salience_trace. The reverie lane (orion-thought) wrote "
+            "scope='reverie' rows until 2026-11-24, when the narration chain "
+            "that stamped them was retired."
         ),
     ),
     InnerStateSignal(
@@ -1478,8 +1379,8 @@ REGISTRY: tuple[InnerStateSignal, ...] = (
             "orion.reverie.baseline:schedule "
             "(strained defers a due visual baseline image by retry_sec; moved from "
             "orion-proposal-runtime 2026-11-05, ladder retirement PR 2)",
-            "services.orion-thought.app.chain:_next_chain_sleep_sec "
-            "(strained doubles the pause between reverie chains)",
+            "services.orion-thought.app.reverie:live_deps "
+            "(the reverie quiet gate: a reverie starts only while the level reads idle)",
             "services.orion-hub.scripts.api_routes:_mutation_arousal_level -> "
             "orion.substrate.mutation_pressure:PressureAccumulator.ready_for_proposal "
             "(no self-modification proposal while strained)",
@@ -1489,8 +1390,8 @@ REGISTRY: tuple[InnerStateSignal, ...] = (
             "the level itself never competes)",
             "services.orion-durable-runs.app.temporal_self_chronicle:Chronicler -> "
             "orion.temporal_self.arcs:_fold_strain (strain loop part 1: one `strain` arc per "
-            "episode from the arousal_transition rows; read by the chat stance cue, the Day "
-            "letter and the reverie arc block)",
+            "episode from the arousal_transition rows; read by the chat stance cue and the Day "
+            "letter)",
         ),
         notes=(
             "Temporal Self rev 4 (PR #2369) R3. Inputs: E1 Juniper turns "
@@ -1550,7 +1451,8 @@ REGISTRY: tuple[InnerStateSignal, ...] = (
         notes=(
             "Self-monitor organ (rung 6) patch 2, docs/superpowers/specs/2026-10-20-self-monitor-organ-"
             "design.md. Inputs: grammar_acts, prediction_turn_self_bet, prediction_action_bet, "
-            "prediction_forecast (champion), vision_percept_expectation (orion/self_monitor/collect.py). "
+            "prediction_forecast (champion), vision_percept_expectation, orion_ask, prediction_bill_forecast, "
+            "prediction_reachable_forecast (orion/self_monitor/collect.py). "
             "NOT independent of those sources' own graders: forecast coverage is prediction_forecast."
             "in_80, act outcomes are grammar_acts' own; the organ re-reads them per faculty, it adds "
             "no sensor. Transport: Redis orion:self_monitor:latest + GET /self_monitor/state; history: "
@@ -1773,9 +1675,11 @@ REGISTRY: tuple[InnerStateSignal, ...] = (
             "design: no prices and no reader until Patch B (Budget) and Patch C (Choice). "
             "Heat is read from the regulate step's own cabinet inputs (same source as "
             "regulation.state.v1's S1), so it is NOT independent of arousal's cabinet "
-            "reflex -- a mirror in a different unit, not a new signal. Known overcount: "
-            "lane slot-seconds count a durable-run hold and its child calls (which run in "
-            "the hold's slot) separately, because gpu_pool_events carry no hold_lease_id."
+            "reflex -- a mirror in a different unit, not a new signal. Lane slot-seconds: "
+            "a child call that runs inside a durable-run hold's slot is NOT counted again "
+            "since Patch B1 (orion/physiology/body.py _lease_intervals reads hold_lease_id "
+            "from gpu_pool_leases; warning lane_child_leases_in_hold_slots:<n> counts the "
+            "skips). Ticks before Patch B1 (PR #2911) can hold that double count."
         ),
     ),
     InnerStateSignal(

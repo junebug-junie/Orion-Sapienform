@@ -52,6 +52,13 @@ class Settings(BaseSettings):
     # Accepted world-pulse reading links are one bounded external candidate in
     # the world-first contest. Chat always yields reading on the same tick.
     attention_world_reading_enabled: bool = Field(True, alias="ATTENTION_WORLD_READING_ENABLED")
+    # world:play (game company patch 4, orion.attention.world_first.play_candidate): someone plays on the Retro
+    # service. Competes only while Orion watches the open sitting; chat always wins over it.
+    attention_world_play_enabled: bool = Field(True, alias="ATTENTION_WORLD_PLAY_ENABLED")
+    # world:play hunger (2026-11-25): while Orion watches, play competes on how long attention has gone
+    # without it in this sitting (orion.attention.world_first.play_hunger, tau PLAY_HUNGER_TAU_SEC), not on the
+    # top tenth of its own week; a win resets it. false = the band rule exactly. Ships on (Juniper's rule).
+    attention_world_play_hunger_enabled: bool = Field(True, alias="ATTENTION_WORLD_PLAY_HUNGER_ENABLED")
     # Event-written body nodes (glossary semantics: one reading per event,
     # carried forward) compete only for 300 s after the event that wrote
     # them, fading in rank (orion.attention.world_first.
@@ -60,7 +67,7 @@ class Settings(BaseSettings):
     attention_event_decay_enabled: bool = Field(True, alias="ATTENTION_EVENT_DECAY_ENABLED")
     # Continuous body signals must last (spec docs/superpowers/specs/2026-10-16-
     # attention-continuous-signal-quota-design.md, option (b)). A body node the
-    # glossary marks as read every tick (biometrics, bus_synaptic) qualifies
+    # glossary marks as read every tick (none today: biometrics, bus_synaptic retired 2026-11) qualifies
     # only when hot for more than 300 s of the last 600 s of its own readings
     # and hot now (orion.attention.sustained). false = today's verdict exactly.
     # Ships on (Juniper's rule).
@@ -97,6 +104,12 @@ class Settings(BaseSettings):
     )
     channel_goal_proposal: str = Field(
         "orion:memory:goals:proposed", alias="CHANNEL_GOAL_PROPOSAL"
+    )
+    # Integration gate (act consequence bets Patch 2, #3953): once per new goal episode the producer reads Orion's
+    # now (GET /temporal-self/now?organ=field_goals) on orion-durable-runs and closes it with its cites
+    # (app/goal_now.py). Empty = no now read (the goal itself is unaffected).
+    attention_durable_runs_url: str = Field(
+        "http://orion-athena-durable-runs:8121", alias="ATTENTION_DURABLE_RUNS_URL"
     )
     # Health monitor -> orion-notify attention alerts. Edge-triggered (fires only
     # on healthy->unhealthy transitions), not polled-and-spammed.

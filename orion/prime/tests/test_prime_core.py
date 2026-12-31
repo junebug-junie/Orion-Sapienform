@@ -33,7 +33,7 @@ def _snap(**kw) -> PrimeSnapshotV1:
 
 def test_first_tick_wakes_and_a_quiet_tick_after_a_thought_does_not():
     state = observe(PrimeStateV1(), _snap(), T0)
-    assert any("first wake" in c for c in state.pending_changes) and wants_to_think(state, T0, refractory=REFRACTORY)
+    assert any("first wake" in c.text for c in state.pending_changes) and wants_to_think(state, T0, refractory=REFRACTORY)
     thought = state.model_copy(update={"pending_changes": [], "last_thought_at": T0})
     again = observe(thought, _snap(), T0 + timedelta(seconds=15))
     assert again.pending_changes == [] and not wants_to_think(again, T0 + timedelta(minutes=5), refractory=REFRACTORY)
@@ -62,7 +62,7 @@ def test_a_concern_not_kept_for_a_day_fades_and_says_so():
     state = PrimeStateV1(concerns=[concern], seen_active_arc_id="arc1", seen_binding=[],
                          last_thought_at=T0)
     state = observe(state, _snap(), T0 + CONCERN_TTL + timedelta(minutes=1))
-    assert state.concerns == [] and "old worry" in state.pending_changes[-1]
+    assert state.concerns == [] and "old worry" in state.pending_changes[-1].text
 
 
 def test_the_refractory_interval_holds_even_with_changes():
@@ -77,9 +77,12 @@ def test_the_refractory_interval_holds_even_with_changes():
 def test_the_frame_marks_every_failed_read_as_a_gap_never_calm():
     frame = build_frame(PrimeStateV1(pending_changes=["first wake"]),
                         FrameInputs(now=T0, body_error="URLError: refused", temporal_error="timeout",
-                                    curiosity_error="HTTPError 500"))
+                                    pending_focus_error="HTTPError 500"))
     assert "(unavailable: URLError: refused)" in frame and "(unavailable: timeout)" in frame
-    assert "(unavailable: HTTPError 500)" in frame and "- first wake" in frame
+    assert "(whether a focus is waiting for the next run is unknown: HTTPError 500)" in frame and "- first wake" in frame
+    # Not read at all is a named gap too, never "no focus waiting".
+    unread = build_frame(PrimeStateV1(), FrameInputs(now=T0))
+    assert "(unavailable: whether a focus is waiting was not read)" in unread
 
 
 def test_a_held_back_question_is_shown_as_held_back():
@@ -95,6 +98,7 @@ def test_an_answer_that_does_not_parse_is_a_failed_thought(parsed):
     assert answer is None and err
 
 
+@pytest.mark.usefixtures("three_slots")
 def test_apply_edits_concerns_and_never_trusts_an_id_the_frame_did_not_show():
     c1 = PrimeConcernV1(concern_id="c1", text="keep", opened_at=T0, last_evidence_at=T0)
     c2 = PrimeConcernV1(concern_id="c2", text="drop me", opened_at=T0, last_evidence_at=T0)
@@ -236,12 +240,13 @@ def test_a_move_can_cite_the_concern_added_in_the_same_answer():
 
 
 def test_only_a_thought_keeping_a_concern_renews_it():
-    """Live 10-30: an energy concern tied to a conversation arc was renewed by that conversation."""
+    """Live 10-30: an energy concern tied to a conversation arc was renewed by that conversation. Evidence clock off
+    (the default for apply_answer): a keep renews. With it on, see test_prime_evidence_clock.py."""
     concern = PrimeConcernV1(concern_id="c1", text="energy", arc_id="arc1", opened_at=T0, last_evidence_at=T0)
     state = PrimeStateV1(concerns=[concern], seen_active_arc_id="arc1", seen_binding=[], last_thought_at=T0)
     later = T0 + CONCERN_TTL + timedelta(hours=1)
     faded = observe(state, _snap(), later)
-    assert faded.concerns == [] and "not kept" in faded.pending_changes[-1]
+    assert faded.concerns == [] and "nothing renewed it" in faded.pending_changes[-1].text
     keep = PrimeAnswerV1.model_validate({"concerns": {"keep": ["c1", "ghost"]}})
     applied = apply_answer(state, keep, now=T0 + timedelta(hours=20), arc_ids=[], focus_pending=False)
     assert applied.state.concerns[0].last_evidence_at == T0 + timedelta(hours=20) and applied.kept == ["c1"]
@@ -265,7 +270,7 @@ def test_a_treated_focus_is_gone_only_when_neither_pending_nor_taken():
 
 # --- concerns as graded acts (Prime step 1) --------------------------------------------------------
 
-from orion.prime.state import MAX_CONCERN_RECORD, close_concern, track_record  # noqa: E402
+from orion.prime.state import CONCERN_RECORD_KEPT, MAX_CONCERN_RECORD, close_concern, track_record  # noqa: E402
 
 ARC = "8d87adeca2ce06a5"
 
@@ -330,20 +335,20 @@ def test_a_concern_held_past_its_horizon_lapses_once_and_stays_held():
     late = T0 + timedelta(seconds=pa.CONCERN_HORIZON_SEC + 60)
     lapsed = pa.lapse_concerns(state, late)
     assert lapsed.concerns[0].graded == "lapsed" and [r.end for r in lapsed.concern_record] == ["lapsed"]
-    assert any("lapsed" in c for c in lapsed.pending_changes)
+    assert any("lapsed" in c.text for c in lapsed.pending_changes)
     assert pa.lapse_concerns(lapsed, late + timedelta(hours=1)).concern_record == lapsed.concern_record
     # a not-yet-opened act (legacy concern before its first tick) never lapses
     assert pa.lapse_concerns(PrimeStateV1(concerns=[_held(act_opened_at=None)]), late).concern_record == []
 
 
-def test_the_record_keeps_every_unpublished_close_and_the_last_twenty_published():
+def test_the_record_keeps_every_unpublished_close_and_the_last_sixty_published():
     state = PrimeStateV1()
-    for i in range(MAX_CONCERN_RECORD + 5):
+    for i in range(CONCERN_RECORD_KEPT + 5):
         state = close_concern(state, _held(f"c{i}"), end="faded", now=T0, note="")
         state = state.model_copy(update={"concern_record": [r.model_copy(update={"published": True})
                                                             for r in state.concern_record]})
     state = close_concern(state, _held("new"), end="dropped", now=T0, note="")
-    assert len(state.concern_record) == MAX_CONCERN_RECORD + 1 and not state.concern_record[-1].published
+    assert len(state.concern_record) == CONCERN_RECORD_KEPT + 1 and not state.concern_record[-1].published
     assert track_record(state).startswith(f"last {MAX_CONCERN_RECORD} concerns")
 
 
@@ -363,13 +368,15 @@ def _move(question, why="w", refs=None):
                                                   **({"refs": refs} if refs is not None else {})}})
 
 
-def test_a_move_citing_an_id_in_text_but_not_in_refs_is_refused():
+def test_a_move_citing_an_id_in_text_but_not_in_refs_still_goes():
+    # 2026-12-23: before, 13 of 66 refused moves in 14 days were this. An arc id becomes a ref; any other id leaves the text.
     applied = apply_answer(PrimeStateV1(), _move(f"What happens in arc {ARC}?"), now=T0, arc_ids=[ARC],
                            focus_pending=False)
-    assert applied.move is None and ARC in applied.move_refusal and "refs" in applied.move_refusal
-    applied = apply_answer(PrimeStateV1(), _move("Why?", why="concern e474869546ec4641 again"), now=T0, arc_ids=[],
+    assert applied.move_refusal is None and [r.id for r in applied.refs] == [ARC]
+    state = PrimeStateV1(concerns=[_held("e474869546ec4641")])
+    applied = apply_answer(state, _move("Why?", why="concern e474869546ec4641 again"), now=T0, arc_ids=[],
                            focus_pending=False)
-    assert applied.move is None and "e474869546ec4641" in applied.move_refusal
+    assert applied.move.why == "concern again" and applied.refs == []
 
 
 def test_a_move_with_its_ids_in_refs_passes_with_the_refs():
@@ -379,10 +386,11 @@ def test_a_move_with_its_ids_in_refs_passes_with_the_refs():
     assert f"refs arc:{ARC}" in summary_note(applied)
 
 
-def test_a_malformed_ref_refuses_the_move_not_the_thought():
+def test_a_malformed_ref_is_dropped_with_a_warning_and_the_question_goes():
     applied = apply_answer(PrimeStateV1(), _move("What heats the cabinet?", refs=[{"kind": "run", "id": "34d7345e36e7"}]),
                            now=T0, arc_ids=[], focus_pending=False)
-    assert applied.move is None and "kinds: arc, act" in applied.move_refusal and applied.state.thoughts_total == 1
+    assert applied.move is not None and applied.refs == [] and applied.state.thoughts_total == 1
+    assert any("kinds: arc, act" in w for w in applied.warnings)
 
 
 def test_the_same_drop_listed_twice_closes_once_and_never_crashes_the_thought():
@@ -420,3 +428,71 @@ def test_energy_money_splits_idle_from_activity_and_never_invents_per_organ_cost
     assert _energy_lines(FrameInputs(now=T0, energy={"money": {}}))[0] == "(no machine figures in the report)"
     frame = build_frame(PrimeStateV1(pending_changes=["x"]), FrameInputs(now=T0, energy=live))
     assert "ENERGY MONEY:" in frame and "attention:juniper" not in frame.split("ENERGY MONEY:")[1].split("\n\n")[0]
+
+
+# --- a held concern's event in a move's refs (#3609) ----------------------------------------------
+
+LETTER_THREAD = "orion_day_letter:2026-11-13#thread0"
+
+
+def _letter_move(concern_id=None):
+    return PrimeAnswerV1.model_validate({"move": {
+        "kind": "curiosity_focus", "question": "Why did the walkway render break?", "why": "letter thread 0",
+        **({"concern_id": concern_id} if concern_id else {}),
+        "refs": [{"kind": "act", "id": LETTER_THREAD}]}})
+
+
+def test_a_letter_thread_written_as_an_act_ref_moves_on_its_concern():
+    """11-16: Prime put a letter thread's event_ref in refs as kind act and was refused ("act id must look like
+    act_ + 24 hex"). The thread is a held concern: the move goes with that concern_id and no openable ref."""
+    state = PrimeStateV1(concerns=[_held("lt0", event_ref=LETTER_THREAD), _held("other")])
+    applied = apply_answer(state, _letter_move(), now=T0, arc_ids=[], focus_pending=False)
+    assert applied.move_refusal is None and applied.move is not None
+    assert applied.move.concern_id == "lt0" and applied.refs == []
+    assert any("lt0" in w and "concern_id" in w for w in applied.warnings)
+    applied = apply_answer(state, _letter_move("lt0"), now=T0, arc_ids=[], focus_pending=False)
+    assert applied.move is not None and applied.move.concern_id == "lt0"
+
+
+def test_a_concern_ref_that_contradicts_the_moves_concern_id_keeps_the_moves_own():
+    state = PrimeStateV1(concerns=[_held("lt0", event_ref=LETTER_THREAD), _held("other")])
+    applied = apply_answer(state, _letter_move("other"), now=T0, arc_ids=[], focus_pending=False)
+    assert applied.move.concern_id == "other" and applied.refs == []
+    assert any("lt0" in w and "kept" in w for w in applied.warnings)
+
+
+def test_a_letter_thread_no_concern_holds_is_dropped():
+    applied = apply_answer(PrimeStateV1(concerns=[_held("other")]), _letter_move(), now=T0, arc_ids=[],
+                           focus_pending=False)
+    assert applied.move is not None and applied.move.concern_id is None and applied.refs == []
+    assert any("act_ + 24 hex" in w for w in applied.warnings)
+
+
+def test_the_system_prompt_says_a_concerns_event_is_reached_by_concern_id():
+    from orion.prime.thought import system_prompt
+    for events in (False, True):
+        text = system_prompt(None, events=events)
+        assert "letter thread" in text and "concern_id" in text.split("letter thread", 1)[1][:200]
+
+
+def test_new_with_the_new_concerns_own_event_in_refs_moves_on_that_concern():
+    """Review finding: in event mode a concern added this answer holds its event_id; "new" plus that event in
+    refs must not be refused for naming a concern_id the model cannot know yet."""
+    answer = PrimeAnswerV1.model_validate({
+        "concerns": {"add": [{"text": "walkway render", "event_id": "evt-abc"}]},
+        "move": {"kind": "curiosity_focus", "question": "Why?", "why": "w", "concern_id": "new",
+                 "refs": [{"kind": "act", "id": "evt-abc"}]}})
+    applied = apply_answer(PrimeStateV1(), answer, now=T0, arc_ids=[], focus_pending=False, event_ids=["evt-abc"])
+    assert applied.move_refusal is None and applied.move.concern_id == applied.added[0]
+
+
+def test_two_refs_naming_different_concerns_go_without_one_and_a_later_refusal_claims_nothing_was_used():
+    state = PrimeStateV1(concerns=[_held("lt0", event_ref=LETTER_THREAD), _held("lt1", event_ref="turn:t1")])
+    answer = PrimeAnswerV1.model_validate({"move": {
+        "kind": "curiosity_focus", "question": "Why?", "why": "w",
+        "refs": [{"kind": "act", "id": LETTER_THREAD}, {"kind": "arc", "id": "turn:t1"}]}})
+    applied = apply_answer(state, answer, now=T0, arc_ids=[], focus_pending=False)
+    assert applied.move.concern_id is None and any("lt0" in w and "lt1" in w for w in applied.warnings)
+    applied = apply_answer(state, _letter_move(), now=T0, arc_ids=[], focus_pending=True)
+    assert applied.move is None and "focus waiting" in applied.move_refusal
+    assert not any("used it as the move's concern_id" in w for w in applied.warnings)

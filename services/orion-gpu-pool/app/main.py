@@ -19,8 +19,11 @@ from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.core.bus.bus_service_chassis import ChassisConfig, HeartbeatOnly, Hunter, Rabbit
 from orion.core.bus.rpc_health_publish import RpcHealthPublisher
+from orion.core.bus.work_queue import RedisStreamWorkQueue
+from redis import asyncio as aioredis
 from orion.gpu_pool.value_order import ValueOrderConfig
 from orion.gpu_pool.config import SWAP_GUARDS, PoolConfig, load_pool_config, ready_body_ok
+from orion.gpu_pool.debug_lane import key_ready, parse_debug_lanes, read_key
 from orion.gpu_pool.discovery import Probe, load_profiles
 from orion.gpu_pool.lease_graph import build_lease_graph
 from orion.schemas.gpu_pool import (
@@ -37,8 +40,10 @@ from orion.schemas.hardware_watch import (
     HARDWARE_WATCH_INCIDENT_CHANNEL, HARDWARE_WATCH_REFLEX_SHED_CHANNEL, HardwareWatchIncidentV1,
     HardwareWatchReflexShedV1,
 )
+from orion.gpu_pool.body_session import BODY_STATE_CHANNEL
+from orion.schemas.physical_body import PhysicalBodyStateV1
 
-from app.controller_alert import build_fault_request, build_perception_request, make_notify_alert
+from app.controller_alert import build_debug_request, build_fault_request, build_perception_request, make_notify_alert
 from app.guards import GuardReader
 from app.orion_shed_store import PostgresOrionShedLedger
 from app.runtime import SLOW_LOCK_MS, PoolRuntime
@@ -54,6 +59,7 @@ _bus: OrionBusAsync | None = None
 _tasks: list[asyncio.Task] = []
 _chassis: list[Any] = []
 _publisher: RpcHealthPublisher | None = None
+_event_stream: RedisStreamWorkQueue | None = None
 _pool: Any = None
 _store: PostgresStore | None = None
 _stop = asyncio.Event()
@@ -108,12 +114,23 @@ async def _probe(client: httpx.AsyncClient, role: str, url: str, kind: str, heal
         return Probe(False, error=f"{type(exc).__name__}: {exc}"[:300], checked_at=now)
 
 
-def make_prober(client: httpx.AsyncClient, cfg: PoolConfig):
+def debug_lanes(text: str, cfg: PoolConfig) -> dict[str, int]:
+    """GPU_POOL_DEBUG_LANES, or no lanes at all when it does not parse: a typo here must not stop the pool, which every
+    model call needs. tests/test_debug_lane_runtime.py parses the value that ships."""
+    try:
+        return parse_debug_lanes(text, cfg)
+    except ValueError as exc:
+        logger.error("gpu_pool_debug_lanes_invalid value=%r err=%s -- no debug lane can open", text, exc)
+        return {}
+
+
+def make_prober(client: httpx.AsyncClient, cfg: PoolConfig, engine_of=lambda role: None):
     """The runtime's prober: each role's backend, and the strict ready contract for a
-    launch-managed service (the runtime passes RoleSpec.discovery_path as ``health``)."""
+    launch-managed service (the runtime passes RoleSpec.discovery_path as ``health``). ``engine_of(role)`` names the
+    engine there when it is not the role's own (PoolRuntime.engine)."""
     async def prober(role, url, kind, health):
         spec = cfg.roles[role]
-        return await _probe(client, role, url, kind, health, spec.backend, strict=spec.discovery_strict)
+        return await _probe(client, role, url, kind, health, engine_of(role) or spec.backend, strict=spec.discovery_strict)
     return prober
 
 
@@ -199,6 +216,16 @@ async def _guards_forever(reader: GuardReader) -> None:
                 pass
 
 
+async def _on_body_state(env: BaseEnvelope) -> None:
+    """Body state -> yield long GPU jobs while the car session is live. Does not command the car."""
+    try:
+        state = PhysicalBodyStateV1.model_validate(env.payload or {})
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("gpu_pool_body_state_invalid err=%s", str(exc)[:300])
+        return
+    runtime.note_body_state(state, runtime.now())
+
+
 async def _on_incident(env: BaseEnvelope) -> None:
     """orion-hardware-watch incident -> the cooling_incident shed signal (U4)."""
     try:
@@ -276,7 +303,7 @@ async def _tick_forever() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global runtime, _bus, _publisher, _pool, _store
+    global runtime, _bus, _publisher, _pool, _store, _event_stream
     from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
     from psycopg_pool import AsyncConnectionPool
 
@@ -290,13 +317,27 @@ async def lifespan(app: FastAPI):
     _chassis.append(heartbeat)
 
     # One pool for the checkpointer and the projection (see feedback: the saver needs a pool).
-    await ensure_checkpoint_schema(_settings.postgres_uri)
-    _pool = AsyncConnectionPool(conninfo=_settings.postgres_uri, min_size=2, max_size=10, open=False,
+    from orion.postgres.checkpoint_setup import refuse_unless_current
+    from orion.postgres.dsn import require_nonempty, with_application_name
+
+    dsn = with_application_name(
+        require_nonempty(_settings.postgres_uri, "GPU_POOL_PG_DSN", "orion_gpu_pool"),
+        "orion-gpu-pool",
+    )
+    await ensure_checkpoint_schema(dsn)
+    _pool = AsyncConnectionPool(conninfo=dsn, min_size=2, max_size=10, open=False,
                                 kwargs=pool_kwargs())
     await _pool.open()
+    from orion.postgres.dsn import require_role
+
+    async with _pool.connection() as conn:
+        row = await (await conn.execute("SELECT current_user")).fetchone()
+        require_role(row["current_user"], "orion_gpu_pool")
     saver = AsyncPostgresSaver(_pool)
-    await saver.setup()
-    _store = PostgresStore(_pool, conninfo=_settings.postgres_uri)
+    # No CREATE on gpu_pool. setup() fails on CREATE TABLE IF NOT EXISTS even when
+    # the tables exist. Skip it when checkpoint_migrations is already current.
+    await refuse_unless_current(_pool, "gpu_pool")
+    _store = PostgresStore(_pool, conninfo=dsn)
     logger.info("gpu_pool_waiting_for_leader_lock")
     await _store.leader()
     logger.info("gpu_pool_leader_acquired")
@@ -321,13 +362,36 @@ async def lifespan(app: FastAPI):
 
     client = httpx.AsyncClient(timeout=_settings.probe_timeout_sec)
 
-    prober = make_prober(client, cfg)
+    prober = make_prober(client, cfg, lambda role: runtime.engine(role))   # only the runtime calls it
+
+    # #3920: the durable copy of every pool event (see app/runtime.py _stream_event). Its own quiet
+    # logger: RedisStreamWorkQueue logs every enqueue at INFO, ~33k lines a day here.
+    event_sink = None
+    if _settings.orion_bus_enabled and _settings.event_stream_enabled:
+        quiet = logging.getLogger("orion-gpu-pool.event_stream")
+        quiet.setLevel(logging.WARNING)
+        # The sink runs inside the runtime lock: socket timeouts on the client (the queue's own
+        # from_url has none) and a hard wait_for bound, so a half-open connection cannot hang leasing.
+        timeout = _settings.event_stream_timeout_sec
+        stream_client = aioredis.from_url(_settings.orion_bus_url, decode_responses=False,
+                                          socket_timeout=timeout, socket_connect_timeout=timeout)
+        _event_stream = RedisStreamWorkQueue(_settings.orion_bus_url, client=stream_client,
+                                             default_maxlen=_settings.event_stream_maxlen, logger_=quiet)
+        stream_key = _settings.event_stream_key
+
+        async def event_sink(env: BaseEnvelope) -> None:
+            await asyncio.wait_for(_event_stream.enqueue(stream_key, env), timeout=timeout)
+
+        logger.info("gpu_pool_event_stream ON key=%s maxlen=%s", stream_key, _settings.event_stream_maxlen)
+    else:
+        logger.info("gpu_pool_event_stream OFF (GPU_POOL_EVENT_STREAM_ENABLED=false or bus off)")
 
     runtime = PoolRuntime(
         cfg=cfg, profiles=profiles, store=_store, graph=build_lease_graph(lambda: cfg, saver), bus=_bus,
         prober=prober, mode=_settings.mode,
         service_name=_settings.service_name, announce_stale_sec=_settings.announce_stale_sec,
-        probe_interval_sec=_settings.probe_interval_sec, state_publish_sec=_settings.state_publish_sec,
+        probe_interval_sec=_settings.probe_interval_sec, probe_timeout_sec=_settings.probe_timeout_sec,
+        state_publish_sec=_settings.state_publish_sec,
         replay_payload_max_bytes=_settings.replay_payload_max_bytes,
         value_order=ValueOrderConfig(enabled=_settings.value_order_enabled, margin=_settings.value_margin,
                                      aging_per_h=_settings.value_aging_per_h),
@@ -348,9 +412,33 @@ async def lifespan(app: FastAPI):
                                             source=_settings.service_name, builder=build_perception_request)
                           if _settings.perception_alert_enabled else None),
         perception_alert_held_sec_per_hour=_settings.perception_alert_held_sec_per_hour,
-        perception_realert_sec=_settings.perception_realert_sec)
+        perception_realert_sec=_settings.perception_realert_sec,
+        event_stream=event_sink,
+        short_system_cap_armed=_settings.short_system_cap_armed,
+        body_session_yield=_settings.body_session_yield,
+        debug_key=lambda: read_key(_settings.debug_key_path), debug_lanes=debug_lanes(_settings.debug_lanes, cfg),
+        debug_idle_sec=_settings.debug_idle_sec,
+        debug_alert=make_notify_alert(_settings.notify_base_url, _settings.notify_api_token,
+                                      source=_settings.service_name, builder=build_debug_request))
+    logger.info("gpu_pool_debug_lanes key_set=%s lanes=%s idle_sec=%s", key_ready(read_key(_settings.debug_key_path)),
+                runtime.debug.caps or "none", _settings.debug_idle_sec)
     # Stage 5.7: every swap seat with a launch block is actuated; pause_actuation is the only stop.
     logger.info("gpu_pool_actuation mode=%s seats=%s", _settings.mode, sorted(runtime.actuated) or "none")
+    from orion.gpu_pool.short_system_cap import below_system_hold_floor, SYSTEM_MAX_HOLD_FLOOR_SEC
+    if below_system_hold_floor(cfg.defaults.system_max_hold_sec):
+        if _settings.short_system_cap_armed:
+            logger.warning(
+                "gpu_pool_short_system_cap_armed system_max_hold_sec=%s floor=%s "
+                "(new system holds limited to verify-live: smoke holders)",
+                cfg.defaults.system_max_hold_sec, SYSTEM_MAX_HOLD_FLOOR_SEC,
+            )
+        else:
+            logger.error(
+                "gpu_pool_short_system_cap_unarmed_alarm system_max_hold_sec=%s floor=%s "
+                "armed=false — refusing ALL new system holds until restored or "
+                "GPU_POOL_SHORT_SYSTEM_CAP_ARMED=true",
+                cfg.defaults.system_max_hold_sec, SYSTEM_MAX_HOLD_FLOOR_SEC,
+            )
     # The actuator's replies are subscribed BEFORE start(): start() asks about a swap the previous
     # process left in flight, and the answer must not arrive to nobody. Lease RPCs start after it.
     results = Hunter(_cfg(), handler=_on_actuate_result, patterns=[GPU_POOL_ACTUATE_RESULT_CHANNEL])
@@ -374,8 +462,13 @@ async def lifespan(app: FastAPI):
     reflex = Hunter(_cfg(), handler=_on_reflex_shed, patterns=[HARDWARE_WATCH_REFLEX_SHED_CHANNEL])
     await reflex.start_background()
     _chassis.append(reflex)
+    body = Hunter(_cfg(), handler=_on_body_state, patterns=[BODY_STATE_CHANNEL])
+    await body.start_background()
+    _chassis.append(body)
     logger.info("gpu_pool_shed enabled=%s orion_shed_enabled=%s channels=%s", _settings.shed_enabled,
                 _settings.orion_shed_enabled, [HARDWARE_WATCH_INCIDENT_CHANNEL, HARDWARE_WATCH_REFLEX_SHED_CHANNEL])
+    logger.info("gpu_pool_body_session_yield enabled=%s channel=%s", _settings.body_session_yield,
+                BODY_STATE_CHANNEL)
     _stop.clear()
     if any(spec.swap and spec.swap.guards for spec in cfg.roles.values()):
         _tasks.append(asyncio.create_task(_guards_forever(GuardReader(cabinet_url=_settings.cabinet_url))))
@@ -408,6 +501,8 @@ async def lifespan(app: FastAPI):
         await client.aclose()
         if _bus is not None:
             await _bus.close()
+        if _event_stream is not None:
+            await _event_stream.client.aclose()  # passed in, so the queue's close() leaves it open
         if _store is not None:
             await _store.close()
         if _pool is not None:
@@ -419,8 +514,24 @@ app = FastAPI(title="orion-gpu-pool", lifespan=lifespan)
 
 @app.get("/health")
 async def health() -> dict[str, Any]:
+    # hold_caps: H6 clocks (#3391 / #4305) plus short-cap arm/floor (PR #4454 r2). Exposed so a
+    # short-cap smoke can capture the effective caps and so a forgotten below-floor edit alarms
+    # without reading image files. ok stays True while the pool serves; the unarmed_alarm flag is
+    # the checkable signal (docker healthcheck only probes HTTP reachability).
+    hold_caps = None
+    if runtime is not None:
+        from orion.gpu_pool.short_system_cap import hold_caps_view
+
+        d = runtime.cfg.defaults
+        hold_caps = hold_caps_view(
+            background_max_hold_sec=d.background_max_hold_sec,
+            system_max_hold_sec=d.system_max_hold_sec,
+            armed=runtime.short_system_cap_armed,
+            floor_sec=float(d.hold_clawback_grace_sec),
+        )
     return {"ok": runtime is not None, "service": _settings.service_name, "mode": _settings.mode,
             "config_digest": runtime.cfg.digest if runtime else None,
+            "hold_caps": hold_caps,
             # state=degraded: serving, but the listed columns are held in memory only (lost on a
             # restart) -- apply the named operator migration or let the background retry heal it.
             "schema": _store.schema_status() if _store is not None else None,
@@ -433,6 +544,8 @@ async def health() -> dict[str, Any]:
             # Stage 7.3: roles above one hold -- configured max_holds, discovered slots, the limit in
             # force and why it is lower (scheduler.hold_cap). Pool state/Hub get holds/max_holds in 7.4.
             "holds": runtime.hold_limits() if runtime else None,
+            # Gated debug lanes: which roles are out of Orion's work now, who opened them and until when.
+            "debug_sessions": runtime.debug.view() if runtime else None,
             "shed": ({**runtime.shed_board.view(runtime.now(), runtime.shed_enabled).as_dict(),
                       "orion_self_shed": runtime.orion_shed.health()} if runtime else None)}
 

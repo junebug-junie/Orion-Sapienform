@@ -10,6 +10,8 @@ from orion.autonomy.models import ActionOutcomeRefV1, FetchedArticleRefV1
 from orion.autonomy.salience import score_article_salience
 
 _FETCH_KIND = "web.fetch.readonly"
+# The search worked and found nothing. A broken search says "fetch failed: ...".
+NO_ARTICLES_SUMMARY = "fetch returned no articles"
 
 @dataclass(frozen=True)
 class EpisodeFetchRequest:
@@ -32,7 +34,7 @@ def _build_summary(result: dict) -> str:
     error = result.get("error")
     if error:
         return f"fetch failed: {error}"
-    return "fetch returned no articles"
+    return NO_ARTICLES_SUMMARY
 
 
 def _parse_articles(result: dict, *, gap_terms: set[str]) -> list[FetchedArticleRefV1]:
@@ -93,7 +95,7 @@ async def execute_readonly_fetch(
         success = False
         articles = []
         aggregate_salience = 0.0
-        summary = f"fetch failed: {exc}"
+        summary = f"fetch failed: {str(exc) or type(exc).__name__}"
 
     outcome = ActionOutcomeRefV1(
         action_id=action_id,

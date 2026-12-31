@@ -16,7 +16,12 @@ from orion.core.bus.rpc_health_publish import rpc_health_publish_loop
 from orion.normalizers.agent_trace import build_agent_trace_summary
 
 # REMOVED: dispatch_metacognition_tick
-from .orchestrator import call_verb_runtime, dispatch_dream_trigger, dispatch_metacog_trigger
+from .orchestrator import (
+    call_verb_runtime,
+    dispatch_dream_trigger,
+    dispatch_metacog_trigger,
+    effective_verb_rpc_timeout_sec,
+)
 from .settings import get_settings
 from .decision_router import DecisionRouter
 from .memory_extractor import handle_memory_history_turn
@@ -433,7 +438,7 @@ async def handle(env: BaseEnvelope) -> BaseEnvelope:
                 correlation_id=str(env.correlation_id),
                 causality_chain=env.causality_chain,
                 trace=env.trace,
-                timeout_sec=float(req.options.get("timeout_sec", 900.0)),
+                timeout_sec=effective_verb_rpc_timeout_sec(req, default_timeout_sec=900.0),
                 router_metadata=route_meta,
             )
         finally:

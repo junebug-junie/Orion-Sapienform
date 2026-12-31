@@ -68,6 +68,11 @@ async def lifespan(app: FastAPI):
     if settings.topic_foundry_drift_daemon:
         logger.info("Starting drift daemon")
         drift_task = asyncio.create_task(drift_daemon_loop())
+    # Mill stranding (issue #4479) is fixed by the age bound on the holder
+    # query, not by a live-process reaper. A reaper that calls
+    # recover_stranded_runs while a BackgroundTasks train is still embedding
+    # can mark that live run failed/complete. Age-bound alone frees the mill
+    # for the next train; startup recovery still cleans restart residue.
     try:
         heartbeat_chassis = build_heartbeat_chassis()
         await heartbeat_chassis.start_background()

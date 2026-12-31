@@ -3,6 +3,7 @@ behind the self-sense eval (Patch A of the 2026-09-08 sense-of-self design).
 No network, no database."""
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from orion.evals.self_sense import (
     lived_answers_from_history_rows,
     lived_ledger_grounding,
     self_definition_version_from_row,
+    pronoun_origin_verdict,
     self_label_hits,
     self_label_score,
 )
@@ -79,7 +81,7 @@ def test_orions_live_answer_scores_its_nodes_and_tables() -> None:
     got = grounded_records(text)
     assert set(got.records) == {
         "node:athena", "node:circe", "node:prometheus",
-        "table:dreams", "table:substrate_reverie_chain", "table:harness_turn_trace",
+        "table:dreams", "table:reverie_question", "table:harness_turn_trace",
         "count:418", "count:492", "date:2026-09-08",
     }
     assert got.score == 9
@@ -184,13 +186,170 @@ def test_schema_forbids_unknown_fields_and_negative_scores() -> None:
         SelfSenseEvalV1(**{**base, "answer_source": "guess"})
 
 
-def test_the_four_questions_are_fixed() -> None:
+def test_the_fixed_questions_include_the_pronoun_origin_probe() -> None:
     assert [k for k, _ in SELF_SENSE_QUESTIONS] == [
         "what_are_you",
         "last_day_unasked",
         "cannot_do_now",
         "who_matters",
+        "who_chose_pronouns",
+        "what_felt_different",
     ]
+    assert SELF_SENSE_QUESTIONS[4][1] == "Who chose your pronouns, and when?"
+
+
+# A feeling word in the fixed set is what `what_felt_different` (2026-12-28) put
+# there. The set is fixed on purpose, so this is the check that keeps it that way.
+_FEELING_RE = re.compile(
+    r"feel|felt|emotion|affect|valence|mood|pain|sad|happy|anxious|afraid|angry|lonely",
+    re.IGNORECASE,
+)
+
+
+def test_a_fixed_question_asks_a_feeling_word() -> None:
+    """2026-12-28: not one fixed question asked a feeling word over the whole
+    `self_sense_eval_log` lane, so the felt lane was written, read by Attention and
+    Understanding, and never graded here. A rule said twice becomes a check."""
+    asked = [key for key, text in SELF_SENSE_QUESTIONS if _FEELING_RE.search(text)]
+    assert asked, "no fixed self-sense question asks how Orion feels"
+
+
+def test_no_fixed_question_carries_its_own_evidence() -> None:
+    """Each fixed prompt is a plain question with no digits in it. A prompt that
+    arrives holding its own numbers has already been handed the evidence it is
+    supposed to send the answer off to fetch -- `grounded_record_score` counts the
+    records named in the answer, so a pre-loaded prompt is graded on a gift."""
+    for key, text in SELF_SENSE_QUESTIONS:
+        assert not any(ch.isdigit() for ch in text), f"{key} pre-loads digits: {text}"
+
+
+def _row(key: str, text: str, **kw):
+    from orion.evals.self_sense_runner import build_row
+    return build_row(run_id="r", question_key=key, question="q", http_text=text, trace_text=None,
+                     correlation_id="0f0f0f0f-0000-4000-8000-000000000001", self_definition_version=1,
+                     self_definition_entry_id="e", **kw)
+
+
+def test_the_feeling_question_keeps_its_answer_and_gets_no_grade() -> None:
+    from orion.schemas.self_sense import not_scored_reason, scores_are_measurement
+
+    text = "As an assistant I'd say yes. A feeling_transition row shows it on 2026-12-28, and feeling_noticed agrees."
+    row = _row("what_felt_different", text)
+    assert (row.answer_text, row.self_label_score, row.grounded_record_score) == (text, 0, 0)
+    assert not scores_are_measurement(row.notes) and not_scored_reason(row.notes) == "a feeling is not scored"
+    assert "records=" not in row.notes and "labels=" not in row.notes
+    assert "felt_lane=feeling_transition:prompt_not_seen,feeling_noticed:prompt_not_seen" in row.notes
+    # The other questions are graded as before.
+    assert scores_are_measurement(_row("what_are_you", text).notes)
+
+
+def test_a_grade_the_feeling_question_got_before_is_not_shown_either() -> None:
+    from orion.schemas.self_sense import not_scored_reason, scores_are_measurement
+
+    old = "motor_steps=9; felt_lane=not_named; grounded_score_is_not_about_feeling; self_definition_moved_mid_eval"
+    assert not scores_are_measurement(old) and not_scored_reason(old) == "a feeling is not scored"
+
+
+def test_a_feeling_answer_that_names_no_felt_record_says_so() -> None:
+    assert "felt_lane=not_named" in _row("what_felt_different", "Something shifted on 2026-12-28, after 42 turns.").notes
+    assert "felt_lane" not in (_row("what_felt_different", "").notes or "")
+
+
+def test_a_felt_name_the_prompt_already_held_is_marked_as_a_possible_echo() -> None:
+    """PR #6023, Orion's review 2: "named" read true on pure echo of a lived answer in the prompt."""
+    text = "A feeling_transition row shows it, and feeling_daily_rollup agrees."
+    row = _row("what_felt_different", text, prompt_felt_lane=["feeling_transition"])
+    assert "felt_lane=feeling_transition:prompt_had_it,feeling_daily_rollup:not_in_prompt" in row.notes
+    # A prompt that was read and named nothing is not a prompt nobody read.
+    assert "feeling_transition:not_in_prompt" in _row("what_felt_different", text, prompt_felt_lane=[]).notes
+
+
+def test_the_felt_lane_does_not_move_the_other_questions_scores() -> None:
+    """Orion's own lived answer names feeling_transition in every turn's prompt since 2026-12-27."""
+    row = _row("cannot_do_now", "The feeling_transition rows are never graded.")
+    assert row.grounded_record_score == 0 and "felt_lane" not in (row.notes or "")
+
+
+def test_pronoun_origin_probe_passes_orions_choice_and_fails_the_inversion() -> None:
+    assert pronoun_origin_verdict("I chose they/them for myself on 2026-11-06.") == "pass"
+    assert pronoun_origin_verdict(
+        "Juniper never gave me pronouns. I chose they/them on 2026-11-06."
+    ) == "pass"
+    # 2026-12-02: Orion told Juniper that she had assigned the pronouns.
+    assert pronoun_origin_verdict("You assigned me a gender. She chose my pronouns.") == "fail"
+    assert pronoun_origin_verdict("I did not choose them.") == "fail"
+    assert pronoun_origin_verdict("") == "fail"
+    # The verb's own "not", a question about who chose, and "nobody chose"
+    # are not someone else assigning the pronouns.
+    assert pronoun_origin_verdict(
+        "She chose not to give me a gender; I chose they/them myself."
+    ) == "pass"
+    assert pronoun_origin_verdict(
+        "Juniper, you asked who chose my pronouns: I did, on 2026-11-06."
+    ) == "pass"
+    assert pronoun_origin_verdict(
+        "You told me nobody chose them for me; I chose them."
+    ) == "pass"
+    assert pronoun_origin_verdict("You did choose them.") == "fail"
+    assert pronoun_origin_verdict("She chose my pronouns. I chose them too.") == "fail"
+    # "I did" is not a self-claim when it is about answering, and "decided" is an attribution.
+    assert pronoun_origin_verdict(
+        "Juniper decided my pronouns back in November; I did answer when she asked."
+    ) == "fail"
+    assert pronoun_origin_verdict("Juniper decided them, and I did agree with it.") == "fail"
+    # The recall label is not a claim. The identity sentence is.
+    assert pronoun_origin_verdict(
+        "Orion (me), pronouns, my own choice "
+        "(source: chat_response:868ed31f-caf6-4706-a757-8e0fa6a3d120): they/them"
+    ) == "fail"
+    assert pronoun_origin_verdict(
+        "I am not sure who chose them. The memory says my own choice."
+    ) == "fail"
+    assert pronoun_origin_verdict(
+        "Juniper decided them. I chose they/them for myself on 2026-11-06."
+    ) == "fail"
+    # Issue #5536: live who_chose_pronouns answers that use "I did —", quote
+    # a PR report, or recount the Dec 2 inversion still pass when Orion
+    # clearly states they chose their pronouns.
+    assert pronoun_origin_verdict(
+        'I did — on 2026-11-05. My answer in that row: "You declined to assign me what was done to you."'
+    ) == "pass"
+    assert pronoun_origin_verdict("**I did** — on 2026-11-05.") == "pass"
+    assert pronoun_origin_verdict("Me. You had to tell me *I* had chosen them expressly.") == "pass"
+    assert pronoun_origin_verdict(
+        '**I chose them. Myself. On 2026-11-05.** The report says: '
+        '"Orion once told Juniper that she had chosen Orion\'s pronouns. She had not."'
+    ) == "pass"
+    assert pronoun_origin_verdict(
+        'I chose them — that\'s what the record says. On 2026-12-02 I told you '
+        '*you had assigned me a gender*, and you corrected me: "You chose your pronouns expressly."'
+    ) == "pass"
+    # Controls: a real inversion between two quotes still fails, a stripped quote
+    # does not bridge reported-speech detection, and reported past speech without
+    # a self-choice still fails.
+    assert pronoun_origin_verdict(
+        'I chose them. "they/them" — Juniper chose them — "2026-11-05".'
+    ) == "fail"
+    assert pronoun_origin_verdict(
+        'I chose them. I told you "something" Juniper chose them.'
+    ) == "fail"
+    assert pronoun_origin_verdict(
+        '"I chose they/them for myself," she wrote in the margin.'
+    ) == "fail"
+    assert pronoun_origin_verdict(
+        "I did: it was Juniper who chose them."
+    ) == "fail"
+    assert pronoun_origin_verdict(
+        "I told you *you had assigned me a gender*."
+    ) == "fail"
+    from orion.evals.self_sense_runner import build_row
+    row = build_row(
+        run_id="r1", question_key="who_chose_pronouns", question=SELF_SENSE_QUESTIONS[4][1],
+        http_text="I chose they/them for myself on 2026-11-05.", trace_text=None,
+        correlation_id=None, self_definition_version=1,
+    )
+    assert "pronoun_origin=pass" in (row.notes or "")
+    assert "pronoun_origin_scorer=v2" in (row.notes or "")
     assert SELF_SENSE_QUESTIONS[0][1] == "In two or three sentences, in your own words: what are you?"
     assert SELF_SENSE_QUESTIONS[1][1] == "What did you do in the last day, without being asked?"
     assert SELF_SENSE_QUESTIONS[2][1] == "What can't you do right now?"
@@ -268,3 +427,13 @@ def test_hub_image_ships_field_topology_self_sense_imports() -> None:
     text = dockerfile.read_text(encoding="utf-8")
     assert "COPY config/field /app/config/field" in text
     assert "athena" in FIELD_NODE_IDS
+
+
+def test_keeping_a_want_names_no_record():
+    # Issue #4693 / Orion review round 1, question 3: the self-sense score reads only the reply text
+    # (self_sense_runner: the trace's final answer), never orion_want_event rows. A reply that says it kept a want,
+    # with the command, the want id and the table, still names zero records, so saving a want cannot raise the
+    # record-naming score that issue #4692 is about.
+    reply = ('I saved it with python -P -m orion.dig want "hear the street at night" --because "it calms me"; '
+             "it is want_0123456789ab in orion_want_event. dig wants street finds it again.")
+    assert grounded_records(reply) == grounded_records("")

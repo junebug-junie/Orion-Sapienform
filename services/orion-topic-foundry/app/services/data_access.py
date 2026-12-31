@@ -9,6 +9,7 @@ from psycopg2.extras import RealDictCursor
 
 from app.models import DatasetCreateRequest, DatasetSpec
 from app.storage.pg import pg_conn
+from orion.schemas.said import words_are_junipers_sql
 
 
 logger = logging.getLogger("topic-foundry.data-access")
@@ -23,6 +24,9 @@ def fetch_dataset_rows(
 ) -> List[Dict[str, Any]]:
     fields: List[str] = [dataset.id_column, dataset.time_column] + list(dataset.text_columns)
     select_fields = sql.SQL(", ").join([sql.Identifier(field) for field in fields])
+    if dataset.source_table == "chat_history_log":
+        # windowing.py names the prompt's speaker by its column; this says for which rows that is true.
+        select_fields = select_fields + sql.SQL(f", {words_are_junipers_sql()} AS words_are_junipers")
     query = sql.SQL("SELECT {fields} FROM {table}").format(
         fields=select_fields,
         table=sql.Identifier(dataset.source_table),

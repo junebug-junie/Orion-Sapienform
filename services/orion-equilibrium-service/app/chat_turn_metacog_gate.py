@@ -132,6 +132,17 @@ def evaluate_chat_turn_gate_conditions(
     return fired
 
 
+# Conditions that say the turn did not get its model. Every other condition is about what the turn said.
+_LANE_FAILURE_PREFIXES = ("timeout=", "reflection_failed=", "compliance_verdict=", "exit_code=",
+                          "finalize_degraded_reason=")
+
+
+def only_lane_failures(fired_conditions: list[str]) -> bool:
+    """True when a missing model explains every fired condition. While that model's host is resting
+    (orion/rest_mode) such a turn is not worth an error note; one that also said something odd still is."""
+    return bool(fired_conditions) and all(c.startswith(_LANE_FAILURE_PREFIXES) for c in fired_conditions)
+
+
 _GROUNDING_DIGEST_FIELD_CHAR_CAP = 300
 _GROUNDING_DIGEST_FIELDS = ("continuity_digest", "belief_digest", "memory_digest")
 
@@ -157,6 +168,18 @@ def _capped_grounding_capsule_for_upstream(
         value = capped.get(field)
         if isinstance(value, str) and len(value) > _GROUNDING_DIGEST_FIELD_CHAR_CAP:
             capped[field] = value[:_GROUNDING_DIGEST_FIELD_CHAR_CAP] + "...(truncated)"
+    # Core memory pages (page:juniper, ~350 words each) are already persisted, versioned records:
+    # the metacog evidence names which version the turn saw, never a second copy of the text.
+    pages = capped.get("core_pages")
+    if isinstance(pages, list):
+        capped["core_pages"] = [
+            {"concept_id": p.get("concept_id"), "version": p.get("version")}
+            for p in pages
+            if isinstance(p, dict)
+        ]
+    # How Orion was running at that moment (evolving self, Patch 6) is a passing reading. A journal entry
+    # keeps which snapshot the turn saw (``provenance.operational_self``), never its lines.
+    capped.pop("operational_self", None)
     return capped
 
 

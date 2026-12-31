@@ -1,0 +1,31 @@
+# Which acts serve which field goal (act consequence bets, Patch 2, issue #3953).
+#
+# Spec: docs/superpowers/specs/2026-11-25-act-consequence-bets-design.md, "Patch 2". A goal episode is a run
+# of Orion wanting one field target (orion-sql-writer field_goal_episode). An act serves the episode only when
+# the act's own kind matches the target here AND it opened while the episode held. Time alone is not enough:
+# a held goal is re-announced every ~2 s, so by time alone almost every act would "serve" it.
+#
+# Readers:
+#   * orion-sql-writer app/field_goal_verdict.py grades episodes from the serving acts' own outcomes.
+#   * orion-attention-runtime app/goal_now.py cites the now's items of now_evidence_kinds for the target.
+#
+# Per target:
+#   verb                the act verb (grammar_acts.verb)
+#   actors              act families (grammar_acts.actor) whose acts of that verb serve the target
+#   now_evidence_kinds  TemporalSourceKind values the goal producer cites from its now for this target
+#                       (the experiences the want is about). Empty: it cites nothing for this target.
+#
+# Live 2026-11-25 (spec Q11): act goal_refs are only curiosity_run / prime_concern and act object_refs share no
+# string with field target ids, so this map is the only bind. One pair has acts today. node:prediction.room_joint,
+# world:play, world:reading and the perception nodes have no act family yet: their episodes get no verdict.
+#
+# Adding an actor (Orion's review of #4106, Q5): one line here makes its acts count for or against the want. A
+# low-landing actor (hub.retro_commentary bets juniper_replied and lands about 0.10) would produce failed verdicts
+# by itself. So the PR that adds an actor quotes that actor's live landing rate and the replay's "vs actor base
+# rates" line (services/orion-sql-writer/evals/goal_episode_verdict_replay.py prints both for every mapped actor).
+targets:
+  world:chat:
+    verb: say
+    # Orion's replies and Orion's own first messages. Both bet juniper_replied (spec Q3: say keeps that signal).
+    actors: [hub.chat_reply, hub.outreach]
+    now_evidence_kinds: [chat_turn]

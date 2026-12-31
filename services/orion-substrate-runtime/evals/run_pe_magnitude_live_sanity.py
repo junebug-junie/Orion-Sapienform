@@ -39,16 +39,19 @@ from orion.substrate.prediction_error_magnitude import (  # noqa: E402
     WINDOW_7D,
     compute_prediction_error_magnitude,
 )
+from orion.substrate.calm_band import has_calm_band  # noqa: E402
 
 # Domains that won the broadcast in the 7 days before 2026-10-02 (spec, live evidence).
 # harness_closure removed 2026-11-11: its producer was retired, so it has no history.
 # bus_synaptic and route removed 2026-11 (PE suite rebuild step 5); chat and
 # codebase 2026-11-13 (no history after retirement). cabinet stays: an alarm,
 # not a prediction error, but attention still judges it from this history.
+# biometrics (2026-11-18, #3575) and execution (2026-11-24, #3576) removed: retired, no history.
+# perception reads camera scene change since 2026-11-24 (PE retire Patch 3): current-scale rows
+# from the signal table, empty for ~4 h after the first deploy.
 EXPECTED_NODES = tuple(
     f"node:substrate.{d}"
     for d in (
-        "execution", "biometrics",
         "perception", "cabinet",
     )
 )
@@ -81,7 +84,8 @@ def evaluate(
             entry["min"] = round(lo, 6)
             entry["share_at_min"] = round(sum(1 for v in in_7d if v == lo) / len(in_7d), 4)
             entry["distinct"] = len(set(in_7d))
-        entry["checks"]["coverage"] = len(in_7d) >= DEFAULT_MIN_READINGS
+        # A calm-theory node (#3917) is banded without history; only empirical nodes need the floor.
+        entry["checks"]["coverage"] = len(in_7d) >= DEFAULT_MIN_READINGS or has_calm_band(node_id)
         entry["checks"]["not_flat"] = entry.get("distinct", 0) > 1
 
         trends: Counter[str] = Counter()
@@ -93,7 +97,7 @@ def evaluate(
                 ts_last, v_last = upto[-1]
                 mag = compute_prediction_error_magnitude(
                     value=v_last, observed_at=ts_last, history=upto, now=t,
-                    trend_min_delta=trend_min_delta,
+                    trend_min_delta=trend_min_delta, node_id=node_id,
                 )
                 trends[mag.trend] += 1
                 bands[mag.band] += 1
@@ -112,11 +116,15 @@ def evaluate(
 def _fetch(uri: str, since: datetime) -> list[tuple[str, datetime, float]]:
     from sqlalchemy import create_engine, text
 
+    from orion.prediction.signal_history_sql import HISTORY_WITH_MOVED_SOURCE_SQL
+
     engine = create_engine(uri)
     with engine.connect() as conn:
+        # The shared history source (PE retire Patch 2/3): the alarms from the signal table
+        # (every row), the cameras from the signal table, current scale only.
         rows = conn.execute(
             text(
-                "SELECT node_id, observed_at, value FROM substrate_node_prediction_error_history "
+                f"SELECT node_id, observed_at, value FROM {HISTORY_WITH_MOVED_SOURCE_SQL} "
                 "WHERE observed_at >= :since ORDER BY node_id, observed_at"
             ),
             {"since": since},

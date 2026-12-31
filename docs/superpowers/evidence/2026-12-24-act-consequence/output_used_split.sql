@@ -1,0 +1,2 @@
+-- How the live output_used grade was earned.
+SELECT actor, CASE WHEN outcome_note LIKE 'used: another organ cited this act''s experience via arc%' THEN 'arc_spread' WHEN outcome_note LIKE 'used: a later%' THEN 'chat_arc' WHEN outcome_note LIKE 'used: another%' THEN 'direct_pick' WHEN outcome_note LIKE 'unused%' THEN 'unused' WHEN outcome_note LIKE 'void%' THEN 'void' WHEN closed_at IS NULL THEN 'open' ELSE 'made_nothing' END s, count(*) FROM orion_scope.grammar_acts WHERE signal_id='output_used' AND created_at>now()-interval '30 days' GROUP BY 1,2 ORDER BY 1,3 DESC

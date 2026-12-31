@@ -33,6 +33,10 @@ class SearchUnavailableError(RuntimeError):
     """The embedder, index, or configuration could not answer; the result is unknown."""
 
 
+class IndexNotBuiltError(SearchUnavailableError):
+    """The index answered, and holds nothing yet. A caller may treat that as "no hits so far"."""
+
+
 @dataclass(frozen=True)
 class SearchConfig:
     chroma_url: str
@@ -148,7 +152,7 @@ async def nearest(
     """
     coll = await _collection(client, cfg)
     if coll is None:
-        raise SearchUnavailableError(f"search index {cfg.collection} not built yet")
+        raise IndexNotBuiltError(f"search index {cfg.collection} not built yet")
     query: dict[str, Any] = {"query_embeddings": [vector], "n_results": n, "include": ["distances"]}
     if where:
         query["where"] = where
@@ -166,7 +170,7 @@ async def nearest(
     # nothing means no vectors: unbuilt, not "no match". A filtered one may
     # legitimately match nothing, so ask whether the collection holds anything.
     if not scored and (not where or await _count(client, cfg, coll) == 0):
-        raise SearchUnavailableError(f"search index {cfg.collection} is empty")
+        raise IndexNotBuiltError(f"search index {cfg.collection} is empty")
     return sorted(scored, key=lambda s: -s[1])
 
 
@@ -216,6 +220,38 @@ async def stored_hashes(client: httpx.AsyncClient, cfg: SearchConfig, ids: list[
     if status != 200 or not isinstance(got, list) or not isinstance(metas, list) or len(got) != len(metas):
         raise SearchUnavailableError(f"chroma get failed: HTTP {status}")
     return {str(i): str((m or {}).get("content_hash") or "") for i, m in zip(got, metas)}
+
+
+async def indexed_ids(client: httpx.AsyncClient, cfg: SearchConfig, *, page: int = 1000) -> list[str]:
+    """Every doc id the collection holds (ids only, paged). A missing collection holds nothing."""
+    coll = await _collection(client, cfg)
+    if coll is None:
+        return []
+    out: list[str] = []
+    offset = 0
+    while True:
+        status, body = await _json(client, "POST", f"{_base(cfg)}/{coll.id}/get",
+                                   json={"limit": page, "offset": offset, "include": []})
+        ids = body.get("ids") if isinstance(body, dict) else None
+        if status != 200 or not isinstance(ids, list):
+            raise SearchUnavailableError(f"chroma get failed: HTTP {status}")
+        out.extend(str(i) for i in ids)
+        if len(ids) < page:
+            return out
+        offset += page
+
+
+async def delete_ids(client: httpx.AsyncClient, cfg: SearchConfig, ids: list[str]) -> int:
+    """Remove docs from the index (the source rows are untouched). Returns how many were asked."""
+    if not ids:
+        return 0
+    coll = await _collection(client, cfg)
+    if coll is None:
+        return 0
+    status, _body = await _json(client, "POST", f"{_base(cfg)}/{coll.id}/delete", json={"ids": list(ids)})
+    if status != 200:
+        raise SearchUnavailableError(f"chroma delete failed: HTTP {status}")
+    return len(ids)
 
 
 async def publish_upsert(

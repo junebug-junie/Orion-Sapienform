@@ -39,8 +39,7 @@ from datetime import datetime
 from typing import Any
 
 from orion.gpu_pool.value_order import is_operator_class
-
-SHEDDABLE: tuple[str, ...] = ("background", "system", "starved")
+from orion.physiology.scale import NEVER_SHED, SHEDDABLE
 
 
 @dataclass(frozen=True)
@@ -53,14 +52,14 @@ class ShedReasonSpec:
 
 SHED_REASONS: dict[str, ShedReasonSpec] = {
     "cabinet_hot": ShedReasonSpec(
-        "cabinet_hot", 0, ("background", "system", "starved"),
+        "cabinet_hot", 0, SHEDDABLE,
         "orion-hardware-watch reflex (v2): the cabinet is at/above 34 C, or unreadable while the AC reads low"),
     "cabinet_unknown": ShedReasonSpec(
         "cabinet_unknown", 0, ("background",),
         "orion-hardware-watch reflex (v2): no cabinet reading past the grace window (counts as elevated)"),
     # v1 rollback path only (HARDWARE_WATCH_HEAT_CONTROLLER=v1); delete after v2 runs clean a week.
     "cooling_incident": ShedReasonSpec(
-        "cooling_incident", 0, ("background", "system", "starved"),
+        "cooling_incident", 0, SHEDDABLE,
         "orion-hardware-watch (v1 rollback): the cabinet AC incident is open and the cabinet is warming"),
     # Background only, never system: system work is Orion's own cognition/execution; shedding it on a
     # routine warm afternoon is the self-DOS failure mode (design, "Background only, not system").
@@ -76,12 +75,18 @@ REFLEX_REASONS: frozenset[str] = frozenset({"cabinet_hot", "cabinet_unknown", "c
 
 
 def _validate(reasons: dict[str, ShedReasonSpec]) -> None:
+    overlap = NEVER_SHED.intersection(SHEDDABLE)
+    if overlap:
+        raise ValueError(f"NEVER_SHED and SHEDDABLE must be disjoint, overlap={sorted(overlap)}")
     for key, spec in reasons.items():
         if key != spec.name:
             raise ValueError(f"shed reason key {key!r} != spec name {spec.name!r}")
         bad = [p for p in spec.blocks if p not in SHEDDABLE]
         if bad or not spec.blocks:
             raise ValueError(f"shed reason {key!r} may only block {SHEDDABLE}, got {spec.blocks}")
+        never = [p for p in spec.blocks if p in NEVER_SHED]
+        if never:
+            raise ValueError(f"shed reason {key!r} must not block NEVER_SHED priorities {never}")
 
 
 _validate(SHED_REASONS)
@@ -156,8 +161,11 @@ class ShedBoard:
         return ShedView(enabled, blocked, active, rows)
 
 
-def shed_held_queue(leases: Any, blocked: Any, *,
-                    reasons: Any = None) -> tuple[dict[str, int], str | None]:
+HOST_RESTING = "host_resting"
+
+
+def shed_held_queue(leases: Any, blocked: Any, *, reasons: Any = None,
+                    resting_classes: Any = ()) -> tuple[dict[str, int], str | None]:
     """Of a pool snapshot's QUEUED leases, the ones a shed is holding back right now (U4's own
     test in ``scheduler.schedule``: no ``hold_lease_id`` and a priority in ``blocked``).
 
@@ -170,16 +178,20 @@ def shed_held_queue(leases: Any, blocked: Any, *,
 
     ``reasons``: count only leases held by these reasons (None = any). The history row passes
     ``REFLEX_REASONS``: a lease held by Orion's own ``orion_self_shed`` waits on a choice made while
-    the cabinet is warm but below the reflex, which arousal's cabinet input does not read as hot."""
+    the cabinet is warm but below the reflex, which arousal's cabinet input does not read as hot.
+
+    ``resting_classes`` (``GpuPoolStateV1.shed["resting_classes"]``): classes only a host powered down on purpose can
+    serve. Their queue waits on that decision, so it is always held, reason ``host_resting``."""
     blocked = blocked if isinstance(blocked, dict) else {}
+    resting = frozenset(resting_classes or ())
     held: dict[str, int] = {}
     seen: set[str] = set()
     for lease in leases or ():
         row = lease if isinstance(lease, dict) else vars(lease)
         if row.get("status") != "queued" or row.get("hold_lease_id") is not None:
             continue
-        reason = blocked.get(row.get("priority"))
-        if not reason or (reasons is not None and reason not in reasons):
+        reason = HOST_RESTING if row.get("work_class") in resting else blocked.get(row.get("priority"))
+        if not reason or (reasons is not None and reason not in reasons and reason != HOST_RESTING):
             continue
         held[row["work_class"]] = held.get(row["work_class"], 0) + 1
         seen.add(str(reason))
@@ -205,7 +217,8 @@ def is_deferrable_self_work(row: Any) -> bool:
             and not is_operator_class(row.get("work_class")))
 
 
-def deferrable_queued(leases: Any, blocked: Any, *, reasons: Any = None) -> dict[str, int]:
+def deferrable_queued(leases: Any, blocked: Any, *, reasons: Any = None,
+                      resting_classes: Any = ()) -> dict[str, int]:
     """Of a pool snapshot's QUEUED leases, the deferrable self-work (``is_deferrable_self_work``)
     that a shed is NOT already holding: ``{work_class: n}``.
 
@@ -218,7 +231,7 @@ def deferrable_queued(leases: Any, blocked: Any, *, reasons: Any = None) -> dict
     out: dict[str, int] = {}
     for lease in leases or ():
         row = lease if isinstance(lease, dict) else vars(lease)
-        if not is_deferrable_self_work(row):
+        if not is_deferrable_self_work(row) or row.get("work_class") in (resting_classes or ()):
             continue
         reason = blocked.get(row.get("priority"))
         if reason and (reasons is None or reason in reasons):

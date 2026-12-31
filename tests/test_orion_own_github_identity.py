@@ -61,20 +61,16 @@ def _run_entrypoint(home: Path, token: str | None) -> str:
     return (home / ".fcc" / ".env").read_text()
 
 
-def test_entrypoint_replaces_a_stale_operator_pat_with_orions(tmp_path: Path) -> None:
+def test_entrypoint_never_writes_fcc_env(tmp_path: Path) -> None:
+    # Since the safe-sandbox wall (spec 2026-12-03, A1) ~/.fcc is mounted read-only in the governor:
+    # the model proxy reads it at start, so a turn must not be able to change it. Orion's token
+    # reaches gh and the sandbox push from the container env instead. The entrypoint must not
+    # write the file at all, with or without a token.
     (tmp_path / ".fcc").mkdir()
-    (tmp_path / ".fcc" / ".env").write_text("KEEP=1\nGITHUB_PAT=gho_operator_old\n")
-    out = _run_entrypoint(tmp_path, "ghp_orion_own")
-    assert "gho_operator_old" not in out
-    assert out.splitlines().count("GITHUB_PAT=ghp_orion_own") == 1
-    assert "KEEP=1" in out
-
-
-def test_entrypoint_without_a_token_leaves_no_pat_at_all(tmp_path: Path) -> None:
-    (tmp_path / ".fcc").mkdir()
-    (tmp_path / ".fcc" / ".env").write_text("KEEP=1\nGITHUB_PAT=gho_operator_old\n")
-    out = _run_entrypoint(tmp_path, None)
-    assert "GITHUB_PAT" not in out and "KEEP=1" in out
+    before = "KEEP=1\nGITHUB_PAT=gho_operator_old\n"
+    (tmp_path / ".fcc" / ".env").write_text(before)
+    for token in ("ghp_orion_own", None):
+        assert _run_entrypoint(tmp_path, token) == before
 
 
 def test_codeowners_has_a_catch_all_for_the_repo_owner() -> None:

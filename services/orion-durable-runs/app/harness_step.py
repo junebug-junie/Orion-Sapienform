@@ -36,10 +36,23 @@ HARD CONSTRAINTS of the Hub path today (read before building a workflow on this 
 from __future__ import annotations
 
 import uuid
-from typing import Any, Awaitable, Callable
+from datetime import datetime
+from typing import Any, Awaitable, Callable, Literal
 
 from app.graph import HARNESS_META_DETAIL_KEYS, _gpu_lease, timed_turn
+from orion.core.bus.async_service import RpcNoListener
+from orion.hub.chat_turn_path import (
+    CHAT_PATH_UNREADABLE,
+    REFUSED_CLOSED,
+    REFUSED_EXPIRED,
+    REFUSED_LIVE,
+    REFUSED_NO_RUN,
+    REFUSED_SESSION,
+    REFUSED_UNKNOWN,
+    refused_for_no_gpu,
+)
 from orion.schemas.durable_run import CuriosityTurnRequestV1, CuriosityTurnResultV1
+from orion.schemas.thought import TURN_REFUSED_PREFIX
 
 RunTurn = Callable[[CuriosityTurnRequestV1], Awaitable[CuriosityTurnResultV1]]
 
@@ -51,13 +64,63 @@ TURN_REPLY_GRACE_SEC = 30.0
 DEBUG_KEYS = ("elapsed_sec", "fcc_elapsed_sec", "harness_step_count", "harness_grounding_status", "fcc_model_label")
 # How much of the step text a state row's detail carries (the checkpoint keeps all of it).
 DETAIL_TEXT_CAP = 2000
+# The most of a failed turn's unfinished draft kept for the retry (Hub caps it at 8000 already).
+PARTIAL_DRAFT_MAX_CHARS = 8000
 
 
 class HarnessStepFailed(RuntimeError):
     """The harness turn came back without usable text (refusal, timeout, empty, wrong turn).
 
     A RuntimeError on purpose: ``admitted_graph.is_deterministic`` treats it as retryable, so the
-    graph's ``failed_attempt`` policy spends one attempt and retries after backoff."""
+    graph's ``failed_attempt`` policy spends one attempt and retries after backoff.
+
+    ``partial_draft``: Orion's unfinished draft when the harness sent one back with the failed turn
+    (Hub's ``debug.partial_draft``), else "". A graph that carries cut-short work hands it to the retry."""
+
+    def __init__(self, message: str, *, partial_draft: str = "") -> None:
+        super().__init__(message)
+        self.partial_draft = partial_draft
+
+
+# Turn errors for a turn that never ran. The runner writes the first three when the turn never reached Hub or
+# lost it to a restart (runner.py run_turn: "no_bus", and "rpc:<exception class>" for the bus's no-listener
+# errors). Hub writes the rest when it refuses a durable chat turn before running it.
+TURN_NOT_RUN_ERRORS = frozenset({
+    "no_bus", "rpc:RpcNoListener", "rpc:RpcPublishedToNobody",
+    CHAT_PATH_UNREADABLE,
+})
+# Hub's refusals that no retry can change (issue #5683): the message is not this run's to answer, it is closed
+# (she pressed Stop, or Orion chose not to answer), or durable chat was switched off.
+TURN_REFUSED_FOR_GOOD = frozenset({REFUSED_UNKNOWN, REFUSED_LIVE, REFUSED_SESSION, REFUSED_EXPIRED, REFUSED_CLOSED,
+                                    REFUSED_NO_RUN, "chat_durable_disabled"})
+
+
+class HarnessTurnNotRun(HarnessStepFailed):
+    """A HarnessStepFailed whose turn never ran: the error code says the request reached no Hub, or Hub
+    refused it before running it (TURN_NOT_RUN_ERRORS). Same retry policy as its base; the class name is
+    what run_acts reads to close the run's act with ran=False (#4125). A turn that ran and came back empty, refused, cut short
+    or without its receipt stays a plain HarnessStepFailed: that is a real miss."""
+
+
+class HarnessStepDeclined(HarnessStepFailed):
+    """Orion chose not to do this turn. It was asked and answered, so it is not ``HarnessTurnRefused`` (never ran), and
+    their no is not asked again (``never_retry``)."""
+
+    never_retry = True
+
+
+class HarnessTurnNoGpu(HarnessStepFailed):
+    """The GPU pool gave a chat turn's model call no card. ``admitted_graph.listener_wait`` reads ``waits_for_gpu``: the
+    run waits and runs the turn again without spending an attempt. Only chat turns hold no GPU, so only they get here."""
+
+    waits_for_gpu = True
+
+
+class HarnessTurnRefused(HarnessTurnNotRun):
+    """Hub refused the turn and always will (TURN_REFUSED_FOR_GOOD). ``admitted_graph.is_deterministic`` reads
+    ``never_retry``, so the run fails at once instead of taking a GPU again to be refused again."""
+
+    never_retry = True
 
 
 def harness_step_correlation_id(state: dict[str, Any], step_key: str) -> str:
@@ -83,8 +146,25 @@ async def run_harness_step(
     timeout_sec: float,
     source_tag: str,
     session_id: str,
+    fcc_model_label: str | None = None,
     retrieval_query: str | None = None,
     require_lookup: bool | None = None,
+    workdir: str | None = None,
+    persist_as: Literal["chat"] | None = None,
+    chat_correlation_id: str | None = None,
+    chat_mode: Literal["orion", "agent"] | None = None,
+    chat_client_meta: dict[str, Any] | None = None,
+    chat_attachments: list[Any] | None = None,
+    chat_user_id: str | None = None,
+    chat_surface_context: dict[str, Any] | None = None,
+    chat_utterance_origin: Literal["juniper", "orion"] | None = None,
+    chat_turn_origin: str | None = None,
+    chat_history_source: str | None = None,
+    chat_caller_outside_docker: bool | None = None,
+    chat_user_message: str | None = None,
+    chat_retry_remains: bool | None = None,
+    chat_sent_at: datetime | None = None,
+    chat_max_attempts: int | None = None,
 ) -> dict[str, Any]:
     """Run one harness turn under the run's hold; the step's result record.
 
@@ -94,6 +174,7 @@ async def run_harness_step(
         run_id=state["run_id"],
         correlation_id=correlation_id,
         prompt=prompt,
+        fcc_model_label=fcc_model_label,
         timeout_sec=max(1.0, float(timeout_sec)),
         source_tag=source_tag,
         attempt=int(state.get("attempt") or 0) + 1,
@@ -101,14 +182,44 @@ async def run_harness_step(
         session_id=session_id,
         retrieval_query=retrieval_query,
         require_lookup=require_lookup,
+        workdir=workdir,
+        persist_as=persist_as,
+        chat_correlation_id=chat_correlation_id,
+        chat_mode=chat_mode,
+        chat_client_meta=chat_client_meta,
+        chat_attachments=chat_attachments,
+        chat_user_id=chat_user_id,
+        chat_surface_context=chat_surface_context,
+        chat_utterance_origin=chat_utterance_origin,
+        chat_turn_origin=chat_turn_origin,
+        chat_history_source=chat_history_source,
+        chat_caller_outside_docker=chat_caller_outside_docker,
+        chat_user_message=chat_user_message,
+        chat_retry_remains=chat_retry_remains,
+        chat_sent_at=chat_sent_at,
+        chat_max_attempts=chat_max_attempts,
     )
     result, meta = await timed_turn(run_turn, request)
     if result.run_id != request.run_id or result.correlation_id != request.correlation_id:
         raise HarnessStepFailed(f"harness_step_identity_mismatch:{step_key}")
     text = result.text or ""
-    if not result.ok or not text.strip():
-        raise HarnessStepFailed(f"harness_step_failed:{step_key}:{str(result.error or 'empty_generation')[:300]}")
     debug = result.debug if isinstance(result.debug, dict) else {}
+    if not result.ok or not text.strip():
+        failed = HarnessStepFailed
+        if not result.ok and result.error in TURN_REFUSED_FOR_GOOD:
+            failed = HarnessTurnRefused
+        elif not result.ok and str(result.error or "").startswith(TURN_REFUSED_PREFIX):
+            failed = HarnessStepDeclined
+        elif not result.ok and result.error in TURN_NOT_RUN_ERRORS:
+            failed = HarnessTurnNotRun
+        elif not result.ok and persist_as == "chat" and refused_for_no_gpu(
+                result.error, model_answered=debug.get("model_answered")):
+            failed = HarnessTurnNoGpu
+        # The runner turns a Hub that vanished mid-reply into this error string. Put the type back on the
+        # chain so ``listener_wait`` can re-send it for graphs that opted in; others spend an attempt as before.
+        lost = RpcNoListener(result.error) if not result.ok and result.error == "rpc:RpcNoListener" else None
+        raise failed(f"harness_step_failed:{step_key}:{str(result.error or 'empty_generation')[:300]}",
+                     partial_draft=str(debug.get("partial_draft") or "")[:PARTIAL_DRAFT_MAX_CHARS]) from lost
     return {
         "step_key": step_key,
         "text": text,

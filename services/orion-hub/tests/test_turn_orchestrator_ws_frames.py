@@ -313,6 +313,31 @@ async def test_turn_orchestrator_stance_req_llm_route_agent_when_agent_lane() ->
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("payload,stance_route", [
+    ({"mode": "agent", "llm_route": "deep.thinker.v1"}, "deep.thinker.v1"),
+    ({"mode": "agent", "llm_route": "agent"}, "agent"),
+    ({"mode": "agent", "llm_route": "chat"}, None),
+    # `judge` is system-only: no Compute choice reaches it, so the turn keeps the default model.
+    ({"mode": "agent", "llm_route": "judge"}, None),
+    # A caller that names hecate's model runs the whole turn there, whatever the mode.
+    ({"mode": "orion", "fcc_model_label": "llamacpp/deep.thinker.v1"}, "deep.thinker.v1"),
+    # Mode=Orion names its model, so a deep thinker Compute choice does not move its stance.
+    ({"mode": "orion", "llm_route": "deep.thinker.v1", "fcc_model_label": "MODEL_SONNET"}, None),
+])
+async def test_stance_runs_on_hecate_only_for_deep_thinker_turns(payload, stance_route) -> None:
+    """Issue #5154: a deep thinker turn's stance waited for circe's chat card while hecate was idle."""
+    harness_run = HarnessRunV1(
+        correlation_id=_CORR_ID, final_text="hello", finalize_ran=True, step_count=1,
+        compliance_verdict="completed", grounding_status="grounded")
+    patches = _hub_client_patches(thought=_thought(), harness_run=AsyncMock(return_value=harness_run))
+    with patches[0], patches[1] as react_mock, patches[2]:
+        await execute_unified_turn(
+            bus=MagicMock(), correlation_id=_CORR_ID, session_id="sess-1", user_message="hello",
+            payload=payload, emit_observation_fn=lambda **_kwargs: None)
+    assert react_mock.await_args.args[0].llm_route == stance_route
+
+
+@pytest.mark.asyncio
 async def test_turn_orchestrator_stance_req_llm_route_none_by_default() -> None:
     """Unchanged-behaviour guard: an ordinary turn (no agent-lane request)
     must leave StanceReactRequestV1.llm_route at its default (None), so
@@ -632,6 +657,34 @@ async def test_turn_orchestrator_recent_turns_empty_when_no_continuity_messages(
 
 
 @pytest.mark.asyncio
+async def test_only_a_self_sense_turn_reports_the_felt_lane_names_its_prompt_held() -> None:
+    """PR #6023, Orion's review 2: a name the prompt handed over is not a record Orion looked up."""
+    harness_run = HarnessRunV1(
+        correlation_id=_CORR_ID, final_text="final answer", finalize_ran=True, step_count=2,
+        compliance_verdict="completed", grounding_status="grounded",
+    )
+
+    async def final_frame(session_id: str, user_message: str) -> dict:
+        patches = _hub_client_patches(thought=_thought(), harness_run=harness_run)
+        with patches[0], patches[1], patches[2]:
+            frames = await execute_unified_turn(
+                bus=MagicMock(), correlation_id=_CORR_ID, session_id=session_id, user_message=user_message,
+                payload={"no_write": True}, emit_observation_fn=lambda **_kwargs: None,
+            )
+        return frames[-1]
+
+    held = await final_frame("self-sense-eval", "49 feeling_transition rows in 30 days")
+    assert held["prompt_felt_lane"] == ["feeling_transition"]
+    assert (await final_frame("self-sense-eval", "what are you?"))["prompt_felt_lane"] == []
+    assert "prompt_felt_lane" not in await final_frame("sess-1", "49 feeling_transition rows in 30 days")
+    # A scorer that cannot be loaded costs the note, never the turn, and an ordinary turn never loads it.
+    with patch.dict(sys.modules, {"orion.evals.self_sense": None}):
+        assert "prompt_felt_lane" not in await final_frame("sess-1", "hello")
+        lost = await final_frame("self-sense-eval", "49 feeling_transition rows in 30 days")
+    assert lost["type"] == "final" and "prompt_felt_lane" not in lost
+
+
+@pytest.mark.asyncio
 async def test_turn_orchestrator_publishes_chat_history_on_success() -> None:
     harness_run = HarnessRunV1(
         correlation_id=_CORR_ID,
@@ -909,6 +962,7 @@ async def test_turn_orchestrator_turn_deferred_on_stance_defer() -> None:
         {
             "type": "turn_deferred",
             "correlation_id": _CORR_ID,
+            "disposition": "defer",
             "reason": "stale_broadcast_no_evidence",
         }
     ]
@@ -930,11 +984,31 @@ def _ok_harness_run() -> HarnessRunV1:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("original", ["defer", "refuse"])
-async def test_urgent_turn_overrides_stance_deferral_and_reaches_harness(original, caplog) -> None:
+async def test_urgent_turn_never_overrides_orions_no() -> None:
+    harness_client_run = AsyncMock(return_value=_ok_harness_run())
+    no = _thought(disposition="refuse").model_copy(update={"disposition_reasons": ["I do not want to look at this.", "missing_evidence_refs"]})
+    patches = _hub_client_patches(thought=no, harness_run=harness_client_run)
+    with patches[0], patches[1], patches[2]:
+        frames = await execute_unified_turn(
+            bus=MagicMock(),
+            correlation_id=_CORR_ID,
+            session_id="sess-1",
+            user_message="hello",
+            emit_observation_fn=lambda **_kwargs: None,
+            urgent=True,
+        )
+
+    assert frames == [
+        {"type": "turn_deferred", "correlation_id": _CORR_ID, "disposition": "refuse", "reason": "I do not want to look at this."}
+    ]
+    harness_client_run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_urgent_turn_overrides_stance_deferral_and_reaches_harness(caplog) -> None:
     bus = MagicMock()
     harness_client_run = AsyncMock(return_value=_ok_harness_run())
-    patches = _hub_client_patches(thought=_thought(disposition=original), harness_run=harness_client_run)
+    patches = _hub_client_patches(thought=_thought(disposition="defer"), harness_run=harness_client_run)
     with patches[0], patches[1], patches[2], caplog.at_level("INFO", logger="orion.hub.turn_orchestrator"):
         frames = await execute_unified_turn(
             bus=bus,
@@ -951,12 +1025,12 @@ async def test_urgent_turn_overrides_stance_deferral_and_reaches_harness(origina
     assert thought_event.disposition == "proceed"
     assert thought_event.disposition_reasons == [
         "stale_broadcast_no_evidence",
-        f"urgent_override:{original}",
+        "urgent_override:defer",
     ]
     assert any(
         "urgent_stance_override" in r.getMessage()
         and _CORR_ID in r.getMessage()
-        and f"original={original}" in r.getMessage()
+        and "original=defer" in r.getMessage()
         for r in caplog.records
     )
 
@@ -1035,7 +1109,7 @@ async def test_non_urgent_refuse_still_defers_explicit_false() -> None:
         )
 
     assert frames == [
-        {"type": "turn_deferred", "correlation_id": _CORR_ID, "reason": "stale_broadcast_no_evidence"}
+        {"type": "turn_deferred", "correlation_id": _CORR_ID, "disposition": "refuse", "reason": "stale_broadcast_no_evidence"}
     ]
     harness_run.assert_not_awaited()
 
@@ -1534,6 +1608,41 @@ def test_the_final_frame_passes_an_unknown_leg_through_as_unknown() -> None:
     assert final["harness_fcc_elapsed_sec"] is None
 
 
+def test_the_final_frame_carries_the_definition_the_turn_hydrated() -> None:
+    run = HarnessRunV1(
+        correlation_id="c-def",
+        final_text="answer",
+        finalize_ran=True,
+        step_count=4,
+        compliance_verdict="completed",
+        grounding_status="grounded",
+        self_definition_entry_id="self-definition:abc",
+        self_definition_hydrated_version=116,
+        self_definition_status="cached_after_read_failure",
+        self_definition_read_error="unreachable",
+    )
+    final = next(f for f in _success_frames(run, correlation_id="c-def") if f["type"] == "final")
+    assert final["self_definition_entry_id"] == "self-definition:abc"
+    assert final["self_definition_hydrated_version"] == 116
+    assert final["self_definition_status"] == "cached_after_read_failure"
+    assert final["self_definition_read_error"] == "unreachable"
+
+
+def test_the_final_frame_omits_a_definition_the_turn_did_not_hydrate() -> None:
+    run = HarnessRunV1(
+        correlation_id="c-none",
+        final_text="answer",
+        finalize_ran=True,
+        step_count=4,
+        compliance_verdict="completed",
+        grounding_status="grounded",
+    )
+    final = next(f for f in _success_frames(run, correlation_id="c-none") if f["type"] == "final")
+    assert "self_definition_entry_id" not in final
+    assert "self_definition_hydrated_version" not in final
+    assert "self_definition_status" not in final and "self_definition_read_error" not in final
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("context,run_id", [("unified_chat", _CORR_ID), ("curiosity", "actual-curiosity-run")])
 async def test_reading_binding_is_runtime_context_not_model_payload(context, run_id):
@@ -1730,3 +1839,11 @@ async def test_run_pre_turn_appraisal_sends_the_hold_on_the_request() -> None:
                                       user_message="hello", continuity_messages=None, settings=settings)
         assert appraise.await_args.args[0].gpu_lease is None
         assert "gpu_lease" not in appraise.await_args.args[0].model_dump(mode="json")
+
+
+def test_a_turn_cut_by_a_governor_restart_shows_a_sentence_not_its_code() -> None:
+    # Orion's review, PR #5364: the bus carries a code; Hub shows the sentence.
+    run = HarnessRunV1(correlation_id="c-restart", final_text=None, finalize_ran=False, step_count=0,
+                       compliance_verdict="failed", grounding_status="governor_restart_cut")
+    frame = _harness_error_frame(run, correlation_id="c-restart")
+    assert frame["error"] == "The harness governor restarted and cut this turn off. Send the message again."

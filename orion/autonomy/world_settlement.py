@@ -22,7 +22,7 @@ it persists whatever comes back.
 - Control (randomized holdback): a ledger row with ``arm=randomized_holdback``, no posterior update,
   and one observation into the (signal, randomized_holdback, bin) control cell.
 - Loop verdict: Orion writes ONLY the non-final ``acted`` (when the shed actually started), never
-  ``resolved``/``dismissed`` -- acting must not silence its own attention.
+  ``resolved``/``dismissed`` -- acting on a loop does not close it.
 """
 
 from __future__ import annotations

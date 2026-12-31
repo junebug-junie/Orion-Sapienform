@@ -99,6 +99,7 @@ ACCEPTED_LLM_ROUTES: FrozenSet[str] = frozenset(
         # Memory episode distiller (2026-10-02, spec 2026-09-30-memory-episode-redesign):
         # agent class at system priority, its own name so pool telemetry can see it.
         "memory_distill",
+        "wonder",
         # Human-turn twin of metacog (2026-10-06, spec 2026-10-06-thermal-controller-redesign D4):
         # same pool class, interactive priority, so a heat shed never holds a live Hub turn.
         # System-only: see SYSTEM_LLM_ROUTES.
@@ -115,6 +116,7 @@ ACCEPTED_LLM_ROUTES: FrozenSet[str] = frozenset(
         "metacog_perception",
         # hecate's 27B (2026-10-08): its own GPU node, agent-class work a caller asks for by name.
         "agent-deep",
+        "deep.thinker.v1",
         # Orion Prime (2026-10-30): the chat worker, for Prime's thoughts. Pool priority `system`
         # since 2026-11-03 (Juniper's turn still goes first); `prime_starved` is the same call at
         # pool priority `starved`, after a try that got no seat. System-only: see SYSTEM_LLM_ROUTES.
@@ -123,11 +125,18 @@ ACCEPTED_LLM_ROUTES: FrozenSet[str] = frozenset(
         # Orion's consent to a Claude tool call (2026-11-13): the chat worker at pool priority
         # interactive (Juniper waits on Claude's reply). System-only: see SYSTEM_LLM_ROUTES.
         "prime_consent",
+        # Orion's look at a person's game screen (2026-11-18, game company patch 2): the chat worker at pool
+        # priority system, under a hold Hub's Retro gateway takes. System-only: see SYSTEM_LLM_ROUTES.
+        "retro_watch",
         # The finalize 5b judge of a durable run whose hold is not on a judge role (2026-11-12,
         # orion/harness/finalize.py resolve_finalize_judge_placement): gpu1, or chat's card while
         # lent, never the gpu2 seat. System-only, and cortex-exec accepts it as a caller override:
         # see SYSTEM_LLM_ROUTES and CORTEX_OVERRIDE_SYSTEM_ROUTES.
         "judge",
+        "understanding_judge",
+        # An investigation or a review Prime asked for (2026-12-25, issue #5159): the metacog worker at background priority,
+        # in a class of its own that never reaches chat's card. Yields: see BACKGROUND_LLM_ROUTES.
+        "commission",
     }
 )
 
@@ -156,10 +165,12 @@ LLM_ROUTE_DISPLAY_ORDER: tuple[str, ...] = (
     "metacog_background",
     "agent",
     "agent-deep",
+    "deep.thinker.v1",
     "harness",
     "agent-burst",
     "chat-burst",
     "memory_distill",
+    "wonder",
     "metacog_turn",
     "quick_turn",
     "quick_embodied",
@@ -167,7 +178,10 @@ LLM_ROUTE_DISPLAY_ORDER: tuple[str, ...] = (
     "prime",
     "prime_starved",
     "prime_consent",
+    "retro_watch",
     "judge",
+    "understanding_judge",
+    "commission",
 )
 
 if set(LLM_ROUTE_DISPLAY_ORDER) != set(ACCEPTED_LLM_ROUTES) or len(
@@ -199,7 +213,7 @@ if set(LLM_ROUTE_DISPLAY_ORDER) != set(ACCEPTED_LLM_ROUTES) or len(
 # ORION_REVERIE_METACOG_BACKGROUND_ENABLED is flipped on, so the unmitigated failure/timeout rate
 # under real load can be observed first.
 # `prime` left this set 2026-11-03 (pool priority system, now in SYSTEM_LLM_ROUTES).
-BACKGROUND_LLM_ROUTES: FrozenSet[str] = frozenset({"quick_background", "metacog_background"})
+BACKGROUND_LLM_ROUTES: FrozenSet[str] = frozenset({"quick_background", "metacog_background", "commission", "wonder"})
 
 if not BACKGROUND_LLM_ROUTES <= ACCEPTED_LLM_ROUTES:
     raise RuntimeError(
@@ -222,8 +236,9 @@ if not BACKGROUND_LLM_ROUTES <= ACCEPTED_LLM_ROUTES:
 # `_background` lane needing the same guarantee should add itself here explicitly.
 # `metacog_turn` (2026-10-06) is the same worker at interactive pool priority: it must pin too.
 # `metacog_perception` (2026-10-23) is the same worker at perception priority: it must pin too.
+# `commission` (2026-12-25) asks the same worker first: it must pin too.
 METACOG_LLM_ROUTES: FrozenSet[str] = frozenset(
-    {"metacog", "metacog_background", "metacog_turn", "metacog_perception"}
+    {"metacog", "metacog_background", "metacog_turn", "metacog_perception", "commission"}
 )
 
 if not METACOG_LLM_ROUTES <= ACCEPTED_LLM_ROUTES:
@@ -275,9 +290,13 @@ SYSTEM_LLM_ROUTES: FrozenSet[str] = frozenset(
         # `prime_consent` (2026-11-13): orion-mind's consent call for a Claude tool. Interactive in the
         # pool; a human picking it would jump every system call on the chat worker.
         "prime_consent",
+        # `retro_watch` (2026-11-18): Hub's look at a game screen. A human picking it would jump Orion's queue.
+        "retro_watch",
         # `judge` (2026-11-12): harness finalize's 5b judge off a hold. A human picking it would
         # get the agent model at system priority; never a Compute choice.
         "judge",
+        # `understanding_judge` (2026-12-23): the check of Orion's standing picture, durable-runs' own loop only.
+        "understanding_judge",
     }
 )
 
@@ -285,7 +304,7 @@ SYSTEM_LLM_ROUTES: FrozenSet[str] = frozenset(
 #: (services/orion-llm-gateway/app/lane_routes.py) rewrites every agent-lane call without a
 #: hold to `agent`; a route here survives that. `judge` (2026-11-12): without this the 5b
 #: judge off a gpu2-seat hold was rewritten to `agent`, a class that still lists agent-gpu2.
-AGENT_LANE_ROUTES: FrozenSet[str] = frozenset({"agent", "judge"})
+AGENT_LANE_ROUTES: FrozenSet[str] = frozenset({"agent", "judge", "understanding_judge", "deep.thinker.v1", "wonder"})
 
 #: System-only routes cortex-exec still accepts as a caller-supplied `ctx["llm_route"]`.
 #: This is the explicit decision SYSTEM_LLM_ROUTES asks for: Hub (its picker and its raw
@@ -294,7 +313,11 @@ AGENT_LANE_ROUTES: FrozenSet[str] = frozenset({"agent", "judge"})
 #: orion-embodiment's town speech arrives at cortex-exec only as this override. `judge`
 #: (2026-11-12): harness finalize's 5b judge reaches cortex-exec only as ctx["llm_route"]
 #: (orion/harness/finalize.py build_finalize_reflect_context).
-CORTEX_OVERRIDE_SYSTEM_ROUTES: FrozenSet[str] = frozenset({"quick_embodied", "judge"})
+# `metacog_perception` (2026-12-25): vision-council scene interpretation reaches
+# cortex-exec as this override. Dropped, the hop would fall through to `quick`.
+CORTEX_OVERRIDE_SYSTEM_ROUTES: FrozenSet[str] = frozenset(
+    {"quick_embodied", "judge", "understanding_judge", "metacog_perception"}
+)
 
 if not CORTEX_OVERRIDE_SYSTEM_ROUTES <= SYSTEM_LLM_ROUTES:
     raise RuntimeError(
@@ -414,6 +437,10 @@ AGENT_ROUTE_FCC_MODEL_LABEL = fcc_model_for_route("agent")
 assert AGENT_ROUTE_FCC_MODEL_LABEL, "'agent' must resolve to a real FCC model label"
 
 
+WONDER_ROUTE = "wonder"
+WONDER_ROUTE_FCC_MODEL_LABEL = f"{FCC_LLAMACPP_MODEL_PREFIX}{WONDER_ROUTE}"
+
+
 def is_agent_route_model_label(resolved_fcc_model_label: object) -> bool:
     """Is `resolved_fcc_model_label` the agent compute lane's model?
 
@@ -431,4 +458,27 @@ def is_agent_route_model_label(resolved_fcc_model_label: object) -> bool:
     2026-09-07: a single shared dispatch queue let one long agent-lane run block a
     real chat turn for its whole duration.
     """
-    return resolved_fcc_model_label == AGENT_ROUTE_FCC_MODEL_LABEL
+    return resolved_fcc_model_label in (AGENT_ROUTE_FCC_MODEL_LABEL, WONDER_ROUTE_FCC_MODEL_LABEL)
+
+
+DEEP_THINKER_ROUTE = "deep.thinker.v1"
+DEEP_THINKER_FCC_MODEL_LABEL = fcc_model_for_route(DEEP_THINKER_ROUTE)
+assert DEEP_THINKER_FCC_MODEL_LABEL, "the deep thinker route must resolve to a real FCC model label"
+
+
+def turn_route_for_model_label(resolved_fcc_model_label: object) -> Optional[str]:
+    """The gateway route for a turn's own model steps (stance, the final check, the repair), or
+    None for the Hub chat default (`chat`).
+
+    They run where the turn's motor runs. Without this a deep thinker turn, whose motor is on
+    hecate, waited for the one slot on circe's chat card before and after its work (issue #5154,
+    live 2026-12-15: deferred after 271 s and 254 s, hecate idle). Takes the fully resolved label,
+    like `is_agent_route_model_label`.
+    """
+    if resolved_fcc_model_label == WONDER_ROUTE_FCC_MODEL_LABEL:
+        return WONDER_ROUTE
+    if is_agent_route_model_label(resolved_fcc_model_label):
+        return "agent"
+    if resolved_fcc_model_label == DEEP_THINKER_FCC_MODEL_LABEL:
+        return DEEP_THINKER_ROUTE
+    return None

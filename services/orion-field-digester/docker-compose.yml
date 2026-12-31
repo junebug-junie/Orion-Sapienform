@@ -18,13 +18,15 @@ services:
       - NODE_NAME=${NODE_NAME}
       - SERVICE_NAME=${SERVICE_NAME:-orion-field-digester}
       - SERVICE_VERSION=${SERVICE_VERSION:-0.1.0}
-      - POSTGRES_URI=${POSTGRES_URI}
+      - POSTGRES_URI=${FIELD_DIGESTER_PG_DSN}
+      - FIELD_DIGESTER_PG_DSN=${FIELD_DIGESTER_PG_DSN}
       # Shared substrate control plane. Reached transitively:
       # app/worker.py -> orion.substrate.causal_geometry_producer ->
       # orion.substrate.mutation_trials -> get_chat_reflective_lane_threshold().
       # Unset means a silent per-process in-memory fallback serving the
       # compiled-in default instead of the value hub adopted.
-      - SUBSTRATE_CONTROL_PLANE_POSTGRES_URL=${SUBSTRATE_CONTROL_PLANE_POSTGRES_URL:-postgresql://postgres:postgres@${PROJECT:-orion-athena}-sql-db:5432/conjourney}
+      # Same role as POSTGRES_URI. A leftover superuser URL must not win.
+      - SUBSTRATE_CONTROL_PLANE_POSTGRES_URL=${FIELD_DIGESTER_PG_DSN}
       - ORION_BUS_URL=${ORION_BUS_URL}
       - ORION_BUS_ENABLED=${ORION_BUS_ENABLED:-true}
       - HEARTBEAT_INTERVAL_SEC=${HEARTBEAT_INTERVAL_SEC:-10}
@@ -50,9 +52,6 @@ services:
       - NOTIFY_BASE_URL=${NOTIFY_BASE_URL:-http://orion-athena-notify:7140}
       - NOTIFY_API_TOKEN=${NOTIFY_API_TOKEN:-}
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
-      - FIELD_CHANNEL_CORPUS_PATH=${FIELD_CHANNEL_CORPUS_PATH:-/mnt/telemetry/field_channels/corpus/field_channels.jsonl}
-      - CORPUS_SINK_MAX_BYTES=${CORPUS_SINK_MAX_BYTES:-200000000}
-      - CORPUS_SINK_ROTATED_KEEP=${CORPUS_SINK_ROTATED_KEEP:-40}
       - FIELD_PLASTICITY_ENABLED=${FIELD_PLASTICITY_ENABLED:-true}
       - FIELD_PLASTICITY_MAX_DRIFT=${FIELD_PLASTICITY_MAX_DRIFT:-0.15}
       - FIELD_PLASTICITY_DECAY_HALF_LIFE_HOURS=${FIELD_PLASTICITY_DECAY_HALF_LIFE_HOURS:-168}
@@ -60,12 +59,10 @@ services:
       - FIELD_PLASTICITY_PRODUCER_ENABLED=${FIELD_PLASTICITY_PRODUCER_ENABLED:-true}
       - FIELD_PLASTICITY_PRODUCER_INTERVAL_HOURS=${FIELD_PLASTICITY_PRODUCER_INTERVAL_HOURS:-24}
       - FIELD_PLASTICITY_PRODUCER_WINDOW_HOURS=${FIELD_PLASTICITY_PRODUCER_WINDOW_HOURS:-168}
-      - FIELD_CHANNEL_ANOMALY_ENABLED=${FIELD_CHANNEL_ANOMALY_ENABLED:-true}
-      - FIELD_CHANNEL_ANOMALY_MODELS_ROOT=${FIELD_CHANNEL_ANOMALY_MODELS_ROOT:-/mnt/telemetry/models/mood_arc}
-      - FIELD_CHANNEL_ANOMALY_CHECK_INTERVAL_SEC=${FIELD_CHANNEL_ANOMALY_CHECK_INTERVAL_SEC:-60}
-      - FIELD_CHANNEL_ANOMALY_THRESHOLD_MULTIPLIER=${FIELD_CHANNEL_ANOMALY_THRESHOLD_MULTIPLIER:-3.0}
-      - FIELD_CHANNEL_ANOMALY_STARTUP_GRACE_SEC=${FIELD_CHANNEL_ANOMALY_STARTUP_GRACE_SEC:-180}
-      - CHANNEL_FIELD_CHANNEL_ANOMALY_SCORE=${CHANNEL_FIELD_CHANNEL_ANOMALY_SCORE:-orion:field_channel:anomaly_score}
+      - CAUSAL_GEOMETRY_STRUCTURE_ENABLED=${CAUSAL_GEOMETRY_STRUCTURE_ENABLED:-true}
+      - CAUSAL_GEOMETRY_STRUCTURE_INTERVAL_MINUTES=${CAUSAL_GEOMETRY_STRUCTURE_INTERVAL_MINUTES:-60}
+      - MIND_ATLAS_REDUCER_ENABLED=${MIND_ATLAS_REDUCER_ENABLED:-true}
+      - MIND_ATLAS_REDUCER_INTERVAL_MINUTES=${MIND_ATLAS_REDUCER_INTERVAL_MINUTES:-60}
       - FIELD_SIGNIFICANCE_WINDOW_SECONDS=${FIELD_SIGNIFICANCE_WINDOW_SECONDS:-900}
       - FIELD_SIGNIFICANCE_CHECK_INTERVAL_SEC=${FIELD_SIGNIFICANCE_CHECK_INTERVAL_SEC:-30}
       - FIELD_QUEUE_CONTENTION_HALF_LIFE_SEC=${FIELD_QUEUE_CONTENTION_HALF_LIFE_SEC:-86400}
@@ -75,11 +72,6 @@ services:
       - FIELD_QUEUE_CONTENTION_GPU_POOL_EXPECTED_WAIT_SEC=${FIELD_QUEUE_CONTENTION_GPU_POOL_EXPECTED_WAIT_SEC:-60}
 
     volumes:
-      # FIELD_CHANNEL_CORPUS_PATH defaults under /mnt/telemetry (same host
-      # mount orion-spark-introspector already uses for its own corpus
-      # paths) -- without this mount the path resolves inside the
-      # container's ephemeral filesystem and silently vanishes on restart.
-      - ${TELEMETRY_ROOT:-/mnt/telemetry}:/mnt/telemetry
       # FIELD_PLASTICITY_SQL_DB_PATH lives on the same disk as Postgres (a
       # sibling directory to postgres_data, never inside it) -- shared with
       # orion-hub's identical mount below so both containers see the same

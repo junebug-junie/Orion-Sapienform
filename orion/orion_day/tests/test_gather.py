@@ -42,15 +42,15 @@ def test_every_source_is_read_at_full_length():
     assert material.reading_journals[0].entry_id == "8c62d21d"
     assert material.dream_narratives[0].themes == ["archive"]
     assert material.dream_hypotheses[0].hypothesis_id == "dh-1a69e4d982ac"
-    assert len(material.reverie_thoughts) == len(fx.REVERIE_THOUGHTS)  # every thought kept in material
-    assert material.reverie_thoughts[0].interpretation == fx.REVERIE_THOUGHTS[0]["interpretation"]
-    assert len(material.reverie_chains) == 100
+    assert [q.question for q in material.reverie_questions] == [r["question"] for r in fx.REVERIE_QUESTIONS]
+    assert material.reverie_questions[0].outcome == {"disposition": "explored", "finding": "operational"}
+    assert material.reverie_thoughts == [] and material.reverie_chains == []  # the retired narration is not read
     assert material.visual_reveries[0].path.endswith("a550.png")
     assert material.chat_compactor.entry_id == "d5f4c123"
     assert material.github_compactor is None
     assert [i.title for i in material.world_pulse_digest.items] == ["Fuel standards rolled back"]
     assert material.sources["github_compactor"].status == "empty"
-    assert material.sources["reverie_thoughts"].count == len(fx.REVERIE_THOUGHTS)
+    assert material.sources["reverie_questions"].count == len(fx.REVERIE_QUESTIONS)
     assert all(s.status in ("ok", "empty") for s in material.sources.values())
 
 
@@ -59,11 +59,30 @@ def test_self_sense_run_is_not_listed_as_a_curiosity_run():
     assert "selfsense0001" not in {r.run_id for r in material.curiosity_runs}
 
 
+def test_self_sense_gather_excludes_answer_source_none_rows():
+    """Issue #5533: answer_source='none' placeholder rows must not reach the day letter."""
+    assert "answer_source <> 'none'" in gather.SELF_SENSE_SQL
+    base_row = dict(fx.SELF_SENSE[0])
+    none_row = {
+        **base_row,
+        "question_key": "who_chose_pronouns",
+        "answer_text": "",
+        "answer_source": "none",
+        "self_label_score": 0,
+        "grounded_record_score": 0,
+    }
+    conn = fx.FakeConn()
+    conn.fetch_map[gather.SELF_SENSE_SQL] = ("self_sense", [base_row, none_row])
+    material = _gather(conn)
+    assert [a.question_key for a in material.self_sense] == [base_row["question_key"]]
+    assert all(a.answer_source != "none" for a in material.self_sense)
+
+
 def test_one_failing_source_names_its_gap_and_the_rest_still_gathers():
-    material = _gather(fx.FakeConn(fail={"reverie_thoughts", "world_pulse_digest"}))
-    assert material.sources["reverie_thoughts"].status == "error"
-    assert "does not exist" in material.sources["reverie_thoughts"].error
-    assert material.reverie_thoughts == []
+    material = _gather(fx.FakeConn(fail={"reverie_questions", "world_pulse_digest"}))
+    assert material.sources["reverie_questions"].status == "error"
+    assert "does not exist" in material.sources["reverie_questions"].error
+    assert material.reverie_questions == []
     assert material.world_pulse_digest is None and material.sources["world_pulse_digest"].status == "error"
     assert material.curiosity_runs and material.readings  # untouched
 
@@ -76,6 +95,9 @@ def test_every_window_query_gets_the_half_open_denver_day():
         gather.CURIOSITY_OUTCOMES_SQL, gather.WORLD_PULSE_DIGEST_SQL, gather.JOURNAL_BY_ID_OR_REF_SQL,
         gather.TEMPORAL_DAY_SQL,  # keyed by the local date, like the world-pulse digest
         gather.WALKWAY_DAY_SQL,  # keyed by (stream, the day's local-midnight start): its own test below
+        # keyed by the letter's local date / its run-id prefix (day-dream Patch 3): test_dream_day_letter.py
+        gather.DREAM_DAY_ROW_SQL, gather.DREAM_DAY_FAILED_SQL,
+        gather.SELF_DESCRIPTION_SQL,  # every version up to the day's end: the one before the day is shown too
         # keyed by the day's readings: their seed ids, and moves from the first read to window end
         wp_findings.READ_LINKS_SQL, wp_findings.RUN_PRIOR_MOVES_SQL, RESONANCE_FINDINGS_SQL)]
     assert windowed and all(args[0] == window.window_start and args[1] == window.window_end for args in windowed)
@@ -160,9 +182,11 @@ def test_hypothesis_model_rejects_an_arm_field():
 
 
 def test_every_statement_is_a_select():
+    # A WITH ... SELECT is one read. The letter's review query is that shape.
     statements = [v for k, v in vars(gather).items() if k.endswith("_SQL")]
     for sql in statements:
-        assert sql.lstrip().upper().startswith("SELECT"), sql[:60]
+        head = sql.lstrip().upper()
+        assert head.startswith(("SELECT", "WITH")), sql[:60]
         assert not re.search(r"\b(INSERT|UPDATE|DELETE|DROP|TRUNCATE|ALTER)\b", sql.upper())
 
 
@@ -243,3 +267,13 @@ def test_walkway_day_absent_or_failing_costs_only_its_own_section():
     material = _gather(fx.FakeConn(fail={"walkway_day"}))
     assert material.walkway_day is None and material.sources["walkway_day"].status == "error"
     assert material.curiosity_runs
+
+
+def test_a_self_sense_answer_not_measured_keeps_its_words_and_loses_its_scores():
+    """Issue #5600: the turn could not read self:definition."""
+    row = {**fx.SELF_SENSE[0], "notes": "self_definition_status=read_failed; scores are not a measurement"}
+    conn = fx.FakeConn()
+    conn.fetch_map[gather.SELF_SENSE_SQL] = ("self_sense", [row])
+    [answer] = _gather(conn).self_sense
+    assert answer.answer_text == row["answer_text"]
+    assert (answer.self_label_score, answer.grounded_record_score) == (None, None)

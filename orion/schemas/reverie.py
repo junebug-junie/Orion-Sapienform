@@ -28,6 +28,8 @@ MIN_INTERPRETATION_CHARS = 40
 MAX_CONCERN_HUMAN_TEXT = 500
 # Cap on audit evidence refs (§ cap-all-collections).
 MAX_EVIDENCE_REFS = 50
+# Cites of Orion's now per thought (orion.schemas.temporal_self.NOW_MAX_CITES).
+MAX_EXPERIENCE_CITES = 3
 
 
 def _utc_now() -> datetime:
@@ -78,6 +80,12 @@ class SpontaneousThoughtV1(BaseModel):
     # `motif_refs` (Layer 11 consolidation frame ids) was removed with that rung, 2026-11-04;
     # older stored thoughts carrying it still parse (extra keys are ignored).
     episode_summary_refs: list[str] = Field(default_factory=list, max_length=MAX_EVIDENCE_REFS)
+
+    # Orion's now (integration patch 3, docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-
+    # design.md A4): experience event ids from the now this reverie was shown that the thought used,
+    # at most 3, only ids that were shown. Never grounding: the hollow guard reads evidence_refs only.
+    # Posted to orion-durable-runs POST /temporal-self/now/use, which checks them again.
+    experience_cites: list[str] = Field(default_factory=list, max_length=MAX_EXPERIENCE_CITES)
 
     # Phase E expectation scoring — additive, optional; set only when the thought
     # narrates from a real percept (ORION_REVERIE_PERCEPTION_ENABLED) and states one
@@ -297,3 +305,103 @@ class ResonanceAlertV1(BaseModel):
     occurrences: int = Field(default=0, ge=0)
     sample_ats: list[datetime] = Field(default_factory=list, max_length=MAX_RESONANCE_SAMPLES)
     created_at: datetime = Field(default_factory=_utc_now)
+
+
+# --- Reveries that ask (docs/superpowers/specs/2026-11-18-reverie-questions-design.md) -------------
+#
+# In a quiet stretch, a reverie starts from ONE piece of real material (a seed, picked by code) and leaves
+# one question for curiosity to dig, or a reason there is none. One `reverie_question` row per reverie
+# (services/orion-sql-db/manual_migration_reverie_question.sql); the chronicle reads that table as the
+# `reverie_question` experience (orion/temporal_self/sources.py). The old narration path (SpontaneousThoughtV1,
+# ReverieChainV1, CompactionRequestV1, ResonanceAlertV1 above) is retired: those models stay only so the
+# history in substrate_reverie_* still parses.
+
+ReverieSeedKind = Literal[
+    "absence", "lost_bet", "far_memory", "rehearse", "body_change", "contradiction", "agenda_thread", "dice"
+]
+# Patch 1: absence / lost_bet / far_memory. Patch 2: rehearse / body_change / contradiction.
+# agenda_thread (mind design step 5): an open thread of Prime's agenda. Read only with ORION_REVERIE_AGENDA_THREADS_ENABLED.
+# dice: the canary of 2026-12-25 (services/orion-thought/app/reverie_dice.py).
+REVERIE_SEED_KINDS: tuple[str, ...] = (
+    "absence", "lost_bet", "far_memory", "rehearse", "body_change", "contradiction", "agenda_thread", "dice"
+)
+# Where an accepted question is offered. Focus slot (investigate line) vs self-question pool (self-inquiry).
+FOCUS_SEED_KINDS: frozenset[str] = frozenset({"absence", "lost_bet", "far_memory", "rehearse", "agenda_thread", "dice"})
+SELF_QUESTION_SEED_KINDS: frozenset[str] = frozenset({"body_change", "contradiction"})
+
+MAX_REVERIE_QUESTION_CHARS = 300
+MAX_REVERIE_WHY_CHARS = 200
+MAX_REVERIE_NONE_REASON_CHARS = 300
+MAX_REVERIE_SEED_REFS = 8
+MAX_REVERIE_SEED_MATERIAL_CHARS = 4000
+
+ReverieRefusal = Literal[
+    "no_refs",             # the question names none of the seed's refs
+    "ref_not_in_seed",     # it names a ref the seed did not carry
+    "near_duplicate",      # the same question is already open (focus, self-question, or a recent reverie)
+    "machinery_words",     # it is about attention / substrate machinery, not the material
+    "too_long",            # question or why over its cap
+    "unparseable",         # the model's answer was not the JSON asked for
+    "open_texts_unreadable",  # the open questions could not be read, so the duplicate check could not run
+]
+
+
+class ReverieSeedV1(BaseModel):
+    """The one piece of real material a reverie starts from (code-picked, no LLM).
+
+    ``thread_key`` names what the seed is about (a person's routine, a bet template and probability bin, a
+    memory pair, an open promise, a commit, a self-definition version). Two reveries on the same
+    thread_key within ORION_REVERIE_THREAD_LAPSE_DAYS share a ``thread_id``. Every ref resolves to a
+    stored row or an immutable git object: ``vision_percept_expectation:<expectation_id>``,
+    ``self_bet_bin:<faculty>:<lo>-<hi>``, ``episode_memory:<id>`` / ``stance:<id>`` / ``person_fact:<id>``,
+    ``promise:<act_id>``, ``chat_turn:<correlation_id>``, ``commit:<sha>`` / ``path:<repo-relative>``,
+    ``self_definition:<entry_id>``, ``thread:<thread_id>`` (Prime's agenda, orion/schemas/agenda.py). Body-change refs are SHA + paths only; reverie never reads the body atlas.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal["reverie.seed.v1"] = "reverie.seed.v1"
+    kind: ReverieSeedKind
+    material: str = Field(min_length=1, max_length=MAX_REVERIE_SEED_MATERIAL_CHARS)
+    refs: list[str] = Field(min_length=1, max_length=MAX_REVERIE_SEED_REFS)
+    thread_key: str = Field(min_length=1, max_length=300)
+    thread_id: str | None = None
+    # Absence only: "clean" (the raw census saw no person in the window) or "unrecognised" (a person was
+    # detected but not attributed to the named individual). An unrecognised miss is never "did not come".
+    evidence: Literal["clean", "unrecognised"] | None = None
+
+
+class ReverieQuestionV1(BaseModel):
+    """One reverie's product: a question (with why and refs), or ``none_reason``. Code checks it before it
+    is routed; a refused question keeps its text and ``refused_reason`` and is routed nowhere."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal["reverie.question.v1"] = "reverie.question.v1"
+    question_id: str
+    thread_id: str
+    thread_key: str
+    seed_kind: ReverieSeedKind
+    seed_refs: list[str] = Field(default_factory=list, max_length=MAX_REVERIE_SEED_REFS)
+    seed_material: str = Field(default="", max_length=MAX_REVERIE_SEED_MATERIAL_CHARS)
+    question: str | None = Field(default=None, max_length=MAX_REVERIE_QUESTION_CHARS)
+    why: str | None = Field(default=None, max_length=MAX_REVERIE_WHY_CHARS)
+    refs: list[str] = Field(default_factory=list, max_length=MAX_REVERIE_SEED_REFS)
+    cites: list[str] = Field(default_factory=list, max_length=MAX_EXPERIENCE_CITES)
+    # The subset of ``cites`` code wrote (a shown row the server matched by exact id to a ref the accepted question
+    # names) that the model did not name itself. Stored in question_json; posted with citing_ref "...|seed:<ref>".
+    seed_cites: list[str] = Field(default_factory=list, max_length=MAX_EXPERIENCE_CITES)
+    none_reason: str | None = Field(default=None, max_length=MAX_REVERIE_NONE_REASON_CHARS)
+    refused_reason: ReverieRefusal | None = None
+    refused_detail: str | None = Field(default=None, max_length=300)
+    # focus:<focus_id> | none. Set after the route; a question is written first with "none".
+    routed_to: str = "none"
+    route_note: str | None = Field(default=None, max_length=300)
+    correlation_id: str | None = None
+    model_id: str | None = None
+    created_at: datetime = Field(default_factory=_utc_now)
+
+    @property
+    def accepted(self) -> bool:
+        """A question code let through (it may still be routed nowhere, e.g. at the focus cap)."""
+        return bool(self.question) and self.refused_reason is None and self.none_reason is None

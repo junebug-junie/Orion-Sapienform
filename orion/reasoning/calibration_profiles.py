@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Protocol
@@ -17,6 +18,8 @@ from orion.core.schemas.calibration_adoption import (
     CalibrationRollbackRequestV1,
     CalibrationRollbackResultV1,
 )
+
+logger = logging.getLogger(__name__)
 
 _ALLOWED_OVERRIDE_PREFIXES = (
     "trigger.",
@@ -233,6 +236,17 @@ class SqlCalibrationProfileStore:
 
     def _ensure_tables(self) -> None:
         with self._engine.begin() as conn:
+            if getattr(getattr(self._engine, "dialect", None), "name", None) == "postgresql":
+                # CREATE TABLE/INDEX IF NOT EXISTS require CREATE on schema public or ownership
+                # even when the objects already exist; non-superuser writers (orion_cortex_exec)
+                # must skip boot DDL once the objects are present (issue #5539).
+                present = all(
+                    conn.execute(text("SELECT to_regclass(:rel)"), {"rel": rel}).scalar() is not None
+                    for rel in ("public.calibration_profiles", "public.idx_calibration_profiles_state")
+                )
+                if present:
+                    logger.info("boot_ddl_skipped store=calibration_profiles reason=objects_present")
+                    return
             conn.execute(
                 text(
                     """

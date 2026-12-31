@@ -28,8 +28,9 @@ DEFAULT_PATH = Path(__file__).resolve().parents[2] / "config" / "gpu_pool.yaml"
 # system work by priority instead of by arrival; shed by heat like system (shed.py SHEDDABLE).
 # The word is the scheduling one: work that keeps losing to higher-priority work is starved.
 # A config file that predates it still loads: the validator inserts it just above ``system``.
-PRIORITIES = ("urgent", "interactive", "perception", "starved", "system", "background")
-Priority = Literal["urgent", "interactive", "perception", "starved", "system", "background"]
+# The ordered list and Priority alias live in orion.physiology.scale (one source).
+from orion.physiology.scale import PRIORITIES, Priority
+from orion.schemas.gpu_pool import EngineBackend
 # Pool-side swap preconditions (stage 4 spec, "Guards"). A guard named here must be one the
 # scheduler evaluates; the scheduler side lands with the actuation engine (stage 4.3).
 SwapGuard = Literal["thermal"]   # visual_baseline deleted in stage 5.4
@@ -64,6 +65,28 @@ class Defaults(BaseModel):
     # reading/curiosity turn (live 10-28..11-04: 81 turns killed by gpu2 drains). A non-background
     # owner arriving later still gets hold_clawback_grace_sec, counted from the recall.
     background_drain_grace_sec: float = Field(3600, ge=0)
+    # #3391: a background-priority hold is taken back once it has been granted this long without a
+    # break, whatever its work class and role (reason ``background_max_hold``, then the normal
+    # hold_clawback_grace_sec). One trial hold kept the agent lane 25,126 s (7 h) on 2026-11-13
+    # while 215 of Orion's acts waited; before this only the gpu2 swap seat had a clock. 9000 s is
+    # that seat's own limit (2.5 h, Juniper 2026-09-29) and sits above every hold Orion's own work
+    # took 11-05..11-15 (1,650 durable-run holds: p50 337 s, p99 5,761 s, max 8,545 s). A
+    # retryable hold (every durable run) is re-queued in its old place, not failed, so it may be
+    # granted again at once when nothing of higher priority waits. Operator holds (the Hub button,
+    # interactive) are exempt. None = no background cap (rollback for #3391 without touching system).
+    background_max_hold_sec: float | None = Field(9000, gt=0)
+    # One-scale Q6 / issue #4305 (2026-12-04; Orion r3 on PR #4415): system-priority holds get their
+    # own clock, default same 9000 s. Independent of background_max_hold_sec so a bad system deploy
+    # can be rolled back without reopening the 25,126 s background hole. None = no system cap.
+    system_max_hold_sec: float | None = Field(9000, gt=0)
+    # H7 (2026-12-08, Juniper): on a role a durable-run hold BORROWS, the role's owner may run its
+    # one-off calls in that hold's gap whatever their priority, and such calls do not recall the
+    # hold -- until one of them has waited this long for a slot; then the hold is recalled
+    # (owner_waiting) as before. Live 12-07..12-08: 22 session-roundup holds on the lent chat card
+    # were recalled within seconds of their grant by ~10 s orion-mind calls the gap could have
+    # served. Owner holds, card_unlent and urgent rules are unchanged. 0 or None = rollback: the
+    # old rule exactly (any owner demand recalls the borrowing hold; H3 strict priority only).
+    owner_gap_wait_sec: float | None = Field(30, ge=0)
     swap_min_residency_sec: float = Field(600, ge=0)    # after a seat unloads, evicted residents stay this long
     actuate_ack_sec: float = Field(10, gt=0)            # no "accepted" within this -> actuator_unreachable
     # Urgent (docs/superpowers/specs/2026-09-28-urgent-curiosity-and-hardware-watch-design.md).
@@ -201,7 +224,9 @@ class RoleSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
     # strata: an engine that serves llama.cpp's /props shape, so discovery confirms it the same way;
     # the gateway sends it OpenAI/Anthropic calls but never llama.cpp-only endpoints (/completion).
-    backend: Literal["llamacpp", "vllm", "strata"] = "llamacpp"
+    # lapilli: the same /props shape and rule, but it holds JSON to its schema while it writes, so the
+    # gateway leaves its answers alone (services/orion-lapilli-host).
+    backend: EngineBackend = "llamacpp"
     kind: Literal["llm", "service"]
     cards: list[str] = Field(min_length=1)
     owner: list[str] = Field(default_factory=list)

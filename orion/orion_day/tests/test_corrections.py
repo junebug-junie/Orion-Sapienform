@@ -80,6 +80,15 @@ def test_take_offers_each_correction_to_exactly_one_run_oldest_first_and_capped(
     assert first[0].evidence == ({"text": "Juniper said so", "in_letter_records": False},)
 
 
+def test_ones_juniper_agreed_to_are_offered_before_orions_own():
+    table = fx.CorrectionTable()
+    alone = [_insert(table, claim=f"alone {i}", chat=None) for i in range(oc.MAX_CORRECTIONS_PER_RUN)]
+    agreed = _insert(table, claim="agreed, recorded last")
+    first = asyncio.run(oc.take_corrections(fx.TablePool(table), run_id="run-a"))
+    assert {c.correction_id for c in first} == {agreed, *alone[:-1]}
+    assert "ORDER BY (chat_correlation_id IS NULL), created_at" in oc.TAKE_CORRECTIONS_SQL
+
+
 def test_release_gives_back_only_an_unseen_runs_claim():
     table = fx.CorrectionTable()
     cid = _insert(table)

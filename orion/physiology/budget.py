@@ -108,6 +108,10 @@ class BudgetConfig:
     # hecate is on demand and not in the short-run fit: under this chassis draw it is asleep.
     hecate_awake_watts: float = 150.0
     energy_rearm_frac: float = 0.05
+    # needs-not-cost M5 (Juniper 2026-12-08, Q1: $30/month). Set: the energy price charges Orion's ACTIVITY (spend
+    # above the always-on body) against this allowance, so the price moves with Orion's choices; the always-on body
+    # is no longer in its use and can never exogenous_bind it. None: the old rule (total forecast vs the envelope).
+    energy_activity_allowance_usd: Optional[float] = None
     energy_min_hours: int = 24
     energy_trailing_hours: int = 168
     # Pace the day only after this much of it: one early message is not a day's rate (review).
@@ -142,6 +146,8 @@ class _Ask:
     why: str
     no_reading: Optional[str] = None
     budget_floor: Optional[float] = None
+    # Extra numbers for the reading's detail (energy: the activity split), merged by price_state.
+    detail: Optional[Mapping[str, Any]] = None
 
 
 def _f(v: Optional[float], nd: int = 2) -> str:
@@ -226,14 +232,34 @@ def energy_ask(reading: PhysiologyConstraintReadingV1, body: BodyInputs, now: da
     usd = [h.kwh * rate for h, rate, how in priced_hours(hours, body.energy.prices) if rate is not None]
     if len(usd) < cfg.energy_min_hours:
         return _Ask(None, env, None, f"{len(usd)} priced hours this month (< {cfg.energy_min_hours})",
-                    no_reading=f"forecast_needs_{cfg.energy_min_hours}h")
+                    no_reading=f"forecast_needs_{cfg.energy_min_hours}h",
+                    detail={"activity_no_reading": f"forecast_needs_{cfg.energy_min_hours}h"})
     trail = usd[-cfg.energy_trailing_hours:]
     rate = sum(trail) / len(trail)
     floor_rate = sorted(trail)[int(0.1 * (len(trail) - 1))]
     left = max(0.0, (month_end - now).total_seconds() / 3600.0)
     to_date = float(reading.level)
+    act = energy_activity(to_date=to_date, rate=rate, floor_rate=floor_rate, now=now, month_start=month_start,
+                          hours_left=left, allowance=cfg.energy_activity_allowance_usd)
+    allow = cfg.energy_activity_allowance_usd
     use = month_end_forecast(to_date=to_date, trailing_rate_per_hour=rate, hours_remaining=left)
     floor = to_date + floor_rate * left
+    act["bill_forecast_usd"] = round(float(use), 4)
+    if allow is not None and allow > 0:
+        # The always-on body vs the envelope stays an alarm (Orion's review of PR #4852, round 2, question 2):
+        # pricing moved to activity, but "my always-on body alone overruns the envelope" must not go silent.
+        # strain_dial lists energy under exogenous_bind while this holds, and price_state adds a warning.
+        act["always_on_forecast_usd"] = round(float(floor), 4)
+        act["envelope_usd"] = round(float(env), 4)
+        act["always_on_over_envelope"] = bool(floor > env)
+        # M5: activity against its allowance. Orion's own spending: never exogenous (the body is not in use).
+        # The bill clause keeps the report's floor parse (app.physiology_report _FLOOR_RE) working.
+        why = (f"activity (spend above my always-on body) ${act['activity_mtd_usd']:.2f} this month, forecast "
+               f"${act['activity_forecast_usd']:.2f} by month end at ${act['activity_rate_usd_per_h']:.3f}/h, vs the "
+               f"${allow:.0f} activity allowance; whole bill: month to date ${to_date:.2f}, forecast ${_f(use)}; "
+               f"the always-on floor alone (${floor_rate:.3f}/h) reaches ${floor:.2f} vs envelope ${_f(env, 0)}")
+        return _Ask(act["activity_forecast_usd"], float(allow), False, why, budget_floor=0.05 * float(allow),
+                    detail=act)
     bind = bind_with_hysteresis(prev_bind, floor_use=floor, budget=env, rearm_margin=cfg.energy_rearm_frac * env)
     why = (f"month to date ${to_date:.2f}; forecast ${_f(use)} by month end at ${rate:.3f}/h; "
            f"the always-on floor alone (${floor_rate:.3f}/h) reaches ${floor:.2f} vs envelope ${env:.0f}")
@@ -251,7 +277,25 @@ def energy_ask(reading: PhysiologyConstraintReadingV1, body: BodyInputs, now: da
         why = (f"my always-on body (rest plus anything left running) costs about ${rest_month:.0f}/month, {reach}; "
                f"my activity above it adds about ${activity_mtd:.0f} this month "
                f"(pace ${max(0.0, rate - floor_rate) * HOURS_PER_MONTH:.0f}/month); ") + why
-    return _Ask(use, env, bind, why, budget_floor=0.05 * env)
+    return _Ask(use, env, bind, why, budget_floor=0.05 * env, detail=act)
+
+
+def energy_activity(*, to_date: float, rate: float, floor_rate: float, now: datetime, month_start: datetime,
+                    hours_left: float, allowance: Optional[float]) -> dict[str, float]:
+    """Orion's ACTIVITY this month: spend above the always-on body. The body is the p10 of the trailing hourly cost
+    (a rolling low: rest plus anything left running), the same split energy_ask's wording uses. Pure.
+
+    activity_mtd = to-date - body rate x hours elapsed (not below 0); forecast = mtd + (trailing rate - body rate) x
+    hours left. The needs-not-cost energy need (orion/physiology/needs.py) reads forecast against the allowance."""
+    elapsed_h = max(0.0, (now - month_start).total_seconds() / 3600.0)
+    mtd = max(0.0, to_date - floor_rate * elapsed_h)
+    act_rate = max(0.0, rate - floor_rate)
+    out = {"activity_mtd_usd": round(mtd, 4), "activity_rate_usd_per_h": round(act_rate, 6),
+           "activity_forecast_usd": round(mtd + act_rate * max(0.0, hours_left), 4),
+           "body_rate_usd_per_h": round(floor_rate, 6)}
+    if allowance is not None and allowance > 0:
+        out["activity_allowance_usd"] = round(float(allowance), 4)
+    return out
 
 
 def lane_ask(reading: PhysiologyConstraintReadingV1, now: datetime, cfg: BudgetConfig, prev_bind: bool) -> _Ask:
@@ -415,6 +459,34 @@ def price_constraint(reading: PhysiologyConstraintReadingV1, ask: _Ask, prev: Ma
 # still pay its price), never strain. Heat, energy, lanes and claude are not here: the room, the
 # always-on floor, Juniper's turns, perception and Claude's own clock all draw on them too.
 SELF_SPENT_CONSTRAINTS = frozenset({ATTENTION_JUNIPER})
+# How long the energy_price_rebased warning repeats after a pricing-rule change (one hour of ticks), so the trace
+# survives a lost row.
+REBASE_WARN_SEC = 3600.0
+# How long the re-base records stay in the carry after the warning stops (Orion's review round 2, point 4): a later
+# accepted row's carry can still say when the rule changed. At most REBASE_KEEP_N records (newest kept).
+REBASE_KEEP_SEC = 7 * 86400.0
+REBASE_KEEP_N = 8
+
+
+def _rebase_records(prev: Mapping) -> list[dict]:
+    """The carried re-base records, valid ones only, oldest first. Reads the list key ``rebases`` and the
+    single-record ``rebased`` key an older build of this branch wrote."""
+    raw = prev.get("rebases")
+    items = list(raw) if isinstance(raw, list) else []
+    if isinstance(prev.get("rebased"), Mapping):
+        items.append(prev["rebased"])
+    out = []
+    for rec in items:
+        if (isinstance(rec, Mapping) and isinstance(rec.get("from"), str) and isinstance(rec.get("to"), str)
+                and _parse_dt(rec.get("at")) is not None):
+            out.append({"from": rec["from"], "to": rec["to"], "at": rec["at"]})
+    return out
+
+
+def _live_rebase_records(prev: Mapping, now: datetime) -> list[dict]:
+    """The carried re-base records not older than REBASE_KEEP_SEC, newest REBASE_KEEP_N."""
+    live = [rec for rec in _rebase_records(prev) if (now - _parse_dt(rec["at"])).total_seconds() <= REBASE_KEEP_SEC]
+    return live[-REBASE_KEEP_N:]
 
 
 def strain_dial(constraints: list[PhysiologyConstraintReadingV1]) -> PhysiologyStrainV1:
@@ -429,9 +501,17 @@ def strain_dial(constraints: list[PhysiologyConstraintReadingV1]) -> PhysiologyS
             if c.no_reading is not None:
                 none_.append(c.constraint)   # e.g. the bare "lane" placeholder: unknown, never calm
             continue
-        if c.constraint in SELF_SPENT_CONSTRAINTS:
+        if c.constraint in SELF_SPENT_CONSTRAINTS or (
+                c.constraint == ENERGY and "activity_allowance_usd" in c.detail and p.bind_state != "no_reading"):
+            # Energy priced against the activity allowance (M5) is Orion's own spending too.
             # Strain is the world pushing back; Orion filling its own budget is hunger's business.
-            self_.append(c.constraint)
+            # ONE list, never both (Orion's review of PR #4852, round 3, question 2): while the always-on body
+            # alone overruns the envelope, energy is out of Orion's hands (exogenous_bind, the alarm where it
+            # always was); otherwise it is Orion's own spending (self_spent). Neither moves the dial.
+            if c.constraint == ENERGY and c.detail.get("always_on_over_envelope") is True:
+                exo.append(c.constraint)
+            else:
+                self_.append(c.constraint)
             continue
         if p.bind_state == "exogenous_bind":
             exo.append(c.constraint)
@@ -464,24 +544,68 @@ def price_state(state: PhysiologyStateV1, body: BodyInputs, carry: Optional[Mapp
     dial, plus the carry for the next tick ({constraint: {price, bind, ceiling_since, at}})."""
     carry = dict(carry or {})
     # Start from the last carry: a constraint absent this tick (a lane with no reading) keeps its
-    # price, bind flag and ceiling run instead of restarting at 0. Entries unseen for a day expire.
+    # price, bind flag and ceiling run instead of restarting at 0. Entries unseen for a day expire,
+    # except their re-base records: those keep their own REBASE_KEEP_SEC clock in a records-only stub
+    # (Orion's review round 3, point 3: a day without energy ticks must not erase when the rule changed).
     out_carry: dict = {}
     for name, prev in carry.items():
         at = _parse_dt((prev or {}).get("at"))
         if at is not None and 0 <= (now - at).total_seconds() <= cfg.carry_keep_sec:
             out_carry[name] = prev
+        elif isinstance(prev, Mapping):
+            live = _live_rebase_records(prev, now)
+            if live:
+                out_carry[name] = {"rebases": live}
     readings: list[PhysiologyConstraintReadingV1] = []
     warnings = list(state.warnings)
     for r in state.constraints:
         prev = carry.get(r.constraint) or {}
+        rule = None
+        if r.constraint == ENERGY:
+            # Which rule set this price: a carried price from the other rule means nothing here, so re-base to a
+            # fresh start (round 2, question 1: the envelope rule's exogenous 1.0 must not be charged as an
+            # activity price for the hours it takes to decay). A carry with no rule key is the envelope rule.
+            allow = cfg.energy_activity_allowance_usd
+            rule = "activity" if allow is not None and allow > 0 else "envelope"
+            rebases = _rebase_records(prev)                 # absent or malformed records: dropped, no warning
+            if _parse_dt(prev.get("at")) is None:
+                prev = {}                                   # a records-only stub: no price to re-base
+            flipped = bool(prev) and (prev.get("rule") or "envelope") != rule
+            if flipped:
+                rebases.append({"from": prev.get("rule") or "envelope", "to": rule, "at": now.isoformat()})
+                prev = {}
+            # Each re-base warns on every tick for REBASE_WARN_SEC, from the carry, so one lost physiology_state
+            # row cannot erase the only trace of it (issue #4892: the re-base tick's row was refused by a
+            # not-yet-redeployed sql-writer). The records stay REBASE_KEEP_SEC, so two flips in a day are both
+            # recoverable and a writer out of step for more than an hour still finds them in the carry.
+            kept = []
+            for rec in rebases:
+                age = (now - _parse_dt(rec["at"])).total_seconds()
+                if age > REBASE_KEEP_SEC:
+                    continue
+                kept.append(rec)
+                if 0 <= age <= REBASE_WARN_SEC:
+                    # The re-base time is in the text, so ~30 repeats read as ONE re-base, not 30.
+                    warnings.append(f"energy_price_rebased:{rec['from']}->{rec['to']}@{rec['at']}")
+                # age < 0 (the clock stepped back): keep the record, skip the warning this tick.
+            rebases = kept[-REBASE_KEEP_N:]
         ask = _ask_for(r, body, now, cfg, bool(prev.get("bind")))
         if ask is None:
+            if rule is not None and (flipped or rebases):
+                # No price this tick: still carry the records. After a flip, drop the old rule's price too,
+                # so the next tick does not re-base it again.
+                base = {} if flipped else dict(out_carry.get(r.constraint) or {})
+                base.pop("rebased", None)
+                out_carry[r.constraint] = {**base, **({"rebases": rebases} if rebases else {})}
             readings.append(r)
             continue
         prev_at = _parse_dt(prev.get("at"))
         tick = (now - prev_at).total_seconds() if prev_at is not None else cfg.nominal_tick_sec
         tick = min(max(tick, 1.0), cfg.max_tick_sec)
         price, out_carry[r.constraint] = price_constraint(r, ask, prev, now, tick, cfg)
+        if rule is not None:
+            out_carry[r.constraint] = {**out_carry[r.constraint], "rule": rule,
+                                       **({"rebases": rebases} if rebases else {})}
         update: dict = {}
         if r.constraint == ATTENTION_JUNIPER:
             pacing = juniper_pacing(r, now, cfg)
@@ -490,6 +614,10 @@ def price_state(state: PhysiologyStateV1, body: BodyInputs, carry: Optional[Mapp
                                     "pacing_mode": cfg.juniper_pacing}
                 if cfg.juniper_pacing == "on":
                     price = juniper_pacing_price(r, pacing)
+        if r.constraint == ENERGY and ask.detail:
+            update["detail"] = {**r.detail, **{k: v for k, v in ask.detail.items()}}
+            if ask.detail.get("always_on_over_envelope") is True:
+                warnings.append("energy_always_on_over_envelope")
         if price.bind_state == "stuck_at_ceiling":
             warnings.append(f"price_stuck_at_ceiling:{r.constraint}")
         readings.append(r.model_copy(update={"price": price, **update}))
@@ -508,7 +636,11 @@ __all__ = [
     "BudgetConfig",
     "DEFAULT_SPECS",
     "PriceSpec",
+    "REBASE_KEEP_N",
+    "REBASE_KEEP_SEC",
+    "REBASE_WARN_SEC",
     "SELF_SPENT_CONSTRAINTS",
+    "energy_activity",
     "energy_ask",
     "heat_ask",
     "juniper_ask",

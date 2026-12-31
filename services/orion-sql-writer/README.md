@@ -28,6 +28,7 @@ Configured via `SQL_WRITER_SUBSCRIBE_CHANNELS` (JSON list).
 | `orion:vision:crops:sql-write` | `vision.crop.observation.v1` | `vision_crop_observation` (one row per crop, dedicated handler) |
 | `orion:vision:unresolved:sql-write` | `vision.unresolved.v1` | `VisionUnresolvedSQL` (`vision_unresolved`) |
 | `orion:bus:traffic:rollup` | `bus.traffic.rollup.v1` | `BusTrafficRollupSQL` (`bus_traffic_rollup_5m`, insert-only; producer orion-bus-mirror) |
+| `orion:heartbeat:seat:rollup` | `heartbeat.seat.rollup.v1` | `HeartbeatSeatRollupSQL` (`heartbeat_seat_rollup_5m`, insert-only; producer orion-heartbeat) |
 
 **Action outcome persistence:** `action.outcome.emit.v1` (produced by `orion-spark-concept-induction` after an autonomous readonly fetch) is projected into `action_outcomes` (PK `action_id`, idempotent upsert). `orion-cortex-exec` reads it back per-subject for chat-stance action feedback. DDL is applied on boot (`app/main.py` lifespan) and also lives in `services/orion-sql-db/manual_migration_action_outcomes_v1.sql`.
 
@@ -40,13 +41,25 @@ Configured via `SQL_WRITER_SUBSCRIBE_CHANNELS` (JSON list).
 
 **Per-call token ledger (2026-10-29):** `llm.call.usage.v1` on `orion:llm:call:usage` -> `llm_call_usage` (`LlmCallUsageSQL`, PK `call_id`, insert-only). One row per LLM call that reached a model. Producer: orion-llm-gateway (`recorder='gateway'`, every call it places; harness turns carry their turn id through the FCC adapter's `X-Orion-Correlation-Id` forward). `harness_relay` is retired. Totals over time: `WHERE recorder='gateway'`. One turn or act: `WHERE correlation_id=...`. `prompt_tokens` includes `cached_prompt_tokens`. Indexes: `(recorded_at)`, `(correlation_id, recorded_at)`, `(route, recorded_at)`. Table: `services/orion-sql-db/manual_migration_llm_call_usage_v1.sql`. Channel force-subscribed in code; route is a code default; the operator `.env` JSON lists carry both entries.
 
-**Field-channel anomaly scores (2026-10-13):** `field_channel_anomaly.score.v1` on `orion:field_channel:anomaly_score` (produced every 60s by `orion-field-digester`'s mood-arc anomaly scorer, flagged or not) is appended to `field_channel_anomaly_score` (`FieldChannelAnomalyScoreSQL`, PK `correlation_id`, insert-only). Created by `Base.metadata.create_all` at boot. Calibration data for the telemetry_anomaly trigger threshold: before this table only flagged windows survived. ~1,440 rows/day; no retention policy yet. The channel is force-subscribed in code (`effective_subscribe_channels`), so a stale `SQL_WRITER_SUBSCRIBE_CHANNELS` in a local `.env` still receives it.
+**Field-channel anomaly scores (2026-10-13, retired 2026-12-02):** sql-writer used to append every `field_channel_anomaly.score.v1` from `orion:field_channel:anomaly_score` to `field_channel_anomaly_score`. The producer (orion-field-digester's mood-arc anomaly scorer) was retired 2026-12-02 (#4310), so the subscription, route and `FieldChannelAnomalyScoreSQL` model are gone. The table and its rows are kept as a historical baseline; nothing writes or drops it. A stale `"field_channel_anomaly.score.v1"` entry in a live `SQL_WRITER_ROUTE_MAP_JSON` is ignored (no such model).
 
 **Transport baseline hourly readings (2026-09-29):** `transport_baseline.hourly.v1` on `orion:equilibrium:transport_baseline:hourly` (produced by `orion-equilibrium-service`'s per-hop transport baseline gate, one row per (service, instance, hop, UTC hour)) is appended to `transport_baseline_hourly` (`TransportBaselineHourlySQL`, PK `summary_id`, insert-only). Created by `Base.metadata.create_all` at boot (new table, no manual migration). This service must be deployed **before** equilibrium publishes, or rows land in the fallback log. Read by `scripts/analysis/grade_transport_baseline.py` (spec 2026-09-24 acceptance check 1). ~1,500 rows/day; no retention policy yet.
 
 **Self-signal outcome association (2026-10-14):** `self_signal.hour.v1` on `orion:equilibrium:self_signal:hour` -> `self_signal_hour` (`SelfSignalHourSQL`, PK `hour_id`, upsert: a retried publish rewrites the same hour) and `self_signal.outcome_association.v1` on `orion:equilibrium:self_signal:outcome_association` -> `self_signal_outcome_association` (`SelfSignalOutcomeAssociationSQL`, PK `association_id`, insert-only), both produced by `orion-equilibrium-service`'s hourly rollup (spec 2026-10-07 section E). Created by `Base.metadata.create_all` at boot (new tables, no manual migration). Deploy this service **before** equilibrium. ~24 hour rows and ~500 association rows per day (`self_signal_hour`: no retention, tiny; associations: `SELF_SIGNAL_OUTCOME_ASSOCIATION_RETENTION_DAYS`, 30); read by orion-thought and equilibrium (each pair's last few hourly rows, consecutive-holds rule) and `scripts/analysis/self_signal_outcome_truth.py --persisted`.
 
 **Juniper multimodal affect persistence (2026-08-25):** `orion:affectgpt:assessment` (produced by `orion-juniper-affective-state` after wrapping a real `orion-affectgpt-worker` AffectGPT read) is projected into `juniper_multimodal_affect_log` (`JuniperMultimodalAffectSQL`, PK `event_id` derived from the envelope `correlation_id` -- upserts on redelivery). First real persistence consumer of that channel; previously the only reader was the producer's own `scripts/tap_assessments.py` debug tap, and the live cognition path (`orion/situational/juniper_affect_state.py`, PR #1865) reads a separate 1h-TTL Redis SETEX mirror -- once that key expires, nothing durable recorded a capture ever happened. Deliberately does NOT persist `transcript` (Whisper's verbatim transcription of Juniper's spoken words) -- a privacy-boundary decision documented on the model class, mechanically enforced by `_write_row()`'s column-filter rather than bespoke redaction code. `raw_response` (the model's own generated affect read, already surfaced in the Hub UI and on the bus) is kept in full. **2026-08-26:** added `chat_correlation_id` (boot-time `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`, same convention as the `chat_*` statements) for Hub's per-chat-turn affect bracket -- the `chat_turn_pre`/`chat_turn_post` pair fired around one Orion-mode turn. It is a *separate join axis* from `correlation_id`: that one joins a single capture's retina/worker/event legs, this one joins a capture to the conversation turn that caused it and joins a turn's pre/post pair to each other. Indexed, NULL for `manual`/`ambient` captures. Without the column, `_write_row`'s column-filter would have silently dropped the key and the join would have existed only on the bus and in the 1h Redis mirror -- never durably.
+
+**Goal episodes (2026-11-25, #3924):** `memory.field_goals.proposed.v1` on `orion:memory:goals:proposed` (produced by `orion-attention-runtime`'s `_publish_goal`, which re-publishes the held goal every qualifying tick) -> `field_goal_episode` (`FieldGoalEpisodeSQL`), one row per run of the same target. A goal folds into the newest episode when that episode is for the same target and its `last_ts` is within 10 min (`GOAL_EPISODE_GAP` in `app/field_goal_episode.py`); otherwise it opens a new one. `repeat_count` = goals folded in (`sum(repeat_count)` = goals published); `first_payload_json` = the first goal. Re-delivered `artifact_id`s are skipped via `field_goal_episode_artifact` (48 h dedup window, pruned on write). One advisory lock serializes the fold. Migration: `services/orion-sql-db/manual_migration_field_goal_episode_v1.sql` (create_all also makes both tables at boot). **Replaying lost goals:** `scripts/replay_field_goals_from_bus_fallback.py` re-stores goals that landed in `bus_fallback_log` as `Unknown kind` (stale route map, 2026-11-25), through the same coercion and `fold_goal(..., replay=True)` (an old goal folds into the episodes of its own time). Dry run rolls back; `--apply` writes; idempotent by `artifact_id`; refuses goals older than the 48 h dedup window.
+
+**Goal episode verdicts (2026-12-01, act consequence bets Patch 2, #3953):** `app/field_goal_verdict.py` runs once a minute (`FIELD_GOAL_VERDICT_INTERVAL_SEC`, 0 disables). For each ended episode of a target in `config/goals/act_targets.yaml` (today only `world:chat` <- `say` acts by `hub.chat_reply` / `hub.outreach`), it reads the acts that opened while the episode held and, once they settle, writes `verdict` (`completed` if one closed with outcome 1, `failed` if none did, `void` if every graded act fell where Juniper's reply base rate for that act's own hour and horizon is under 0.1), `verdict_at`, `acts_n`, `acts_used_n`, `verdict_detail_json`, and the target's discount state `failure_discount_after` (rules in `orion/attention/field_attention/goal_verdict.py`: set after 3 failed non-void verdicts in 14 days, 0.2..0.8; cleared by one completed; halved per 72 h without an episode). The state is replayed in episode-END order on every verdict, so a late verdict for an older episode takes its own place. An episode whose serving act is still open 80 h after it ended closes void ("a serving act never settled"). The goal producer's now cites for the episode are copied into `verdict_detail_json.now_cites`. The verdict never goes to `proposal_status`. Episodes older than 4 days are not graded. Migration: `services/orion-sql-db/manual_migration_field_goal_episode_verdict_v1.sql` (apply before deploying). Replay (read-only): `python services/orion-sql-writer/evals/goal_episode_verdict_replay.py`.
+
+**One saved reply per message (2026-12-22, issue #5683):** `reply_run_id` and `reply_attempt` on `chat_history_log` and `aitown_chat_history_log` say which durable run wrote `response`, and on which attempt (both NULL = live chat). Before a chat write, `_reply_verdict` in `app/worker.py` reads the saved row under the row lock. It refuses the write when the row already holds a reply from another writer (live chat or another run), or from a later attempt of the same run. A refused reply writes no `chat_message` row and no reasoning trace either; the message path checks again in the transaction that writes `chat_message`. If that check itself fails, a durable reply goes to the fallback log and a live one is written. Log lines: `chat_reply_refused` (nothing written), `chat_reply_replaced` (a run replaced its own earlier text) and `chat_reply_check_failed`. Two saves with the same attempt number may replace each other, so the last event to arrive wins. A replaced reply takes its `thought_process` with it. Live chat over live chat is never refused. Migration: `services/orion-sql-db/manual_migration_chat_turn_path_v1.sql` (apply before deploying; an older sql-writer drops the two fields silently).
+
+**Claude's replies to Orion's help requests (2026-12-24, issue #5685):** they are kept in `chat_message` only, never in `chat_history_log` (`is_help_reply` in `orion/schemas/room_claude.py`, by the room id). Readers of `chat_history_log` take `response` as Orion's words. `metadata->'client_meta'->'room_claude'->>'help_id'` is the id Orion gave the request, the same id as in `curiosity_peer_brief`. Update this service before orion-hub: an older sql-writer would store these replies as chat turns.
+
+**Who spoke (2026-12-30):** `speaker`, `speaker_basis` and `door` on `chat_history_log` say whose prompt it is, how we know, and where it came in (`orion/schemas/said.py`; NULL = not recorded, read as before). Hub sets them on the turn event. Orion's outreach has only a message event, so `_ensure_chat_history_from_message` sets `orion` there. The AI Town mirror has no such columns. At boot `check_chat_columns` looks for them: while one is missing, turns still write without it and an error is logged. A turn whose speaker is somebody else goes out as `memory.turn.persisted` with `initiated_by = "someone_else"`, so update orion-memory-consolidation before this service. Migration: `manual_migration_chat_history_speaker_v1.sql`.
+
+**A refused reply is kept as a fact (2026-12-23, issue #5699):** `chat_reply_refusal` gets one row per refused turn: which message, which run and attempt, which one was saved instead, and `reason` (`another_writer_saved` or `later_attempt_saved`). The text itself is in `harness_turn_trace` under the same `turn_id`. The row is best effort: if it cannot be written the reply is still refused, and `chat_reply_refused` is still logged. A refusal counts as `skipped` in write health, not as a duplicate. `reply_turn_id` on the chat row names the attempt that wrote `response`. Migrations: `manual_migration_chat_turn_path_v2.sql` and `manual_migration_chat_turn_path_v2_index.sql`.
 
 ### Environment Variables
 Provenance: repo root `.env` (mesh globals: `ORION_BUS_URL`, `PROJECT`, `NET`, …) → service `.env_example` → `docker-compose.yml` → `settings.py`
@@ -336,6 +349,11 @@ pairs are seconds apart, so they test short-term consistency and telling
 side-by-side people apart, not matching one person across visits; only the
 verdict pairs speak to that. It reports `INSUFFICIENT DATA` (exit 2) until about
 a day of crops carry both vectors. Retention follows the crop rows (7 days).
+Since 2026-12-23 (`manual_migration_vision_adaface_v1.sql`, apply before this service restarts or every crop insert fails) each row
+also stores the shadow AdaFace face vector: `adaface_embedding`, `adaface_model_id`, `adaface_norm`, `adaface_face_px`,
+`adaface_face_prob`. The model id alone means the model looked and found no face. Otherwise all five or none: an incomplete vector, or one that is
+not 512 long, is dropped with a log line (`vision_crop_adaface_dropped`). The no-embed strip clears them too. Nothing live reads them
+(`tests/test_adaface_is_silent.py` checks every service, on every pull request). They are scored by `evals/face_model_trial/` (`export.py --live`, then `open_set.py --live`).
 
 **Individuals loop** (`app/vision_individuals.py`, every
 `VISION_INDIVIDUALS_INTERVAL_SEC`, default 60 s). Reads new crops per stream
@@ -362,7 +380,42 @@ day is expected). Rollback to the old single body rule, exactly:
 `VISION_INDIVIDUALS_MATCH_THRESHOLD=0.80`. Replay eval:
 `evals/run_vision_body_match_replay_eval.py`. Named individuals built under
 the old rule carry a mixed body centroid; `scripts/reanchor_vision_individuals.py`
-rebuilds it from their face crops (dry run by default). Observations no more than
+rebuilds it from their face crops (dry run by default).
+
+**A camera that got body names wrong stops giving them** (2026-12-29,
+`body_quiet_streams`, counted by `orion/vision/belief_gate.py`). When Juniper
+checked at least 5 body names of a camera as wrong, in any sitting, and that
+is more than 1 in 5 of its right and wrong ones, a NEW visit there no longer joins
+a named person by re-identification. It joins an unnamed group or starts its own,
+and can still be asked about under the same daily caps. A face, and the rest of a
+visit that already belongs to somebody, join as before. Animals and named things
+are not touched, and old visits keep their name. **A quiet camera does not come
+back by itself:** it makes no body names, so it gets no new checks. Only checks of
+the running rule count (`BODY_RULE`, stamped on each check): whoever changes the
+body model or its lines gives the rule a new name, and the count starts again at
+every camera. A test holds the name and the lines together. The tick
+summary has `body_quiet` (the cameras), `body_checks_read` (how many of her checks
+that rests on) and `body_names_refused` (pictures). When
+her checks cannot be read, `body_checks_read` is null, a quiet camera stays quiet
+as the last good read said (after a restart nothing is known, so every camera
+matches as before), and `body_quiet_not_read` is logged once.
+
+**Faces are learned from her word, not from the matcher's** (`app/vision_belief.py`
+`build_album`). A picture that joined a group after she named the group is a
+guess. It teaches a face only when it looks like (0.50) one of that person's
+pictures that is no guess; the tick summary counts the others as
+`beliefs_guesses_left_out`. In a sitting, the answer she gives for one picture
+(`vision_picture_answer`) beats its card and its group, and a visit on a "Who is
+this?" card (`vision_who_card`) is not decided again. Both tables come from
+`manual_migration_sitting_pictures_v1.sql`; without them, or without
+the right to read them, the sitting reads as before (`sitting_tables_not_read`, logged once).
+
+**One or two small faces never give a name** (`face-belief-v2`, 2026-12-30). With fewer than 3 faces, all under 60 px, the visit is
+`unclear`, however alike, and can become a "Who is this?" card. Both names Juniper had called wrong came from one face of 25 and 27 px.
+Whoever changes the rule changes `FACE_RULE` (`orion/vision/belief_gate.py`), which the Hub's sitting reads too: the gate then counts from zero, and visits of the last 14 days that no sitting has
+used are decided again. Checked visits keep their old row. Replay: `evals/face_model_trial/few_small_faces.py`.
+
+Observations no more than
 `VISION_INDIVIDUALS_MERGE_GAP_SEC` apart form one `vision_individual_sighting`
 (zone = most observations, tracked in `zone_counts`; dwell = ended - started).
 Every touched sighting is scored (`app/vision_attention_score.py`: unknown,
@@ -413,6 +466,14 @@ orion_ask:<ask_id>`, salience and per-rule expected answer as above) and obeys `
 The daily caps are unchanged and still a hard ceiling; a held candidate takes no slot. Juniper's own
 walkway-story cards never bid. Log: `camera_ask_bid ask=... rule=... want_id=... verdict=admit|held why=...`.
 Env: `ORION_PHYSIOLOGY_BID_CAMERA_ASKS` (`on`; `shadow` = open first, shadow want after).
+
+**Per-rule exploration floor** (issue #3381). Hunger is saturated, so a rule whose expected answer is below the
+family mean (face, sighting) ranks 0 at every bid and would be held forever, never graded. A held ask (`sated` or
+`price`, never `consent`) now opens anyway when its rule has under 2% of the family's Orion-made camera asks opened
+over the rolling 7 days (`orion/grammar/camera_ask_acts.py` `under_rule_floor`, the market's own family floor applied
+one level down). Each floor open raises the rule's share, so it stops itself at about 2% of the week's asks: 2-3
+vehicle asks a week at today's ~100 asks a week. Log: `camera_ask_bid ... verdict=admit why=rule_floor market=deferred:sated ... rule_share=...`. Env:
+`ORION_CAMERA_ASK_RULE_FLOOR_ENABLED` (`true`; `false` = held stays held).
 
 **Visual confirmation asks** (2026-10-15, Juniper: "have Orion ask to confirm
 visual things to help them learn"). Two more kinds of ask, opened first each
@@ -547,6 +608,48 @@ the individuals loop backs off with a clear error. Replay eval (read-only on liv
 sightings `VISION_SIGHTING_RETENTION_DAYS` (90); unlabeled individuals unseen
 for the sighting retention are deleted, labeled ones stay.
 
+**Deleting saved pictures (issue #5753; `app/vision_saved_delete.py`, `app/vision_saved_delete_loop.py`).**
+Hub's Delete button asks here on `orion:vision:saved_pictures:delete` for one crop, one individual or one person.
+This service takes the individuals and motion locks, works out which files no surviving row uses (files are named
+by their content), and has orion-vision-host remove them (`orion:vision:picture_files:delete`). Only when every
+file is confirmed gone does one transaction change the rows. Any "no" or no answer leaves every row, so the same
+request works again. What goes:
+
+- the `vision_crop_observation` row (body, face and OSNet vectors), its thumbnails, and the camera frames kept
+  within 2 seconds of it (vision-host's `face_frames`, this service's story pictures, whoever's story);
+- its examples in `vision_person_exemplar` (revoked), its share of `centroid` / `face_centroid`, its refs on
+  visits, cards, picture answers, office sessions and stories, and the averages copied into
+  `vision_individual_split` and `vision_individual_reanchor`.
+
+Every delete that gets as far as asking for files leaves one row in `vision_saved_delete_receipt`: who asked (`hub` or
+`expiry`), for what, how many, from which day to which, and `done` or `not_done` with the reason. It is written before any file
+goes and closed with the rows; one left at `started` for hours is a delete that died part way, and pressing Delete again
+finishes it (the expiry retries by itself). It lists no picture and no time of day. Without the table or its rights nothing is deleted.
+
+An unnamed individual with nothing left is removed with its visits, unless an old crop may be theirs. A named one keeps its name and visit dates.
+Crops from before 2026-10-16 name no individual. One goes with an individual only when a visit points at it, or
+nobody else of that kind was on that camera at that moment. The rest stay, are counted (`unmatched` in Hub,
+`older_pictures_not_matched:N` in the reply's `warnings`) and are told to her; Hub lists them per camera to delete one
+at a time. `_prune` keeps the visits (and the unnamed individuals) of a moment that still has such a crop: they are all
+that says whose it is. Not covered: hourly frames (14 days), orion-bus-mirror's raw log (24 hours), Postgres backups, Juniper's own
+enrolled face (`identity_gallery`), and thumbnails of non-person crops whose row was already pruned.
+
+**Expiry for people nobody named.** `VISION_UNNAMED_PERSON_EXPIRY_DAYS=carbon=30` deletes, by the same path,
+person crops older than 30 days on that camera. It counts in whole UTC days, so a picture goes on day 30 or 31. After a
+refusal it waits an hour. Named = a label on the individual, a live `person_link` (the person
+record takes back the link of a group with no label on its next pass, so the label is what lasts), or a live
+`vision_person_exemplar` for the crop that says who it is (not "not X"). An old crop with no individual, taken
+while someone named was there, also stays. On the laptop camera nobody can be named: it opens no cards (`asks: false` in
+`config/vision_zones.yaml`), and every label, link and example starts from a card. So there every person picture goes, Juniper's
+own too. Each pass takes the 200 oldest due pictures, one pass every 5 minutes; when the camera reader holds the lock
+(`busy`) it tries again on the next pass, not an hour later. To see what went and when:
+`SELECT asked_by, target_id, first_day, last_day, crops, status, finished_at FROM vision_saved_delete_receipt ORDER BY started_at DESC`.
+A receipt older than 10 minutes that is not `done`, with no later `done` one for the same `scope` and `target_id`, is a delete
+that died part way: files may be gone, the rows are still there. Press Delete again; the expiry retries by itself.
+A camera not listed keeps its pictures: person learning trains on them
+(Juniper 2026-10-20). `VISION_CROP_RETENTION_KEEP_LABELS` still protects person crops from the 7-day prune; this
+is the one exception. Tests: `tests/test_vision_saved_delete_pg.py`.
+
 **Person learning** (`app/vision_person_model.py`, inside the individuals
 tick at most every `VISION_PERSON_MODEL_INTERVAL_SEC` (600), flag
 `VISION_PERSON_MODEL_ENABLED`, on). Orion learns who people are from Juniper's
@@ -572,6 +675,23 @@ so the existing "Is this Juniper?" asks ask the right name, and the office line 
    same-sighting crop pairs (learned each tick) looks like two people and adds
    nothing until she answers. Rows whose answer no longer holds (a rename, a
    split) get `revoked_at`.
+   **Confirmed pictures** (`VISION_PERSON_PICTURE_SAME_POSITIVES`, on;
+   2026-11-24). Each picture she confirmed is the person (a `same` picture
+   verdict: "Yes, that's X" on a walkway story card, or "same person" on a
+   multi-picture "who is this?" card) adds its crop as +1 for the group's
+   name (`picture_same`), even when the group looks like two people. Only the
+   pictures she was shown count, never the rest of an impure group. Skipped:
+   a picture already +1 for that name from another source (no double count),
+   a picture she also said is not that person, a picture whose own name
+   differs from the group's current name (renamed since), and non-person
+   groups. Off = those rows are revoked on the next tick.
+   **Her newest answer on a picture wins** (2026-11-25, #3854). When she
+   answered the same picture twice for the same person ("someone else", then
+   "yes, that's her", or the reverse), only the newer firm answer counts;
+   "not sure" never replaces one. Same rule in the split on "someone else"
+   pictures (a corrected picture stays put) and in the People panel pictures
+   (`orion/person_model/picture_verdicts.py`). A split that already ran is
+   not undone (`scripts/undo_vision_split.py` reverses one by hand).
 2. Refits the bars (`vision_person_bar`, per person and channel). `accept_at`
    is a conformal false-accept bound at `VISION_PERSON_FALSE_ACCEPT_ALPHA`
    (0.05) over the CLUSTER scores of everyone who is not that person: the
@@ -620,6 +740,47 @@ so the existing "Is this Juniper?" asks ask the right name, and the office line 
    no guess row, logged as `person_age_veto_all_struck`). Gender is never read.
    Migration: `services/orion-sql-db/manual_migration_vision_person_age_veto_v1.sql`
    (additive; the writer works without it).
+   **Clue veto** (`VISION_PERSON_CLUE_VETO_ENABLED`, on; 2026-11-24,
+   `docs/superpowers/specs/2026-11-24-walkway-clue-evidence-design.md` patch 3).
+   A stroller or dog box in the same frame, within one person-height sideways,
+   is a clue on that crop; the unit is the passage (cluster, stream, minute).
+   The guess is chosen exactly as without it; then `clue_llr` for the guessed
+   name sums ln(P(clue | their album passages) / P(clue | street passages)),
+   once per clue the cluster shows (add-0.5 smoothing; a person needs 10+
+   album passages; only passages after the detector started boxing that kind on that camera
+   count). At or below -2.3 (10:1 against) an `unsure` guess is dropped (no
+   question) and an `accept` becomes `unsure`. It never changes the name or
+   raises a band. A walk past crossing a minute boundary counts as two passages. Exempt on a camera with a prior. Nothing
+   new is stored; log `person_clue_veto individual_id=.. names=name:llr`, cycle
+   stats `person_clue_vetoes`, `person_clue_veto_dropped`. Replay against
+   Juniper's "Is this X?" answers: `evals/run_clue_veto_replay_eval.py`
+   (2026-12-24: it drops 0 of 404, so it does nothing today).
+   **Uniform veto** (`VISION_PERSON_UNIFORM_VETO_ENABLED`, on; 2026-12-24, same design page,
+   "Uniform or street clothes"). Each stored SigLIP body vector is compared with "a person wearing a
+   work uniform" and "a person wearing casual clothes" (`orion/vision/uniform_read.py`; no model is
+   loaded). Who wears a uniform is learned: the median of a person's own album days, 5 or more; above -0.02 is a wearer, -0.03 or lower is not, between the two nothing is claimed. The
+   guess is chosen as before. Then, for a uniform wearer, a group that reads less like a uniform than
+   95% of the other wearers' days on that camera is evidence against (`no_uniform`). For everybody else, a
+   group that reads more like one than 99% of the others' days is (`in_uniform`). An `unsure` guess is
+   dropped (also one that is `unsure` because two people were accepted) and an `accept` becomes `unsure`. It never names anyone, and cannot tell one uniform from
+   another. Silent with fewer than 2 other people of the same kind or 20 of their days on that camera,
+   and on a camera with a prior. The person's own days can only loosen the bar, from 5 of them on that camera. Nothing new is stored: log
+   `person_uniform_veto individual_id=.. name=.. why=..`, cycle stats `person_uniform_judged` (guesses the rule
+   could speak about: above 0 with no vetoes means nothing to say; 0 means it is off, blind, or had no guess with a bar),
+   `person_uniform_unread` (groups with no reading: 0 is normal, and it grows from the first new group after the body model changes), `person_uniform_vetoes`,
+   `person_uniform_veto_dropped`, `person_uniform_veto_error`. Replay: `evals/run_uniform_veto_replay_eval.py`.
+   The nightly `run_person_recognition_eval.py` keeps its counts and gate without this rule, and reports the rule
+   beside them in `metrics.uniform_veto`: outcomes with it on (`on`), each person's median and kind (`people`, to see
+   somebody drift towards a line), each bar with whose days it rests on (`bars`), each person's own range per
+   camera (`spread`), the unnamed groups it speaks against and why (`street`), and its cost on album
+   days after it was tuned (`own_days_since`, per person, each day judged by the days before it: "ok", "costs too much"
+   or "too few days"). `street_groups`, `street_guesses`, `street_judged` and `street_unread` are like the live
+   counts, worked out again once a day in a row that outlives the container's log, without cameras that have a prior and
+   without the clue veto. All groups unread means blind; read but none judged means no guess had a bar; some judged and an
+   empty `street` means nothing to say. They are worked out with the switch off too, so they do not prove the live rule runs. A failure
+   there gives `{"error": ..}` and the rest of the row is written. "costs too much" names who in `over_the_limit`. If it is
+   the total, or several people, turn the switch off. If it is one person, look at their `bars` and `spread` first: the
+   switch is all or nothing, and there is no off switch per person. Nothing alerts on it. The clue veto is still not applied there.
 
 4. Asks *"Is this <name>?"* (`source_kind=vision_person_confirm`,
    `source_ref=<individual_id>|<name>`) about the strongest unsure guesses of
@@ -655,7 +816,11 @@ live; `--write` stores a `vision_person_model_eval` row):
 `evals/run_person_recognition_eval.py --live <dsn>` -- leave-one-cluster-out,
 gate = zero wrong accepts; a new model version must beat the last on an exact
 McNemar test (p < 0.05). Nightly from repo root: `POSTGRES_URI=... make eval-person-recognition`
-(host cron 09:23 UTC, log `logs/orion-person-recognition-eval.log`; ~20 min of CPU).
+(host cron 09:23 UTC, log `logs/orion-person-recognition-eval.log`; about 5 minutes of one core.
+It also re-checks its own scores and what every bar is made of; a difference fails the gate). The scores come from `Scorer` in
+`app/vision_person_model.py`: it works in batches and, for each held-out cluster,
+redoes only what that cluster changes. The image and the eval run OpenBLAS on one
+thread; more threads only spin on products this size.
 
 **One record per person** (`app/person_record.py`, 2026-10-22, spec
 `docs/superpowers/specs/2026-10-22-people-one-record-design.md`). Runs inside
@@ -669,8 +834,16 @@ the individuals tick, after answers apply, while `PERSON_RECORD_ENABLED` (true):
    are ignored. Renames and cleared names revoke links.
 2. Stated pronouns from people.yaml become `person_fact` rows.
 3. Answered `person_fact` asks become `person_fact` rows (her words verbatim).
+   An answer in a category its card may not hold is refused
+   (`person_fact_answer_refused`; the ask row gets
+   `answer_detail.refused`). Then facts already stored in such a category
+   come off the card (`removed_at`, the row stays) and the open question about it
+   is `withdrawn`, with no `answered_at` and the reason in `answer_detail`
+   (`facts_retired`, `asks_retired` in the summary). Today that is
+   sexuality for anyone but the interlocutor (2026-12-17).
 4. New `person_fact` asks ("How do you know X? For example: ...", then
-   pronouns, age, gender, sexuality, ...; `orion/person_model/categories.yaml`)
+   pronouns, age, gender, ...; `orion/person_model/categories.yaml`, which also
+   says which role each category is for; an animal gets its own questions)
    open under their own cap `PERSON_FACT_ASK_DAILY_CAP` (3), one open per
    person, least-asked person first. Pictures (2026-10-23): only up to 3 that
    Juniper herself tied to that person (`orion/person_model/pictures.py`: the
@@ -685,21 +858,33 @@ the individuals tick, after answers apply, while `PERSON_RECORD_ENABLED` (true):
 name are two people until Juniper joins them in the Hub People panel
 (`person.merged_into`, `manual_migration_person_merge_v1.sql`). The planner then
 resolves the joined name to the person kept and moves its clusters; a joined
-person is never asked about. Nothing is joined automatically.
+person is never asked about. Nothing is joined automatically, except names
+`people.yaml` itself joins (`merged_into`) when their rows are first made.
+
+An animal (`role: animal` in people.yaml) is never linked to a camera cluster; a
+person cluster typed with its name is logged as the conflict `animal_name`.
+
+"How could you tell?" from a walkway story follows its story: when the camera group is
+linked to somebody else, the fact goes to that person, and when it is linked to nobody the
+fact is taken back (`removed_at`, marked `why_taken_back_at` on the ask) until it is linked
+again. A "someone else" reason stays with the person Orion had guessed. A fact she removed stays removed, and her words never change. Reasons from the Hub's
+picture cards stay where they were written.
 
 Needs `manual_migration_person_record_v1.sql`; without it the step reports
 `person_record: migration_missing`. Dry run on live data:
 `orion/person_model/evals/run_person_record_backfill_eval.py --live <dsn>`.
 
 **Rhythm loop** (`app/vision_rhythm.py`, every `VISION_RHYTHM_INTERVAL_SEC`,
-default 900 s). Subjects are individuals and the labels in
-`VISION_RHYTHM_LABELS` (arrivals from `vision_scene_inventory`: first positive
-window after `VISION_RHYTHM_ARRIVAL_GAP_SEC` without one). Per
+default 900 s). Subjects are individuals, except cars nobody has
+named (2026-12-30: the camera cannot tell cars apart). Parts of the day (people,
+dogs, the mail truck) are predicted by orion-prediction, `street_band_forecast`. Per
 (stream, subject, weekday/weekend/any) it fits a circular kernel density over
 local minute-of-day and emits `vision_percept_expectation` rows for the next
 24 h only with >= 5 occurrences over >= 5 distinct days, each window itself
 hit on >= 5 days. Closed windows are graded `met` / `missed` / `unscorable`
-(no census frames in the window) and `met`/`missed` write `vision_events`
+(no census frames in the window, or the subject sat parked in view during the
+window: a stationary sighting overlaps it, so it neither arrived nor was absent;
+2026-11-15, #3388) and `met`/`missed` write `vision_events`
 `arrived_as_expected` / `expected_absent` citing `expectation:<id>`. While a
 window is open and unmet it sets Redis `orion:vision:expect:<stream>` (on
 `ORION_BUS_URL`) with TTL = seconds to window end. That key is refreshed by
@@ -740,7 +925,8 @@ companions are never arrival candidates.
   `VISION_HANDOFF_MIN_COVERAGE` of the window, else `unscorable` (the doorbell only
   looks during Ring bursts and self-looks). Appearance: story centroid cosine, face then
   body then OSNet. Writes `vision_events` `handoff_met` / `handoff_early` /
-  `handoff_late` / `handoff_missed` / `overlap_pair`.
+  `handoff_late` / `handoff_missed` / `overlap_pair`. Each row's `entities` is the
+  subject kind (`["person"]`, `["vehicle"]`; it was always `[]` before 2026-11-15, #3389).
 - **Misses** open five hypotheses (`detector_miss`, `late`, `turned_back`,
   `entered_place`, `unexplained`) with counted-outcome priors (start at 1 each), settled
   from data by deadline; `unexplained` writes a `vision_unresolved` row (reason
@@ -799,7 +985,9 @@ Report: `python3 scripts/report_vision_individuals.py [--stream walkway] [--json
 `app/vision_office_sessions.py` (+ `_loop.py`): one row per visit to a room camera in
 `vision_office_session` (migration `services/orion-sql-db/manual_migration_vision_office_session_v1.sql`).
 A visit is one presence stretch (`vision_presence_transition`: present .. recent/absent/unknown), not one
-person record (one 8-minute visit on 11-05 was split into 10 records). Each row holds:
+person record (one 8-minute visit on 11-05 was split into 10 records). Streams: `VISION_OFFICE_SESSIONS_STREAMS`
+(default `cam0,carbon`). `carbon` is Juniper's laptop webcam (2026-12-22): its label says "in front of the laptop",
+because the laptop travels, and it opens no card about anyone. Each row holds:
 
 - **who** (`who_of_session`): names Juniper gave, confident album matches, the camera prior's guess
   ("Juniper (probably)"), household members by score ("(maybe)"), and "someone I don't know". The prior covers
@@ -807,17 +995,30 @@ person record (one 8-minute visit on 11-05 was split into 10 records). Each row 
   Juniper"s, and never stands in for a head a name or a stranger record already explains. A people count
   only counts when at least 2 windows held it (`CROWDED_MIN_WINDOWS`: one frame with a doubled box is not a
   second person). An unsure score for anyone in the album reads "(maybe)", not "someone I don't know".
-  Known limit: a lone stranger reads "Juniper (probably)" -- the prior, said as a guess.
+  The visit's faces check the guess (`app/visit_faces.py`, 2026-12-23): up to 40 faces spread over the visit
+  are averaged and compared with the person's labelled pictures (`vision_person_exemplar`, read live
+  each pass: a label added or taken back counts within a minute). They fit -> "Juniper (from the face)". They are
+  clearly not hers, and one person is in view -> "someone I don't know". In between, or under 3 faces ->
+  "(probably)" stays. Nobody but the prior's person is ever named this way. The reading is in `who.face`.
+  `who` is about the whole visit (its head count is the most people the visit ever held). While the visit is open,
+  `who.now` is the same reading over the last 10 minutes only: chat reads that and nothing else
+  (`orion/vision/room_visit.py`). There "fits" also needs the newest 2 minutes to look like her, so a chair she left does
+  not keep her name, and a verdict is held over a small dip for at most 5 minutes. A name Juniper gave counts there only
+  until somebody else is seen in that chair. `who.face_changes` keeps each change of that verdict.
+  `who.now.face.held` marks a "fits" that is only held. `who.face_misfit_seen`: at some minute the newest faces were
+  clearly not hers, so the whole visit (and the closed row) says "(probably)", whatever its average.
+  Bars and how sure they are: `evals/run_visit_face_eval.py` (read-only, counts only; `--rooms` replays the last 30 days at the room cameras).
+  Known limit: a lone stranger whose face is not seen well still reads "Juniper (probably)".
 - **timeline**: the stream's `camera_caption` rows (frame time from `frame_ts:`), opener "The person in the image
-  is" removed, consecutive repeats folded. Council `visual_observation` rows are not activity.
+  is" removed, consecutive repeats folded (`last_at` = the last one). Council `visual_observation` rows are not activity.
 - **label**: "Juniper (probably) in the office: <activities>", at most 300 characters (the Temporal Self arc
   label; orion-durable-runs source `office_session` relabels the office company arc from the final row).
 - **image_refs**: person crop thumbnails of the visit (unknown first); thumbnails are kept forever by the host.
 
 A visit with no presence row for 1500 s (the producer died without a closing row) ends at its last row,
-`end_reason = 'stale'`. A row is `open` while the visit goes on and for `VISION_OFFICE_SESSIONS_SETTLE_SEC` (660 s, longer than the
+`end_reason = 'stale'`. A camera that goes dark ends the visit with `end_reason = 'camera_dark'`, never `left`. A row is `open` while the visit goes on and for `VISION_OFFICE_SESSIONS_SETTLE_SEC` (660 s, longer than the
 person model's 600 s interval) after it ended; then `closed` and never rewritten (except `ask_id`). When a
-session has an unknown person, the existing "Who is this?" card (`orion_ask`, `vision_individual`) opens right
+session has an unknown person (and its stream is not marked `asks: false` in `config/vision_zones.yaml`), the existing "Who is this?" card (`orion_ask`, `vision_individual`) opens right
 away -- also while the visit is still going on -- about the record most likely to be the stranger, under its
 own cap `VISION_OFFICE_ASK_DAILY_CAP` (4/day; one per session; the street rule's `ORION_ASK_DAILY_CAP` does not
 count these, marker `rule:office_session` in `evidence_refs`), the shared cooldown, and "no picture, no ask".
@@ -1032,6 +1233,10 @@ order, writes) + `app/vision_rollup_loop.py` (clocked, every
 `VISION_ROLLUP_INTERVAL_SEC`, default 300 s; work first, then sleep). Deterministic,
 no model. Design: `docs/superpowers/plans/2026-10-18-walkway-rollups-design.md`.
 
+- A line says how many sightings were left out because the subject was parked:
+  "nobody passed (54 parked sightings not counted)". The number is
+  `rollup.parked_not_counted` (`excluded.stationary` + `excluded.parked_repeat`); a
+  line stored before 2026-11-15 gets the note at read time (`display_line`). #3389.
 - One `vision_rollup` row per (stream, grain, period): `rollup` (JSON,
   `vision_rollup.v1`) + `line` (one plain sentence). Hours close as they end;
   days are built from their hour rows, weeks (Mon-Sun) and months from day rows,
@@ -1236,7 +1441,8 @@ Producers publish `act_opened` / `act_closed` grammar events (`ActV1` on `Gramma
   being off for more than 24 h, since the live loop only looks back 24 h).
 
 Producers today: orion-thought paintings (`make`), hub chat reply (`say`), hub outreach
-(`say`/`ask`), hub world-pulse reading Stage 1 (`look`). Debug surface: `GET /act/ledger?days=7`.
+(`say`/`ask`), hub world-pulse reading Stage 1 (`look`). Debug surface: `GET /act/ledger?days=7`;
+`resting_void` there counts acts set aside because Orion's model host was resting (`days=1` for one day).
 Kill switch: `SQL_WRITER_ACT_LEDGER_ENABLED=false` (events still land in `grammar_events`).
 Eval: `python evals/act_ledger_calibration.py [--live]`.
 
@@ -1284,7 +1490,9 @@ physiology report reads from `grammar_acts.cost_json`:
   Rest is PINNED per host in `config/physiology/rest_body.yaml` (never a rolling percentile: the dojo
   raised athena's rolling floor ~350 W); a host whose `rest_w` exceeds `approved_rest_w` is refused.
   Card idle floor = p05 of the card's own watts over the 24 h before the UTC day (it only weights the
-  split). A host with no chassis meter or no rest (hecate today) falls back to GPU above idle, and
+  split). A host whose own rows carry no `chassis_watts` (hecate) uses the PDU reading athena makes for it
+  (`orion_biometrics_cluster.measurements_by_node`, issue #5232). With neither, or with no rest, it
+  falls back to GPU above idle, and
   `basis.wh` says so for that host. Card -> host and nvidia-smi index come from `config/gpu_pool.yaml`.
 - `wh_gpu_by_host`: the GPU-above-idle part alone (what the old meter charged). The difference is
   the overhead (fans, PSU loss, memory) the act caused. Live circe: whole machine is ~2x GPU.
@@ -1311,6 +1519,16 @@ Absent, never 0: no lease -> nothing written; a card with no reading or no 30 mi
 `basis.wh = "unmeasured: <reason>"` and no Wh. A 30 s sample can land on a peak, so one act scatters;
 a family's GPU part (`wh_gpu_by_host`) tracks the 1 Hz power-intent meter (`python3 evals/act_energy_vs_power_intent.py`).
 Kill switch: `SQL_WRITER_ACT_ENERGY_COST_ENABLED=false`.
+
+**Outreach reply graded against the hour (#3392 option A, 2026-11-16).** A `hub.outreach` act is
+still graded `juniper_replied` (0/1, so Juniper's vote in `orion/physiology/weights.py` is unchanged),
+but its `predicted` at open is her base rate for that time of day: on how many of the last 28 days she
+started a chat turn in the same local-clock window (Jeffreys-smoothed, days before the act only;
+`orion/grammar/reply_base_rate.py`). `error` then reads "more or less than usual for this hour" (0 = as
+usual). The outcome row carries it as `baseline`, `baseline_bin` (decile) and
+`observed_delta = outcome - baseline`; the resolver note adds "usual for this time of day 0.62 (17 of 28
+days)". Under 7 days of history: the pooled posterior, as before. The pooled posterior row (bin 0) is
+unchanged. Kill switch: `SQL_WRITER_ACT_REPLY_BASE_RATE_ENABLED=false`.
 
 **Rung 3: acts bound to the workspace winner (2026-10-21).** At open, an act whose actor answers a
 world-first workspace source is stamped with the winning loop it was opened under
@@ -1349,6 +1567,39 @@ existing databases; the standalone additive migration is
 `services/orion-sql-db/manual_migration_action_outcomes_visual_outcome.sql`.
 Apply that migration before deploying producers/writers that use this field.
 This patch does not run the migration or rewrite historical rows.
+
+
+## GPU pool events from a durable stream (2026-11-25, #3920)
+
+`gpu_pool_events` used to be written from the pub/sub channel `orion:gpu_pool:event`. Pub/sub keeps
+nothing, so every event the pool published while this service was down was lost. On 2026-11-24/25,
+68 of 69 lease grants missing from the table fell inside a sql-writer `up -d --build` window
+(17-24 s each, 14 rebuilds in 30 hours); the 69th fell inside a manual sql-writer redeploy at
+00:55:12Z that is not in `post_pull_rebuild.log` (agent board `deploy:orion-sql-writer`).
+
+Now the pool also XADDs each event to `orion:stream:gpu_pool:event`. `app/durable_stream_intake.py`
+reads it through consumer group `cg:sql-writer` (consumer `sql-writer-<NODE_NAME>`) and hands each
+envelope to the same `handle_envelope` path. The group remembers where it stopped, so the backlog is
+written when the service returns. Delivery is at-least-once; the table is insert-only on `event_id`,
+so a redelivery is a duplicate skip. The group is created at id `0`, so the first boot also writes
+what the pool streamed before it (mostly duplicates of the old pub/sub writes).
+
+A row write that fails goes to `bus_fallback_log` as before and is acked. Only when that fallback
+write also fails (Postgres unreachable) does the entry stay pending. It is retried every 30 s and
+dead-lettered to `orion:stream:gpu_pool:event:dlq` only once it is older than
+`SQL_WRITER_GPU_POOL_EVENT_STREAM_DLQ_AFTER_SEC` (12 h), so a Postgres outage is waited out. At boot
+the intake first takes back whatever the previous process read but never acked. Undecodable entries
+go straight to the DLQ.
+
+With `SQL_WRITER_GPU_POOL_EVENT_STREAM_ENABLED=true` (default) the pub/sub subscription to
+`orion:gpu_pool:event` is removed, even when a stale `SQL_WRITER_SUBSCRIBE_CHANNELS` still lists it:
+one source, no double intake. `false` is the rollback: pub/sub again, and restarts lose events again.
+The two flags are coupled: with this one on, sql-writer reads only the stream, so turning the
+pool's `GPU_POOL_EVENT_STREAM_ENABLED` off (or changing either `..._KEY`) writes nothing. Turn
+sql-writer's off first. Deploy the pool before (or with) sql-writer.
+
+Check it live: `redis-cli XINFO GROUPS orion:stream:gpu_pool:event` (`lag` near 0, `pending` 0), and
+after a sql-writer rebuild, no gap in `gpu_pool_events.generated_at` across the rebuild window.
 
 
 ## GPU state history for offline replay (2026-10-09)

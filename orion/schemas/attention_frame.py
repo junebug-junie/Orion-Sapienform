@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, ClassVar, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
 
 
 AttentionTargetTypeV1 = Literal[
@@ -407,3 +407,27 @@ class AttentionBroadcastProjectionV1(BaseModel):
     dwell_ticks: int = 0
     coalition_stability_score: float = Field(default=1.0, ge=0.0, le=1.0)
     coalition_history: list[dict[str, Any]] = Field(default_factory=list, max_length=10)
+    # Car session, beside the one turn-toward winner. Old rows omit these keys.
+    # A dump omits them again unless this row actually carried a hold, including
+    # a clear one. Filling a missing key with null still breaks an older reader.
+    held_open_loop_id: str | None = None
+    held_node_ids: list[str] = Field(default_factory=list)
+    held_since: datetime | None = None
+
+    @field_validator("held_since")
+    @classmethod
+    def _held_since_tz(cls, value: datetime | None) -> datetime | None:
+        if value is None or value.tzinfo is not None:
+            return value
+        return value.replace(tzinfo=timezone.utc)
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_hold(self, handler):  # type: ignore[no-untyped-def]
+        data = handler(self)
+        if not isinstance(data, dict):
+            return data
+        names = ("held_open_loop_id", "held_node_ids", "held_since")
+        if self.model_fields_set.isdisjoint(names):
+            for name in names:
+                data.pop(name, None)
+        return data

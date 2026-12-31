@@ -305,7 +305,16 @@
       });
     }
 
-    if (prov.llm_attempted && (prov.fail_open_to_deterministic || prov.failed_phase)) {
+    const semTelemetry = findPhaseTelemetry(mc, "semantic_synthesis");
+    const noClaimsReached =
+      semTelemetry?.status === "filtered" &&
+      semTelemetry.raw_claim_count === 0 &&
+      !(semTelemetry.filtered_claim_count > 0);
+    // Rows without this field come from the reader that lost wrapped claims with no error, so zero claims
+    // there does not mean that the model had nothing to say.
+    const nothingClaimed = noClaimsReached && semTelemetry.normalized_from_wrapped_root !== undefined;
+
+    if (!nothingClaimed && prov.llm_attempted && (prov.fail_open_to_deterministic || prov.failed_phase)) {
       push({
         id: "llm_fail_open",
         severity: "error",
@@ -324,7 +333,6 @@
       });
     }
 
-    const semTelemetry = findPhaseTelemetry(mc, "semantic_synthesis");
     const semanticFilteredEmpty =
       prov.error_code === "semantic_synthesis_empty" ||
       semTelemetry?.status === "filtered" ||
@@ -346,9 +354,33 @@
       });
     }
 
-    if (
-      (semTelemetry && semTelemetry.validation_ok === false) ||
-      (Number(mc["mind.semantic_claim_count"]) === 0 && (semTelemetry || prov.llm_attempted))
+    // A reply that never passed the schema had no claims for the guardrails to remove.
+    // Nor did one that held no claims: the filter counts say which of the two happened.
+    if (nothingClaimed) {
+      push({
+        id: "semantic_nothing_claimed",
+        severity: "info",
+        stage: "semantic_synthesis",
+        title: "The model had nothing to claim, so Mind used the default stance.",
+        explanation: "The model sent an empty list of claims. This is normal for a very short message.",
+        next_action: "None for a short message. For a long one, inspect the semantic route and its JSON output.",
+        evidence: { raw_claim_count: 0, filtered_claim_count: semTelemetry.filtered_claim_count ?? null },
+      });
+    } else if (noClaimsReached) {
+      push({
+        id: "semantic_claims_maybe_lost",
+        severity: "warning",
+        stage: "semantic_synthesis",
+        title: "No claims were recorded, and they may have been lost.",
+        explanation:
+          "This run was stored by an older reader, which dropped claims that the model put inside a wrapper. The guardrails removed nothing.",
+        next_action: "Nothing to repair: the model's reply was not stored.",
+        evidence: { raw_claim_count: 0, filtered_claim_count: semTelemetry.filtered_claim_count ?? null },
+      });
+    } else if (
+      semTelemetry?.status !== "schema_invalid" &&
+      ((semTelemetry && semTelemetry.validation_ok === false) ||
+        (Number(mc["mind.semantic_claim_count"]) === 0 && (semTelemetry || prov.llm_attempted)))
     ) {
       push({
         id: "semantic_filtered",

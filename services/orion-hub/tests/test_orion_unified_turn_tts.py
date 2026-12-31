@@ -18,7 +18,7 @@ produce. The rest of the wiring (the `will_tts` gate, the `client_state`
 skip, the log line) mirrors the classic lane's own established, unit-tested-
 only-by-shape convention -- this repo has no full WebSocket TestClient
 harness for `websocket_handler.py` (see
-test_websocket_agent_claude_routing.py's own docstring for why), so those
+test_websocket_handler_routing.py's own docstring for why), so those
 pieces are covered the same way that file already covers the import guard:
 asserting the real source's control-flow shape, not a reimplementation of
 it.
@@ -290,9 +290,10 @@ def test_orion_tts_trigger_sits_between_the_affect_post_leg_and_continue():
     # The next `continue` after the TTS trigger is the branch's own exit --
     # confirms the trigger is inside the orion branch, not accidentally
     # placed somewhere it would never run (e.g. after the classic lane's
-    # own logic starts).
-    following = source[tts_idx : tts_idx + 800]
-    assert "\n                continue" in following
+    # own logic starts). Checked against where the classic lane starts, not
+    # against a character count that every added line had to raise.
+    branch_exit = source.index("\n                continue\n", tts_idx)
+    assert branch_exit < source.index("# Build outbound chat request through shared builder", tts_idx)
 
 
 def test_orion_tts_trigger_skips_a_disconnected_client():
@@ -326,3 +327,11 @@ def test_classic_lane_also_routes_through_the_shared_dispatch_function():
     following = source[idx : idx + 400]
     assert "dispatch_tts_reply(" in following
     assert 'lane="classic"' in following
+
+
+def test_a_refuse_is_spoken_in_orions_words_and_a_code_never_is():
+    refuse = {"type": "turn_deferred", "disposition": "refuse", "reason": "No, I will not do that."}
+    assert extract_unified_turn_final_text([refuse]) == "No, I will not do that."
+    assert extract_unified_turn_final_text([{**refuse, "reason": "refuse"}]) is None
+    assert extract_unified_turn_final_text([{**refuse, "reason": "trust_rupture", "boundary_register": True}]) is None
+    assert extract_unified_turn_final_text([{**refuse, "disposition": "defer"}]) is None

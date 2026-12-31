@@ -119,6 +119,10 @@ class BiometricsCollector:
             gpu_data = collect_gpu_stats()
             if gpu_data is None:
                 return {"status": "no_data", "gpus": []}
+            # collect_gpu_stats() never raises; count its error like every other
+            # reader's, so telemetry_error_rate shows the missing GPU reading.
+            if gpu_data.get("error"):
+                errors.append(f"gpu:{gpu_data['error']}")
             return gpu_data
         except Exception as exc:
             errors.append(f"gpu:{exc}")
@@ -499,6 +503,11 @@ class BiometricsCollector:
         if cpu_watts is not None:
             out["cpu_package_watts"] = cpu_watts
             out["cpu_package_watts_by_domain"] = packages
+            out["cpu_power_scope"] = "host_rapl"
+        else:
+            # Same job as network.scope="container": a blocked /sys must not look like 0 W.
+            # The watts key stays absent. This marker says the reading was not taken.
+            out["cpu_power_scope"] = "absent"
         return out
 
     # ------------------------------------------------------- per-container CPU (cgroup v2)

@@ -52,9 +52,9 @@ excluded_turn_ids:
 # Orion/Juniper conversation and arguably belongs in the corpus. Excluding
 # them is a judgement call, not a bug fix, so it is left to an operator.
 #
-#   2026-07-24  "quick check: aitown disabled, confirming harness runs clean"
-#   2026-07-29  "eek, can you try again? I just changed a setting."
-#   2026-07-31  "how are things going over at AI Town?"
-#   2026-07-31  "I'm asking if you have any memories from AI Town."
-#   2026-08-30  "Got AI Town back online. I'm going to make updates..."
-#   2026-08-30  "Mostly sharpening and giving them more continuity between turns."
+#   2026-07-24  a check that the harness runs with AI Town switched off
+#   2026-07-29  a request to try again after a settings change
+#   2026-07-31  asks how AI Town is going
+#   2026-07-31  asks whether Orion remembers AI Town
+#   2026-08-30  AI Town is running again, updates to follow
+#   2026-08-30  what those updates are for

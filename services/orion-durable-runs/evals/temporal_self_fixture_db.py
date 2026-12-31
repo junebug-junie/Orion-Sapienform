@@ -9,8 +9,12 @@ production. Never point this at a real database: every caller creates a fresh sc
 Reverse mappings that are not one-to-one (stated so a mismatch is never a surprise):
 
 * ``chat_turn``: ``has_prompt`` -> ``prompt`` 'x' or ''; ``unsolicited`` -> ``client_meta``.
+  ``attach`` is copied as ``{sha256, state}`` only when the sha is 64 hex and the
+  state is one of live, reposted, repost_refused, missing (``ATTACH_STATES``).
 * ``reverie_chain`` thoughts, ``oracle_thought_chain`` and ``expectation_verdict`` rows are merged
-  by ``thought_id`` into ``substrate_reverie_thought`` (``thought_json.chain_id``).
+  by ``thought_id`` into ``substrate_reverie_thought`` (``thought_json.chain_id``). History only: no
+  reader reads those tables since 2026-11-24 (reveries that ask); old exports still load.
+* ``reverie_question`` rows load as they are; ``seed_refs`` is a Postgres text[] (``PgArray``).
 * ``visual_run``'s joined attempt becomes a ``produced`` attempt carrying ``result_json.chain_id``.
 * ``attention_loop_raised.chat_turn`` was an EXISTS over the whole live table. When it is true and
   no exported chat row has that correlation id, a stub chat row dated 2000-01-01 (never inside a
@@ -22,11 +26,59 @@ from __future__ import annotations
 
 import gzip
 import json
+import logging
+import re
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, Iterable
 
 from psycopg.types.json import Jsonb
+
+# The words have one owner (orion.temporal_self.attach_states). The filter below
+# stays this loader's own code, so a bug in the adapter's filter cannot hide by
+# being copied into the replay.
+from orion.temporal_self.attach_states import ATTACH_STATES as _ATTACH_STATES  # noqa: E402
+from orion.schemas.introspect import PICTURE_ORIGINS as _PICTURE_ORIGINS  # noqa: E402
+_ATTACH_SHA = re.compile(r"^[0-9a-f]{64}$")
+_log = logging.getLogger(__name__)
+
+# Same rule as orion.temporal_self.sources: a real state word is one or two short lowercase words (live, repost_refused). Anything
+# else in the state field may be prose, so a drop logs only its length, never its text.
+_STATE_WORD_SHAPE = re.compile(r"[a-z]+(?:_[a-z]+)?")
+
+
+def _state_for_log(state: str) -> str:
+    if len(state) <= 16 and _STATE_WORD_SHAPE.fullmatch(state):
+        return repr(state)
+    return f"<not a word, {len(state)} chars>"
+
+
+def _attach_pair(attach: Any) -> dict[str, str] | None:
+    """sha256 and state, or nothing. A caption and any other key stay out."""
+    if not isinstance(attach, dict):
+        return None
+    sha = attach.get("sha256")
+    state = attach.get("state")
+    if not isinstance(sha, str) or not isinstance(state, str):
+        return None
+    sha = sha.strip().lower()
+    state = state.strip().lower()
+    if _ATTACH_SHA.fullmatch(sha) is None:
+        _log.warning("fixture attach dropped: sha256 is not 64 hex (state=%s)", _state_for_log(state))
+        return None
+    if state not in _ATTACH_STATES:
+        _log.warning("fixture attach dropped: unknown state word %s", _state_for_log(state))
+        return None
+    return {"sha256": sha, "state": state}
+
+
+def _shown_list(items: Any) -> list[dict[str, str]]:
+    """Orion's own pictures only: origin and hash. A caption, any other key, and any other origin stay out."""
+    return [{"origin": i["origin"], "sha256": i["sha256"].lower()}
+            for i in (items if isinstance(items, list) else [])
+            if isinstance(i, dict) and i.get("origin") in _PICTURE_ORIGINS and isinstance(i.get("sha256"), str)
+            and _ATTACH_SHA.fullmatch(i["sha256"].lower())]
+
 
 HERE = Path(__file__).resolve().parent
 SOURCE_DDL = HERE / "fixtures" / "temporal_self_source_tables.sql"
@@ -38,12 +90,27 @@ MIGRATIONS = (
     REPO / "services/orion-sql-db/manual_migration_vision_presence_transition_v1.sql",
     # Orion plays Zelda (section F): retro_play_sessions is new too.
     REPO / "services/orion-sql-db/manual_migration_retro_play_sessions_v1.sql",
+    # Game company patch 1: the retro_play source query selects retro_play_sessions.player_stated.
+    REPO / "services/orion-sql-db/manual_migration_retro_watch_v1.sql",
+    # Game company patch 2: and retro_play_sessions.looks (notes Orion stored while watching).
+    REPO / "services/orion-sql-db/manual_migration_retro_watch_v2.sql",
+    # Game company patch 3: the retro_look source reads retro_watch_look.settled_at (and settled_by_line).
+    REPO / "services/orion-sql-db/manual_migration_retro_lines_v1.sql",
     # Episodes from the street (PR #2763 item 1): stories (+ cant_tell) and the StreetEventV1 outbox.
     REPO / "services/orion-sql-db/manual_migration_vision_motion_story_v1.sql",
     REPO / "services/orion-sql-db/manual_migration_vision_motion_story_strip_v2.sql",
     REPO / "services/orion-sql-db/manual_migration_vision_handoff_v1.sql",
     # Office sessions (office camera design PR #3127 step B).
     REPO / "services/orion-sql-db/manual_migration_vision_office_session_v1.sql",
+    # Orion's now (integration patch 1): salience / surprise_nats columns, experience_shown / _use.
+    REPO / "services/orion-sql-db/manual_migration_experience_now_v1.sql",
+    REPO / "services/orion-sql-db/manual_migration_experience_use_citing_act_v1.sql",
+    # #3498: a read moves its organ's cursor only once closed (experience_shown.closed_at).
+    REPO / "services/orion-sql-db/manual_migration_experience_shown_closed_v1.sql",
+    # Issue #5155: links, working context, and which reads were shuffled, pinned or held.
+    REPO / "services/orion-sql-db/manual_migration_experience_graph_v1.sql",
+    # Reveries that ask (Patch 1): the reverie_question source table.
+    REPO / "services/orion-sql-db/manual_migration_reverie_question.sql",
 )
 
 
@@ -59,8 +126,8 @@ def load_jsonl(path: Path) -> dict[str, list[dict]]:
 
 def statements(sql: str) -> list[str]:
     """Split a migration the way psql runs it: one statement at a time (so CREATE INDEX
-    CONCURRENTLY after COMMIT runs outside a transaction). Our migrations hold no ';' in strings."""
-    body = "\n".join(line for line in sql.splitlines() if not line.lstrip().startswith("--"))
+    CONCURRENTLY after COMMIT runs outside a transaction). Our migrations hold no ';' and no ' --' in strings."""
+    body = "\n".join(line.split(" --")[0] for line in sql.splitlines() if not line.lstrip().startswith("--"))
     return [s.strip() for s in body.split(";") if s.strip()]
 
 
@@ -72,7 +139,13 @@ async def create_schema(conn: Any) -> None:
             await conn.execute(stmt, prepare=False)
 
 
+class PgArray(list):
+    """A list that goes in as a Postgres array, not as jsonb (``_v``)."""
+
+
 def _v(value: Any) -> Any:
+    if isinstance(value, PgArray):
+        return list(value)
     return Jsonb(value) if isinstance(value, (dict, list)) else value
 
 
@@ -94,10 +167,17 @@ def table_rows(rows: dict[str, list[dict]]) -> dict[str, list[dict]]:
     chat_corr = set()
     for r in rows.get("chat_turn", []):
         chat_corr.add(r.get("correlation_id"))
+        meta: dict[str, Any] = {"unsolicited": bool(r.get("unsolicited"))}
+        attach = _attach_pair(r.get("attach"))
+        if attach is not None:
+            meta["attach"] = attach
+        shown = _shown_list(r.get("attachments"))
+        if shown:
+            meta["attachments"] = shown
         out["chat_history_log"].append({
             "id": r["id"], "correlation_id": r.get("correlation_id"), "session_id": r.get("session_id"),
             "source": r.get("source"), "created_at": r["created_at"], "prompt": "x" if r.get("has_prompt") else "",
-            "client_meta": {"unsolicited": bool(r.get("unsolicited"))}})
+            "client_meta": meta})
     for r in rows.get("curiosity_run", []):
         out["curiosity_offer_decisions"].append({k: r.get(k) for k in ("run_id", "decided_at", "turn_started_at", "arm", "offered")})
         if r.get("completed_at"):
@@ -134,11 +214,11 @@ def table_rows(rows: dict[str, list[dict]]) -> dict[str, list[dict]]:
     for r in rows.get("attention_row", []):
         out["substrate_attention_schema"].append(dict(r, created_at=r.get("generated_at")))
     for r in rows.get("attention_loop_raised", []):
-        out["attention_salience_trace"].append({k: r.get(k) for k in ("trace_id", "loop_id", "scope", "correlation_id", "created_at")})
+        out["attention_salience_trace"].append({k: r.get(k) for k in ("trace_id", "loop_id", "scope", "correlation_id", "created_at", "description", "target_type")})
         if r.get("chat_turn") and r.get("correlation_id") not in chat_corr:
             chat_corr.add(r.get("correlation_id"))
             out["chat_history_log"].append({"id": f"fixture-stub-{r['trace_id']}", "correlation_id": r["correlation_id"],
-                                            "created_at": "2000-01-01T00:00:00", "prompt": ""})
+                                            "created_at": "2000-01-01T00:00:00", "prompt": r.get("turn_prompt") or ""})
     out["attention_loop_outcome"].extend(dict(r) for r in rows.get("attention_loop_verdict", []))
     out["field_dominance_run"].extend(dict(r) for r in rows.get("field_dominance_run", []))
     out["vision_events"].extend(dict(r) for r in rows.get("vision_percept", []))
@@ -161,16 +241,26 @@ def table_rows(rows: dict[str, list[dict]]) -> dict[str, list[dict]]:
             "subject_ref": f"orion:body:{payload.get('constraint')}",
             "label": payload.get("constraint"), "payload_json": payload})
     # Orion plays Zelda (section F): the export emits whole retro_play_sessions rows.
-    out["retro_play_sessions"].extend(dict(r) for r in rows.get("retro_play", []))
+    # The reader keys on write time (greatest of ended_at and created_at). Orion's own rows are written
+    # at their end, so a row without created_at gets ended_at, not the load time.
+    out["retro_play_sessions"].extend(dict(r, created_at=r.get("created_at") or r.get("ended_at"))
+                                      for r in rows.get("retro_play", []))
     # Office sessions: the adapter reads whole vision_office_session rows.
     out["vision_office_session"].extend(dict(r) for r in rows.get("office_session", []))
     for r in rows.get("memory_episode", []):
-        out["episode_memory"].append(dict(r, created_at=r.get("occurred_at")))
+        # The reader keys on created_at (the write time, #3400). An export from before that
+        # carries none: the memory then folds at occurred_at, as a replay always did.
+        out["episode_memory"].append(dict(r, created_at=r.get("created_at") or r.get("occurred_at")))
     out["orion_biometrics_cluster"].extend(dict(r) for r in rows.get("body_cluster", []))
     for r in rows.get("body_cabinet", []):
         out["orion_biometrics_summary"].append({"node": "athena", "timestamp": r["timestamp"],
                                                 "measurements": {"cabinet_temp_c": r.get("cabinet_temp_c")}})
     out["cabinet_ambient_spike"].extend(dict(r) for r in rows.get("body_spike", []))
+    for r in rows.get("reverie_question", []):
+        out["reverie_question"].append(dict(r, seed_refs=PgArray(r.get("seed_refs") or []),
+                                            thread_key=r.get("thread_key") or f"fixture:{r['question_id']}",
+                                            thread_id=r.get("thread_id") or r["question_id"],
+                                            seed_kind=r.get("seed_kind") or "absence"))
     return out
 
 

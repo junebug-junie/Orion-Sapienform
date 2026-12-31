@@ -22,6 +22,8 @@ scripts/.state/
 # ignoring -- happened for real (.claude/worktrees/feat+substrate-signal-
 # bridge-v1, cleaned up in the same commit that adds this line).
 .claude/worktrees/
+# One person's Claude Code settings. athena's own git config ignores it; Orion's containers do not have that config.
+.claude/settings.local.json
 
 # === Python ===
 __pycache__/
@@ -60,6 +62,7 @@ config.prod.yml
 
 # === Docker / Compose ===
 docker-compose.override.yml
+docker-compose.secret-mounts.yml
 *.pid
 *.pid.lock
 *.sock
@@ -199,3 +202,9 @@ docs/superpowers/evals/*labeling-set*
 # committed; orion.person_model.person.local_first reads the local file first).
 config/person_model/*.local.yaml
 orion/person_model/evals/*.local.jsonl
+
+# Graphiti trial: real names for the scorer stay local (privacy gate)
+services/orion-graphiti-adapter/scripts/*.local.json
+
+# CI checks out the emulator core here (.github/workflows/retro-preflight.yml).
+/.retro-core-source/

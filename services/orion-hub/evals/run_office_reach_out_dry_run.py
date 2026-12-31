@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 from scripts.office_reach_out import (
@@ -25,19 +25,15 @@ from scripts.office_reach_out import (
 
 def first_story_at(session: dict, *, min_entries: int, min_minutes: float) -> datetime | None:
     """The earliest moment the visit had a story, replaying its timeline in time order."""
-    start = session["started_at"]
     tl = session["timeline"]
-    for k in range(min_entries, len(tl) + 1):
+    for k in range(max(1, min_entries), len(tl) + 1):
         at = datetime.fromisoformat(str(tl[k - 1]["at"]))
-        t = max(at, start + timedelta(minutes=min_minutes))
-        partial = {**session, "timeline": tl[:k], "status": "open", "ended_at": None}
-        end = session["ended_at"]
-        if end is not None and t > end:
-            t = end
-            partial = {**session, "timeline": tl[:k]}
-        if has_story(partial, t, min_entries=min_entries, min_minutes=min_minutes):
-            return t
-    return None
+        partial = {**session, "timeline": tl[:k], "status": "open", "ended_at": None,
+                   "last_seen_at": session["started_at"]}
+        if has_story(partial, at, min_entries=min_entries, min_minutes=min_minutes):
+            return at
+    end = session["ended_at"]
+    return end if end and has_story(session, end, min_entries=min_entries, min_minutes=min_minutes) else None
 
 
 async def main() -> None:
@@ -49,7 +45,7 @@ async def main() -> None:
     ap.add_argument("--session", default="", help="print the prompt for this session only")
     ap.add_argument("--tz", default="America/Denver")
     ap.add_argument("--min-entries", type=int, default=4)
-    ap.add_argument("--min-minutes", type=float, default=3.0)
+    ap.add_argument("--min-minutes", type=float, default=1.0)
     a = ap.parse_args()
     tz = ZoneInfo(a.tz)
     now = datetime.now(timezone.utc)

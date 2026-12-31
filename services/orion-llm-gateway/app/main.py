@@ -24,6 +24,7 @@ from orion.schemas.vector.schemas import VectorUpsertV1
 
 from orion.gpu_pool.client import Lease, LeaseUnavailable
 from orion.llm.call_usage import run_usage_publisher
+from orion.llm.routes import WONDER_ROUTE
 from orion.schemas.llm_call_usage import LLM_CALL_USAGE_CHANNEL
 
 from .ctx_overflow import CONTEXT_OVERFLOW_ERROR
@@ -41,8 +42,12 @@ from .embed_publish import publish_assistant_embedding
 from .models import ChatBody
 from .resource_lease import ResourceLeaseRejected, gpu_lease_from_options
 from .settings import settings
+from .vllm_effort import with_supported_effort
 
 logger = logging.getLogger("orion-llm-gateway")
+# An embedded reply is kept in orion_main_store, which Orion's shell can read. The words of a wonder call may not be: a rival is one
+# half of a blind test. Hub writes no rival until /health names its route here.
+NOT_EMBEDDED_ROUTES = frozenset({WONDER_ROUTE})
 bus_handle: Optional[Any] = None
 app = FastAPI()
 app.include_router(register_anthropic_passthrough_routes())
@@ -78,6 +83,7 @@ async def health() -> Dict[str, Any]:
         "service": settings.service_name,
         "node": settings.node_name,
         "routes": routes,
+        "not_embedded_routes": sorted(NOT_EMBEDDED_ROUTES),
     }
 
 
@@ -323,22 +329,27 @@ def _deadline_result(plan: ChatDispatchPlan, lease: Lease, budget_s: float) -> D
     }
 
 
-async def _run_on_grant(plan: ChatDispatchPlan, lease: Lease, read_timeout_s: float) -> Dict[str, Any]:
+async def _run_on_grant(plan: ChatDispatchPlan, lease: Lease, read_timeout_s: float,
+                        correlation_id: Optional[str] = None) -> Dict[str, Any]:
     """Run the sync call in the granted role's thread, and stop it from here when the pool takes
     the lease back (lost, or recalled past its grace), the caller's budget runs out, or this task is
     cancelled. Stopping = shutting down the worker's upstream sockets (upstream_cancel.py): the
     blocked read fails, the worker returns, and the slot the pool now counts as free is free."""
     grant = lease.grant
-    run_body = plan.body.model_copy(update={"options": {
-        **(plan.body.options or {}), "gateway_read_timeout_sec": read_timeout_s,
-    }})
+    if plan.route == "deep.thinker.v1" and not pool_placement.deep_grant_ready(grant):
+        return {"text": "", "raw": {"error": "gpu_pool_unavailable", "reason": "deep_thinker_not_ready"}, "route": plan.route}
+    backend = pool_placement.granted_backend(grant)
+    options = {**(plan.body.options or {}), "gateway_read_timeout_sec": read_timeout_s}
+    if backend == "vllm":
+        options = with_supported_effort(options, grant.profile_name, correlation_id)
+    run_body = plan.body.model_copy(update={"options": options})
     run_plan = dataclasses.replace(
         plan, body=run_body,
-        route_target=RouteTarget(url=grant.url, backend=pool_placement.granted_backend(grant),
+        route_target=RouteTarget(url=grant.url, backend=backend,
                                  model=pool_placement.granted_model(grant), served_by=grant.served_by),
     )
     loop = asyncio.get_running_loop()
-    handle = upstream_cancel.UpstreamCancel()
+    handle = upstream_cancel.UpstreamCancel(lease_id=lease.lease_id)
     future = loop.run_in_executor(pool_placement.executor_for(grant.url), upstream_cancel.run_cancellable,
                                   handle, run_llm_chat, run_body, run_plan)
     watch = asyncio.ensure_future(pool_placement.wait_lease_revoked(lease))
@@ -391,12 +402,21 @@ async def _dispatch_chat(body: ChatBody, *, correlation_id: str, holder: str = "
         logger.warning("resource_lease_rejected correlation_id=%s reason=%s", correlation_id, exc)
         return {"text": "", "content": "", "route": plan.route,
                 "raw": {"error": "resource_lease_rejected", "details": {"reason": str(exc)}}}
-    return await _dispatch_on_pool(plan, correlation_id=correlation_id, holder=holder, hold=hold, timing=timing)
+    # The lease names the caller's act when it says so (issue #4740). The value is trusted as sent (any
+    # bus caller could name any act), so every override is logged with both ids: the lease's own log
+    # lines (pool_placement) then print the act id, and this line joins them back to the envelope.
+    lease_turn_id = pool_placement.caller_lease_turn_id(body.options) or correlation_id
+    if lease_turn_id != correlation_id:
+        logger.info("gateway_lease_turn_override env_corr=%s lease_turn=%s holder=%s route=%s",
+                    correlation_id, lease_turn_id, holder, plan.route)
+    return await _dispatch_on_pool(plan, correlation_id=correlation_id, holder=holder, hold=hold, timing=timing,
+                                   lease_turn_id=lease_turn_id)
 
 
 async def _dispatch_on_pool(plan: ChatDispatchPlan, *, correlation_id: str, holder: str,
                             hold: Optional[GpuLeaseRefV1] = None,
-                            timing: Optional[grammar_emit.CallClock] = None) -> Dict[str, Any]:
+                            timing: Optional[grammar_emit.CallClock] = None,
+                            lease_turn_id: Optional[str] = None) -> Dict[str, Any]:
     """Lease -> run on the granted URL -> release. At most three acquires, never a loop:
 
     * the pool refuses a prompt bigger than every role of its class (``min_ctx_exceeds_class:<max>``)
@@ -438,7 +458,7 @@ async def _dispatch_on_pool(plan: ChatDispatchPlan, *, correlation_id: str, hold
         timing.waiting()
         try:
             async with pool_placement.lease_for_route(
-                plan.route, holder=holder, turn_correlation_id=correlation_id,
+                plan.route, holder=holder, turn_correlation_id=lease_turn_id or correlation_id,
                 min_ctx_tokens=min_ctx, deadline_sec=wait_s, hold=hold,
             ) as lease:
                 timing.granted(getattr(lease.grant, "role", None), busy=pool_placement.busy_at_grant(lease))
@@ -448,7 +468,7 @@ async def _dispatch_on_pool(plan: ChatDispatchPlan, *, correlation_id: str, hold
                 if read_timeout_s <= 0:
                     # The grant came after the caller's budget ran out: generate nothing.
                     return overflow or _pool_unavailable_result(plan, "deadline")
-                result = await _run_on_grant(plan, lease, read_timeout_s)
+                result = await _run_on_grant(plan, lease, read_timeout_s, correlation_id)
                 timing.replied()
                 error = _result_error(result)
                 if error == CONTEXT_OVERFLOW_ERROR:
@@ -720,7 +740,9 @@ async def handle_chat(env: BaseEnvelope) -> BaseEnvelope:
         f"corr={typed_req.correlation_id} keys={resp_keys}",
         flush=True,
     )
-    if bus_handle and text:
+    # skip_embedding_publish: the caller's reply stays out of the vector store (Prime's answer about a value, orion-mind app/prime_values_side.py).
+    if (bus_handle and text and not NOT_EMBEDDED_ROUTES & {typed_req.payload.route, route_used}
+            and (typed_req.payload.options or {}).get("skip_embedding_publish") is not True):
         doc_id = str(typed_req.correlation_id or env.id)
         try:
             asyncio.create_task(

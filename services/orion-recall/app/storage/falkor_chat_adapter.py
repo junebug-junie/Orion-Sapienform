@@ -34,6 +34,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List
 
 from ..chat_source_tagging import chat_source_tags, render_quoted_chat_text
+from ..continuity_authorship import author_tags, reply_author_tags, row_line_author
 from ..recall_falkor_store import get_recall_falkor_client
 from ..sql_chat import _to_epoch, fetch_chat_turns_by_id
 
@@ -155,9 +156,16 @@ async def fetch_falkor_chatturn_fragments(
                 "uri": turn_id,
                 "text": text[:1800],
                 "ts": _to_epoch(row.get("ts")),
-                "tags": chat_source_tags(client_meta, ["falkor", "chat", "chatturn"]),
+                # Author tags from the row's columns, same rule as sql_chat (continuity_authorship.py),
+                # so the self-echo bound and its stamp count these lines instead of "unknown".
+                "tags": chat_source_tags(client_meta, ["falkor", "chat", "chatturn"])
+                + author_tags(*row_line_author(prompt, response, client_meta))
+                # Who wrote the reply half (the belief lane renders both halves, issue #4743).
+                + reply_author_tags(client_meta),
                 "score": 0.50,
-                "meta": {},
+                # Where the prompt ends in "text", so a word window can split the pair exactly
+                # (fusion._window_with_labels, issue #4743). Matches render_quoted_chat_text.
+                "meta": {"pair_user_chars": len(f'ExactUserText: "{prompt}"')},
             }
         )
     return out

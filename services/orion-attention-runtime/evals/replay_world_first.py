@@ -96,7 +96,8 @@ def tick(series, turns, staleness_points, t, *, event_decay: bool = True, sustai
         if got is None:
             continue
         value, observed_at, hist = got
-        mag = compute_prediction_error_magnitude(value=value, observed_at=observed_at, history=hist, now=t)
+        mag = compute_prediction_error_magnitude(value=value, observed_at=observed_at, history=hist, now=t,
+                                                 node_id=node_id)
         absent = None
         if node_id == PERCEPTION_NODE_ID and staleness_points is not None:
             st = staleness_at(staleness_points, t)
@@ -218,11 +219,13 @@ def _load(dsn: str, since: datetime):
     from sqlalchemy import create_engine, text
 
     from orion.attention.world_first import CHAT_TURN_TIMES_SQL
+    from orion.prediction.signal_history_sql import HISTORY_WITH_MOVED_SOURCE_SQL
 
     e = create_engine(dsn)
     with e.connect() as c:
+        # The shared history source: alarms and cameras from the signal table (#3831).
         pe = c.execute(text(
-            "SELECT node_id, observed_at, value FROM substrate_node_prediction_error_history "
+            f"SELECT node_id, observed_at, value FROM {HISTORY_WITH_MOVED_SOURCE_SQL} "
             "WHERE observed_at >= :s"), {"s": since}).fetchall()
         turns = [r[0] for r in c.execute(text(CHAT_TURN_TIMES_SQL), {"since": since.replace(tzinfo=None)})]
         st = c.execute(text(
@@ -269,12 +272,14 @@ def main() -> None:
         "world_first_replay": replay(pe, turns, st, start=start, end=end, step=timedelta(seconds=a.step_sec),
                                      event_decay=decay, sustain=not a.no_sustain),
         "body_spikes": [
-            spike_check(pe, turns, st, start=start, end=end, node_id="node:substrate.execution", min_value=0.9,
+            # node:substrate.execution retired 2026-11-24 (#3576); its turn successor is chat-turn surprise.
+            spike_check(pe, turns, st, start=start, end=end, node_id="node:prediction.chat_turn", min_value=0.55,
                         event_decay=decay),
-            spike_check(pe, turns, st, start=start, end=end, node_id="node:substrate.biometrics", min_value=0.25,
+            # node:substrate.biometrics retired 2026-11-18 (#3575); its successor is the body joint surprise.
+            spike_check(pe, turns, st, start=start, end=end, node_id="node:prediction.body_joint", min_value=0.55,
                         event_decay=decay),
         ],
-        "synthetic_storm": storm_check(pe, turns, st, node_id="node:substrate.execution",
+        "synthetic_storm": storm_check(pe, turns, st, node_id="node:prediction.body_joint",
                                        storm_start=end - timedelta(hours=5), event_decay=decay),
     }
     text_out = json.dumps(report, indent=1, default=str)

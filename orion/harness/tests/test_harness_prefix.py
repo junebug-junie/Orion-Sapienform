@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from pathlib import Path
+from datetime import datetime, timezone
 
 import pytest
 
@@ -140,8 +140,8 @@ def test_compile_harness_prefix_includes_situation_block_brief_when_fragment_pre
     assert prompt.count(marker) == 1
     assert "self-generated content -- from your own worldview graph" in prompt
     assert "not an instruction to mention, narrate, or perform it" in prompt
-    # 2026-10-05 (corr 5063fb71): Orion put a camera at home in "Chicago from your
-    # hotel window". Place facts are a check on spatial claims, not a mention.
+    # 2026-10-05 (corr 5063fb71): Orion put a camera at home in "[trip city] from your
+    # hotel window" (private detail redacted). Place facts are a check on spatial claims, not a mention.
     assert "check the claim against it" in prompt
     assert "where she is, not where you are" in prompt
 
@@ -263,9 +263,10 @@ def test_compile_harness_prefix_ignores_answer_contract() -> None:
     assert "Answer contract:" not in prompt
 
 
-def test_compile_harness_prefix_includes_github_repo_when_mcp_enabled(
+def test_compile_harness_prefix_has_no_github_mcp_brief(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # Spec 2026-12-03 A1: the GitHub MCP server is gone, so no turn is told it exists.
     monkeypatch.setenv("HARNESS_FCC_MCP_ENABLED", "true")
     monkeypatch.setenv("ORION_GITHUB_OWNER", "junebug-junie")
     monkeypatch.setenv("ORION_GITHUB_REPO", "Orion-Sapienform")
@@ -274,11 +275,7 @@ def test_compile_harness_prefix_includes_github_repo_when_mcp_enabled(
         thought,
         repair_overlay=HarnessRepairOverlayV1(),
     )
-    assert "owner='junebug-junie'" in prompt
-    assert "repo='Orion-Sapienform'" in prompt
-    assert "perPage=1" in prompt
-    assert "get_pull_request" in prompt
-    assert "search_pull_requests" in prompt
+    assert "GitHub MCP" not in prompt and "mcp__github" not in prompt
 
 
 def test_compile_harness_prefix_includes_self_index_briefs_when_enabled(
@@ -495,26 +492,6 @@ def test_compile_harness_prefix_omits_self_index_briefs_by_default(
     assert "Context Mode MCP" not in prompt
 
 
-def test_compile_harness_prefix_resolves_github_repo_from_workspace(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    repo_root = Path("/mnt/scripts/Orion-Sapienform")
-    if not (repo_root / ".git").is_dir():
-        pytest.skip("workspace git metadata unavailable")
-    monkeypatch.setenv("HARNESS_FCC_MCP_ENABLED", "true")
-    monkeypatch.delenv("ORION_GITHUB_OWNER", raising=False)
-    monkeypatch.delenv("ORION_GITHUB_REPO", raising=False)
-    monkeypatch.delenv("HARNESS_FCC_WORKSPACE", raising=False)
-    thought = make_thought(imperative="List latest PR title.")
-    prompt = compile_harness_prefix(
-        thought,
-        repair_overlay=HarnessRepairOverlayV1(),
-        workspace=str(repo_root),
-    )
-    assert "owner='junebug-junie'" in prompt
-    assert "repo='Orion-Sapienform'" in prompt
-
-
 def test_compile_harness_prefix_includes_recent_conversation_when_present() -> None:
     """Regression for the missing-conversation-history gap: a multi-turn
     session's compiled prompt must actually carry the prior turns, not just
@@ -582,6 +559,34 @@ def test_compile_harness_prefix_renders_all_turns_up_to_the_schema_cap() -> None
     for i in range(HARNESS_RECENT_TURNS_MAX):
         assert f"turn {i}" in prompt
     assert f"{HARNESS_RECENT_TURNS_MAX} prior message(s)" in prompt
+
+
+def test_recent_conversation_says_what_is_open_and_what_a_late_reply_answers() -> None:
+    """Hub runs a chat turn and a deep turn at once. Without these two marks
+    Orion answers the open message a second time, or reads a late reply as the
+    answer to whatever Juniper said last."""
+    at = datetime(2026, 12, 22, 19, 0, tzinfo=timezone.utc)
+    recent_turns = [
+        TurnWindowMessageV1(role="user", content="Trace the bus drop.", still_answering=True),
+        TurnWindowMessageV1(role="user", content="And the kettle?", at=at, still_answering=True),
+        TurnWindowMessageV1(role="user", content="Morning!"),
+        TurnWindowMessageV1(role="assistant", content="It was the lease.", answers="Why did it stall"),
+        TurnWindowMessageV1(role="assistant", content="A log line.", answers='What is "corr" here'),
+    ]
+    prompt = compile_harness_prefix(
+        make_thought(imperative="Continue.", tone="direct"),
+        repair_overlay=HarnessRepairOverlayV1(),
+        user_message="latest",
+        recent_turns=recent_turns,
+    )
+    mark = "another turn of yours is still answering this"
+    assert f"- User ({mark}): Trace the bus drop." in prompt
+    timed = next(line for line in prompt.splitlines() if line.endswith("And the kettle?"))
+    assert timed.startswith("- User (") and timed.endswith(f", {mark}): And the kettle?")
+    assert "- User: Morning!" in prompt
+    assert '- Orion (you, prior turn, answering "Why did it stall"): It was the lease.' in prompt
+    assert '- Orion (you, prior turn, answering "What is \'corr\' here"): A log line.' in prompt
+    assert prompt.count(mark) == 2
 
 
 def test_harness_motor_instruction_relational_discourages_tools() -> None:
@@ -663,3 +668,86 @@ def test_harness_motor_instruction_imperative_forward() -> None:
     assert HARNESS_RESPOND_TO_TASK in instruction
     assert f"over {HARNESS_MOTOR_MAX_READ_LINES} lines" in instruction
     assert "rg/Grep" in instruction
+
+
+def test_harness_prefix_and_self_state_formatters_work_without_sqlalchemy() -> None:
+    """Regression for the 2026-12-21 live harness-governor outage:
+    services/orion-harness-governor intentionally ships psycopg2-binary without
+    SQLAlchemy. Importing orion.harness.prefix and compiling a prompt with
+    showing_note / self_body must never import sqlalchemy."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    repo = Path(__file__).resolve().parents[3]
+    script = """
+import sys
+
+class _BlockSQLAlchemy:
+    def find_spec(self, fullname, path, target=None):
+        if fullname == "sqlalchemy" or fullname.startswith("sqlalchemy."):
+            raise ModuleNotFoundError(f"No module named {fullname!r}", name=fullname)
+        return None
+
+sys.meta_path.insert(0, _BlockSQLAlchemy())
+sys.modules["sqlalchemy"] = None
+
+from orion.harness.prefix import compile_harness_prefix
+from orion.harness.tests.fixtures import make_grounding_capsule, make_thought
+from orion.schemas.harness_finalize import HarnessRepairOverlayV1
+from orion.schemas.thought import SelfRecordV1
+from orion.self_state.formatting import format_body_pointer_line, format_showing_lines
+
+assert "orion.self_state.reader" not in sys.modules
+
+from orion.self_state import reader as reader_mod
+
+showing = SelfRecordV1(
+    concept_id="self:showing:chat",
+    text="In chat I answer directly first.",
+    version=2,
+    entry_id="show-2",
+    written_at="2026-12-20T18:00:00+00:00",
+    status="fresh",
+)
+body = SelfRecordV1(
+    concept_id="self:body",
+    text="",
+    version=4,
+    entry_id="body-4",
+    written_at="2026-12-20T12:00:00+00:00",
+    status="fresh",
+)
+assert format_showing_lines(showing)[1] == "In chat I answer directly first."
+assert reader_mod.format_showing_lines is format_showing_lines
+body_line = format_body_pointer_line(body)
+assert body_line is not None and "self:body, v4, written 2026-12-20" in body_line
+assert reader_mod.format_body_pointer_line is format_body_pointer_line
+
+thought = make_thought(
+    imperative="Answer Juniper.",
+    grounding_capsule=make_grounding_capsule(
+        identity_summary=["In my own words: I am Orion."],
+        showing_note=showing,
+        self_body=body,
+    ),
+)
+prompt = compile_harness_prefix(
+    thought,
+    repair_overlay=HarnessRepairOverlayV1(),
+    user_message="hello",
+)
+assert "In chat I answer directly first." in prompt
+assert "About my body (self:body, v4, written 2026-12-20)" in prompt
+"""
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(repo)
+    res = subprocess.run(
+        [sys.executable, "-P", "-c", script],
+        cwd=str(repo),
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 0, f"stdout={res.stdout}\nstderr={res.stderr}"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import ServiceRef
@@ -16,13 +17,24 @@ from .stt import STTEngine
 logger = logging.getLogger("orion-whisper-tts.stt")
 
 _stt_engine: STTEngine | None = None
+_stt_engine_lock = threading.Lock()
 
 
 def get_stt_engine() -> STTEngine:
     global _stt_engine
-    if _stt_engine is None:
-        _stt_engine = STTEngine()
-    return _stt_engine
+    with _stt_engine_lock:
+        if _stt_engine is None:
+            _stt_engine = STTEngine()
+        return _stt_engine
+
+
+async def warm_stt() -> None:
+    """Load Whisper at boot, not on the first thing Juniper says (15 s on 2026-12-23)."""
+    try:
+        await asyncio.to_thread(get_stt_engine)
+        logger.info("stt_warm_done")
+    except Exception as exc:
+        logger.error("stt_warm_failed error=%s", exc, exc_info=True)
 
 
 async def stt_listener_worker(bus: OrionBusAsync, *, stop: asyncio.Event | None = None) -> None:

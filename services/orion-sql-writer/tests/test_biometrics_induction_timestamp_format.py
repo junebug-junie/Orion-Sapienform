@@ -30,12 +30,12 @@ import pytest
 # right-trimmed by Postgres, hence the optional group.
 CANONICAL = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d{1,6})?\+00$")
 
-_DSN = os.getenv(
-    "ORION_TEST_DATABASE_URL", "postgresql://postgres:postgres@127.0.0.1:55432/conjourney"
-)
+_DSN = os.getenv("ORION_TEST_DATABASE_URL", "").strip()
 
 
 def _engine():
+    if not _DSN:
+        return None
     try:
         from sqlalchemy import create_engine
     except ImportError:
@@ -179,4 +179,5 @@ def test_writer_does_not_serialise_the_timestamp_as_iso_json() -> None:
     assert "BiometricsInduction" not in chain, chain
     assert 'mode="json"' not in chain, chain
     # And the row actually goes to Postgres from there.
-    assert "_write_row" in src[idx : idx + 800], src[idx : idx + 200]
+    # Window is wide: OrionTurnStepSQL marker-skip sits between the dump arm and _write_row.
+    assert "_write_row" in src[idx : idx + 1200], src[idx : idx + 200]

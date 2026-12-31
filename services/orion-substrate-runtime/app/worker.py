@@ -8,6 +8,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field as _dataclass_field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Sequence
@@ -16,6 +17,7 @@ from uuid import uuid4
 import requests
 
 from orion.biometrics.node_catalog import NodeCatalog
+from orion.rest_mode.store import RestReader
 from orion.grammar.publish import publish_grammar_event
 from orion.core.bus.resilience import run_subscription
 from orion.core.schemas.drives import DriveStateV1
@@ -29,10 +31,9 @@ from orion.schemas.grammar import GrammarEventV1
 from orion.schemas.harness_finalize import HarnessPostTurnClosureV1
 from orion.schemas.reduction_receipt import ReductionReceiptV1
 from orion.schemas.telemetry.cabinet_ambient_spike import CabinetAmbientSpikeV1
-from orion.schemas.telemetry.field_channel_anomaly_score import FieldChannelAnomalyScoreV1
 from orion.schemas.world_model import WorldModelTaskRequestPayload
 from orion.structural_mass.git_delta import GitChurnDelta
-from orion.vision.stream_ids import safe_camera_name
+from orion.vision.stream_ids import BODY_CAR_STREAM_ID, CAR_VIEW_STREAM_IDS, safe_camera_name
 from orion.structural_mass.graph_delta import GraphStructuralDelta
 from orion.structural_mass.pr_lifecycle import PrLifecycleDelta
 from orion.substrate.biometrics_loop.constants import (
@@ -49,7 +50,6 @@ from orion.substrate.cabinet_ambient_spike_consumer import (
     apply_cabinet_ambient_spike_bump,
     build_cabinet_ambient_spike_grammar_events,
 )
-from orion.substrate.biometrics_loop.report_cadence import NodeReportCadence, silent_nodes
 from orion.substrate.biometrics_loop.pressure_organ import (
     build_absence_trigger_event,
     sweep_absent_nodes,
@@ -70,11 +70,9 @@ from orion.substrate.transport_loop.constants import (
 from orion.substrate.prediction_error_freshness import is_retired_prediction_error_node
 from orion.substrate.prediction_error import (
     CodebaseMassBaseline,
-    biometrics_prediction_error,
     perception_prediction_error,
     vision_channel_staleness_pressure,
     codebase_prediction_error,
-    execution_prediction_error,
 )
 from orion.substrate.transport_loop.pipeline import (
     empty_transport_projection,
@@ -125,6 +123,7 @@ from orion.substrate.vision_organ_loop.reducer import (
 )
 
 from .health_monitor import HealthMonitor
+from .loop_guard import TickRunner, keep_running, tick_abandoned
 from .publish import publish_accepted_events
 from .reducer_health import (
     health_snapshots,
@@ -135,18 +134,43 @@ from .reducer_health import (
     record_tick,
 )
 from .settings import Settings, get_settings
-from .store import BiometricsSubstrateStore
+from .store import AlarmReadMisuse, BiometricsSubstrateStore, dead_peer_connect_args
 from .world_model_features import (
-    ExecutionContextScalars,
     WorldModelFeatureDims,
     assemble_world_model_trajectory_step,
 )
 
 logger = logging.getLogger("orion.substrate.runtime")
 
+
+def _graph_read_ok(store: Any, receipt: Any) -> bool:
+    """False when the graph read failed and the tick ran on the last good copy.
+
+    Only FalkorDB's store makes scan receipts. From it, no receipt means no scan
+    happened. The other stores cannot answer, see ``_warn_if_graph_age_unknown``.
+    """
+    if receipt is None:
+        return not hasattr(store, "last_scan_receipt")
+    return bool(receipt.complete)
+
+
+def _warn_if_graph_age_unknown(store: Any) -> None:
+    """Say once, at start, that a failed graph read will not raise the stall card."""
+    from orion.substrate.store import InMemorySubstrateGraphStore
+
+    if hasattr(store, "last_scan_receipt") or isinstance(store, InMemorySubstrateGraphStore):
+        return  # an in-memory graph has no copy that can go old
+    logger.warning(
+        "substrate_graph_copy_age_unknown store=%s: a tick on an old graph copy counts as progress",
+        type(store).__name__,
+    )
+
 _PREDICTION_ERROR_NODE_FLAG = "SUBSTRATE_WRITE_PREDICTION_ERROR_NODES"
 
 _TRUTHY = {"1", "true", "yes", "on"}
+# Limit on the bus publishes inside the attention and dynamics loops. Each is
+# one or a few small messages; a publish that hangs must not stop the loop (#5004).
+_LOOP_PUBLISH_TIMEOUT_SEC = 30.0
 # How often an idle vision organ poll re-reads its projection to check for router
 # silence. Far below VISION_ORGAN_SILENCE_SEC (180 s), so the alarm is late by
 # at most this much.
@@ -186,14 +210,20 @@ _DRIVE_STATE_MAX_AGE_SEC = 300.0
 # node:substrate.chat left 2026-11-13 (PE suite rebuild retire step 6): its
 # successor, node:prediction.chat_turn, is a scored forecast that rests at 0
 # and is absent between chat turns, so it is not a self-model domain.
-_PREDICTION_ERROR_DOMAIN_NODE_IDS = {
-    "node:substrate.execution": "execution",
-    "node:substrate.biometrics": "biometrics",
-}
+# node:substrate.biometrics left 2026-11-18 (retire step 6, #3575): mean change
+# of pressure hints / 0.30, not a forecast. Its successors, node:prediction.
+# body_joint / .room_joint (family A joint surprise), are written per scored
+# 5-min bucket and go stale between, so they are not self-model domains either.
+# node:substrate.execution left 2026-11-24 (retire step 6, #3576), the last one:
+# a clipped EWMA z of cortex-exec pressure-hint change, not a forecast. The map
+# is now EMPTY (it still equals ACTIVE_INFERENCE_DOMAINS, also empty), so the
+# self-model tick passes no prediction_error_by_domain and its PE confidence
+# reads unknown.
+_PREDICTION_ERROR_DOMAIN_NODE_IDS: dict[str, str] = {}
 
 
 def _prediction_error_nodes_enabled() -> bool:
-    return os.getenv(_PREDICTION_ERROR_NODE_FLAG, "false").strip().lower() in _TRUTHY
+    return os.getenv(_PREDICTION_ERROR_NODE_FLAG, "true").strip().lower() in _TRUTHY
 
 
 # docs/superpowers/specs/2026-07-22-transport-bus-signal-quality-measurement-design.md
@@ -389,7 +419,8 @@ _DEFAULT_PERCEPTION_WALKWAY_STREAM_IDS = "walkway"
 # Ring doorbell (2026-10-17): sharing the walkway node let a doorbell burst
 # overwrite the walkway's score/warm-up count and keep a dead walkway from
 # reading stale; the room node is worse. Its own node needs the metric gate.
-_DEFAULT_PERCEPTION_LOG_ONLY_STREAM_IDS = "doorbell"
+# The body car's view (2026-12-25) is the other one: it changes because Orion drives.
+_DEFAULT_PERCEPTION_LOG_ONLY_STREAM_IDS = f"doorbell,{BODY_CAR_STREAM_ID}"
 
 
 def _parse_stream_ids(raw: Any, default: str) -> frozenset[str]:
@@ -507,21 +538,23 @@ def _prediction_error_label(node_id: str) -> str:
 
     These nodes render in the Concept Atlas alongside organically-discovered
     topics, so their label is read by a person. It used to be
-    ``f"substrate:{node_id}"``, i.e. ``substrate:node:substrate.execution``
+    ``f"substrate:{node_id}"``, i.e. ``substrate:node:substrate.perception``
     -- a non-empty string that is not a label, just the id said twice. See
     docs/superpowers/specs/2026-08-28-concept-induction-topic-model-rebuild-design.md.
 
-    ``node:substrate.execution`` -> ``"Execution prediction error"``.
+    ``node:substrate.chat`` -> ``"Chat prediction error"``; a signal node gets its own name
+    (``node:substrate.perception`` -> ``"Room camera scene change"``).
     Falls back to the raw node_id if it does not match the expected shape --
     never returns an empty label (the schema requires one) and never invents a
     domain name that is not in the id.
     """
-    from orion.substrate.prediction_error_freshness import ALARM_LABELS
+    from orion.substrate.prediction_error_freshness import SIGNAL_NODE_LABELS
 
-    alarm = ALARM_LABELS.get(str(node_id or "").strip())
+    alarm = SIGNAL_NODE_LABELS.get(str(node_id or "").strip())
     if alarm:
-        # An alarm is not a prediction error (cabinet warming alarm, strain
-        # news, street event alarm): the atlas and reverie read this label.
+        # An alarm or a camera is not a prediction error (cabinet warming alarm,
+        # strain news, street event alarm; room / walkway camera scene change):
+        # the atlas and reverie read this label.
         return f"{alarm[:1].upper()}{alarm[1:]}"
     domain = str(node_id or "").strip()
     for prefix in ("node:substrate.", "node:", "substrate."):
@@ -559,16 +592,19 @@ class BiometricsSubstrateWorker:
     _substrate_graph_store_warm_lock = threading.Lock()
     _substrate_graph_store_warming = False
     _substrate_graph_store: Any = None
-    # Per-node biometrics report interval, learned in-process (report_cadence.py),
-    # and the last silent-node set logged. Instance attributes once assigned.
-    _report_cadence: Any = None
-    _last_silent_biometrics_nodes: frozenset = frozenset()
+    _contest_runner: TickRunner | None = None
+    _dynamics_runner: TickRunner | None = None
+    _rest: RestReader | None = None
 
     def __init__(self) -> None:
         self._settings = get_settings()
         self._store = BiometricsSubstrateStore(self._settings.postgres_uri)
         self._catalog = NodeCatalog.load(self._settings.node_catalog_path)
-        self._health_monitor = HealthMonitor(self._store, self._settings)
+        self._rest = RestReader(self._settings.orion_bus_url)
+        self._health_monitor = HealthMonitor(
+            self._store, self._settings, graph_loop_status=self.graph_loop_status
+        )
+        self._graph_loop_runners()  # the stall clock starts with the process
         self._stop = asyncio.Event()
         self._bus = None
         # AttentionSchemaV1 projected by the most recent self-model tick,
@@ -601,12 +637,6 @@ class BiometricsSubstrateWorker:
         # mapped to one involuntary intent per dynamics tick. Default-off.
         self._latest_drive_state: DriveStateV1 | None = None
         self._latest_drive_state_at: datetime | None = None
-        # FieldChannelAnomalyScoreV1 cached off the bus for the brain-frame
-        # field_anomaly dimension -- mood-arc encoder reconstruction error over
-        # live field-channel pressures, independent of the honesty_metrics
-        # (active-inference) and spotlight (coalition_stability) signals.
-        self._latest_field_anomaly: FieldChannelAnomalyScoreV1 | None = None
-        self._latest_field_anomaly_at: datetime | None = None
         self._brain_frame_seq: int = 0
         # AST/HOT self-model tick's in-process trend buffer (docs/superpowers/
         # specs/2026-07-29-ast-hot-reducer-live-ticking-design.md). Private,
@@ -658,14 +688,15 @@ class BiometricsSubstrateWorker:
         # on different threads. Built here, not lazily, so the two first callers
         # cannot each build their own lock (review 2026-10-21).
         self._perception_room_score_lock = threading.Lock()
-        # World-model publish tick (world_model_features.py): real per-domain
-        # prediction-error scalars cached by their own _*_tick() methods
-        # below, read by _world_model_publish_tick's execution_context group
-        # assembly. `transport` is deliberately NOT cached here -- see
-        # world_model_features.py's module docstring for why wiring the
-        # retired transport_prediction_error() into a brand-new consumer
-        # would repeat CLAUDE.md 0A's own documented mistake.
-        self._last_execution_prediction_error: float | None = None
+        # Camera scene change (PE retire Patch 3): one scorer per camera node, shared by the frame
+        # listener (stage 1) and the tick (stage 2). Built here for the same reason as the lock above.
+        self._scene_change_scorer_lock = threading.Lock()
+        self._scene_change_scorers: dict[str, Any] = {}
+        # World-model publish tick: the execution prediction-error scalar it
+        # used to cache here (_last_execution_prediction_error) was retired
+        # 2026-11-24 with node:substrate.execution (#3576). The
+        # execution_context group is now zero-filled and flagged
+        # (world_model_features.py).
         self._world_reading_link_events_cache: list[tuple[datetime, str, str]] | None = None
         self._world_reading_link_events_cache_at: datetime | None = None
         # RPC delivery bridge (orion/substrate/rpc_delivery.py): the listener
@@ -686,6 +717,15 @@ class BiometricsSubstrateWorker:
                 ),
             )
         )
+        # Newest physical-body state. The attention tick copies a live car
+        # session onto the broadcast as a hold. The listener and the tick
+        # do not share a thread.
+        from orion.substrate.world_body_hold import WorldBodyHold
+
+        self._world_body_lock = threading.Lock()
+        self._world_body_state = None
+        self._world_body_received_at = None
+        self._world_body_hold = WorldBodyHold()
 
     @property
     def bus(self):
@@ -720,15 +760,34 @@ class BiometricsSubstrateWorker:
             ),
             asyncio.create_task(self._prune_loop(), name="substrate-receipt-pruner"),
             asyncio.create_task(self._health_loop(), name="substrate-health-monitor"),
-            asyncio.create_task(self._dynamics_tick_loop(), name="substrate-dynamics-tick"),
+            asyncio.create_task(
+                keep_running("substrate_dynamics", self._dynamics_tick_loop, self._stop),
+                name="substrate-dynamics-tick",
+            ),
             asyncio.create_task(self._episodic_tick_loop(), name="substrate-episodic-tick"),
             asyncio.create_task(
                 self._perception_prediction_error_tick_loop(),
                 name="substrate-perception-prediction-error-tick",
             ),
             asyncio.create_task(
-                self._attention_broadcast_loop(), name="substrate-attention-broadcast"
+                keep_running(
+                    "substrate_attention_broadcast", self._attention_broadcast_loop, self._stop
+                ),
+                name="substrate-attention-broadcast",
             ),
+        ]
+        if (
+            self._bus is not None
+            and s.attention_world_body_enabled
+            and s.enable_attention_broadcast
+        ):
+            self._tasks.append(
+                asyncio.create_task(
+                    self._world_body_state_listener_loop(),
+                    name="substrate-world-body-state",
+                )
+            )
+        self._tasks += [
             asyncio.create_task(
                 self._endogenous_curiosity_loop(), name="substrate-endogenous-curiosity"
             ),
@@ -756,18 +815,6 @@ class BiometricsSubstrateWorker:
                 asyncio.create_task(
                     self._perception_ingest_loop(),
                     name="substrate-embodiment-perception-ingest",
-                )
-            )
-        # Field-channel anomaly listener: caches the latest mood-arc encoder
-        # reconstruction-error reading for the brain-frame field_anomaly
-        # dimension. Read-only display signal, no feature flag beyond bus
-        # availability -- rides on the same s.brain_frame_enabled gate that
-        # already governs whether anything consumes the cached value.
-        if self._bus is not None:
-            self._tasks.append(
-                asyncio.create_task(
-                    self._field_channel_anomaly_listener_loop(),
-                    name="substrate-field-channel-anomaly-listener",
                 )
             )
         # Cabinet ambient spike cognition consumer: grammar trace + node
@@ -827,6 +874,17 @@ class BiometricsSubstrateWorker:
                     self._street_attention_tick_loop(), name="substrate-street-attention-tick"
                 )
             )
+        if self._bus is not None and s.room_attention_enabled:
+            self._tasks.append(
+                asyncio.create_task(
+                    self._room_events_listener_loop(), name="substrate-room-events-listener"
+                )
+            )
+            self._tasks.append(
+                asyncio.create_task(
+                    self._room_attention_tick_loop(), name="substrate-room-attention-tick"
+                )
+            )
         if s.enable_cabinet_heat_attention:
             self._tasks.append(
                 asyncio.create_task(
@@ -853,10 +911,37 @@ class BiometricsSubstrateWorker:
                     name="substrate-prediction-turn-surprise-listener",
                 )
             )
+        # Family A joint surprise -> node:prediction.body_joint / .room_joint
+        # (orion/substrate/prediction_joint_surprise.py; successor of
+        # node:substrate.biometrics). Event-driven only: no events, no writes.
+        if self._bus is not None and s.prediction_joint_surprise_nodes_enabled:
+            self._tasks.append(
+                asyncio.create_task(
+                    self._prediction_joint_surprise_listener_loop(),
+                    name="substrate-prediction-joint-surprise-listener",
+                )
+            )
+        # Street rhythm surprise -> node:prediction.street_rhythm
+        # (orion/substrate/prediction_street_rhythm.py; PE retire rev 4 item 5). Event-driven only:
+        # no scored outcome, no writes, and the node ages to absent (never calm).
+        # SHADOW (orion/schemas/attention_candidate.py STREET_RHYTHM_SHADOW): written, fenced.
+        if self._bus is not None and s.prediction_street_rhythm_node_enabled:
+            self._tasks.append(
+                asyncio.create_task(
+                    self._prediction_street_rhythm_listener_loop(),
+                    name="substrate-prediction-street-rhythm-listener",
+                )
+            )
         if s.enable_strain_attention:
             self._tasks.append(
                 asyncio.create_task(
                     self._strain_attention_tick_loop(), name="substrate-strain-news-tick"
+                )
+            )
+        if s.feeling_attention_enabled:
+            self._tasks.append(
+                asyncio.create_task(
+                    self._feeling_attention_tick_loop(), name="substrate-feeling-news-tick"
                 )
             )
         # World-model publish tick: the first real producer for
@@ -910,10 +995,49 @@ class BiometricsSubstrateWorker:
         maybe_run_emergency_prune(self._store._engine, self._settings)
         log_receipt_pressure(self._store._engine, self._settings)
 
+    def _graph_loop_runners(self) -> tuple[TickRunner, TickRunner]:
+        """(contest, dynamics). One each per process: ``keep_running`` restarts the
+        loop function, and a new runner there would forget the stuck threads."""
+        s = self._settings
+        if self._contest_runner is None:
+            self._contest_runner = TickRunner(
+                "substrate_attention_broadcast",
+                s.attention_broadcast_tick_timeout_sec,
+                interval_sec=s.attention_broadcast_interval_sec,
+            )
+        if self._dynamics_runner is None:
+            self._dynamics_runner = TickRunner(
+                "substrate_dynamics",
+                s.dynamics_tick_timeout_sec,
+                interval_sec=s.dynamics_tick_interval_sec,
+            )
+        return self._contest_runner, self._dynamics_runner
+
+    def graph_loop_status(self) -> dict[str, dict[str, object]]:
+        """Is each switched-on graph loop still producing output? For /health and the monitor."""
+        contest, dynamics = self._graph_loop_runners()
+        out: dict[str, dict[str, object]] = {}
+        if self._settings.enable_attention_broadcast:
+            out["attention_contest"] = contest.status()
+        if self._settings.enable_dynamics_tick:
+            out["dynamics"] = dynamics.status()
+        # Both loops can run on time and still produce nothing: a failed graph read
+        # is not progress. Say so, or the card sends the reader to look for hung ticks.
+        receipt = getattr(self._substrate_graph_store, "last_scan_receipt", None)
+        if receipt is not None and not receipt.complete:
+            for loop in out.values():
+                loop["graph_read_error"] = str(getattr(receipt, "reason", None) or "no reason given")[:300]
+                loop["graph_last_good_read_at"] = getattr(receipt, "last_successful_refresh_at", None)
+        return out
+
     async def _health_loop(self) -> None:
+        # Its own thread: hung calls can fill the shared pool, and then the alert
+        # about them would never run.
+        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="substrate-health")
+        loop = asyncio.get_running_loop()
         while not self._stop.is_set():
             try:
-                await asyncio.to_thread(self._health_monitor.run_tick)
+                await loop.run_in_executor(pool, self._health_monitor.run_tick)
             except Exception:
                 logger.exception("substrate_runtime_health_check_failed")
             try:
@@ -1237,38 +1361,10 @@ class BiometricsSubstrateWorker:
         )
         return event.event_id
 
-    def _silent_biometrics_nodes(
-        self, projection: NodeBiometricsProjectionV1, now: datetime
-    ) -> frozenset[str]:
-        """Nodes left out of this tick's biometrics prediction error.
-
-        A node whose last report is older than N x its own report interval (hecate
-        powered down to BMC-only standby) has frozen hints; counting them added a
-        0.0 delta per key. See orion/substrate/biometrics_loop/report_cadence.py.
-        The interval tracker learns on every tick, even with the kill switch off.
-        Logs only when the set changes.
-        """
-        cadence = self._report_cadence
-        if cadence is None:
-            cadence = NodeReportCadence()
-            self._report_cadence = cadence
-        cadence.observe(projection)
-        if not self._settings.biometrics_silent_node_exclusion:
-            return frozenset()
-        silent = silent_nodes(
-            projection,
-            cadence=cadence,
-            multiple=self._settings.biometrics_silent_node_cadence_multiple,
-        )
-        if silent != self._last_silent_biometrics_nodes:
-            logger.info(
-                "biometrics_silent_nodes excluded=%s fleet_cadence_sec=%s multiple=%s",
-                ",".join(sorted(silent)) or "-",
-                cadence.fleet_cadence_sec(),
-                self._settings.biometrics_silent_node_cadence_multiple,
-            )
-            self._last_silent_biometrics_nodes = silent
-        return silent
+    def _live_catalog(self) -> NodeCatalog:
+        """The node catalog with resting hosts (orion/rest_mode) expected offline, so a planned power-down is
+        suppressed instead of raising an availability concern. Blocking read: call it from the tick's thread."""
+        return self._catalog if self._rest is None else self._catalog.with_resting(self._rest.refresh_sync())
 
     def _absence_sweep(self, now: datetime) -> list[GrammarEventV1]:
         """Evaluate nodes that are sending nothing.
@@ -1303,9 +1399,10 @@ class BiometricsSubstrateWorker:
             self._store.load_active_pressure(ACTIVE_NODE_PRESSURE_PROJECTION_ID)
             or _empty_pressure(now)
         )
+        catalog = self._live_catalog()
         absent = sweep_absent_nodes(
             node_bio=node_bio,
-            catalog=self._catalog,
+            catalog=catalog,
             stale_after_sec=self._settings.biometrics_node_stale_after_sec,
             now=now,
         )
@@ -1315,7 +1412,7 @@ class BiometricsSubstrateWorker:
         suppressible = sweep_suppressible_nodes(
             node_bio=node_bio,
             active_pressure=pressure_now,
-            catalog=self._catalog,
+            catalog=catalog,
             stale_after_sec=self._settings.biometrics_node_stale_after_sec,
             now=now,
         )
@@ -1339,7 +1436,7 @@ class BiometricsSubstrateWorker:
         try:
             process_biometrics_grammar_events(
                 events=[build_absence_trigger_event(n, now=now) for n in targets],
-                catalog=self._catalog,
+                catalog=catalog,
                 load_node_bio=lambda: node_bio,
                 save_node_bio=lambda _p: None,
                 load_pressure=lambda: (
@@ -1372,6 +1469,7 @@ class BiometricsSubstrateWorker:
         )
         now = datetime.now(timezone.utc)
         absence_published = self._absence_sweep(now)
+        catalog = self._live_catalog()
 
         if not events:
             return None, absence_published
@@ -1385,15 +1483,13 @@ class BiometricsSubstrateWorker:
             loaded = self._store.load_active_pressure(ACTIVE_NODE_PRESSURE_PROJECTION_ID)
             return loaded or _empty_pressure(now)
 
-        prev_projection = load_node_bio()
-
         def publish_hook(accepted: list[GrammarEventV1]) -> None:
             published.extend(accepted)
 
         def process_batch(batch: list[GrammarEventV1]) -> None:
             process_biometrics_grammar_events(
                 events=batch,
-                catalog=self._catalog,
+                catalog=catalog,
                 load_node_bio=load_node_bio,
                 save_node_bio=self._store.save_node_biometrics,
                 load_pressure=load_pressure,
@@ -1418,56 +1514,11 @@ class BiometricsSubstrateWorker:
             quarantined_out=quarantined,
         )
 
-        if last_id is not None:
-            curr_projection = load_node_bio()
-            silent = self._silent_biometrics_nodes(curr_projection, now)
-            error = biometrics_prediction_error(
-                prev_projection, curr_projection, exclude_nodes=silent
-            )
-            evidence_event_ids = _prediction_error_evidence_event_ids(
-                events, quarantined_event_ids=quarantined
-            )
-            self._store.save_receipt(
-                _prediction_error_receipt(
-                    reducer_key="node_biometrics",
-                    node_id="node:substrate.biometrics",
-                    prediction_error=error,
-                    now=now,
-                    caused_by_event_ids=evidence_event_ids,
-                    # Kill switch off = silent nodes were NOT excluded, so this is
-                    # not the live formula: stamp 1, which here means "not the live
-                    # formula, never folded" (not "the v1 formula"). (Room
-                    # keys are always out since v3; there is no switch for that.)
-                    definition_version=(
-                        None if self._settings.biometrics_silent_node_exclusion else 1
-                    ),
-                )
-            )
-            # Write the node on every tick, not just when error > 0.0 -- the
-            # same fix already applied to bus_synaptic (2026-07-30), extended
-            # here after `route` was found frozen at a stale 0.00025 while its
-            # tick kept running: a categorical/quiet domain returns error == 0.0
-            # on most ticks, so gating the node write left the node holding its
-            # last NON-ZERO value indefinitely. Consumers that poll this node's
-            # raw current value (orion-equilibrium-service, AST/HOT's
-            # prediction_error_by_domain) then read a stale high-water mark as
-            # if it were a current reading -- a value that can rise but never
-            # come back down to a genuine calm 0.0. The receipt above is
-            # likewise written every tick -- see the comment on
-            # _prediction_error_receipt for why it is not an audit-only write.
-            # evidence_event_ids passed unconditionally too (2026-08-11) --
-            # same reasoning: this is the durable copy of the receipt's
-            # evidence, so it must not lag the node's own prediction_error
-            # value by skipping calm ticks.
-            self._write_prediction_error_node(
-                node_id="node:substrate.biometrics",
-                error=error,
-                now=now,
-                reducer_key="node_biometrics",
-                contributing_id=last_id,
-                evidence_event_ids=evidence_event_ids,
-            )
-
+        # No prediction error here since 2026-11-18 (#3575, PE suite rebuild retire step 6):
+        # node:substrate.biometrics (mean change of the machines' pressure hints / 0.30) was not a
+        # forecast. Its successors are node:prediction.body_joint / .room_joint (family A joint
+        # surprise from orion-prediction, _process_prediction_joint_surprise). This tick still
+        # reduces biometrics grammar into the node projection, pressure organ and active pressure.
         return last_id, published
 
     def _get_substrate_graph_store(self, *, log_label: str):
@@ -1495,7 +1546,16 @@ class BiometricsSubstrateWorker:
                 try:
                     from orion.substrate.graphdb_store import build_substrate_store_from_env
 
-                    self._substrate_graph_store = build_substrate_store_from_env()
+                    # Without a read limit, a FalkorDB that stops answering holds
+                    # snapshot()'s lock forever and every tick that needs the graph
+                    # stops with no log line (issue #5004).
+                    self._substrate_graph_store = build_substrate_store_from_env(
+                        falkor_socket_timeout_s=float(self._settings.falkor_socket_timeout_sec),
+                        falkor_socket_connect_timeout_s=float(
+                            self._settings.falkor_connect_timeout_sec
+                        ),
+                    )
+                    _warn_if_graph_age_unknown(self._substrate_graph_store)
                 except Exception:
                     logger.exception(log_label)
                     return None
@@ -1573,7 +1633,7 @@ class BiometricsSubstrateWorker:
             logger.exception("substrate_rpc_delivery_tick_failed")
 
     def _cabinet_heat_tick(self) -> None:
-        """Write node:substrate.cabinet's prediction_error: the cabinet warming error.
+        """Write node:substrate.cabinet's alarm value (signal_value): the cabinet warming error.
 
         Clock-driven and written EVERY tick (a calm 0.0 included), same rule as biometrics: a node
         written only when non-zero would hold its last high-water mark forever. A missing or stale
@@ -1592,9 +1652,9 @@ class BiometricsSubstrateWorker:
             if reading.thermal_state == "unknown":
                 logger.info("substrate_cabinet_heat_tick_unmeasured rows=%d", len(points))
                 return
-            self._write_prediction_error_node(
+            self._write_signal_node(
                 node_id=CABINET_NODE_ID,
-                error=reading.warming_error,
+                value=reading.warming_error,
                 now=now,
                 reducer_key="cabinet_heat",
             )
@@ -1817,6 +1877,209 @@ class BiometricsSubstrateWorker:
             logger.exception("substrate_prediction_turn_surprise_failed")
 
     # ------------------------------------------------------------------
+    # Family A joint surprise -> node:prediction.body_joint / .room_joint
+    # (orion/substrate/prediction_joint_surprise.py; successor of node:substrate.biometrics, #3575)
+    # ------------------------------------------------------------------
+
+    _PREDICTION_JOINT_SURPRISE_LISTENER_NAME = "substrate_prediction_joint_surprise_listener"
+
+    def _prediction_joint_surprise_state(self):
+        # getattr: tests build the worker via __new__ and skip __init__.
+        state = getattr(self, "_prediction_joint_surprise", None)
+        if state is None:
+            from orion.substrate.prediction_joint_surprise import JointSurpriseState
+
+            state = JointSurpriseState()
+            self._prediction_joint_surprise = state
+        return state
+
+    def prediction_joint_surprise_status(self) -> dict[str, Any]:
+        """Counters and current window per node, for /health (``prediction_joint_surprise``)."""
+        from orion.substrate.prediction_joint_surprise import PREDICTION_JOINT_SURPRISE_NODE_IDS
+
+        state = self._prediction_joint_surprise_state()
+        now = datetime.now(timezone.utc)
+        nodes: dict[str, Any] = {}
+        for node_id in sorted(PREDICTION_JOINT_SURPRISE_NODE_IDS):
+            r = state.reading(node_id, now=now)
+            nodes[node_id] = None if r is None else {
+                "z": round(r.z, 4), "value": round(r.value, 4), "n": r.n,
+                "newest_target_ts": r.newest_target_ts.isoformat(), "top_reading": r.top_reading,
+            }
+        return {
+            "enabled": bool(self._settings.prediction_joint_surprise_nodes_enabled),
+            "counts": state.counts_snapshot(),
+            "nodes": nodes,
+        }
+
+    async def _prediction_joint_surprise_listener_loop(self) -> None:
+        await run_subscription(
+            self._bus,
+            self._settings.prediction_joint_surprise_channel,
+            self._handle_prediction_joint_surprise_message,
+            stop_event=self._stop,
+            name=self._PREDICTION_JOINT_SURPRISE_LISTENER_NAME,
+        )
+
+    async def _handle_prediction_joint_surprise_message(self, raw_msg: dict[str, Any]) -> None:
+        decoded = self._bus.codec.decode(raw_msg.get("data"))
+        if not decoded.ok:
+            self._prediction_joint_surprise_state().bump("invalid_total")
+            logger.warning("substrate_prediction_joint_surprise_decode_failed: %s", decoded.error)
+            return
+        await asyncio.to_thread(self._process_prediction_joint_surprise, decoded.envelope.payload or {})
+
+    def _process_prediction_joint_surprise(self, payload: Any, *, now: datetime | None = None) -> None:
+        """Fold one PredictionJointSurpriseV1 into its group's window and write the node. Fail-open.
+
+        One ``substrate_prediction_joint_surprise`` log line per event (group, horizon, excess, top reading,
+        verdict). Writes only on an accepted event, so a quiet or dead producer leaves both nodes to age
+        to stale = absent to every reader. FalkorDB node only, no field receipt: the field digester's
+        decay never touches it."""
+        from orion.schemas.prediction import PredictionJointSurpriseV1
+        from orion.substrate.prediction_joint_surprise import REDUCER_KEY
+
+        state = self._prediction_joint_surprise_state()
+        try:
+            event = PredictionJointSurpriseV1.model_validate(payload)
+        except ValueError as exc:
+            state.bump("invalid_total")
+            logger.error("substrate_prediction_joint_surprise_invalid err=%s", exc)
+            return
+        try:
+            now = now or datetime.now(timezone.utc)
+            node_id, verdict = state.add(event, now=now)
+            state.bump(verdict)
+            reading = state.reading(node_id, now=now) if verdict == "accepted" and node_id else None
+            logger.info(
+                "substrate_prediction_joint_surprise group=%s h=%d target=%s excess=%+.3f top=%s verdict=%s "
+                "node=%s window_z=%s n=%s joint_id=%s",
+                event.group, event.horizon_min, event.target_ts.isoformat(), event.excess,
+                max(event.top_shares, key=lambda k: event.top_shares[k]) if event.top_shares else "none",
+                verdict, node_id or "none",
+                "none" if reading is None else f"{reading.z:+.3f}",
+                "none" if reading is None else reading.n,
+                event.joint_id,
+            )
+            if reading is None:
+                return
+            written = self._write_prediction_error_node(
+                node_id=reading.node_id,
+                error=reading.value,
+                now=now,
+                reducer_key=REDUCER_KEY,
+                evidence_event_ids=[f"prediction_joint_surprise:{jid}" for jid in reading.joint_ids],
+            )
+            state.bump("node_writes_total" if written else "node_write_skipped_total")
+        except Exception:
+            state.bump("failed_total")
+            logger.exception("substrate_prediction_joint_surprise_failed")
+
+    # ------------------------------------------------------------------
+    # Street rhythm surprise -> node:prediction.street_rhythm
+    # (orion/substrate/prediction_street_rhythm.py; PE retire design rev 4, item 5)
+    # ------------------------------------------------------------------
+
+    _PREDICTION_STREET_RHYTHM_LISTENER_NAME = "substrate_prediction_street_rhythm_listener"
+
+    def _prediction_street_rhythm_state(self):
+        # getattr: tests build the worker via __new__ and skip __init__.
+        state = getattr(self, "_prediction_street_rhythm", None)
+        if state is None:
+            from orion.substrate.prediction_street_rhythm import StreetRhythmState
+
+            state = StreetRhythmState()
+            self._prediction_street_rhythm = state
+        return state
+
+    def prediction_street_rhythm_status(self) -> dict[str, Any]:
+        """Counters, current window and shadow state, for /health (``prediction_street_rhythm``)."""
+        from orion.schemas.attention_candidate import SHADOW_NODE_IDS
+        from orion.substrate.prediction_street_rhythm import STREET_RHYTHM_NODE_ID
+
+        state = self._prediction_street_rhythm_state()
+        r = state.reading(now=datetime.now(timezone.utc))
+        return {
+            "enabled": bool(self._settings.prediction_street_rhythm_node_enabled),
+            "shadow": STREET_RHYTHM_NODE_ID in SHADOW_NODE_IDS,
+            "counts": state.counts_snapshot(),
+            "node": None if r is None else {
+                "z": round(r.z, 4), "value": round(r.value, 4), "n": r.n,
+                "mean_excess": round(r.mean_excess, 4), "newest_scored_at": r.newest_scored_at.isoformat(),
+            },
+        }
+
+    async def _prediction_street_rhythm_listener_loop(self) -> None:
+        await run_subscription(
+            self._bus,
+            self._settings.prediction_street_rhythm_channel,
+            self._handle_prediction_street_rhythm_message,
+            stop_event=self._stop,
+            name=self._PREDICTION_STREET_RHYTHM_LISTENER_NAME,
+        )
+
+    async def _handle_prediction_street_rhythm_message(self, raw_msg: dict[str, Any]) -> None:
+        decoded = self._bus.codec.decode(raw_msg.get("data"))
+        if not decoded.ok:
+            self._prediction_street_rhythm_state().bump("invalid_total")
+            logger.warning("substrate_prediction_street_rhythm_decode_failed: %s", decoded.error)
+            return
+        await asyncio.to_thread(self._process_prediction_street_rhythm, decoded.envelope.payload or {})
+
+    def _write_prediction_street_rhythm_node(self, *, now: datetime | None = None) -> bool:
+        """Write the node from the current 30-min window. Nothing in the window = no write (the node ages
+        to absent, never calm). FalkorDB node only, no field receipt."""
+        from orion.substrate.prediction_street_rhythm import REDUCER_KEY
+
+        state = self._prediction_street_rhythm_state()
+        now = now or datetime.now(timezone.utc)
+        reading = state.reading(now=now)
+        if reading is None:
+            state.bump("no_information")
+            return False
+        written = self._write_prediction_error_node(
+            node_id=reading.node_id,
+            error=reading.value,
+            now=now,
+            reducer_key=REDUCER_KEY,
+            evidence_event_ids=[
+                # A band's id already names its table (street_band_forecast:<id>, orion-prediction store.py).
+                eid if ":" in eid else f"vision_percept_expectation:{eid}" for eid in reading.expectation_ids],
+        )
+        state.bump("node_writes_total" if written else "node_write_skipped_total")
+        return bool(written)
+
+    def _process_prediction_street_rhythm(self, payload: Any, *, now: datetime | None = None) -> None:
+        """Fold one PredictionStreetRhythmSurpriseV1 into the 30-min window and write the node. Fail-open.
+        One ``substrate_prediction_street_rhythm`` log line per event. Writes only on an accepted event."""
+        from orion.schemas.prediction import PredictionStreetRhythmSurpriseV1
+
+        state = self._prediction_street_rhythm_state()
+        try:
+            event = PredictionStreetRhythmSurpriseV1.model_validate(payload)
+        except ValueError as exc:
+            state.bump("invalid_total")
+            logger.error("substrate_prediction_street_rhythm_invalid err=%s", exc)
+            return
+        try:
+            now = now or datetime.now(timezone.utc)
+            node_id, verdict = state.add(event, now=now)
+            state.bump(verdict)
+            reading = state.reading(now=now) if verdict == "accepted" else None
+            logger.info(
+                "substrate_prediction_street_rhythm expectation_id=%s kind=%s p=%.3f happened=%s "
+                "excess=%+.3f verdict=%s window_z=%s n=%s",
+                event.expectation_id, event.subject_kind, event.p, event.happened, event.excess, verdict,
+                "none" if reading is None else f"{reading.z:+.3f}",
+                "none" if reading is None else reading.n,
+            )
+            if verdict == "accepted":
+                self._write_prediction_street_rhythm_node(now=now)
+        except Exception:
+            state.bump("failed_total")
+            logger.exception("substrate_prediction_street_rhythm_failed")
+
+    # ------------------------------------------------------------------
     # Street events -> node:substrate.street (orion/substrate/street_attention.py)
     # ------------------------------------------------------------------
 
@@ -1841,10 +2104,11 @@ class BiometricsSubstrateWorker:
         return status
 
     def _street_camera_stream_ids(self) -> frozenset[str]:
-        return self._perception_walkway_stream_ids() | _parse_stream_ids(
+        # The log-only list is the doorbell plus the body car. A car frame says nothing about the street.
+        return (self._perception_walkway_stream_ids() | _parse_stream_ids(
             getattr(self._settings, "perception_log_only_stream_ids", None),
             _DEFAULT_PERCEPTION_LOG_ONLY_STREAM_IDS,
-        )
+        )) - {BODY_CAR_STREAM_ID}
 
     async def _street_events_listener_loop(self) -> None:
         await run_subscription(
@@ -1926,9 +2190,9 @@ class BiometricsSubstrateWorker:
         # Each held event's correlation id was appended when it passed; the
         # writer dedupes, so re-sending the newest one here is a no-op.
         last_corr = held[-1].correlation_id if held else None
-        self._write_prediction_error_node(
+        self._write_signal_node(
             node_id=node_id,
-            error=value,
+            value=value,
             now=now,
             reducer_key="street_attention",
             contributing_id=last_corr,
@@ -1998,6 +2262,167 @@ class BiometricsSubstrateWorker:
                 await asyncio.to_thread(self._street_attention_tick)
             except Exception:
                 logger.exception("substrate_street_attention_tick_loop_failed")
+            await asyncio.sleep(interval)
+
+    # ------------------------------------------------------------------
+    # Room arrival -> node:substrate.room_arrival (orion/substrate/room_attention.py)
+    # ------------------------------------------------------------------
+
+    _ROOM_LISTENER_NAME = "substrate_room_events_listener"
+
+    def _room_state(self):
+        state = getattr(self, "_room", None)
+        if state is None:
+            from orion.substrate.room_attention import RoomAttentionState
+
+            state = RoomAttentionState()
+            self._room = state
+        return state
+
+    def room_attention_status(self) -> dict[str, Any]:
+        s = self._settings
+        status = self._room_state().status(time.time())
+        status["enabled"] = bool(s.room_attention_enabled)
+        return status
+
+    def _room_camera_stream_ids(self) -> frozenset[str]:
+        return _parse_stream_ids(
+            getattr(self._settings, "room_attention_stream_ids", None),
+            ("cam0",),
+        )
+
+    async def _room_events_listener_loop(self) -> None:
+        await run_subscription(
+            self._bus,
+            self._settings.room_events_channel,
+            self._handle_room_event_message,
+            stop_event=self._stop,
+            name=self._ROOM_LISTENER_NAME,
+        )
+
+    async def _handle_room_event_message(self, raw_msg: dict[str, Any]) -> None:
+        decoded = self._bus.codec.decode(raw_msg.get("data"))
+        if not decoded.ok:
+            self._room_state().bump("invalid_total")
+            logger.warning("substrate_room_event_decode_failed: %s", decoded.error)
+            return
+        await asyncio.to_thread(self._process_room_event, decoded.envelope.payload or {})
+
+    def _process_room_event(self, payload: Any, *, now: datetime | None = None) -> None:
+        from orion.schemas.vision import RoomArrivalEventV1
+        from orion.schemas.attention_candidate import ROOM_ARRIVAL_NODE_ID
+
+        state = self._room_state()
+        try:
+            event = RoomArrivalEventV1.model_validate(payload)
+        except ValueError as exc:
+            state.bump("invalid_total")
+            logger.error("substrate_room_event_invalid err=%s", exc)
+            return
+        now = now or datetime.now(timezone.utc)
+        accepted = state.accept(event, now_epoch=now.timestamp())
+        logger.info(
+            "substrate_room_event stream=%s event_id=%s accepted=%s correlation_id=%s",
+            event.stream_id,
+            event.event_id,
+            accepted,
+            event.correlation_id,
+        )
+        if accepted:
+            self._write_room_node(now=now, node_id=ROOM_ARRIVAL_NODE_ID)
+
+    def _write_room_node(self, *, now: datetime, node_id: str) -> None:
+        state = self._room_state()
+        value, live = state.held_reading(now.timestamp())
+        last_corr = live[-1].correlation_id if live else None
+        self._write_signal_node(
+            node_id=node_id,
+            value=value,
+            now=now,
+            reducer_key="room_attention",
+            contributing_id=last_corr,
+            evidence_event_ids=[f"room_arrival:{h.event_id}" for h in live],
+        )
+        state.last_written_value = value
+        state.bump("node_writes_total")
+
+    def _room_attention_tick(self, *, now: datetime | None = None) -> None:
+        from orion.core.bus.resilience import subscription_health
+        from orion.schemas.attention_candidate import ROOM_ARRIVAL_NODE_ID
+
+        s = self._settings
+        try:
+            now = now or datetime.now(timezone.utc)
+            now_epoch = now.timestamp()
+            state = self._room_state()
+            value, live = state.held_reading(now_epoch)
+            listener = next(
+                (
+                    row
+                    for row in subscription_health(now_epoch)["listeners"]
+                    if row.get("name") == self._ROOM_LISTENER_NAME
+                ),
+                None,
+            )
+            reason = None
+            if listener is None or not listener.get("subscribed"):
+                reason = "room listener not subscribed"
+            elif not state.room_visible(
+                sorted(self._room_camera_stream_ids()),
+                now_epoch,
+                float(s.room_camera_up_max_age_sec),
+            ):
+                reason = (
+                    "no room camera frame in the last %.0fs"
+                    % float(s.room_camera_up_max_age_sec)
+                )
+            if reason is not None and not live and state.last_written_value > 0.0:
+                logger.info("substrate_room_attention_hold_closed reason=%r", reason)
+            elif reason is not None and not live:
+                state.bump("ticks_unmeasured_total")
+                logger.info("substrate_room_attention_tick_unmeasured reason=%r", reason)
+                return
+            self._write_room_node(now=now, node_id=ROOM_ARRIVAL_NODE_ID)
+            logger.info(
+                "substrate_room_attention_tick_completed value=%.3f held=%d",
+                value,
+                len(live),
+            )
+        except Exception:
+            logger.exception("substrate_room_attention_tick_failed")
+
+    async def _room_attention_tick_loop(self) -> None:
+        interval = float(self._settings.room_attention_tick_interval_sec)
+        while not self._stop.is_set():
+            try:
+                await asyncio.to_thread(self._room_attention_tick)
+            except Exception:
+                logger.exception("substrate_room_attention_tick_loop_failed")
+            await asyncio.sleep(interval)
+
+    async def _maybe_trigger_room_arrival_look(self) -> None:
+        from orion.substrate.room_arrival_look_trigger import maybe_publish_room_arrival_look
+
+        s = self._settings
+        state = self._room_state()
+        _value, live = state.held_reading(datetime.now(timezone.utc).timestamp())
+        stream = next(iter(self._room_camera_stream_ids()), "cam0")
+        try:
+            published = await maybe_publish_room_arrival_look(
+                self._bus,
+                channel=s.room_look_request_channel,
+                service_name=s.service_name,
+                service_version=s.service_version,
+                held_event_ids=[h.event_id for h in live],
+                look_requested=state.look_requested_event_ids,
+                stream_id=stream,
+                mark_look_requested=state.mark_look_requested,
+            )
+            if published:
+                logger.info("substrate_room_arrival_look_requested event_id=%s", published)
+        except Exception:
+            logger.exception("substrate_room_arrival_look_publish_failed")
+
     # Strain news (docs/superpowers/specs/2026-10-20-strain-loop-design.md Part 2). Per-process
     # state; rebuilt from the node's own persisted event rows on the first known reading.
     _strain_news_state: Any = None
@@ -2038,7 +2463,7 @@ class BiometricsSubstrateWorker:
         return (state.arousal if state is not None else None), view
 
     def _strain_attention_tick(self) -> None:
-        """Write node:substrate.strain's prediction_error: 1.0 on a strain news event, else 0.0.
+        """Write node:substrate.strain's alarm value (signal_value): 1.0 on a strain news event, else 0.0.
 
         The strain LEVEL never competes for attention (it would win every tick of a 54 h
         episode). Only rare news events do (orion/regulation/strain_news.py: onset, escalation,
@@ -2046,8 +2471,9 @@ class BiometricsSubstrateWorker:
         attention's orienting window (world-first fades it by its age and stops it at 300 s);
         every other tick with a known reading writes a calm 0.0, so the node has the history
         world-first needs to call a 1.0 unusual. An unknown or stale regulation reading writes
-        nothing. Each event is also recorded in substrate_node_prediction_error_history directly,
-        so a restart rebuilds the budget from it and never re-fires an onset. Fail-open.
+        nothing. Each event is also recorded in substrate_node_signal_history directly (PE retire
+        Patch 2; read back from that table), so a restart
+        rebuilds the budget from it and never re-fires an onset. Fail-open.
         """
         if not self._settings.enable_strain_attention:
             return
@@ -2090,7 +2516,9 @@ class BiometricsSubstrateWorker:
                 local_midnight = now.astimezone(tz).replace(hour=0, minute=0, second=0, microsecond=0)
                 since = min(local_midnight, reading.since, now - timedelta(hours=1))
                 since = max(since, now - WINDOW_7D)
-                times = self._store.fetch_prediction_error_event_times(
+                # The signal table (PE retire Patch 2; signal-only since #3831), so a restart
+                # never forgets an event already spent.
+                times = self._store.fetch_alarm_event_times(
                     node_id=STRAIN_NODE_ID, since=since
                 )
                 self._strain_news_state = seed_state(times, reading, now, tz)
@@ -2106,7 +2534,7 @@ class BiometricsSubstrateWorker:
                 # value unusual. Until then an event would be spent where attention cannot see
                 # it: build the calm history first, step the news later. Re-counted every
                 # _STRAIN_WARM_RECHECK (cheap while warming, and history can shrink).
-                n = self._store.count_prediction_error_history(
+                n = self._store.count_alarm_signal_history(
                     node_id=STRAIN_NODE_ID, since=now - WINDOW_7D
                 )
                 self._strain_warm_checked_at = now
@@ -2118,8 +2546,8 @@ class BiometricsSubstrateWorker:
                     )
             if not self._strain_history_warm:
                 if rest_write_allowed(self._strain_news_state, now, EVENT_ORIENTING_WINDOW_SEC):
-                    self._write_prediction_error_node(
-                        node_id=STRAIN_NODE_ID, error=REST_VALUE, now=now, reducer_key="strain_news"
+                    self._write_signal_node(
+                        node_id=STRAIN_NODE_ID, value=REST_VALUE, now=now, reducer_key="strain_news"
                     )
                 return
             event, self._strain_news_state = strain_news(
@@ -2127,15 +2555,13 @@ class BiometricsSubstrateWorker:
             )
             state = self._strain_news_state
             if event is not None:
-                self._write_prediction_error_node(
-                    node_id=STRAIN_NODE_ID, error=EVENT_VALUE, now=now, reducer_key="strain_news"
+                self._write_signal_node(
+                    node_id=STRAIN_NODE_ID, value=EVENT_VALUE, now=now, reducer_key="strain_news"
                 )
-                try:
-                    self._store.save_prediction_error_history_samples(
-                        [(STRAIN_NODE_ID, now, EVENT_VALUE)]
-                    )
-                except Exception:
-                    logger.exception("substrate_strain_news_event_record_failed")
+                # The event row lands in substrate_node_signal_history now (PE retire Patch 2),
+                # never the PE table; a failed write is kept and retried with the next write.
+                if self._write_signal_history([(STRAIN_NODE_ID, now, EVENT_VALUE)]) is None:
+                    logger.warning("substrate_strain_news_event_record_failed (pending retry)")
                 logger.info(
                     "substrate_strain_news_event node_id=%s value=%.1f %s",
                     STRAIN_NODE_ID, EVENT_VALUE, event.as_log_fields(),
@@ -2143,8 +2569,8 @@ class BiometricsSubstrateWorker:
                 return
             wrote = "none"
             if rest_write_allowed(state, now, EVENT_ORIENTING_WINDOW_SEC):
-                self._write_prediction_error_node(
-                    node_id=STRAIN_NODE_ID, error=REST_VALUE, now=now, reducer_key="strain_news"
+                self._write_signal_node(
+                    node_id=STRAIN_NODE_ID, value=REST_VALUE, now=now, reducer_key="strain_news"
                 )
                 wrote = "0.0"
             logger.info(
@@ -2163,12 +2589,155 @@ class BiometricsSubstrateWorker:
                 wrote,
             )
             self._strain_failed_at = None
-        except Exception:
+        except AlarmReadMisuse as exc:
+            # A code bug (wrong node for the alarm-only SQL), not a flapping DB: its own key, at
+            # ERROR on every retry, so it never reads as a transient outage. Strain news stays
+            # dark (no seed, no event stepped -- an onset is never re-fired) until the code is fixed.
+            logger.error("substrate_strain_news_misconfigured error=%s", exc)
+            self._strain_failed_at = now
+        except Exception as exc:
             if self._strain_failed_at is None:
                 logger.exception("substrate_strain_news_tick_failed")
             else:
-                logger.warning("substrate_strain_news_tick_failed again; backing off")
+                logger.warning(
+                    "substrate_strain_news_tick_failed again; backing off error=%s: %s",
+                    type(exc).__name__, exc,
+                )
             self._strain_failed_at = now
+
+    def _feeling_attention_tick(self) -> None:
+        """Write node:substrate.feeling: 1.0 on a new feeling_transition, else 0.0 after the orienting window."""
+        if not self._settings.feeling_attention_enabled:
+            return
+        if not _prediction_error_nodes_enabled():
+            return
+        from orion.feeling.attention import (
+            EVENT_VALUE,
+            FEELING_NEWS_REDIS_KEY,
+            FEELING_NODE_ID,
+            REST_VALUE,
+            already_fired,
+            parse_news,
+            tick_value,
+        )
+
+        from orion.attention.sustained import EVENT_ORIENTING_WINDOW_SEC
+        from orion.substrate.prediction_error_magnitude import DEFAULT_MIN_READINGS, WINDOW_7D
+
+        now = datetime.now(timezone.utc)
+        try:
+            news = parse_news(self._feeling_redis_client().get(FEELING_NEWS_REDIS_KEY))
+        except Exception as exc:  # noqa: BLE001
+            self._feeling_redis = None
+            logger.warning("substrate_feeling_news_read_failed err=%s", exc)
+            return
+        if getattr(self, "_feeling_seeded", False) is False:
+            times = self._store.fetch_alarm_event_times(
+                node_id=FEELING_NODE_ID, since=now - WINDOW_7D
+            )
+            if times:
+                self._feeling_last_event_at = max(times)
+                if already_fired(news, self._feeling_last_event_at):
+                    # One transition orients once: a restart inside its window must not write a second 1.0.
+                    self._feeling_last_seen_id = str(news["transition_id"])
+                    self._feeling_pulse = (news, self._feeling_last_event_at)
+            self._feeling_seeded = True
+        n = self._store.count_alarm_signal_history(node_id=FEELING_NODE_ID, since=now - WINDOW_7D)
+        last_id = getattr(self, "_feeling_last_seen_id", None)
+        last_at = getattr(self, "_feeling_last_event_at", None)
+        value, seen = tick_value(news, last_seen_id=last_id, last_event_at=last_at, now=now)
+        if value is None:
+            return
+        warming = n < DEFAULT_MIN_READINGS
+        new_event = bool(seen and seen != last_id and value == EVENT_VALUE and not warming)
+        if new_event:
+            # Before the write: a contest in another thread can meet the 1.0 the moment it lands. The pulse before this one is
+            # over by now (the minimum gap is longer than the window), so nothing else can win under this name.
+            self._feeling_pulse = (news, now)
+            if not self._write_signal_node(
+                node_id=FEELING_NODE_ID, value=EVENT_VALUE, now=now, reducer_key="feeling_news"
+            ):
+                # Attention never saw it, so it is not spent: the next tick tries again while the news is fresh.
+                logger.warning("substrate_feeling_news_node_write_failed (retry next tick)")
+                return
+            self._feeling_last_event_at = now
+            self._feeling_last_seen_id = seen
+            if self._write_signal_history([(FEELING_NODE_ID, now, EVENT_VALUE)]) is None:
+                logger.warning("substrate_feeling_news_event_record_failed (pending retry)")
+            return
+        if seen and seen != last_id:
+            # Stale news or still warming: remember the id so it is not fired later. Its row stands; Attention never gets it.
+            self._feeling_last_seen_id = seen
+            logger.info("substrate_feeling_news_dropped transition_id=%s reason=%s history_rows=%d needed=%d",
+                        seen, "warming" if warming and value == EVENT_VALUE else "stale", n, DEFAULT_MIN_READINGS)
+        hold = last_at is not None and (now - last_at).total_seconds() < EVENT_ORIENTING_WINDOW_SEC
+        if hold:
+            return
+        self._write_signal_node(
+            node_id=FEELING_NODE_ID, value=REST_VALUE, now=now, reducer_key="feeling_news",
+        )
+
+    def _feeling_redis_client(self) -> Any:
+        client = getattr(self, "_feeling_redis", None)
+        if client is None:
+            import redis
+
+            client = redis.Redis.from_url(
+                self._settings.orion_bus_url, socket_timeout=2.0, socket_connect_timeout=2.0
+            )
+            self._feeling_redis = client
+        return client
+
+    def _name_the_feeling_that_won(self, projection: Any, now: datetime) -> dict[str, Any] | None:
+        """Attention went to the feeling node: put the id of the change that made its pulse in the contest row, and return
+        that news. None: another loop or none was selected, or the pulse can not be named (never a guess)."""
+        from orion.attention.sustained import EVENT_ORIENTING_WINDOW_SEC
+        from orion.feeling.attention import FEELING_NODE_ID, WON_ID_KEY
+
+        # The SELECTED loop. The ranking's first can still lose to chat, a goal loop or "none".
+        if FEELING_NODE_ID not in (projection.attended_node_ids or ()) or not self._settings.feeling_noticed_enabled:
+            return None
+        news, fired_at = getattr(self, "_feeling_pulse", None) or (None, None)
+        # The node keeps its 1.0 until the first tick after the window.
+        longest = EVENT_ORIENTING_WINDOW_SEC + float(self._settings.feeling_attention_tick_interval_sec)
+        contest = projection.frame.debug.get("world_first")
+        if news is None or (now - fired_at).total_seconds() > longest or not isinstance(contest, dict):
+            logger.warning("substrate_feeling_won_unnamed loop=%s", projection.selected_open_loop_id)
+            return None
+        contest[WON_ID_KEY] = news["transition_id"]
+        return news
+
+    def _hand_on_the_feeling_that_won(self, news: dict[str, Any], won_at: datetime) -> None:
+        """Redis orion:feeling:won, once per transition. A failure is logged and the contest goes on."""
+        import json
+
+        from orion.feeling.attention import FEELING_WON_REDIS_KEY, FEELING_WON_TTL_SEC, parse_news, won_from_news
+
+        try:
+            client = self._feeling_redis_client()
+            # Read back, not remembered: a restart must not hand the same feeling on again. The key outlives the pulse.
+            before = parse_news(client.get(FEELING_WON_REDIS_KEY))
+            if before is not None and before["transition_id"] == news["transition_id"]:
+                return
+            client.set(FEELING_WON_REDIS_KEY, json.dumps(won_from_news(news, won_at)), ex=FEELING_WON_TTL_SEC)
+            logger.info("substrate_feeling_won transition_id=%s", news["transition_id"])
+        except Exception as exc:  # noqa: BLE001
+            self._feeling_redis = None
+            logger.warning("substrate_feeling_won_write_failed transition_id=%s err=%s", news["transition_id"], exc)
+
+    async def _feeling_attention_tick_loop(self) -> None:
+        interval = float(self._settings.feeling_attention_tick_interval_sec)
+        while not self._stop.is_set():
+            try:
+                await asyncio.to_thread(self._feeling_attention_tick)
+            except Exception:
+                logger.exception("substrate_feeling_news_tick_loop_failed")
+            try:
+                await asyncio.wait_for(self._stop.wait(), timeout=interval)
+            except asyncio.TimeoutError:
+                continue
+            except asyncio.CancelledError:
+                break
 
     async def _strain_attention_tick_loop(self) -> None:
         interval = float(self._settings.strain_attention_tick_interval_sec)
@@ -2248,6 +2817,12 @@ class BiometricsSubstrateWorker:
                 safe_camera_name(frame_inputs.get("camera_id"), frame_inputs.get("stream_id")), seen_at
             )
             street.frame_seen(frame_inputs.get("stream_id"), seen_at)
+            if getattr(self._settings, "room_attention_enabled", False):
+                room = self._room_state()
+                room.frame_seen(
+                    safe_camera_name(frame_inputs.get("camera_id"), frame_inputs.get("stream_id")), seen_at
+                )
+                room.frame_seen(frame_inputs.get("stream_id"), seen_at)
         except Exception:  # noqa: BLE001 -- never costs the perception score
             logger.debug("substrate_street_frame_seen_failed", exc_info=True)
         outputs = payload.get("outputs")
@@ -2263,6 +2838,11 @@ class BiometricsSubstrateWorker:
 
         inputs = payload.get("inputs")
         inputs = inputs if isinstance(inputs, dict) else {}
+        # The car's own view leaves nothing here, not even a baseline row: two neighbouring rows of the running average
+        # give one look's embedding back, and Orion can forget or refuse a place the car saw. Its retina sends a plain
+        # camera_id (hermes-c920), so both names are read.
+        if inputs.get("stream_id") in CAR_VIEW_STREAM_IDS or inputs.get("camera_id") in CAR_VIEW_STREAM_IDS:
+            return
         # Camera NAME, never a source URL. orion-vision-edge used to publish
         # its RTSP URL (password included) as camera_id, and this line keyed
         # on camera_id first, so ~480k baseline rows carry the password
@@ -2285,16 +2865,22 @@ class BiometricsSubstrateWorker:
         ):
             self._log_perception_score(stream_id, result, node_id="none")
             return
-        if stream_id in self._perception_walkway_stream_ids():
-            # Walkway group: its own node, its own cache. Nothing below this
-            # branch (room score, room vector cache) moves.
+        walkway_stream = stream_id in self._perception_walkway_stream_ids()
+        if result.raw_surprise is not None:
+            # Camera scene change stage 1 (PE retire Patch 3): rank this frame's raw 1 - cos
+            # against the same stream's last 2 h.
+            self._scene_change_observe(
+                PERCEPTION_WALKWAY_NODE_ID if walkway_stream else PERCEPTION_NODE_ID,
+                stream_id,
+                now,
+                result.raw_surprise,
+            )
+        if walkway_stream:
+            # Walkway group: its own node. Nothing below this branch (room
+            # vector cache) moves.
             walkway = self._perception_walkway_state()
             walkway.embedding_at = now
             walkway.stream_id = stream_id
-            walkway.surprise_n = result.baseline.surprise.n
-            if result.score is not None:
-                with walkway.lock:
-                    walkway.score = result.score
             self._log_perception_score(stream_id, result, node_id=PERCEPTION_WALKWAY_NODE_ID)
             return
         self._last_perception_embedding_at = now
@@ -2304,16 +2890,64 @@ class BiometricsSubstrateWorker:
         # own P2 scoring above only ever needed embedding_vec locally, never
         # cached it.
         self._last_perception_embedding_vector = embedding_vec
-        # Cached regardless of whether this call produced a score --
-        # the tick below needs to distinguish "confirmed calm" from
-        # "still warming the scalar surprise EWMA" even on ticks that
-        # return score=None (see this attribute's own comment in __init__).
-        self._last_perception_surprise_n = result.baseline.surprise.n
-        if result.score is not None:
-            # Held until the tick publishes it (``_take_perception_score``).
-            with self._perception_room_lock():
-                self._last_perception_prediction_error = result.score
         self._log_perception_score(stream_id, result, node_id=PERCEPTION_NODE_ID)
+
+    # --- camera scene change (PE retire Patch 3, orion/substrate/scene_change.py) ------------
+
+    def _scene_change_lock(self) -> threading.Lock:
+        # getattr: tests build the worker via __new__ and skip __init__.
+        lock = getattr(self, "_scene_change_scorer_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._scene_change_scorer_lock = lock
+        return lock
+
+    def _scene_change_scorer_for(self, node_id: str) -> Any:
+        """The node's scorer (caller holds ``_scene_change_lock``)."""
+        from orion.substrate.scene_change import SceneChangeScorer
+
+        scorers = getattr(self, "_scene_change_scorers", None)
+        if scorers is None:
+            scorers = self._scene_change_scorers = {}
+        scorer = scorers.get(node_id)
+        if scorer is None:
+            scorer = scorers[node_id] = SceneChangeScorer()
+        return scorer
+
+    def _scene_change_observe(self, node_id: str, stream_id: str, now: datetime, raw: float) -> None:
+        try:
+            with self._scene_change_lock():
+                self._scene_change_scorer_for(node_id).observe(stream_id, now, raw)
+        except Exception:  # noqa: BLE001 -- never costs the legacy score or the frame
+            logger.warning("substrate_scene_change_observe_failed node_id=%s", node_id, exc_info=True)
+
+    def _scene_change_tick(self, node_id: str, now: datetime) -> Any:
+        """Stage 2 for one camera node this tick. Restores the saved stage-2 history on the first
+        tick (a failed load is retried next tick and nothing is saved until it succeeds, so a DB
+        hiccup at boot never overwrites 24 h of saved values), and saves it when a value is added.
+        """
+        with self._scene_change_lock():
+            needs_restore = not self._scene_change_scorer_for(node_id).restored
+        if needs_restore:
+            # The DB read happens outside the lock: the frame listener never waits on Postgres.
+            try:
+                payload = self._store.load_scene_change_stage2(node_id)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("substrate_scene_change_stage2_load_failed node_id=%s err=%s", node_id, exc)
+                payload = False
+        with self._scene_change_lock():
+            scorer = self._scene_change_scorer_for(node_id)
+            if needs_restore and payload is not False and not scorer.restored:
+                n = scorer.restore_stage2(payload, now=now)
+                logger.info("substrate_scene_change_stage2_restored node_id=%s values=%d", node_id, n)
+            reading, sampled = scorer.tick(now)
+            snapshot = scorer.stage2_to_json() if sampled and scorer.restored else None
+        if snapshot is not None:
+            try:
+                self._store.save_scene_change_stage2(node_id, snapshot)
+            except Exception as exc:  # noqa: BLE001 -- the in-memory window keeps going
+                logger.warning("substrate_scene_change_stage2_save_failed node_id=%s err=%s", node_id, exc)
+        return reading
 
     def _perception_walkway_stream_ids(self) -> frozenset[str]:
         return _parse_stream_ids(
@@ -2330,34 +2964,6 @@ class BiometricsSubstrateWorker:
             self._perception_room_score_lock = lock
         return lock
 
-    def _take_perception_score(self, *, walkway: bool) -> float | None:
-        """Return the latest scored frame not yet published, and clear it.
-
-        None = no scored frame arrived since the last publish; the tick then
-        publishes missing, never a carried-forward copy of an old frame.
-
-        Latest frame, NOT the peak of the window (metric gate, 2026-10-21): the
-        per-frame score saturates at 1.0 for ~1.3% of frames, so the max of a
-        30 s window's ~4 frames sat at 1.0 in 10% of windows. Replayed on
-        2026-10-15..21: exact-zero ticks fell 61% -> 4.5%, curiosity's fixed
-        0.55 threshold fired 7x as often, the room camera's above-chance catch
-        of arrivals vanished (23 vs 14 by chance -> 2 vs 1) and the walkway's
-        p99+ tail disappeared. Record:
-        docs/superpowers/pr-reports/2026-10-21-camera-surprise-honest-input-pr.md.
-
-        Taken before the write: if the receipt or node write then raises, this
-        one frame is lost (fail-open; the next frame is published next tick).
-        """
-        if walkway:
-            state = self._perception_walkway_state()
-            with state.lock:
-                score, state.score = state.score, None
-            return score
-        with self._perception_room_lock():
-            score = self._last_perception_prediction_error
-            self._last_perception_prediction_error = None
-        return score
-
     def _perception_walkway_state(self) -> _PerceptionGroupState:
         # getattr: tests build the worker via __new__ and skip __init__.
         state = getattr(self, "_perception_walkway", None)
@@ -2368,33 +2974,19 @@ class BiometricsSubstrateWorker:
 
     @staticmethod
     def _log_perception_score(stream_id: str, result: Any, *, node_id: str) -> None:
-        if result.score is not None:
-            # raw_surprise + the scalar EWMA baseline it's z-scored against,
-            # logged alongside the final score -- added 2026-08-20 after a
-            # live-data check on a physically static camera showed ~20-25%
-            # of ticks crossing endogenous_curiosity.py's min_error=0.55
-            # threshold with nothing actually changing in frame. Without
-            # this, the only way to tell "the raw magnitude really is that
-            # noisy" from "the z-score stage is mis-calibrated" was to
-            # re-derive raw_surprise by hand from score * SATURATION, which
-            # is a dead end for every tick that pinned at score=1.0.
+        if result.raw_surprise is not None:
             logger.info(
-                "substrate_perception_prediction_error_scored stream_id=%s score=%.3f "
-                "raw=%.5f surprise_mean=%.5f surprise_var=%.7f n=%d node_id=%s",
+                "substrate_perception_raw_surprise stream_id=%s raw=%.5f n=%d node_id=%s",
                 stream_id,
-                result.score,
                 result.raw_surprise,
-                result.baseline.surprise.ewma,
-                result.baseline.surprise.variance,
                 result.baseline.n,
                 node_id,
             )
         else:
             logger.info(
                 "substrate_perception_prediction_error_baseline_seeded stream_id=%s "
-                "raw=%s n=%d node_id=%s",
+                "raw=none n=%d node_id=%s",
                 stream_id,
-                f"{result.raw_surprise:.5f}" if result.raw_surprise is not None else "none",
                 result.baseline.n,
                 node_id,
             )
@@ -2426,8 +3018,6 @@ class BiometricsSubstrateWorker:
                 node_id=PERCEPTION_NODE_ID,
                 reducer_key="perception",
                 log_prefix="substrate_perception_prediction_error",
-                cached_score=self._take_perception_score(walkway=False),
-                surprise_n=self._last_perception_surprise_n,
                 embedding_at=self._last_perception_embedding_at,
                 stream_id=self._last_perception_stream_id,
                 now=now,
@@ -2440,8 +3030,6 @@ class BiometricsSubstrateWorker:
                 node_id=PERCEPTION_WALKWAY_NODE_ID,
                 reducer_key="perception_walkway",
                 log_prefix="substrate_perception_walkway_prediction_error",
-                cached_score=self._take_perception_score(walkway=True),
-                surprise_n=walkway.surprise_n,
                 embedding_at=walkway.embedding_at,
                 stream_id=walkway.stream_id,
                 now=now,
@@ -2455,30 +3043,24 @@ class BiometricsSubstrateWorker:
         node_id: str,
         reducer_key: str,
         log_prefix: str,
-        cached_score: float | None,
-        surprise_n: int,
         embedding_at: datetime | None,
         stream_id: str | None,
         now: datetime,
     ) -> None:
-        """One perception node's tick. ``cached_score`` is the latest scored
-        frame since the last publish (None = no scored frame in the window).
+        """One camera node's tick: camera scene change stage 2 (PE retire Patch 3 / 5b).
 
-        A real reading publishes that score. Missing input -- embeddings stale,
-        baseline still warming, or no scored frame in the window -- still
-        writes the receipt and graph node, marked with
-        ``prediction_error_missing_reason``. The receipt then carries no value,
-        so the field digester drops the field channel (absent, not 0.0). The
-        graph node keeps a 0.0 placeholder plus the reason, so it is never
-        recorded in substrate_node_prediction_error_history and never read as
-        calm (orion/substrate/prediction_error_freshness.py). Raises on
-        failure; the caller isolates each node."""
+        Stage 2 of the two-stage rank (``_scene_change_tick``) over the trailing 5 min
+        of frames, in nats. The legacy clipped-z path and
+        ``SUBSTRATE_PERCEPTION_SCENE_CHANGE_SCORER`` were deleted in issue #3851; rollback
+        is a git revert.
+
+        A real reading writes the value to the node's ``signal_value`` with its ``signal_scale``.
+        Missing input -- embeddings stale or scorer still warming -- still writes the graph
+        node as a 0.0 placeholder marked ``prediction_error_missing_reason``, so it is never
+        recorded in substrate_node_signal_history and never read as calm. No field receipt.
+        Raises on failure; the caller isolates each node."""
         last_at = embedding_at
         if last_at is None:
-            # Nothing observed since this process started -- same startup-
-            # age fallback the retired vision-channel tick used, for the identical
-            # reason: an unbounded skip would report silence for a real
-            # ongoing outage across a restart.
             startup_age = max(0.0, (now - self._process_started_at).total_seconds())
             if vision_channel_staleness_pressure(startup_age) <= 0.0:
                 logger.info("%s_tick_awaiting_first_embedding", log_prefix)
@@ -2488,124 +3070,47 @@ class BiometricsSubstrateWorker:
             age_seconds = max(0.0, (now - last_at).total_seconds())
 
         staleness = vision_channel_staleness_pressure(age_seconds)
-        # A stale reading isn't "current calm" either -- once availability
-        # has faulted, the last real score no longer describes anything
-        # happening now. Same "must not outlive its own evidence" rule
-        # the retired vision-channel tick applied to perceptual_yield, applied here
-        # to prediction_error itself.
-        #
-        # `self._last_perception_prediction_error or 0.0` used to
-        # conflate two different states (review finding, 2026-08-19):
-        # "confirmed calm" (a real z-score was computed and it was
-        # exactly/near 0.0) and "no score yet" (real embeddings are
-        # arriving, not stale, but the scalar surprise EWMA -- the
-        # z-score migration's second stage -- hasn't seen a second real
-        # magnitude yet). The z-score migration widened that still-
-        # warming window from one real observation to two, so this
-        # collision now matters more than it used to. Both branches
-        # below still publish 0.0 -- the tick's own "write every tick,
-        # unconditionally" contract (this function's docstring) forbids
-        # skipping the write even during warm-up, the same way it
-        # forbids skipping it on genuine silence -- but now deliberately
-        # and distinguishably in the logs, not by accident.
-        #
-        # Threshold is `< 2`, not `< 1` (second-review finding,
-        # 2026-08-20 -- the first fix shipped this exact off-by-one):
-        # `_domain_zscore`/`compute_ewma_update` (orion/bus/ewma.py)
-        # return `zscore=None` and `n=1` on the FIRST real magnitude
-        # fed into a cold scalar baseline (`prev_count == 0` branch) --
-        # a real z-score, and thus a real score, only appears once
-        # `prev_count >= 1` going in, i.e. once `surprise.n` was
-        # already `>= 1` *before* this tick's own message, which reads
-        # back as `surprise.n >= 2` *after* it. So `surprise_n == 1` is
-        # still a "no score yet" state, exactly like `== 0` -- checking
-        # `< 1` let a stale cached score leak through for exactly the
-        # state this migration's own comment says it widened the
-        # window to include (own test coverage at the time only
-        # exercised `surprise_n == 0`, never the real `== 1` case).
-        #
-        # 2026-10-21: the 0.0 written for stale / warming / no-frame is a
-        # placeholder for the graph node (below), NOT a reading; since
-        # 2026-11-10 the field receipt sends no value at all for it. It
-        # carries missing_reason, which keeps it out of
-        # substrate_node_prediction_error_history (the percentile window every
-        # attention contest ranks against) and out of the self-model. Before
-        # this, 49 h of stale zeros (2026-10-18..20) made 31% of the room
-        # camera's 7-day window exact 0.0 placeholders: its p90 read 0.137
-        # against 0.205 over live hours only, so ordinary frames ranked "high".
-        still_warming = staleness < 1.0 and surprise_n < 2
         missing_reason: str | None = None
+        scale: str | None = None
+        # Ticked even while stale, so its trailing window and stage-2 clock keep moving.
+        reading = self._scene_change_tick(node_id, now)
         if staleness >= 1.0:
-            score = 0.0
-            missing_reason = PERCEPTION_MISSING_STALE
-        elif still_warming:
-            score = 0.0
-            missing_reason = PERCEPTION_MISSING_WARMING
-            logger.info(
-                "%s_tick_still_warming stream_id=%s surprise_n=%d",
-                log_prefix,
-                stream_id or "none",
-                surprise_n,
-            )
-        elif cached_score is None:
-            score = 0.0
-            missing_reason = PERCEPTION_MISSING_NO_FRAME
+            score, missing_reason = 0.0, PERCEPTION_MISSING_STALE
+        elif reading.missing_reason is not None:
+            score, missing_reason = 0.0, reading.missing_reason
+            if reading.missing_reason == PERCEPTION_MISSING_WARMING:
+                logger.info(
+                    "%s_tick_still_warming stream_id=%s stage2_values=%d",
+                    log_prefix, stream_id or "none", reading.n_stage2,
+                )
         else:
-            score = cached_score
+            score, scale = float(reading.value), reading.scale
+        detail = (
+            f" m={reading.m:.5f}" if reading.m is not None else " m=none"
+        ) + (
+            f" p2={reading.p2:.5f}" if reading.p2 is not None else " p2=none"
+        ) + f" stage2_n={reading.n_stage2} recent_n={reading.n_recent}"
 
-        # Receipt on EVERY tick, unconditionally -- NOT gated on
-        # score > 0.0. This mirrors
-        # the retired vision-channel tick's receipt (it lived a few hundred lines above
-        # in this file), and for the identical
-        # documented reason: the receipt is the ONLY path into
-        # orion-field-digester's field-node-vector `prediction_error`
-        # channel (state_deltas.py's `target_kind == "prediction_signal"`
-        # perturbation, a separate write path from the FalkorDB
-        # substrate-graph node `_write_prediction_error_node` writes
-        # below). Gating this receipt would
-        # reproduce the exact bug the retired vision-channel tick's comment
-        # documents fixing on this same node shape: a real spike writes
-        # the field vector high, then a calm tick with score == 0.0 never
-        # sends a corrective receipt, so the field vector never refreshes
-        # back down -- confirmed live there as a stuck
-        # prediction_error=0.5714 while the eye was actually healthy.
-        #
-        # 2026-11-10 (PE suite rebuild spec, retire step 8): a missing tick's
-        # receipt carries the missing_reason and NO prediction_error value, so
-        # the digester drops the field channel (absent = unmeasured) instead of
-        # writing the 0.0 placeholder into it. Still sent every tick: absence
-        # has to replace a stale held spike just as a real 0.0 replaces it.
-        self._store.save_receipt(
-            _prediction_error_receipt(
-                reducer_key=reducer_key,
-                node_id=node_id,
-                prediction_error=None if missing_reason else score,
-                missing_reason=missing_reason,
-                now=now,
-            )
-        )
-        # Written every tick, not only on fault -- same "must not
-        # outlive its own evidence" reasoning as the retired
-        # node:substrate.vision and node:substrate.bus_synaptic: a node that can only go
-        # up and never refresh back down to a genuine calm reading
-        # produces permanent false alarms in any future consumer polling
-        # its raw value.
-        self._write_prediction_error_node(
+        self._write_signal_node(
             node_id=node_id,
-            error=score,
+            value=score,
             now=now,
             reducer_key=reducer_key,
             extra_channels={"embedding_staleness": staleness},
             missing_reason=missing_reason,
+            signal_scale=None if missing_reason else scale,
         )
         logger.info(
-            "%s_tick_completed age_sec=%.1f staleness=%.3f score=%.3f stream_id=%s missing=%s",
+            "%s_tick_completed age_sec=%.1f staleness=%.3f scene_change=%.3f scale=%s stream_id=%s "
+            "missing=%s%s",
             log_prefix,
             age_seconds,
             staleness,
             score,
+            scale or "none",
             stream_id or "none",
             missing_reason or "no",
+            detail,
         )
 
     async def _perception_prediction_error_tick_loop(self) -> None:
@@ -2657,14 +3162,10 @@ class BiometricsSubstrateWorker:
                 temporal=self._settings.world_model_dim_temporal,
                 vision_embedding=self._settings.world_model_dim_vision_embedding,
             )
-            scalars = ExecutionContextScalars(
-                execution=self._last_execution_prediction_error,
-            )
             step, meta = assemble_world_model_trajectory_step(
                 now=now,
                 process_started_at=self._process_started_at,
                 dims=dims,
-                execution_context=scalars,
                 vision_embedding_vector=self._last_perception_embedding_vector,
                 # Staleness floor (review finding): checking dim alone let a
                 # P2 listener outage keep publishing vision_source="real" off
@@ -2747,7 +3248,11 @@ class BiometricsSubstrateWorker:
             if engine is None:
                 from sqlalchemy import create_engine
 
-                engine = create_engine(self._settings.postgres_uri, pool_pre_ping=True)
+                engine = create_engine(
+                    self._settings.postgres_uri,
+                    pool_pre_ping=True,
+                    connect_args=dead_peer_connect_args(self._settings.postgres_uri),
+                )
                 self._sql_engine = engine
             return engine
         except Exception:
@@ -2772,7 +3277,91 @@ class BiometricsSubstrateWorker:
         extra_channels: dict[str, float] | None = None,
         missing_reason: str | None = None,
     ) -> bool:
+        """Write a node's ``prediction_error``. Refuses a moved signal node (the alarms, PE retire
+        Patch 2): an alarm is not a prediction error, and writes through ``_write_signal_node``.
+        CI (scripts/check_pe_alarm_readers.py) fails any call that names an alarm id here."""
+        from orion.substrate.signal_history import is_moved_signal_node
+
+        if is_moved_signal_node(node_id):
+            logger.error(
+                "substrate_prediction_error_write_refused_moved_node node_id=%s reducer_key=%s",
+                node_id, reducer_key,
+            )
+            return False
+        return self._upsert_value_node(
+            node_id=node_id,
+            error=error,
+            now=now,
+            reducer_key=reducer_key,
+            contributing_id=contributing_id,
+            evidence_event_ids=evidence_event_ids,
+            extra_channels=extra_channels,
+            missing_reason=missing_reason,
+        )
+
+    def _write_signal_node(
+        self,
+        *,
+        node_id: str,
+        value: float,
+        now: datetime,
+        reducer_key: str = "",
+        contributing_id: str | None = None,
+        evidence_event_ids: Sequence[str] = (),
+        extra_channels: dict[str, float] | None = None,
+        missing_reason: str | None = None,
+        signal_scale: str | None = None,
+    ) -> bool:
+        """Write a moved signal node: the cabinet, strain and street alarms (PE retire Patch 2) and
+        the two camera scene-change nodes (Patch 3).
+
+        Same node, identity and ownership as ``_write_prediction_error_node``, but the value goes
+        in ``metadata['signal_value']`` with ``signal_kind`` (``alarm`` / ``scene_change``), and
+        ``prediction_error`` is not set -- so the first write after deploy clears the old key on
+        the graph (the codec encodes an absent key as None). A camera also writes
+        ``signal_scale`` (the history row's scale), ``embedding_staleness`` and, for a placeholder,
+        ``prediction_error_missing_reason``. Refuses any node that is not moved."""
+        from orion.substrate.signal_history import is_moved_signal_node, signal_kind_for
+
+        if not is_moved_signal_node(node_id):
+            logger.error(
+                "substrate_signal_write_refused_not_a_signal_node node_id=%s reducer_key=%s",
+                node_id, reducer_key,
+            )
+            return False
+        return self._upsert_value_node(
+            node_id=node_id,
+            error=value,
+            now=now,
+            reducer_key=reducer_key,
+            contributing_id=contributing_id,
+            evidence_event_ids=evidence_event_ids,
+            extra_channels=extra_channels,
+            missing_reason=missing_reason,
+            signal_kind=signal_kind_for(node_id),
+            signal_scale=signal_scale,
+        )
+
+    def _upsert_value_node(
+        self,
+        *,
+        node_id: str,
+        error: float,
+        now: datetime,
+        reducer_key: str = "",
+        contributing_id: str | None = None,
+        evidence_event_ids: Sequence[str] = (),
+        extra_channels: dict[str, float] | None = None,
+        missing_reason: str | None = None,
+        signal_kind: str | None = None,
+        signal_scale: str | None = None,
+    ) -> bool:
         """Upsert a durable substrate node carrying the surprise (Rung 1 bridge).
+
+        ``signal_kind`` (PE retire Patch 2): set for a moved signal node. The value is written to
+        ``signal_value`` / ``signal_kind`` instead of ``prediction_error``. An alarm's value is
+        clamped to 0..1 as before; a camera's scene change (Patch 3) is nats and is written
+        unclamped, with ``signal_scale``; its salience is the 0..1 ``signal_unit_value``.
 
         ``missing_reason`` (2026-10-21): set when ``error`` is a placeholder
         because the producer's input is missing; written to
@@ -2852,11 +3441,34 @@ class BiometricsSubstrateWorker:
             from orion.substrate.adapters._common import make_temporal
 
             salience = max(0.0, min(1.0, error))
-            metadata: dict[str, Any] = {
-                "source_kind": "substrate_prediction_error",
-                "prediction_error": round(salience, 6),
-                "reducer_key": reducer_key,
-            }
+            if signal_kind:
+                from orion.substrate.signal_history import (
+                    SIGNAL_KIND_KEY,
+                    SIGNAL_KIND_SCENE_CHANGE,
+                    SIGNAL_SCALE_KEY,
+                    SIGNAL_VALUE_KEY,
+                    signal_unit_value,
+                )
+
+                stored = salience
+                if signal_kind == SIGNAL_KIND_SCENE_CHANGE:
+                    # Nats (0 .. 4.67), not a 0..1 score: never clamped at 1.
+                    stored = max(0.0, float(error))
+                    salience = max(0.0, min(1.0, signal_unit_value(node_id, stored)))
+                metadata: dict[str, Any] = {
+                    "source_kind": "substrate_signal",
+                    SIGNAL_VALUE_KEY: round(stored, 6),
+                    SIGNAL_KIND_KEY: signal_kind,
+                    "reducer_key": reducer_key,
+                }
+                if signal_scale:
+                    metadata[SIGNAL_SCALE_KEY] = str(signal_scale)
+            else:
+                metadata = {
+                    "source_kind": "substrate_prediction_error",
+                    "prediction_error": round(salience, 6),
+                    "reducer_key": reducer_key,
+                }
             # Additional field channels this node carries beyond prediction_error
             # (node:substrate.vision's perception_staleness / perception_yield).
             # Deliberately NOT clamped to [0, 1]: pressure-typed channels are
@@ -2923,8 +3535,10 @@ class BiometricsSubstrateWorker:
                 skip_metadata_keys=_PE_WRITER_SKIPS_TICK_OWNED,
             )
             logger.info(
-                "substrate_prediction_error_node_written node_id=%s error=%.3f reducer_key=%s",
+                "substrate_%s_node_written node_id=%s %s=%.3f reducer_key=%s",
+                "signal" if signal_kind else "prediction_error",
                 node_id,
+                "value" if signal_kind else "error",
                 error,
                 reducer_key,
             )
@@ -2991,7 +3605,13 @@ class BiometricsSubstrateWorker:
                 decay_mode=self._settings.dynamics_decay_mode,
                 propagation_decay_mode=self._settings.dynamics_propagation_decay_mode,
             )
-            result = engine.tick(now=datetime.now(timezone.utc))
+            result = engine.tick(now=datetime.now(timezone.utc), should_stop=tick_abandoned)
+            if result.stopped_early is True:
+                logger.warning(
+                    "substrate_dynamics_tick_stopped_early activation_updates=%d",
+                    len(result.activation_updates),
+                )
+                return
             logger.info(
                 "substrate_dynamics_tick_completed activation_updates=%d "
                 "pressure_updates=%d dormancy_transitions=%d activation_cas_skips=%d",
@@ -3000,20 +3620,23 @@ class BiometricsSubstrateWorker:
                 len(result.dormancy_transitions),
                 result.activation_cas_skips,
             )
+            if _graph_read_ok(store, getattr(store, "last_scan_receipt", None)):
+                self._graph_loop_runners()[1].mark_progress()
         except Exception:
             logger.exception("substrate_dynamics_tick_failed")
 
     async def _dynamics_tick_loop(self) -> None:
         interval = float(self._settings.dynamics_tick_interval_sec)
+        runner = self._graph_loop_runners()[1]
         while not self._stop.is_set():
             try:
-                await asyncio.to_thread(self._dynamics_tick)
+                await runner.run(self._dynamics_tick)
             except Exception:
                 logger.exception("substrate_dynamics_tick_loop_failed")
             # Orion embodiment C producer reuses the dynamics cadence (no new
             # timer, real drive source). Gated + fail-open inside _emit_c_intent.
             try:
-                await self._emit_c_intent()
+                await asyncio.wait_for(self._emit_c_intent(), timeout=_LOOP_PUBLISH_TIMEOUT_SEC)
             except Exception:
                 logger.exception("substrate_embodiment_c_tick_loop_failed")
             try:
@@ -3131,38 +3754,6 @@ class BiometricsSubstrateWorker:
         self._latest_drive_state = drive
         self._latest_drive_state_at = datetime.now(timezone.utc)
 
-    async def _field_channel_anomaly_listener_loop(self) -> None:
-        """Subscribe to the field-channel anomaly-score channel and cache the
-        latest FieldChannelAnomalyScoreV1.
-
-        Mirrors _drive_state_listener_loop. Producer: orion-field-digester's
-        mood-arc reconstruction-error scorer (app/anomaly_scorer.py), an
-        independent third signal alongside honesty_metrics (active-inference
-        prediction error) and spotlight.coalition_stability (GWT-dispatch
-        lane) -- different model, different inputs (field-channel pressures,
-        not domain prediction-error or attention-coalition tracking).
-        """
-        await run_subscription(
-            self._bus,
-            self._settings.field_channel_anomaly_score_channel,
-            self._cache_field_channel_anomaly_message,
-            stop_event=self._stop,
-            name="substrate_field_channel_anomaly_listener",
-        )
-
-    def _cache_field_channel_anomaly_message(self, raw_msg: dict[str, Any]) -> None:
-        decoded = self._bus.codec.decode(raw_msg.get("data"))
-        if not decoded.ok:
-            logger.warning("substrate_field_channel_anomaly_decode_failed: %s", decoded.error)
-            return
-        try:
-            score = FieldChannelAnomalyScoreV1.model_validate(decoded.envelope.payload or {})
-        except ValueError as exc:
-            logger.error("substrate_field_channel_anomaly_invalid err=%s", exc)
-            return
-        self._latest_field_anomaly = score
-        self._latest_field_anomaly_at = datetime.now(timezone.utc)
-
     async def _cabinet_ambient_spike_listener_loop(self) -> None:
         """Subscribe to sustained cabinet ambient audio spikes for cognition."""
         await run_subscription(
@@ -3232,7 +3823,7 @@ class BiometricsSubstrateWorker:
         each real event (docs/superpowers/specs/2026-07-30-codebase-mass-
         signal-design.md, "Producer + consumer patch design").
 
-        Mirrors `_field_channel_anomaly_listener_loop`'s subscribe shape, but
+        Mirrors `_drive_state_listener_loop`'s subscribe shape, but
         does real work per message rather than caching a value: reads the
         persisted `CodebaseMassBaseline` (own dedicated table, see
         `store.get_latest_codebase_mass_baseline()`'s own docstring for why
@@ -3467,6 +4058,8 @@ class BiometricsSubstrateWorker:
         if store is None:
             return
 
+        winner_stored = "unconfirmed"  # the write may have failed, and then the winner never stood
+        acted_unlogged: str | None = None  # what the reactions and feeling switches did, while no contest row says it
         try:
             from orion.substrate.attention_broadcast import (
                 broadcast_projection_from_frame,
@@ -3474,6 +4067,9 @@ class BiometricsSubstrateWorker:
             )
 
             state = store.snapshot()
+            if tick_abandoned():
+                return
+            graph_ok = _graph_read_ok(store, getattr(state, "scan_receipt", None))
             tick_now = datetime.now(timezone.utc)
             magnitudes = None
             if s.pe_history_enabled:
@@ -3487,15 +4083,18 @@ class BiometricsSubstrateWorker:
                     logger.exception("substrate_pe_history_tick_failed")
                     magnitudes = None
             world_first = bool(getattr(s, "attention_world_first_enabled", False))
+            mind_joins = world_first and self._mind_joins_may_act(contest_is_logged=graph_ok)
+            self._contest_row_missing = True  # until this tick's row is stored: a tick that fails or is abandoned leaves none
+            external = self._world_first_external_candidates(tick_now) if world_first else None
+            if mind_joins and bool(getattr(s, "attention_reactions_enabled", False)):
+                external = [*external, self._reaction_candidate(tick_now)]
             frame = build_substrate_attention_frame(
                 nodes=list(state.nodes.values()),
                 min_salience=float(s.attention_broadcast_min_salience),
                 now=tick_now,
                 magnitude_by_node_id=magnitudes,
                 world_first=world_first,
-                external_candidates=(
-                    self._world_first_external_candidates(tick_now) if world_first else None
-                ),
+                external_candidates=external,
                 rank_percentile_by_node_id=(
                     getattr(self, "_pe_rank_percentiles", None) if magnitudes else None
                 ),
@@ -3506,8 +4105,26 @@ class BiometricsSubstrateWorker:
                     getattr(self, "_pe_history_cache", None) if magnitudes else None
                 ),
                 sustain=bool(getattr(s, "attention_sustained_body_enabled", True)),
+                feeling=self._feeling_for_attention(tick_now) if mind_joins else None,
             )
+            if world_first and self._mind_joins_held:
+                frame.debug["world_first"]["mind_joins_held"] = self._mind_joins_held
             projection = broadcast_projection_from_frame(frame)
+            acted = self._mind_joins_trace(frame) if mind_joins else None  # None: held, or both switches off
+            if tick_abandoned():
+                # The loop gave up on this tick and a newer one may have run. An
+                # old win must not reset hunger or count as a win either.
+                return
+            if world_first:
+                # Hunger resets only when attention actually went to play: the SELECTED loop carries
+                # world:play (the ranking's top can still lose to a goal loop or "none").
+                attended_refs = list(getattr(projection, "attended_node_ids", None) or [])
+                self._note_world_play_winner(
+                    "world:play" if "world:play" in attended_refs else None, tick_now,
+                    sitting_id=next((r.removeprefix("retro_sitting:") for r in attended_refs
+                                     if str(r).startswith("retro_sitting:")), None),
+                )
+                self._note_reaction_winner(attended_refs)
             try:
                 from orion.substrate.street_attention import STREET_NODE_ID
 
@@ -3518,19 +4135,69 @@ class BiometricsSubstrateWorker:
                         "substrate_street_attention_won loop=%s",
                         projection.selected_open_loop_id,
                     )
+                from orion.schemas.attention_candidate import ROOM_ARRIVAL_NODE_ID
+
+                if ROOM_ARRIVAL_NODE_ID in attended:
+                    self._room_state().bump("attention_wins_total")
+                    logger.info(
+                        "substrate_room_attention_won loop=%s",
+                        projection.selected_open_loop_id,
+                    )
+                    if bool(getattr(s, "room_arrival_look_enabled", True)) and self._bus is not None:
+                        asyncio.create_task(self._maybe_trigger_room_arrival_look())
             except Exception:  # noqa: BLE001 -- a counter must not cost the broadcast
                 logger.debug("substrate_street_win_count_failed", exc_info=True)
-            self._store.save_attention_broadcast(projection)
+            feeling_won = None
+            try:
+                feeling_won = self._name_the_feeling_that_won(projection, tick_now)
+            except Exception:  # noqa: BLE001 -- a name must not cost the broadcast
+                logger.exception("substrate_feeling_won_name_failed")
+            include_hold = False
+            if bool(getattr(s, "attention_world_body_enabled", True)):
+                try:
+                    include_hold = self._apply_cached_world_body_hold(projection, now=tick_now)
+                except Exception:
+                    logger.exception("substrate_world_body_hold_failed")
+                    projection.held_open_loop_id = None
+                    projection.held_node_ids = []
+                    projection.held_since = None
+                    include_hold = False
+            if tick_abandoned():
+                return
+            acted_unlogged = acted  # from here the winner may stand, and it has no contest row yet
+            stored = self._store.save_attention_broadcast(
+                projection, include_world_body_hold=include_hold
+            )
+            winner_stored = "no" if stored is False else "yes"  # no: a newer winner was already there
+            if stored is not False and graph_ok:
+                # Neither a skipped older write nor a round on an old graph copy
+                # is progress: the contest would look alive while it is frozen.
+                self._graph_loop_runners()[0].mark_progress()
+            if tick_abandoned():
+                return
             try:
                 self._store.save_coalition_dwell(projection)
             except Exception:
                 logger.exception("substrate_coalition_dwell_persist_failed")
-            try:
-                self._store.save_attention_broadcast_history(
-                    projection, retention_hours=s.attention_broadcast_log_retention_hours
-                )
-            except Exception:
-                logger.exception("substrate_attention_broadcast_history_persist_failed")
+            if tick_abandoned():
+                return
+            if graph_ok:
+                try:
+                    self._store.save_attention_broadcast_history(
+                        projection,
+                        retention_hours=s.attention_broadcast_log_retention_hours,
+                        include_world_body_hold=include_hold,
+                    )
+                    self._contest_row_missing = False
+                    acted_unlogged = None
+                    if feeling_won is not None and stored is not False:
+                        self._hand_on_the_feeling_that_won(feeling_won, tick_now)
+                except Exception:
+                    logger.exception("substrate_attention_broadcast_history_persist_failed")
+            else:
+                # The row cannot say it came from an old copy (issue #5128), and Orion
+                # reads this table as their own attention. A gap is the honest record.
+                logger.warning("substrate_attention_broadcast_history_skipped reason=old_graph_copy")
             logger.info(
                 "substrate_attention_broadcast_completed selected=%s loop=%s "
                 "open_loops=%d",
@@ -3538,11 +4205,15 @@ class BiometricsSubstrateWorker:
                 projection.selected_open_loop_id,
                 len(frame.open_loops),
             )
+            if tick_abandoned():
+                return
             if s.enable_attention_self_model_tick:
                 try:
                     self._attention_self_model_tick(state=state, broadcast=projection)
                 except Exception:
                     logger.exception("substrate_attention_self_model_tick_failed")
+            if tick_abandoned():
+                return
             if s.enable_system_one_appraisal:
                 try:
                     self._system_one_appraisal_tick(broadcast=projection)
@@ -3552,6 +4223,72 @@ class BiometricsSubstrateWorker:
                     logger.exception("substrate_system_one_appraisal_tick_failed")
         except Exception:
             logger.exception("substrate_attention_broadcast_failed")
+        finally:
+            if acted_unlogged:
+                logger.error("substrate_attention_switches_acted_without_row winner_stored=%s %s", winner_stored, acted_unlogged)
+
+    def _apply_cached_world_body_hold(self, projection: Any, *, now: datetime) -> bool:
+        """Copy a live car session onto the projection. Does not edit the contest.
+
+        Returns False when this worker has no body-state cache, so a half-built
+        test object does not write the keys. The lock covers the read and the
+        stored hold together: a session that ends during the decision cannot
+        be written back as still live.
+        """
+        from orion.substrate.world_body_hold import apply_world_body_hold, resolve_world_body_hold
+
+        lock = getattr(self, "_world_body_lock", None)
+        if lock is None:
+            return False
+        with lock:
+            hold = resolve_world_body_hold(
+                previous=self._world_body_hold,
+                state=self._world_body_state,
+                now=now,
+                last_received_at=self._world_body_received_at,
+            )
+            self._world_body_hold = hold
+        apply_world_body_hold(projection, hold)
+        return True
+
+    def ingest_world_body_state(self, payload: Any, *, received_at: datetime | None = None) -> bool:
+        """Keep the newest body state. A bad payload does not clear the last good one."""
+        from pydantic import ValidationError
+
+        from orion.embodiment import physical_body_freshness as freshness
+        from orion.schemas.physical_body import PhysicalBodyStateV1
+
+        try:
+            state = PhysicalBodyStateV1.model_validate(payload)
+        except (ValidationError, TypeError, ValueError):
+            logger.warning("substrate_world_body_state_invalid")
+            return False
+        when = received_at or datetime.now(timezone.utc)
+        with self._world_body_lock:
+            if freshness.newer(self._world_body_state, state):
+                self._world_body_state = state
+                self._world_body_received_at = when
+        return True
+
+    async def _world_body_state_listener_loop(self) -> None:
+        from orion.substrate.world_body_hold import PHYSICAL_BODY_STATE_CHANNEL
+
+        await run_subscription(
+            self._bus,
+            PHYSICAL_BODY_STATE_CHANNEL,
+            self._handle_world_body_state_message,
+            stop_event=self._stop,
+            name="substrate_world_body_state_listener",
+        )
+
+    async def _handle_world_body_state_message(self, raw_msg: dict[str, Any]) -> None:
+        if self._bus is None:
+            return
+        decoded = self._bus.codec.decode(raw_msg.get("data"))
+        if not decoded.ok:
+            logger.warning("substrate_world_body_state_decode_failed: %s", decoded.error)
+            return
+        self.ingest_world_body_state(getattr(decoded.envelope, "payload", None))
 
     def _world_first_external_candidates(self, now: datetime) -> list[Any]:
         """World sources that are not graph nodes (spec 2026-10-07 section A):
@@ -3583,6 +4320,10 @@ class BiometricsSubstrateWorker:
             logger.warning("substrate_world_first_chat_latest_read_failed err=%s", type(exc).__name__)
             latest = None
         candidates = [chat_candidate(turns, now=now, latest_turn=latest)]
+        if bool(getattr(self._settings, "attention_world_hub_enabled", True)):
+            candidates.append(self._world_hub_candidate(now))
+        if bool(getattr(self._settings, "attention_world_play_enabled", False)):
+            candidates.append(self._world_play_candidate(now))
         if not bool(getattr(self._settings, "attention_world_reading_enabled", False)):
             return candidates
 
@@ -3606,6 +4347,158 @@ class BiometricsSubstrateWorker:
         candidates.append(reading_candidate(events, now=now))
         return candidates
 
+    # Mind design step 5 and step 6 (orion/attention/reactions.py, orion/feeling/shift.py). Both off by default. Both read
+    # rows that other services wrote, at most once a minute. A failed read is kept for that minute too.
+    _MIND_JOIN_CACHE = timedelta(minutes=1)
+    _mind_joins_held: str | None = None  # why this tick's switches did not act; None: they did, or both are off
+
+    def _mind_joins_may_act(self, *, contest_is_logged: bool) -> bool:
+        """Neither switch goes on changing who wins while no contest row is stored: nobody could trace a reaction or judge the feeling
+        (24 Dec 2026: 11 hours without a row, issue #5919). No row is written on an old graph copy, which is known beforehand. A new
+        process does not know what the last one left, so its first tick is held too. Any other missing row is known only afterwards, so
+        there one tick can act first. A row is still tried each tick, so this ends by itself. A held tick says why in its own row."""
+        self._mind_joins_held = None
+        on = self._mind_joins_on()
+        if not on:
+            return True
+        missing = getattr(self, "_contest_row_missing", None)  # None: this process has not finished a tick yet
+        why = ("old_graph_copy" if not contest_is_logged else "first_tick_of_this_process" if missing is None
+               else "last_tick_left_no_row" if missing else None)
+        self._mind_joins_held = why
+        if why:
+            logger.error("substrate_attention_switches_held switches=%s reason=no_contest_row cause=%s", ",".join(on), why)
+        return why is None
+
+    def _mind_joins_on(self) -> list[str]:
+        return [name for name in ("attention_reactions_enabled", "arousal_spell_attention_enabled")
+                if bool(getattr(self._settings, name, False))]
+
+    def _mind_joins_trace(self, frame: Any) -> str | None:
+        """What the two switches did in this contest, in one line. It is logged only when the tick leaves no contest row: with a row,
+        ``frame.debug`` says it. None: both are off."""
+        on = self._mind_joins_on()
+        if not on:
+            return None
+        contest = frame.debug["world_first"]
+        felt = contest.get("feeling") or {}
+        lane = next((c for c in contest.get("candidates") or () if c.get("source_id") == "thought:reaction"), None)
+        reaction = ("off" if "attention_reactions_enabled" not in on else "not_in_contest" if lane is None else "unread" if lane.get("absent")
+                    else getattr(self, "_last_reaction", None) or "none")
+        return (f"switches={','.join(on)} winner={contest.get('winner')} feeling_on={felt.get('on')} level={felt.get('level')} "
+                f"winner_without={felt.get('winner_without')} held={','.join(felt.get('held') or ()) or 'none'} reaction={reaction} "
+                f"why={felt.get('why')!r}")
+
+    def _mind_join_rows(self, name: str, now: datetime, read: Any) -> Any:
+        cache = self.__dict__.setdefault("_mind_join_cache", {})
+        at, rows = cache.get(name, (None, None))
+        if at is None or not timedelta(0) <= now - at < self._MIND_JOIN_CACHE:
+            try:
+                rows = read()
+            except Exception as exc:  # noqa: BLE001 -- unread, which is not the same as nothing there
+                logger.warning("substrate_%s_read_failed err=%s", name, type(exc).__name__)
+                rows = None
+            cache[name] = (now, rows)
+        return rows
+
+    def _reaction_candidate(self, now: datetime) -> Any:
+        from orion.attention.reactions import reaction_candidate
+
+        won = self.__dict__.setdefault("_reactions_won", deque(maxlen=200))
+        found = self._mind_join_rows("reactions", now, lambda: self._store.fetch_reactions(now=now))
+        if found is not None and (len(found.found), found.left_out) != getattr(self, "_reactions_said", None):
+            self._reactions_said = (len(found.found), found.left_out)  # said when it changes, so a silent lane shows its reason
+            logger.info("substrate_reactions_read found=%d left_out=%s read=%s", len(found.found), found.left_out, found.read)
+        candidate = reaction_candidate(found, now=now, won=won)
+        self._last_reaction = (candidate.evidence or {}).get("reaction_ref")
+        return candidate
+
+    def _note_reaction_winner(self, attended_refs: list[Any]) -> None:
+        """A reaction wins once. This memory is for the first minute; after a restart the attention rows say what won (WON_SQL)."""
+        from orion.attention.reactions import REACTION_SOURCE_ID
+
+        ref = getattr(self, "_last_reaction", None)
+        if ref and REACTION_SOURCE_ID in attended_refs:
+            self._reactions_won.append(ref)
+            logger.info("substrate_reaction_won reaction=%s", ref)
+
+    def _feeling_for_attention(self, now: datetime) -> Any:
+        """None: the switch is off, and the contest never hears of it."""
+        if not bool(getattr(self._settings, "arousal_spell_attention_enabled", False)):
+            return None
+        from orion.feeling.shift import FeelingNow, feeling_now
+
+        _, view = self._read_regulation_reading(now)
+        rows = self._mind_join_rows("arousal_spells", now, lambda: self._store.fetch_arousal_spell_rows(now=now))
+        if rows is None:
+            return FeelingNow(None, "the stored arousal spells could not be read")
+        return feeling_now(rows, live_level=view.level if view.known else None, now=now)
+
+    # world:play (game company patch 4): the sitting table, the open sitting's watch and newest note, read
+    # at most every 30 s (the field of play moves on minutes; a note goes stale after 180 s).
+    _WORLD_PLAY_CACHE_SEC = 30.0
+    _WORLD_PLAY_LOG_TAG = "substrate"
+
+    def _world_hub_candidate(self, now: datetime) -> Any:
+        from orion.attention.world_first import hub_candidate
+
+        try:
+            last_browse_at, browse_path, absent = self._store.fetch_hub_browse_inputs()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("substrate_world_first_hub_read_failed err=%s", type(exc).__name__)
+            last_browse_at, browse_path, absent = None, None, f"hub browse unreadable ({type(exc).__name__})"
+        return hub_candidate(
+            last_browse_at,
+            now=now,
+            browse_path=browse_path,
+            absent_reason=absent,
+        )
+
+    def _world_play_candidate(self, now: datetime) -> Any:
+        from orion.attention.world_first import open_play_sitting, play_candidate
+
+        cache_at = getattr(self, "_world_play_cache_at", None)
+        cached = getattr(self, "_world_play_cache", None)
+        if cache_at is not None and cached is not None and 0 <= (now - cache_at).total_seconds() < self._WORLD_PLAY_CACHE_SEC:
+            sittings, watch, absent = cached
+        else:
+            try:
+                sittings, watch, absent = self._store.fetch_play_inputs(now=now)
+            except Exception as exc:  # noqa: BLE001 -- absent, not calm
+                logger.warning("substrate_world_first_play_read_failed err=%s", type(exc).__name__)
+                sittings, watch, absent = None, None, f"retro_sitting unreadable ({type(exc).__name__})"
+            self._world_play_cache, self._world_play_cache_at = (sittings, watch, absent), now
+        # Hunger (2026-11-25): this contest's own clock of when attention last went to play, per sitting.
+        hunger = bool(getattr(self._settings, "attention_world_play_hunger_enabled", True))
+        clock = self._world_play_hunger_clock()
+        sitting = open_play_sitting(sittings, now=now) if sittings else None
+        cand = play_candidate(
+            sittings, now=now, watch=watch, absent_reason=absent, hunger=hunger,
+            last_won_at=clock.last_won_at(sitting.sitting_id if sitting is not None else None),
+        )
+        self._world_play_last_candidate = cand
+        return cand
+
+    def _world_play_hunger_clock(self):
+        from orion.attention.world_first import PlayHungerClock
+
+        clock = getattr(self, "_world_play_clock", None)
+        if clock is None:
+            clock = self._world_play_clock = PlayHungerClock()
+        return clock
+
+    def _note_world_play_winner(
+        self, winner_source_id: str | None, now: datetime, *, sitting_id: str | None = None
+    ) -> None:
+        """A play win resets that sitting's hunger in this contest. Never raises."""
+        try:
+            from orion.attention.world_first import play_sitting_id
+
+            sid = sitting_id or play_sitting_id(getattr(self, "_world_play_last_candidate", None))
+            if self._world_play_hunger_clock().note_winner(winner_source_id, sid, now=now):
+                logger.debug("%s_world_play_won sitting=%s", self._WORLD_PLAY_LOG_TAG, sid)
+        except Exception:  # noqa: BLE001 -- a hunger record must not cost the tick
+            logger.debug("world_play_winner_note_failed", exc_info=True)
+
     # Prediction-error magnitude history (spec 2026-10-02, step 1). In-memory
     # per-node window seeded once from Postgres, so the 7-day percentiles do
     # not re-read ~200k rows every ~35 s tick. Instance attrs are read with
@@ -3620,20 +4513,69 @@ class BiometricsSubstrateWorker:
     # skew and not recorded: it would otherwise pin last_observed in the
     # future and silently drop every correct reading until the clock caught up.
     _PE_HISTORY_MAX_FUTURE_SKEW = timedelta(minutes=5)
+    # Failed signal-history rows kept for retry (PR #3781 Patch 1). ~5 rows per ~35 s tick, so
+    # 500 rows covers about an hour of a missing table; older rows are left to the backfill.
+    _SIGNAL_HISTORY_PENDING_MAX = 500
+
+    def _write_signal_history(
+        self,
+        samples: list[tuple[str, datetime, float]],
+        scales: dict[tuple[str, datetime], str] | None = None,
+    ) -> list[Any] | None:
+        """Write the signal nodes' readings into substrate_node_signal_history.
+
+        A moved node (the alarms since PE retire Patch 2, the cameras since Patch 3) lives ONLY
+        here; every signal node is moved now, so there is no flag. Fails open (a missing table
+        logs, never costs the tick). A failed write is kept (newest _SIGNAL_HISTORY_PENDING_MAX
+        rows, deduped on (node_id, observed_at)) and retried with the next write. Returns the
+        rows that landed (this call's and any retried pending ones, so the caller can put a
+        retried alarm reading into its window too), or None when the write failed.
+
+        Each row carries its ``scale`` (``scales``: (node_id, observed_at) -> the camera node's
+        ``signal_scale``; 'v1' when absent, i.e. every alarm row)."""
+        from orion.substrate.signal_history import is_moved_signal_node, signal_samples
+
+        rows: list[Any] = list(getattr(self, "_signal_history_pending", None) or [])
+        try:
+            rows += [r for r in signal_samples(samples, scales) if is_moved_signal_node(r[0])]
+            # A failed alarm row is re-sampled next tick (its observed_at did not advance), so
+            # dedupe: the cap must hold distinct readings, not copies of one.
+            rows = list({(r[0], r[1]): r for r in rows}.values())
+            if not rows:
+                return []
+            self._store.save_signal_history_samples(rows)
+            # Only what this call wrote: a late write must not drop rows a newer round queued.
+            written = {(r[0], r[1]) for r in rows}
+            self._signal_history_pending = [
+                r for r in getattr(self, "_signal_history_pending", None) or []
+                if (r[0], r[1]) not in written
+            ]
+            return rows
+        except Exception as exc:
+            self._signal_history_pending = rows[-self._SIGNAL_HISTORY_PENDING_MAX:]
+            logger.warning(
+                "substrate_signal_history_write_failed rows=%d pending=%d err=%s",
+                len(rows), len(self._signal_history_pending), exc,
+            )
+            return None
 
     @staticmethod
     def _node_prediction_error_reading(node: Any) -> tuple[float, datetime] | None:
-        """(prediction_error, observed_at) for a node, or None if unusable.
+        """(value, observed_at) for a node, or None if unusable. The value is
+        ``prediction_error``, or ``signal_value`` for a moved alarm (PE retire Patch 2).
 
         A placeholder written for missing input (camera stale/warming/no frame,
         ``prediction_error_missing_reason``) is unusable: it is not recorded in
         the history and has no magnitude. Missing is a gap, never a 0.0."""
         from orion.substrate.prediction_error_freshness import missing_input_reason
 
+        from orion.substrate.signal_history import node_signal_value
+
         if missing_input_reason(node) is not None:
             return None
         metadata = getattr(node, "metadata", None) or {}
-        raw = metadata.get("prediction_error") if isinstance(metadata, dict) else None
+        # A moved alarm's value is signal_value; its stale prediction_error key is never read.
+        raw = node_signal_value(getattr(node, "node_id", None), metadata)
         if raw is None or isinstance(raw, bool):
             return None
         try:
@@ -3681,7 +4623,11 @@ class BiometricsSubstrateWorker:
                     logger.exception("substrate_pe_history_seed_failed")
                 else:
                     logger.warning("substrate_pe_history_seed_failed err=%s", exc)
-                self._pe_history_seed_failed_at = now
+                if not tick_abandoned():
+                    self._pe_history_seed_failed_at = now
+                return None
+            if tick_abandoned():
+                # A newer round may have loaded and extended the window already.
                 return None
             self._pe_history_seed_failed_at = None
             cache = {}
@@ -3700,8 +4646,16 @@ class BiometricsSubstrateWorker:
             }
         last_observed: dict[str, datetime] = self._pe_history_last_observed
 
+        from orion.substrate.signal_history import (
+            CURRENT_SCALES,
+            SCALE_V1,
+            SIGNAL_SCALE_KEY,
+            is_camera_scene_change_node,
+        )
+
         current: dict[str, tuple[float, datetime]] = {}
         new_samples: list[tuple[str, datetime, float]] = []
+        sample_scales: dict[tuple[str, datetime], str] = {}
         for node in nodes:
             node_id = str(getattr(node, "node_id", "") or "")
             if not node_id.startswith(self._PE_HISTORY_NODE_PREFIX):
@@ -3721,24 +4675,69 @@ class BiometricsSubstrateWorker:
                     observed_at.isoformat(),
                 )
                 continue
-            current[node_id] = reading
+            scale: str | None = None
+            if is_camera_scene_change_node(node_id):
+                # The row's scale is the node's own (PE retire Patch 3): v2 / v2_partial, or v1
+                # under the retired clipped-z scorer. An old-scale reading is stored, but it gets
+                # no magnitude: it would be ranked against a window of the other scale.
+                metadata = getattr(node, "metadata", None) or {}
+                scale = str(metadata.get(SIGNAL_SCALE_KEY) or SCALE_V1)
+            if scale is None or scale in CURRENT_SCALES:
+                current[node_id] = reading
             previous = last_observed.get(node_id)
             if previous is not None and previous >= observed_at:
                 continue  # observed_at has not moved: stale, no new sample
             new_samples.append((node_id, observed_at, value))
+            if scale is not None:
+                sample_scales[(node_id, observed_at)] = scale
 
         if new_samples:
+            from orion.substrate.signal_history import is_moved_signal_node, split_history_samples
+
+            # PE retire Patch 2/3: a moved node's reading (alarms, cameras) goes to the signal
+            # table only; every other node keeps its PE row.
+            pe_rows, _ = split_history_samples(new_samples)
+            landed: list[tuple[str, datetime, float]] = []
             try:
-                self._store.save_prediction_error_history_samples(new_samples)
+                if pe_rows:
+                    self._store.save_prediction_error_history_samples(pe_rows)
             except Exception:
                 # Not added to the in-memory window either, so the next tick
                 # retries the same reading instead of silently diverging.
                 logger.exception("substrate_pe_history_write_failed")
             else:
-                for node_id, observed_at, value in new_samples:
-                    cache.setdefault(node_id, deque()).append((observed_at, value))
+                landed += pe_rows
+            # Alarm rows (this tick's and any retried pending ones) enter the window only once
+            # they landed in their one table. A retry that lands late is inserted in order.
+            signal_rows = (
+                None if tick_abandoned() else self._write_signal_history(new_samples, sample_scales)
+            )
+            for row in signal_rows or []:
+                node_id, observed_at, value = row[0], row[1], row[2]
+                if not is_moved_signal_node(node_id):
+                    continue
+                # A camera row on the old clipped-z scale (v1) is stored but never enters
+                # the ranking window: readers read current-scale camera rows only.
+                if is_camera_scene_change_node(node_id) and (row[4] if len(row) > 4 else SCALE_V1) not in CURRENT_SCALES:
+                    if last_observed.get(node_id) is None or observed_at > last_observed[node_id]:
+                        last_observed[node_id] = observed_at
+                    continue
+                landed.append((node_id, observed_at, value))
+            for node_id, observed_at, value in sorted(landed, key=lambda r: r[1]):
+                window = cache.setdefault(node_id, deque())
+                if window and observed_at <= window[-1][0]:
+                    if any(t == observed_at for t, _ in window):
+                        continue
+                    items = sorted([*window, (observed_at, value)], key=lambda x: x[0])
+                    window.clear()
+                    window.extend(items)
+                else:
+                    window.append((observed_at, value))
+                if last_observed.get(node_id) is None or observed_at > last_observed[node_id]:
                     last_observed[node_id] = observed_at
 
+        if tick_abandoned():
+            return None
         horizon = now - WINDOW_7D
         for window in cache.values():
             while window and window[0][0] < horizon:
@@ -3754,12 +4753,20 @@ class BiometricsSubstrateWorker:
                 logger.info("substrate_pe_history_pruned rows=%d", pruned)
             except Exception:
                 logger.exception("substrate_pe_history_prune_failed")
+            # Always pruned: the alarms live only in this table since PE retire Patch 2.
+            try:
+                pruned = self._store.prune_signal_history(
+                    older_than=now - timedelta(hours=float(s.pe_history_retention_hours))
+                )
+                logger.info("substrate_signal_history_pruned rows=%d", pruned)
+            except Exception as exc:
+                logger.warning("substrate_signal_history_prune_failed err=%s", exc)
 
         magnitudes: dict[str, Any] = {}
         # World-first ranking key (mid-rank: share below + half the share
         # equal), computed from the same window so ceiling ties rank fairly.
         rank_percentiles: dict[str, float | None] = {}
-        from orion.attention.world_first import midrank_percentile
+        from orion.attention.world_first import node_rank_percentile
 
         for node_id, (value, observed_at) in current.items():
             history = list(cache.get(node_id) or ())
@@ -3769,8 +4776,9 @@ class BiometricsSubstrateWorker:
                 history=history,
                 now=now,
                 trend_min_delta=float(s.pe_trend_min_delta),
+                node_id=node_id,
             )
-            rank_percentiles[node_id] = midrank_percentile(value, [v for _, v in history])
+            rank_percentiles[node_id] = node_rank_percentile(node_id, value, [v for _, v in history])
         self._pe_rank_percentiles = rank_percentiles
         logger.info(
             "substrate_pe_history_tick nodes=%d new_samples=%d",
@@ -3892,21 +4900,29 @@ class BiometricsSubstrateWorker:
             prediction_error_omitted_by_domain=pe_omitted or None,
             heartbeat_h1=heartbeat_h1,
         )
+        if tick_abandoned():
+            # This row is stamped now but describes an old contest: readers take
+            # the newest row, so it would show an old winner as the current one.
+            return
         self._store.save_attention_self_model(
             self_model,
             retention_hours=self._settings.attention_self_model_log_retention_hours,
         )
+        if tick_abandoned():
+            return
         # Projected here, published by _attention_broadcast_loop() once this
         # thread returns -- the shared attention surface (orion/schemas/
         # attention_schema.py) rides the bus, not a second direct table write.
         self._pending_attention_schema = to_attention_schema(self_model)
         logger.info(
             "substrate_attention_self_model_tick_completed attention_reason=%s "
-            "confidence=%s prediction_error_confidence=%s predicted_shift=%s",
+            "confidence=%s prediction_error_confidence=%s predicted_shift=%s graph_read_ok=%s",
             self_model.attention_reason,
             self_model.confidence,
             self_model.prediction_error_confidence,
             self_model.predicted_shift,
+            # The row cannot say it came from an old graph copy (issue #5128).
+            getattr(getattr(state, "scan_receipt", None), "complete", None),
         )
 
     def _system_one_appraisal_tick(self, *, broadcast: Any) -> None:
@@ -3950,10 +4966,14 @@ class BiometricsSubstrateWorker:
             max_targets=s.system_one_max_targets,
             now=now,
         )
+        if tick_abandoned():
+            return
         self._store.save_system_one_appraisal(
             frame,
             retention_hours=s.system_one_retention_hours,
         )
+        if tick_abandoned():
+            return
         self._pending_system_one_grammar_events = build_system_one_grammar_events(frame)
         self._pending_system_one_appraisal_frame = frame
 
@@ -4063,14 +5083,24 @@ class BiometricsSubstrateWorker:
 
     async def _attention_broadcast_loop(self) -> None:
         interval = float(self._settings.attention_broadcast_interval_sec)
+        runner = self._graph_loop_runners()[0]
         while not self._stop.is_set():
+            finished = False
             try:
-                await asyncio.to_thread(self._attention_broadcast_tick)
-                await self._publish_pending_attention_schema()
-                await self._publish_pending_system_one_grammar()
-                await self._publish_pending_system_one_appraisal()
+                finished = await runner.run(self._attention_broadcast_tick)
             except Exception:
                 logger.exception("substrate_attention_broadcast_loop_failed")
+            if finished:
+                for name, publish in (
+                    ("attention_schema", self._publish_pending_attention_schema),
+                    ("system_one_grammar", self._publish_pending_system_one_grammar),
+                    ("system_one_appraisal", self._publish_pending_system_one_appraisal),
+                ):
+                    # Each on its own: one that hangs must not cost the others.
+                    try:
+                        await asyncio.wait_for(publish(), timeout=_LOOP_PUBLISH_TIMEOUT_SEC)
+                    except Exception:
+                        logger.exception("substrate_attention_broadcast_publish_failed which=%s", name)
             try:
                 await asyncio.wait_for(self._stop.wait(), timeout=interval)
             except asyncio.TimeoutError:
@@ -4314,7 +5344,6 @@ class BiometricsSubstrateWorker:
                 lane_health=self._brain_frame_lane_health(),
                 attention=attention,
                 attention_payload=attention_self_model,
-                field_anomaly=self._latest_field_anomaly,
                 settings=s,
                 now=now,
                 tick_seq=self._brain_frame_seq,
@@ -4396,63 +5425,6 @@ class BiometricsSubstrateWorker:
         except Exception:
             logger.exception("substrate_endogenous_curiosity_repair_load_failed")
             return None
-
-    @staticmethod
-    def _neutral_frontier_metacog_inputs() -> tuple[Any, Any]:
-        """Low-tension metacog inputs so endogenous seeds drive the decision path."""
-        from orion.graph_cognition.brief import MetacogPerceptionBriefV1
-        from orion.graph_cognition.evidence import SignalEvidenceBundleV1
-        from orion.graph_cognition.interpreters import (
-            CoherenceAssessmentV1,
-            ConceptDriftSignalV1,
-            ContradictionCandidateSetV1,
-            GoalPressureStateV1,
-            GraphCognitionReportV1,
-            IdentityConflictSignalV1,
-            SocialContinuityAssessmentV1,
-        )
-
-        evidence = SignalEvidenceBundleV1(
-            spans=(),
-            truncated=False,
-            degraded=True,
-            notes=("endogenous_curiosity_tick",),
-        )
-        report = GraphCognitionReportV1(
-            coherence=CoherenceAssessmentV1(
-                score=0.85, confidence=0.5, evidence=evidence, notes=()
-            ),
-            identity_conflict=IdentityConflictSignalV1(
-                conflict_score=0.1, active=False, confidence=0.5, evidence=evidence
-            ),
-            goal_pressure=GoalPressureStateV1(
-                pressure_score=0.1,
-                stalled_goal_count=0,
-                competing_goal_density=0.0,
-                confidence=0.5,
-                evidence=evidence,
-            ),
-            social_continuity=SocialContinuityAssessmentV1(
-                continuity_score=0.8, confidence=0.5, degraded=False, evidence=evidence
-            ),
-            concept_drift=ConceptDriftSignalV1(
-                drift_score=0.1, active=False, confidence=0.5, evidence=evidence
-            ),
-            contradiction_candidates=ContradictionCandidateSetV1(
-                candidates=(), confidence=0.5, evidence=evidence
-            ),
-        )
-        brief = MetacogPerceptionBriefV1(
-            top_tensions=(),
-            top_stabilizers=("coherence",),
-            overall_priority="advance",
-            recommended_verbs=("observe",),
-            confidence=0.5,
-            degraded=True,
-            supporting_evidence=evidence,
-            notes_for_router=("endogenous_curiosity_tick",),
-        )
-        return report, brief
 
     def _link_accepted_curiosity_seeds(self) -> tuple[list[Any], dict[str, Any] | None]:
         """Seeds for newly accepted reading links (orion/substrate/link_accepted_seeds.py).
@@ -4643,8 +5615,11 @@ class BiometricsSubstrateWorker:
                         retention_hours=float(s.endogenous_curiosity_candidate_retention_hours),
                     )
                 else:
+                    # Say why the set is empty. With no gate these rows read as
+                    # decisions that left no trace; no decision ran (#3394).
                     self._store.save_endogenous_curiosity_candidates(
                         [],
+                        gate={"gate_result": "idle_no_seeds"},
                         retention_hours=float(s.endogenous_curiosity_candidate_retention_hours),
                     )
             except Exception:
@@ -4732,13 +5707,12 @@ class BiometricsSubstrateWorker:
         try:
             from orion.substrate.frontier_curiosity import FrontierCuriosityEvaluator
 
-            cognition_report, perception_brief = self._neutral_frontier_metacog_inputs()
+            # The hardcoded "all calm" metacog report this used to pass was
+            # retired 2026-11-16 with the evaluator branches it fed (#3393).
             evaluator = FrontierCuriosityEvaluator(store=store)
             result = evaluator.evaluate(
                 anchor_scope="orion",
                 subject_ref="entity:orion",
-                cognition_report=cognition_report,
-                perception_brief=perception_brief,
                 operator_requested=False,
                 endogenous_signals=seeds,
             )
@@ -4829,8 +5803,6 @@ class BiometricsSubstrateWorker:
             loaded = self._store.load_execution_trajectory(EXECUTION_TRAJECTORY_PROJECTION_ID)
             return loaded or empty_execution_projection(now=now)
 
-        prev_projection = load_projection()
-
         def process_batch(batch: list[GrammarEventV1]) -> None:
             process_execution_grammar_events(
                 events=batch,
@@ -4842,63 +5814,19 @@ class BiometricsSubstrateWorker:
                 max_age_sec=self._settings.execution_trajectory_max_age_sec,
             )
 
-        quarantined: list[str] = []
-        last_id = self._process_events_with_poison_isolation(
+        # node:substrate.execution (execution_prediction_error, its receipt and
+        # node write) was retired 2026-11-24, PE suite rebuild retire step 6
+        # (#3576): a clipped EWMA z of cortex-exec pressure-hint change, not a
+        # forecast. This tick now only reduces execution grammar into the
+        # trajectory projection (/projections/execution_trajectory and the Hub
+        # chat-turn trace read it). Its successors are scored forecasts written
+        # elsewhere: node:prediction.chat_turn (the "more steps than usual" turn
+        # self-bet) and node:prediction.body_joint.
+        return self._process_events_with_poison_isolation(
             spec=spec,
             events=events,
             process_batch=process_batch,
-            quarantined_out=quarantined,
         )
-
-        if last_id is not None:
-            curr_projection = load_projection()
-            error = execution_prediction_error(prev_projection, curr_projection)
-            # execution_prediction_error mutates curr_projection's EWMA baseline
-            # fields in place (prediction_error_baseline_ewma/_var/_n) -- persist
-            # that regardless of whether error > 0.0 this tick, or the baseline
-            # never survives past this process's lifetime and every tick after a
-            # restart re-cold-starts at n=0. Cheap: save_execution_trajectory is
-            # the same upsert process_batch already calls above.
-            self._store.save_execution_trajectory(curr_projection)
-            # Cached for the world-model publish tick's execution_context
-            # group (world_model_features.py) -- a real reading regardless of
-            # whether it is > 0.0 this tick, same "confirmed calm is still a
-            # real value" reasoning as every other _last_* cache in this file.
-            self._last_execution_prediction_error = error
-            evidence_event_ids = _prediction_error_evidence_event_ids(
-                events, quarantined_event_ids=quarantined
-            )
-            self._store.save_receipt(
-                _prediction_error_receipt(
-                    reducer_key="execution_trajectory",
-                    node_id="node:substrate.execution",
-                    prediction_error=error,
-                    now=now,
-                    caused_by_event_ids=evidence_event_ids,
-                )
-            )
-            # Write the node on every tick, not just when error > 0.0 -- the
-            # same fix already applied to bus_synaptic (2026-07-30), extended
-            # here after `route` was found frozen at a stale 0.00025 while its
-            # tick kept running: a categorical/quiet domain returns error == 0.0
-            # on most ticks, so gating the node write left the node holding its
-            # last NON-ZERO value indefinitely. Consumers that poll this node's
-            # raw current value (orion-equilibrium-service, AST/HOT's
-            # prediction_error_by_domain) then read a stale high-water mark as
-            # if it were a current reading -- a value that can rise but never
-            # come back down to a genuine calm 0.0. The receipt above is
-            # likewise written every tick -- see the comment on
-            # _prediction_error_receipt for why it is not an audit-only write.
-            self._write_prediction_error_node(
-                node_id="node:substrate.execution",
-                error=error,
-                now=now,
-                reducer_key="execution_trajectory",
-                contributing_id=last_id,
-                evidence_event_ids=evidence_event_ids,
-            )
-
-        return last_id
 
     def _chat_tick(self) -> str | None:
         spec = REDUCER_SPECS[3]

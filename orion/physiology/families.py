@@ -16,6 +16,23 @@ SCHEMA_VERSION = 1
 # The regulate signals a family can declare it handles (Orion Prime step 3, orion/physiology/prime_charge.py).
 RECEPTORS: tuple[str, ...] = ("slow", "quicken")
 FIXED_COST_FIELDS = frozenset({"seconds", "gpu_seconds", "tokens", "watts", "juniper_msgs", "claude_limit_events"})
+# Where a family's hunger clock starts (orion/physiology/appetite.py ``hunger``). ``last_close`` (the default, the R2
+# drive): the family's last act close resets it. ``want_opened``: each want's own ``opened_at`` -- for a family whose
+# wants are debts with their own birth time, not a recurring drive. durable.intention (#3640, Juniper 2026-11-18): a
+# take-on's rank is the age of the promise, so its want opens at the promise's time and no other promise's close
+# resets it.
+HUNGER_FROM: tuple[str, ...] = ("last_close", "want_opened")
+# Keys parse_families accepts. `priority` / `bids` are declared for the one-scale gate (PR #4415)
+# but not yet stored on FamilyConfig -- the market still uses written `tier` until a later step.
+# Refusing anything else stops an unread typo (e.g. `prioirty:`) from sitting inert for months.
+KNOWN_FAMILY_KEYS = frozenset({
+    "tier", "priority", "bids", "prior_weight", "deferrable_window_s", "lanes",
+    "placement", "fixed_cost", "note", "receptors", "weighted", "hunger_from", "event_rank",
+})
+# What an event want of the family is ranked by. history: its percentile among the family's past event wants (the rule
+# since attention patch 1). salience: its own salience, always -- for a family whose events are all already in their
+# source's top tenth, where a rank among them is close to a random number (attention winner design, step 3).
+EVENT_RANK = ("history", "salience")
 
 
 @dataclass(frozen=True)
@@ -36,6 +53,10 @@ class FamilyConfig:
     # compaction's consent asks): its target would sit at the prior forever and shift every other family's
     # weight in the tier (review finding, attention patch 3d).
     weighted: bool = True
+    # HUNGER_FROM: where this family's hunger clock starts.
+    hunger_from: str = "last_close"
+    # EVENT_RANK: what an event want of this family is ranked by.
+    event_rank: str = "history"
 
     @property
     def bids(self) -> bool:
@@ -66,6 +87,9 @@ def parse_families(doc: Any) -> FamiliesConfig:
         body = body or {}
         if not isinstance(body, dict):
             raise ValueError(f"{name}: must be a mapping")
+        unknown = sorted(set(body) - KNOWN_FAMILY_KEYS)
+        if unknown:
+            raise ValueError(f"{name}: unknown key(s) {unknown}; known keys are {sorted(KNOWN_FAMILY_KEYS)}")
         tier = body.get("tier")
         if tier not in (0, 1, 2):
             raise ValueError(f"{name}: tier must be 0, 1 or 2, got {tier!r}")
@@ -94,12 +118,19 @@ def parse_families(doc: Any) -> FamiliesConfig:
         weighted = body.get("weighted", True)
         if not isinstance(weighted, bool):
             raise ValueError(f"{name}: weighted must be true or false")
+        hunger_from = body.get("hunger_from", "last_close")
+        if hunger_from not in HUNGER_FROM:
+            raise ValueError(f"{name}: hunger_from must be one of {list(HUNGER_FROM)}")
+        event_rank = body.get("event_rank", "history")
+        if event_rank not in EVENT_RANK:
+            raise ValueError(f"{name}: event_rank must be one of {list(EVENT_RANK)}")
         if tier != 0 and window <= 0:
             raise ValueError(f"{name}: a bidding family needs deferrable_window_s > 0 (its hunger clock)")
         out[name] = FamilyConfig(family=name, tier=int(tier), prior_weight=prior, deferrable_window_s=window,
                                  lanes=tuple(lanes), placement=placement,
                                  fixed_cost={k: float(v) for k, v in fixed.items()}, note=str(body.get("note") or ""),
-                                 receptors=tuple(dict.fromkeys(str(r) for r in receptors)), weighted=weighted)
+                                 receptors=tuple(dict.fromkeys(str(r) for r in receptors)), weighted=weighted,
+                                 hunger_from=hunger_from, event_rank=event_rank)
     return FamiliesConfig(families=out)
 
 

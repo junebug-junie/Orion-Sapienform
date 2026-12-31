@@ -99,4 +99,5 @@ def test_findings_survive_the_durable_brief_round_trip():
 def test_unavailable_resonance_store_is_visible_in_the_letter():
     material = _gather(fx.FakeConn(fail={"reading_resonance"}, read_links=[]))
     assert material.sources["reading_resonance"].status == "error"
-    assert "reading connections not checked" in reading_change_lines(material.readings[0], material)[0]
+    # The reason is in the letter's header, once, not on every reading.
+    assert reading_change_lines(material.readings[0], material) == ["no link accepted; reading connections not checked"]

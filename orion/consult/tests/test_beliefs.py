@@ -75,7 +75,7 @@ def test_answered_section_asks_for_a_test_and_a_supporting_edge():
         "consult_id": "c1", "ending": "answered", "answer": "It is by design: x.py:3", "question": "why?",
         "belief_priors": [],
     }]))
-    assert "consult:c1:answer" in text and "times_tested + 1" in text and "[e:SUPPORTS]" in text
+    assert "consult:c1:answer" in text and "counts the test once per run" in text and "[e:SUPPORTS]" in text
     assert "No belief is named by its source" in text
 
 
@@ -90,3 +90,19 @@ def test_a_repeat_offer_says_not_to_test_again():
     row = {"consult_id": "c1", "ending": "answered", "answer": "a", "belief_priors": [], "belief_offers": 2}
     assert "do not test the prior again" in "\n".join(consult_outcomes_section([row]))
     assert "do not test the prior again" not in "\n".join(consult_outcomes_section([{**row, "belief_offers": 1}]))
+
+
+def test_the_outcome_names_the_ticket_that_exists_and_a_filing_that_failed():
+    def said(**row):
+        return "\n".join(consult_outcomes_section([{"consult_id": "c2", "ending": "agreed_proposal", "decision": "yes",
+                                                    "question": "q", "belief_priors": [], **row}]))
+
+    url = "https://github.com/o/r/issues/8"
+    assert f"She said yes. The GitHub ticket is {url}." in said(ticket_state="filed", ticket_url=url)
+    assert "NOT filed or updated yet: GitHub took too long" in said(ticket_state="failed", ticket_error="GitHub took too long")
+    assert "not filed or updated yet; Hub is working on it" in said(ticket_state="waiting")
+    assert "nothing to build" in said(ticket_state="nothing_to_file")
+    after_a_no = said(decision="no", ticket_state="nothing_to_file")
+    assert "There is no GitHub ticket." in after_a_no and "nothing to build" not in after_a_no
+    assert "which is closed" in said(decision="no", ticket_state="filed", ticket_url=url)
+    assert "ticket" not in said().split("Her answer is evidence")[0].lower(), "answered before tickets existed"

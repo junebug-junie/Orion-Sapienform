@@ -48,6 +48,8 @@ from orion.harness.cut_short import CUT_SHORT_MARKER  # noqa: E402
 class _FakeWebSocket:
     def __init__(self, payloads: list[dict]) -> None:
         self._inbound = [json.dumps(p) for p in payloads]
+        self._turns_open = len(payloads)
+        self._all_closed = asyncio.Event()
         self.sent: list[Any] = []
         # The real enum: _safe_ws_send_json and the unified lane compare
         # against WebSocketState.CONNECTED, so a stand-in object would read as
@@ -62,11 +64,17 @@ class _FakeWebSocket:
     async def receive_text(self) -> str:
         if self._inbound:
             return self._inbound.pop(0)
+        # The socket is read while turns run. A page that left now would drop the messages still waiting.
+        await asyncio.wait_for(self._all_closed.wait(), timeout=20)
         self.client_state = WebSocketState.DISCONNECTED
         raise WebSocketDisconnect()
 
     async def send_json(self, payload: dict) -> None:
         self.sent.append(payload)
+        if isinstance(payload, dict) and payload.get("kind") == "turn_closed":
+            self._turns_open -= 1
+            if not self._turns_open:
+                self._all_closed.set()
 
 
 def _final(text: str) -> list[dict]:
@@ -96,14 +104,6 @@ def unified_ws(monkeypatch):
     monkeypatch.setattr(ws_handler.settings, "ORION_HARNESS_GOVERNOR_ENABLED", True, raising=False)
     monkeypatch.setattr(ws_handler.settings, "HUB_CONTEXT_TURNS", 10, raising=False)
 
-    async def _no_sync(*_a, **_k):
-        return None
-
-    async def _passthrough(_ws, awaitable, **_k):
-        return await awaitable
-
-    monkeypatch.setattr(ws_handler, "_sync_fcc_sandbox_background", _no_sync)
-    monkeypatch.setattr(ws_handler, "run_awaitable_cancel_on_ws_disconnect", _passthrough)
     monkeypatch.setattr(ws_handler.chat_turn_affect, "fire", lambda **_k: None)
 
     state: dict[str, Any] = {"calls": [], "replies": [], "history_lens": []}
@@ -313,10 +313,6 @@ def test_legacy_lane_appends_reply_and_stays_bounded(monkeypatch):
     }.items():
         monkeypatch.setattr(hub_main, name, value, raising=False)
 
-    async def _no_sync(*_a, **_k):
-        return None
-
-    monkeypatch.setattr(ws_handler, "_sync_fcc_sandbox_background", _no_sync)
 
     lens: list[int] = []
     real_build = ws_handler.build_continuity_messages
@@ -338,3 +334,20 @@ def test_legacy_lane_appends_reply_and_stays_bounded(monkeypatch):
     second = [m["content"] for m in client.messages[1]]
     assert "brain reply 0" in second
     assert max(lens) <= 1 + 2 * turns + 1
+
+
+def test_a_review_ask_ends_the_turn_and_a_pr_mention_reaches_orion(unified_ws, monkeypatch):
+    import scripts.main as hub_main
+
+    claimed = []
+
+    class _Loop:
+        async def claim_pr_review(self, **kwargs):
+            claimed.append((kwargs["pr_number"], kwargs["asked_words"]))
+            return {"ok": True, "outcome": "started", "receipt": "reviewing"}
+
+    monkeypatch.setattr(hub_main, "session_roundup_loop", _Loop(), raising=False)
+    mention = "implement this https://github.com/junebug-junie/Orion-Sapienform/pull/4192"
+    calls = unified_ws([_turn("review PR #4192"), _turn(mention)], [_final("on it")])
+    assert claimed == [(4192, "review PR #4192")]
+    assert len(calls) == 1 and calls[0][-1]["content"] == mention

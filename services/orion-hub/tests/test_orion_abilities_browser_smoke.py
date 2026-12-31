@@ -1,4 +1,4 @@
-"""Browser smoke for the "Ask Orion" modal (button above Send in Hub's chat).
+"""Browser smoke for the "Ask Orion" modal (button in the row under Hub's message box).
 
 Thin pytest wrapper around evals/orion_abilities_browser.py: the REAL index.html, orion-abilities.js,
 its CSS, the catalog JSON and app.js in Chromium with every /api/* call intercepted (no Hub process).

@@ -136,6 +136,21 @@ async def test_poll_once_reads_the_pool_feed(activity: RuntimeActivity):
 
 
 @pytest.mark.asyncio
+async def test_poll_once_tags_a_running_turn_with_the_pool_role_its_lease_holds(activity: RuntimeActivity):
+    """The pool poll is what joins leases to turns (turn_correlation_id == correlation_id)."""
+    activity.turn_requested(correlation_id="rt", mode="orion", model_label="llamacpp/agent", source="session_roundup:x")
+    activity.harness_step({"correlation_id": "rt", "step_index": 0, "step": {}})
+    state = {**POOL_STATE, "leases": list(POOL_STATE.get("leases") or []) + [
+        {"lease_id": "req", "status": "granted", "role": "chat", "kind": "request", "work_class": "agent",
+         "turn_correlation_id": "rt", "hold_lease_id": "hold"}]}
+    feeds = RuntimeActivityFeeds(activity=activity, poll_sec=0, pool_feed=type("Feed", (), {"state": state, "events": []})())
+    await feeds.poll_once()
+    lanes = activity.snapshot()["lanes"]
+    assert lanes["agent"]["running"] == []
+    assert lanes["chat"]["running"][0]["pool_role"] == "chat"
+
+
+@pytest.mark.asyncio
 async def test_no_pool_state_is_reported_as_unavailable_not_idle(activity: RuntimeActivity):
     feeds = RuntimeActivityFeeds(activity=activity, poll_sec=0, pool_feed=type("Feed", (), {"state": None, "events": []})())
     await feeds.poll_once()

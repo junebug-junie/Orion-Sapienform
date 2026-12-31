@@ -169,7 +169,7 @@ def _kg_edges_payload_mentions(run_id: str = FAKE_RUN_ID) -> dict[str, Any]:
                 "segment_id": "seg-0a",
                 "subject": "m",
                 "predicate": "mentions",
-                "object": "Juniper Feld",
+                "object": "Juniper Quill",
                 "confidence": 0.6,
                 "created_at": "2026-07-15T09:00:01Z",
             }
@@ -776,7 +776,7 @@ def test_client_fetch_mention_edges_filters_by_predicate_param(monkeypatch: pyte
     assert seen_params["predicate"] == "mentions"
     assert seen_params["run_id"] == FAKE_RUN_ID
     assert len(result) == 1
-    assert result[0]["object"] == "Juniper Feld"
+    assert result[0]["object"] == "Juniper Quill"
 
 
 def test_client_fetch_mention_edges_empty_items_is_not_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1170,13 +1170,13 @@ def test_ingest_mention_edges_produce_entity_nodes_and_associated_with_edges(
     snapshot = store.snapshot()
     entity_nodes = [n for n in snapshot.nodes.values() if n.node_kind == "entity"]
     assert len(entity_nodes) == 1
-    assert entity_nodes[0].label == "Juniper Feld"
+    assert entity_nodes[0].label == "Juniper Quill"
 
     associated_edges = [e for e in snapshot.edges.values() if e.predicate == "associated_with"]
     assert len(associated_edges) == 1
     assert associated_edges[0].source.node_id == f"sub-concept-topicfoundry-{FAKE_RUN_ID}-0"
     assert associated_edges[0].target.node_id == entity_nodes[0].node_id
-    # "Juniper Feld" does not exact-match the "juniper" seed landmark label ->
+    # "Juniper Quill" does not exact-match the "juniper" seed landmark label ->
     # no second (landmark) associated_with edge should appear here. Covered
     # explicitly (not just by the count above) by the landmark tests below.
 
@@ -1424,7 +1424,7 @@ def test_ingest_cross_run_same_entity_label_merges_to_one_durable_entity(
                     "predicate": "mentions",
                     # Deliberately different case/whitespace across runs --
                     # normalization must still collapse this to one entity.
-                    "object": "Juniper Feld" if run_id == run_a else "  juniper feld ",
+                    "object": "Juniper Quill" if run_id == run_a else "  juniper quill ",
                     "confidence": 0.6,
                     "created_at": "2026-07-15T09:00:01Z",
                 }

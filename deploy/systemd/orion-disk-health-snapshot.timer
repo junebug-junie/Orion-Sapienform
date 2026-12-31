@@ -1,0 +1,13 @@
+# See orion-disk-health-snapshot.service. The skill marks a snapshot older than
+# DISK_HEALTH_SNAPSHOT_MAX_AGE_SEC (default 2 h) as stale, so a stopped timer shows up in the answer.
+[Unit]
+Description=Orion: disk health snapshot every 30 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=30min
+Persistent=true
+Unit=orion-disk-health-snapshot.service
+
+[Install]
+WantedBy=timers.target

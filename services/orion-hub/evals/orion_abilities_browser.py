@@ -1,11 +1,11 @@
-"""Real-browser smoke for the "Ask Orion" modal (button above Send in Hub's chat).
+"""Real-browser smoke for the "Ask Orion" modal (button in the row under Hub's message box).
 
 Loads the real templates/index.html, the real orion-abilities.js/.css, the real catalog
 static/catalog/orion-abilities.json and the real app.js in headless Chromium. Every /api/* call is
 answered here, so no Hub, bus or database is touched. Checks the changed interactions, not just
 page load:
 
-  1. The "Ask Orion" button is visible and sits above Send.
+  1. The "Ask Orion" button is visible, in Send's row and left of it.
   2. Clicking it opens the modal with every catalog section; the search box has focus.
   3. Tab and Shift+Tab stay inside the dialog; Esc closes it and focus returns to the button.
   4. Typing in the search box filters the cards and updates the count.
@@ -124,9 +124,12 @@ def run(screenshot: str | None) -> int:
         # 1. placement
         btn = page.locator("#orionAbilitiesButton").bounding_box()
         send = page.locator("#sendButton").bounding_box()
-        check(btn is not None and send is not None and btn["y"] + btn["height"] <= send["y"] + 1,
-              "Ask Orion button sits above Send")
-        check(btn is not None and send is not None and abs(btn["x"] - send["x"]) < 2, "Ask Orion lines up with Send")
+        box = page.locator("#chatInput").bounding_box()
+        check(btn is not None and send is not None and btn["x"] + btn["width"] <= send["x"]
+              and btn["y"] < send["y"] + send["height"] and send["y"] < btn["y"] + btn["height"],
+              "Ask Orion sits in Send's row, left of it")
+        check(btn is not None and box is not None and box["y"] + box["height"] <= btn["y"] + 1,
+              "both sit under the message box")
 
         # Juniper has already typed something; the caret is at its end.
         page.locator("#chatInput").fill(TYPED)

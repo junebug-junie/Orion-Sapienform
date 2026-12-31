@@ -74,22 +74,45 @@ PREDICTION_ERROR_MISSING_REASON_KEY = "prediction_error_missing_reason"
 # stays in substrate_codebase_delta_log for the Hub co-creation tab and Orion's
 # self-study reader; only the prediction-error node, its field receipt and its
 # history rows are gone.
+#
+# node:substrate.harness_closure joined 2026-11-16 (retire step 7, history
+# fence): a fixed 0.65 written on every unresolved harness closure, never a
+# measured size. Its producer was removed 2026-11-11 (retire step 3) and its
+# readers were fenced by the glossary value-kind rule (no entry = not a
+# measurement); listing it here makes every generic reader drop its lingering
+# history rows and close any tracked episode, the same as the others.
+#
+# node:substrate.biometrics joined 2026-11-18 (retire step 6, #3575): the mean
+# change of the machines' pressure hints over a fixed 0.30 scale -- never 0,
+# never near 1, not a forecast. Successors: node:prediction.body_joint and
+# node:prediction.room_joint (family A joint surprise, scored forecasts of every
+# raw body and room reading; the room one is a world source).
+#
+# node:substrate.execution joined 2026-11-24 (retire step 6, #3576), the last of
+# the fake prediction-error nodes: an EWMA z of the mean change in four
+# cortex-exec pressure hints, negatives clipped, /3 -- 59% exact 0 from the
+# clipping, not from calm. Successors: the turn self-bet "more steps than
+# usual" inside node:prediction.chat_turn and node:prediction.body_joint.
 RETIRED_PREDICTION_ERROR_NODE_IDS: frozenset[str] = frozenset(
     {
+        "node:substrate.harness_closure",
         "node:substrate.bus_synaptic",
         "node:substrate.route",
         "node:substrate.chat",
         "node:substrate.codebase",
+        "node:substrate.biometrics",
+        "node:substrate.execution",
     }
 )
 
 # Alarms and news, not prediction errors (PE suite rebuild, "Alarms move out of
 # the PE group"). Each fires on a fact (the cabinet rose >= 0.5 C in 15 min while
 # elevated; a strain news event; a doorbell ring or a graded street handoff), not
-# on a miss against a forecast. They still travel on the node's
-# ``prediction_error`` field and in substrate_node_prediction_error_history,
-# because that is the attention contest's input and strain news rebuilds its
-# budget from those rows after a restart. What changes is who may read them:
+# on a miss against a forecast. Since PE retire Patch 2 (2026-11-24) they no
+# longer use the prediction-error slot at all: the node carries ``signal_value``
+# and the rows live in substrate_node_signal_history, read through the per-node
+# rule in orion/prediction/signal_history_sql.py (the contests and strain news
+# read them there). Who may read them:
 #
 # - Alarm-aware readers keep them: the attention contests (a ``trigger`` value
 #   means "it fired"), the dynamics pressure seed that admits them to the
@@ -99,13 +122,16 @@ RETIRED_PREDICTION_ERROR_NODE_IDS: frozenset[str] = frozenset(
 #   curiosity's prediction-error seeds, the self-model's prediction-error
 #   domains, the Hub prediction-error domain panel.
 #
+# A NEW reader must decide which kind it is: scripts/check_pe_alarm_readers.py (CI, #3307) fails on any
+# file that touches node prediction_error and neither skips alarms (is_alarm_node) nor is registered with
+# a class and a reason in config/substrate/prediction_error_readers.yaml.
+#
 # The glossary is the semantic owner: every ``prediction_error`` entry whose
 # value_kind is ``trigger`` is an alarm, and this set must equal that list
 # (tests/test_pe_alarm_refile.py). The set exists so readers need no glossary
 # I/O to ask the question.
-ALARM_NODE_IDS: frozenset[str] = frozenset(
-    {"node:substrate.cabinet", "node:substrate.strain", "node:substrate.street"}
-)
+# Defined in the stdlib-only orion/prediction/alarm_nodes.py so light modules can import it.
+from orion.prediction.alarm_nodes import ALARM_NODE_IDS, is_alarm_node  # noqa: E402  (re-export)
 
 # What each alarm is called where a person or Orion reads it. Never
 # "prediction error".
@@ -113,7 +139,20 @@ ALARM_LABELS: dict[str, str] = {
     "node:substrate.cabinet": "cabinet warming alarm",
     "node:substrate.strain": "strain news",
     "node:substrate.street": "street event alarm",
+    "node:substrate.room_arrival": "room arrival alarm",
+    "node:substrate.feeling": "feeling news",
 }
+
+
+# What each camera node is called where a person or Orion reads it (PE retire Patch 3). Never
+# "prediction error": its value is camera scene change, not a forecast miss.
+SCENE_CHANGE_LABELS: dict[str, str] = {
+    "node:substrate.perception": "room camera scene change",
+    "node:substrate.perception_walkway": "walkway camera scene change",
+}
+
+# Every signal node's own name (alarms and cameras).
+SIGNAL_NODE_LABELS: dict[str, str] = {**ALARM_LABELS, **SCENE_CHANGE_LABELS}
 
 
 def is_retired_prediction_error_node(node_id: Any) -> bool:
@@ -121,17 +160,12 @@ def is_retired_prediction_error_node(node_id: Any) -> bool:
     return str(node_id or "") in RETIRED_PREDICTION_ERROR_NODE_IDS
 
 
-def is_alarm_node(node_id: Any) -> bool:
-    """True when ``node_id`` is an alarm/news node, not a prediction error."""
-    return str(node_id or "") in ALARM_NODE_IDS
-
-
 def node_signal_label(node_id: Any, short_name: str | None = None) -> str:
-    """Display label for a node that carries a ``prediction_error`` field:
-    the alarm's own name for an alarm, else "<short name> prediction error"."""
+    """Display label for a value node: the alarm's own name for an alarm, "<room|walkway> camera
+    scene change" for a camera (PE retire Patch 3), else "<short name> prediction error"."""
     nid = str(node_id or "")
-    if nid in ALARM_LABELS:
-        return ALARM_LABELS[nid]
+    if nid in SIGNAL_NODE_LABELS:
+        return SIGNAL_NODE_LABELS[nid]
     name = short_name if short_name is not None else nid
     return f"{name} prediction error"
 

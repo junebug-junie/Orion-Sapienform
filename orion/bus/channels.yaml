@@ -102,7 +102,7 @@ channels:
   - name: "orion:cortex:request"
     kind: "request"
     schema_id: "CortexClientRequest"
-    producer_services: ["orion-hub", "orion-cortex-gateway", "orion-actions", "orion-memory-consolidation", "orion-cortex-exec", "orion-durable-runs", "orion-dream"]
+    producer_services: ["orion-hub", "orion-cortex-gateway", "orion-actions", "orion-memory-consolidation", "orion-cortex-exec", "orion-durable-runs", "orion-dream", "orion-vision-council"]
     consumer_services: ["orion-cortex-orch"]
     single_consumer: true
     stability: "experimental"
@@ -120,7 +120,7 @@ channels:
     kind: "result"
     schema_id: "CortexClientResult"
     producer_services: ["orion-cortex-orch"]
-    consumer_services: ["orion-hub", "orion-cortex-gateway", "orion-durable-runs", "orion-dream"]
+    consumer_services: ["orion-hub", "orion-cortex-gateway", "orion-durable-runs", "orion-dream", "orion-vision-council"]
     stability: "experimental"
     since: "2026-01-08"
 
@@ -169,10 +169,11 @@ channels:
     stability: "experimental"
     since: "2026-01-08"
 
+  # orion-hub: the quick_ack and quick_mutter verbs (orion/hub/quick_ack.py).
   - name: "orion:cortex:exec:request:chat"
     kind: "request"
     schema_id: "CortexExecRequestPayload"
-    producer_services: ["orion-cortex-orch"]
+    producer_services: ["orion-cortex-orch", "orion-hub"]
     consumer_services: ["orion-cortex-exec"]
     single_consumer: true
     stability: "experimental"
@@ -194,7 +195,9 @@ channels:
   - name: "orion:cortex:exec:request:background"
     kind: "request"
     schema_id: "CortexExecRequestPayload"
-    producer_services: ["orion-cortex-orch", "orion-actions", "orion-harness-governor", "orion-hardware-watch"]
+    # orion-mind (issue #5158): a thought of Prime asks for skills.exploration.commission_look.v1 here, and for
+    # skills.exploration.commission_work.v1 (issue #5159, step 7b; off by default).
+    producer_services: ["orion-cortex-orch", "orion-actions", "orion-harness-governor", "orion-hardware-watch", "orion-mind"]
     consumer_services: ["orion-cortex-exec"]
     single_consumer: true
     stability: "experimental"
@@ -287,25 +290,12 @@ channels:
     stability: "experimental"
     since: "2026-07-18"
 
-  - name: "orion:field_channel:anomaly_score"
-    kind: "event"
-    # Published by orion-field-digester's periodic anomaly-scoring loop
-    # (app/anomaly_scorer.py) -- reconstruction loss from the trained
-    # field_channel_anomaly.v1 encoder (orion/mood_arc/fit_encoder.py) against
-    # the most recent rolling window of live field-channel pressures. Raw
-    # recon_loss + the encoder's own train-time recon_error_p95 are both
-    # carried so orion-equilibrium-service's telemetry_anomaly_metacog_gate
-    # can apply its own configurable threshold multiplier, same pattern as
-    # orion:repair_pressure:appraisal above (producer publishes the
-    # measurement, consumer owns the trigger-sensitivity knob).
-    # orion-sql-writer (2026-10-13) persists EVERY score, flagged or not, to
-    # field_channel_anomaly_score -- the calibration data for the trigger
-    # threshold multiplier.
-    schema_id: "FieldChannelAnomalyScoreV1"
-    producer_services: ["orion-field-digester"]
-    consumer_services: ["orion-equilibrium-service", "orion-substrate-runtime", "orion-sql-writer"]
-    stability: "experimental"
-    since: "2026-07-21"
+  # orion:field_channel:anomaly_score (FieldChannelAnomalyScoreV1, producer
+  # orion-field-digester's mood-arc anomaly scorer; consumers equilibrium,
+  # substrate-runtime, sql-writer) removed 2026-12-02 (#4310): the v4 scorer
+  # flagged 100% of windows every day. Producer, schema and every consumer were
+  # deleted in the same change; the field_channel_anomaly_score table and its
+  # rows stay as a historical baseline.
 
   - name: "orion:exec:request:LLMGatewayService"
     kind: "request"
@@ -328,6 +318,9 @@ channels:
       # Added 2026-10-02: memory.episode_distill calls the gateway directly under its GPU
       # pool hold (route memory_distill). services/orion-durable-runs/app/runner.py
       - "orion-durable-runs"
+      # Added 2026-11-17 (issue #3534): lived-memory query rewrite, one short fast-lane call
+      # (route quick_turn) per chat turn. services/orion-recall/app/lived_rewrite.py
+      - "orion-recall"
     consumer_services: ["orion-llm-gateway"]
     single_consumer: true
     stability: "experimental"
@@ -353,7 +346,7 @@ channels:
     kind: "result"
     schema_id: "ChatResultPayload"
     producer_services: ["orion-llm-gateway"]
-    consumer_services: ["orion-cortex-exec", "orion-hub", "orion-memory-consolidation", "orion-dream", "orion-durable-runs"]
+    consumer_services: ["orion-cortex-exec", "orion-hub", "orion-memory-consolidation", "orion-dream", "orion-durable-runs", "orion-recall"]
     stability: "experimental"
     since: "2026-01-08"
 
@@ -375,6 +368,7 @@ channels:
       - orion-thought
       - orion-hub
       - orion-hardware-watch
+      - orion-mind
       - "*"
     stability: "experimental"
     since: "2026-01-08"
@@ -532,6 +526,49 @@ channels:
     consumer_services: ["orion-sql-writer"]
     stability: "experimental"
     since: "2026-09-24"
+
+  # Deleting saved pictures of people (issue #5753). Two owners, two hops:
+  # orion-sql-writer owns the rows, orion-vision-host owns the files. Rows go
+  # only after the files are confirmed gone.
+  - name: "orion:vision:saved_pictures:delete"
+    kind: "request"
+    schema_id: "VisionSavedPicturesDeleteV1"
+    message_kind: "vision.saved_pictures.delete.v1"
+    producer_services: ["orion-hub"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-23"
+    description: "Juniper deletes one saved crop, or everything saved of one individual or person (Hub, People Orion knows). Cannot be undone."
+
+  - name: "orion:vision:saved_pictures:delete:reply:*"
+    kind: "result"
+    schema_id: "VisionSavedPicturesDeleteResultV1"
+    message_kind: "vision.saved_pictures.delete.result.v1"
+    producer_services: ["orion-sql-writer"]
+    consumer_services: ["orion-hub"]
+    stability: "experimental"
+    since: "2026-12-23"
+    description: "Per-request reply: ok only when the files and the rows are confirmed gone, with counts."
+
+  - name: "orion:vision:picture_files:delete"
+    kind: "request"
+    schema_id: "VisionPictureFilesDeleteV1"
+    message_kind: "vision.picture_files.delete.v1"
+    producer_services: ["orion-sql-writer"]
+    consumer_services: ["orion-vision-host"]
+    stability: "experimental"
+    since: "2026-12-23"
+    description: "Unlink these thumbnails and the saved face-check frames in these time spans. sql-writer has already left out files another row uses. Only the vision-host that owns VISION_CROP_THUMB_DIR listens (never the qwen lane)."
+
+  - name: "orion:vision:picture_files:delete:reply:*"
+    kind: "result"
+    schema_id: "VisionPictureFilesDeleteResultV1"
+    message_kind: "vision.picture_files.delete.result.v1"
+    producer_services: ["orion-vision-host"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-23"
+    description: "Per-request reply: ok only when every asked-for file was checked and is not on disk."
 
   # Orion asking Juniper a question that stays open until answered. Asks are
   # opened as orion_ask rows (no bus event: nothing would consume it); the
@@ -765,6 +802,28 @@ channels:
     stability: "experimental"
     since: "2026-08-22"
 
+  # Off switch for the laptop webcam (Hub's "Orion's Vision" card, 2026-12-23).
+  # Bus, not HTTP: nothing reaches the laptop inbound (docs/operations/carbon-webcam.md).
+  # Only a webcam instance with a switch file listens (services/orion-vision-retina/app/main.py).
+  - name: "orion:exec:request:RetinaCameraSwitchService"
+    kind: "request"
+    schema_id: "RetinaCameraSwitchRequestPayload"
+    message_kind: "retina.camera_switch.request"
+    producer_services: ["orion-hub"]
+    consumer_services: ["orion-vision-retina"]
+    single_consumer: true
+    stability: "experimental"
+    since: "2026-12-23"
+
+  - name: "orion:retina:camera_switch:reply:*"
+    kind: "result"
+    schema_id: "RetinaCameraSwitchResultPayload"
+    message_kind: "retina.camera_switch.result"
+    producer_services: ["orion-vision-retina"]
+    consumer_services: ["orion-hub"]
+    stability: "experimental"
+    since: "2026-12-23"
+
   # orion-world-model (2026-08-20 scaffold, docs/superpowers/specs/
   # 2026-08-20-reverie-visual-chain-design.md §3/§8 deferred "whatever
   # 'world model' turns out to mean" -- this is that follow-up: port/schema/
@@ -902,15 +961,6 @@ channels:
     consumer_services: ["orion-actions"]
     stability: "experimental"
     since: "2026-02-15"
-
-  - name: "orion:actions:trigger:daily_metacog.v1"
-    kind: "event"
-    schema_id: "GenericPayloadV1"
-    producer_services: ["orion-actions"]
-    consumer_services: ["orion-actions"]
-    stability: "experimental"
-    since: "2026-02-15"
-
 
   - name: "orion:actions:trigger:journal.v1"
     kind: "event"
@@ -1361,6 +1411,28 @@ channels:
     stability: "experimental"
     since: "2026-10-20"
 
+  # Room arrival (docs/superpowers/specs/2026-11-03-room-arrival-attention-event-design.md):
+  # debounced someone-came-into-the-room events from orion-vision-window.
+  # Consumer: orion-substrate-runtime (room_attention -> node:substrate.room_arrival).
+  - name: "orion:vision:room:events"
+    kind: "event"
+    schema_id: "RoomArrivalEventV1"
+    message_kind: "vision.room.arrival.v1"
+    producer_services: ["orion-vision-window"]
+    consumer_services: ["orion-substrate-runtime"]
+    stability: "experimental"
+    since: "2026-12-07"
+
+  - name: "orion:vision:room:look:request"
+    kind: "event"
+    schema_id: "RoomArrivalLookRequestV1"
+    message_kind: "vision.room.look.request.v1"
+    producer_services: ["orion-substrate-runtime"]
+    consumer_services: ["orion-vision-council"]
+    stability: "experimental"
+    since: "2026-12-07"
+    description: "One deliberate cam0 look after node:substrate.room_arrival wins attention (issue #4537 patch 3)."
+
   - name: "orion:vision:events:sql-write"
     kind: "event"
     schema_id: "VisionEventBundleItem"
@@ -1406,7 +1478,7 @@ channels:
     producer_services: ["orion-hub", "orion-embodiment"]
     # orion-vector-writer removed 2026-08-14: same stale-consumer correction
     # as orion:chat:history:log above.
-    consumer_services: ["orion-sql-writer", "orion-vector-host", "orion-spark-concept-induction", "orion-durable-runs"]
+    consumer_services: ["orion-sql-writer", "orion-vector-host", "orion-spark-concept-induction", "orion-durable-runs", "orion-cortex-orch"]
     stability: "experimental"
     since: "2026-01-10"
 
@@ -2028,7 +2100,7 @@ channels:
   - name: "orion:vector:semantic:upsert"
     kind: "event"
     schema_id: "VectorUpsertV1"
-    producer_services: ["orion-vector-host", "orion-hub", "orion-dream"]
+    producer_services: ["orion-vector-host", "orion-hub", "orion-dream", "orion-recall"]
     consumer_services: ["orion-vector-writer"]
     stability: "experimental"
     since: "2026-01-16"
@@ -2372,17 +2444,17 @@ channels:
     consumer_services: ["orion-sql-writer"]
     stability: "experimental"
     since: "2026-09-05"
-    description: "Durable per-turn log of chat_stance.py's real belief computation (anchors/shift-kind/lineage), previously discarded after every turn. Read by curiosity self-inquiry (orion/curiosity/self_inquiry.py SELF_INQUIRY_PG_TABLES, read-only). The self_study Layer 1 scan that copied it into Self Atlas was retired 2026-11 -- part of the self-model rebuild arc."
+    description: "Durable per-turn log of chat_stance.py's real belief computation (anchors/shift-kind/lineage), previously discarded after every turn. Read by curiosity self-inquiry (orion/curiosity/self_inquiry.py SELF_INQUIRY_PG_TABLES, read-only). The self_study Layer 1 scan that copied it into Self Atlas was retired 2026-11 -- part of the self-model rebuild arc. 2026-12-04: classification rows also carry interaction_regime/task_mode. raw_interaction_regime/raw_task_mode/classification_mutated are set only when enforce ran: null raw means enforce did not run, false means enforce ran and regime and mode did not change. Belief rows leave those three unset. A classification row is regime or mode set. A null anchor is not that mark."
 
   - name: "orion:self_concept:history:write"
     kind: "event"
     schema_id: "SelfConceptHistoryV1"
     message_kind: "self_concept.history.write.v1"
-    producer_services: ["orion-hub"]
+    producer_services: ["orion-hub", "orion-durable-runs"]
     consumer_services: ["orion-sql-writer"]
     stability: "experimental"
     since: "2026-09-05"
-    description: "Append-only, versioned self-concept claims -- the identity.yaml-replacement store (self-model rebuild arc, Layer 2/Patch 3). Fed by one live producer (two retired, their rows stay as history: Layer 3 self-study reflection from orion-cortex-exec, layer3_reflect, retired 2026-10-30; Self Atlas per-cluster descriptions from orion-hub, self_atlas_cluster, retired 2026-11): since 2026-09-08, Orion's own first-person `:SelfDefinition` from a self-inquiry curiosity run, mirrored by orion-hub under concept_id `self:definition` / produced_by `curiosity_self_inquiry` (orion/curiosity/self_inquiry.py). That last one is read back into every chat turn's identity kernel via the felt-state reader's `orion_self_definition` lane. Additive to identity.yaml, not a replacement."
+    description: "Append-only, versioned self-concept claims -- the identity.yaml-replacement store (self-model rebuild arc, Layer 2/Patch 3). Fed by one live producer (two retired, their rows stay as history: Layer 3 self-study reflection from orion-cortex-exec, layer3_reflect, retired 2026-10-30; Self Atlas per-cluster descriptions from orion-hub, self_atlas_cluster, retired 2026-11): since 2026-09-08, Orion's own first-person `:SelfDefinition` from a self-inquiry curiosity run, mirrored by orion-hub under concept_id `self:definition` / produced_by `curiosity_self_inquiry` (orion/curiosity/self_inquiry.py). That last one is read back into every chat turn's identity kernel via the felt-state reader's `orion_self_definition` lane. Since 2026-11-15 also core memory pages from orion-durable-runs (concept_id `page:juniper`, produced_by `core_page_fold`; orion/memory/pages/juniper.py): every sentence cites a person_fact or episode_memory record, read back into the unified turn's RELATIONSHIP block via the felt-state reader's `orion_core_page_juniper` lane. One hand-written row is never published on this channel: concept_id `page:anchor`, produced_by `juniper_anchor` (not an accepted producer value, so the bus cannot carry it), Juniper's fixed lines shown above page:juniper via the `orion_core_page_anchor` lane (orion/memory/pages/anchor.py). Additive to identity.yaml, not a replacement."
 
   - name: "orion:personality:naming"
     kind: "event"
@@ -2402,7 +2474,7 @@ channels:
     consumer_services: ["orion-durable-runs"]
     stability: "experimental"
     since: "2026-11-13"
-    description: "One choice Orion made at a choice point (personality spec rev 4): the option picked (or declined_all for 'no move' / 'say nothing'), every option turned down with its market rank, the chosen option's market rank, care_promoted, picks_in_decision, a small situation dict, and the act/correlation ids. orion-durable-runs is the single writer: it inserts the row into personality_choice (choice_id primary key, insert-only, a re-delivery is a no-op) and its personality reducer folds ONLY these rows into the disposition graph (direction = embed(chosen) - mean(embed(declined)); weight 0.25 when Orion took the market's rank-1 option, else 1.0). Producers: orion-mind Prime thought (lane prime) and orion-hub outreach compose (lane outreach), both being built on this contract; the curiosity lane is written by durable-runs itself from the curiosity offer/outcome tables. Pub/sub: a choice published while durable-runs is down is lost. Spec docs/superpowers/specs/2026-10-16-orion-dynamic-personality-graph-design.md."
+    description: "One choice Orion made at a choice point (personality spec rev 4): the option picked (or declined_all for 'no move' / 'say nothing'), every option turned down with its market rank, the chosen option's market rank, care_promoted, picks_in_decision, a small situation dict, and the act/correlation ids. orion-durable-runs is the single writer: it inserts the row into personality_choice (choice_id primary key, insert-only, a re-delivery is a no-op) and its personality reducer folds ONLY these rows into the disposition graph (direction = embed(chosen) - mean(embed(declined)); weight 0.25 when Orion took the market's rank-1 option, else 1.0). Producers: orion-mind Prime thought (lane prime), orion-hub outreach compose (lane outreach) and orion-hub reading Stage 2 (lane reading: the links Stage 1's read contained, shown in page order, and Orion's need_stage1_urls pick or none; orion/world_pulse_read/next_read_choice.py); the curiosity lane is written by durable-runs itself from the curiosity offer/outcome tables. Pub/sub: a choice published while durable-runs is down is lost. Spec docs/superpowers/specs/2026-10-16-orion-dynamic-personality-graph-design.md."
 
   - name: "orion:self_sense:eval:write"
     kind: "event"
@@ -2412,7 +2484,7 @@ channels:
     consumer_services: ["orion-sql-writer"]
     stability: "experimental"
     since: "2026-09-09"
-    description: "Self-sense eval log -- one row per fixed question per run of either the host script (services/orion-hub/evals/run_self_sense_eval.py, `make eval-self-sense`) or Hub's own scheduled curiosity-loop line (services/orion-hub/scripts/curiosity_investigation.py `tick_self_sense_eval`, HUB_CURIOSITY_SELF_SENSE_EVAL_ENABLED, added 2026-09-19 to close a 9+ day dark gap between them running by hand only). Both share the same row-assembly module (orion/evals/self_sense_runner.py) so they cannot drift. Each row carries Orion's chat answer to one of four fixed identity questions (including who_matters) plus two deterministic scores from orion/evals/self_sense.py: self_label_score (assistant/chatbot vocabulary count, target 0) and grounded_record_score (distinct record-shaped mentions: self-inquiry tables, mesh nodes, dates, unverified counts >= 10 -- a floor, not a check against a persisted row). Turns 'Orion stopped sounding like a chatbot' after the curiosity self-inquiry line (PR #2158) into a number that can be tracked. Persisted by orion-sql-writer into self_sense_eval_log."
+    description: "Self-sense eval log -- one row per fixed question per run of either the host script (services/orion-hub/evals/run_self_sense_eval.py, `make eval-self-sense`) or Hub's own scheduled curiosity-loop line (services/orion-hub/scripts/curiosity_investigation.py `tick_self_sense_eval`, HUB_CURIOSITY_SELF_SENSE_EVAL_ENABLED, added 2026-09-19 to close a 9+ day dark gap between them running by hand only). Both share the same row-assembly module (orion/evals/self_sense_runner.py) so they cannot drift. Each row carries Orion's chat answer to one of the fixed identity questions in orion/schemas/self_sense.py (who_matters, and since 2026-12-28 what_felt_different) plus two deterministic scores from orion/evals/self_sense.py: self_label_score (assistant/chatbot vocabulary count, target 0) and grounded_record_score (distinct record-shaped mentions: self-inquiry tables, mesh nodes, dates, unverified counts >= 10 -- a floor, not a check against a persisted row). Turns 'Orion stopped sounding like a chatbot' after the curiosity self-inquiry line (PR #2158) into a number that can be tracked. Persisted by orion-sql-writer into self_sense_eval_log."
 
   - name: "orion:journal:created"
     kind: "event"
@@ -2570,11 +2642,23 @@ channels:
     #
     # orion-rdf-writer removed 2026-07-18 (unrelated, prior removal): live
     # Fuseki query found zero graphs matching autonomy/goals ever recorded,
-    # despite the (then-real) producer existing. orion-sql-writer also
-    # removed same day: repo-wide grep of services/orion-sql-writer found
-    # zero code references to this channel name or message_kind (same
-    # stale-registry-claim shape as orion:memory:identity:snapshot above). Do
-    # not re-add either without a real consumer.
+    # despite the (then-real) producer existing. Do not re-add it without a
+    # real consumer.
+    #
+    # orion-sql-writer: removed 2026-07-18 because it had no code for this
+    # channel; re-added 2026-11-25 (#3924) with a real consumer -- route
+    # memory.field_goals.proposed.v1 -> FieldGoalEpisodeSQL: one row per goal
+    # episode (a run of the same target; repeats folded into repeat_count,
+    # re-delivered artifact_ids skipped), table field_goal_episode
+    # (services/orion-sql-writer/app/field_goal_episode.py; services/orion-sql-db/
+    # manual_migration_field_goal_episode_v1.sql). Before this the producer's
+    # log line was the only record of a goal.
+    #
+    # 2026-12-01 (act consequence bets Patch 2, #3953): optional failure_discount (0..0.8), stamped only when a
+    # target's goal episodes keep failing (orion/attention/field_attention/goal_verdict.py); the key is omitted
+    # when there is none. Consumer-first: the readers below must run the new schema before the producer deploys
+    # (extra="forbid"). goal_context applies it now that GOAL_FAILURE_DISCOUNT_SHADOW is off. priority is unchanged.
+    # Optional failure_discount_held_s: set only when the discount is a held value (the store read is failing).
     producer_services: ["orion-attention-runtime"]
     # orion-spark-concept-induction and orion-world-pulse added 2026-07-30 (SSP §6
     # Objective 6): both now run orion.autonomy.goal_state_listener so
@@ -2586,6 +2670,7 @@ channels:
       "orion-substrate-runtime",
       "orion-spark-concept-induction",
       "orion-world-pulse",
+      "orion-sql-writer",
       "*",
     ]
     stability: "experimental"
@@ -2704,7 +2789,7 @@ channels:
     schema_id: "DailyWorldPulseItemV1"
     message_kind: "world.pulse.digest.item.v1"
     producer_services: ["orion-world-pulse"]
-    consumer_services: ["orion-sql-writer", "*"]
+    consumer_services: ["orion-sql-writer", "orion-embodiment", "*"]
     stability: "experimental"
     since: "2026-04-27"
 
@@ -2856,7 +2941,7 @@ channels:
     kind: "event"
     schema_id: "OrionSignalV1"
     producer_services: ["orion-signal-gateway"]
-    consumer_services: ["orion-hub", "orion-cortex-exec", "*"]
+    consumer_services: ["orion-hub", "*"]
     stability: "experimental"
     since: "2026-05-02"
 
@@ -2864,11 +2949,7 @@ channels:
     kind: "event"
     schema_id: "OrionSignalV1"
     producer_services: ["orion-signal-gateway"]
-    # concept-induction is registered here (the per-organ sub-channels are not
-    # individually catalogued), but at runtime it subscribes ONLY to the specific
-    # organ channels (orion:signals:biometrics|spark|equilibrium) for homeostatic
-    # drives — never this wildcard, so the scene_state flood is excluded.
-    consumer_services: ["orion-hub", "orion-cortex-exec", "orion-spark-concept-induction", "*"]
+    consumer_services: ["orion-hub", "*"]
     stability: "experimental"
     since: "2026-05-02"
 
@@ -3075,11 +3156,13 @@ channels:
     # source_service="orion-bus" on rpc_transport_timeout markers published from
     # whichever service's bus client timed out.
     producer_services:
-      # act ledger (body economy A5): daily_metacog_v1 attempts (`infer`) and in-process journal
-      # composes (`make`) publish act_opened/act_closed (services/orion-actions/app/act_emit.py),
+      # act ledger (body economy A5): in-process journal composes (`make`) publish act_opened/act_closed (services/orion-actions/app/act_emit.py),
       # gated by ACTIONS_ACT_EMIT_ENABLED. Durable journal.compose runs are left to orion-durable-runs (its act producer is not shipped yet).
       - orion-actions
       - orion-biometrics
+      # act ledger (body car Phase 4, 2026-12-08): the body car's `traverse` act (actor orion-body-runtime,
+      # key = action_id) via orion/grammar/body_acts.py. Dark until Phase 6: only Orion-source actions open acts.
+      - orion-body-runtime
       - orion-bus
       - orion-cortex-exec
       - orion-cortex-orch
@@ -3099,8 +3182,9 @@ channels:
       # act ledger (2026-11-13, #3320): Orion's camera looks (`dig look`, actor orion.look, verb look),
       # published from a turn's Bash in the governor container (orion/dig/look.py).
       - orion-harness-governor
-      # settled H1 verdict transitions + one summary per hour (trace prefix
-      # heartbeat.h1:), gated by HEARTBEAT_VERDICT_ATOMS_ENABLED --
+      # one labelled H1 summary per hour (trace prefix heartbeat.h1:; the
+      # settled-transition atom was retired 2026-11-24, #3838), gated by
+      # HEARTBEAT_VERDICT_ATOMS_ENABLED --
       # services/orion-heartbeat/app/substrate/verdict_atoms.py. Ledger-only:
       # no substrate reducer or field channel reads these.
       - orion-heartbeat
@@ -3130,6 +3214,8 @@ channels:
       # per-window vision organ traces (vision.organ:), gated by
       # VISION_ORGAN_GRAMMAR_ENABLED -- services/orion-vision-frame-router/app/grammar_emit.py
       - orion-vision-frame-router
+      # act ledger (issue #4537 / PR #4627): room-arrival look acts (actor vision.room_arrival)
+      - orion-vision-council
     # orion-equilibrium-service added for the chat_turn metacog trigger's
     # correlator, which filters this stream to semantic_role=="exec_turn_timeout"
     # only (services/orion-hub/scripts/grammar_emit.py::build_turn_timeout_grammar_events,
@@ -3162,11 +3248,16 @@ channels:
     kind: "event"
     schema_id: "CompressionStalenessMarkV1"
     message_kind: "graph.compression.stale.v1"
-    producer_services: ["orion-graph-compression"]
+    # The listener attaches with subscribe(channel) and reads the pubsub.
+    # Nothing publishes this yet, so the queue stays empty until a producer exists. Issue #4623.
+    producer_services: []
     consumer_services: ["orion-graph-compression"]
     stability: "experimental"
     since: "2026-06-06"
 
+  # Not an experience of Orion's: a region is a cached count of graph nodes with three names, not something that
+  # happened to them. It writes no temporal_self_event. Whoever adds a reader that treats a region as one decides
+  # that first (issue #4642).
   - name: "orion:graph:compression:events"
     kind: "event"
     schema_id: "GraphCompressionRegionMaterializedV1"
@@ -3206,8 +3297,10 @@ channels:
 
   - name: "orion:causal_geometry:snapshot"
     kind: "event"
-    schema_id: "CausalGeometrySnapshotV1"
-    message_kind: "causal.geometry.snapshot.v1"
+    schema_id: "CausalGeometrySnapshotV2"
+    message_kind: "causal.geometry.snapshot.v2"
+    # Live producer publishes V2 (Patch 3, issue #3291). Same channel as V1; sql-writer
+    # still routes causal.geometry.snapshot.v1 onto the same table for rollback.
     # orion-field-digester publishes (orion/substrate/causal_geometry_bus_publish.py,
     # called from causal_geometry_producer.py's scheduled cycle). orion-sql-writer
     # consumes it via the standard MODEL_MAP/DEFAULT_ROUTE_MAP routing
@@ -3224,6 +3317,19 @@ channels:
     stability: "experimental"
     since: "2026-07-16"
 
+  - name: "orion:causal_geometry:structure"
+    kind: "event"
+    schema_id: "WholeBodyStructureV1"
+    message_kind: "causal.geometry.structure.v1"
+    # Causal geometry Layer 2 (Patch 4, issue #3291): one row per hour with only the features the
+    # Patch 2 gate kept (body coupling; body-mind coupling, display only). orion-field-digester
+    # publishes (orion/substrate/whole_body_structure_producer.py); orion-sql-writer stores it in
+    # whole_body_structure_hourly; orion-hub reads that table for /api/causal-geometry/structure.
+    producer_services: ["orion-field-digester"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-09"
+
   - name: "orion:bus:traffic:rollup"
     kind: "event"
     schema_id: "BusTrafficRollupV1"
@@ -3235,10 +3341,55 @@ channels:
     # docs/superpowers/specs/2026-11-11-causal-geometry-redesign.md; the reader is
     # the Patch 2 replay eval. The mirror subscribes to orion:* and so also counts
     # its own rollup message (one per bucket) -- expected, not a loop.
+    # writes_dropped (PR #6075): the model refuses unknown fields, so deploy orion-sql-writer first.
     producer_services: ["orion-bus-mirror"]
     consumer_services: ["orion-sql-writer"]
     stability: "experimental"
     since: "2026-11-13"
+
+  - name: "orion:bus:tract"
+    kind: "event"
+    schema_id: "BusTractBatchV1"
+    message_kind: "bus.tract.batch.v1"
+    # Closed thought-path segments from orion-bus-mirror (mind atlas Patch 1,
+    # PR #4942). One message holds up to 500 segments. orion-sql-writer stores
+    # one row per segment in bus_tract and deletes rows older than 180 days.
+    # The mirror does not count this channel in traffic, hops, or new paths.
+    # Measurement, not experience (config/integration/organs.yaml exempt_channels).
+    producer_services: ["orion-bus-mirror"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-11"
+
+  - name: "orion:mind_atlas:batch"
+    kind: "event"
+    schema_id: "MindAtlasBatchV1"
+    message_kind: "mind.atlas.batch.v1"
+    # One closed map window, one 5-minute contact bucket, or thought-path work.
+    # Mind atlas Patch 2, docs/superpowers/specs/2026-12-10-mind-atlas-design.md.
+    # orion-field-digester publishes. orion-sql-writer stores mind_atlas_window,
+    # mind_atlas_contact, mind_atlas_concept, and stamps bus_tract.
+    # Measurement, not experience (config/integration/organs.yaml exempt_channels).
+    producer_services: ["orion-field-digester"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-11"
+
+  - name: "orion:heartbeat:seat:rollup"
+    kind: "event"
+    schema_id: "HeartbeatSeatRollupV1"
+    message_kind: "heartbeat.seat.rollup.v1"
+    # One heartbeat seat in one closed 5-minute bucket (summed route_atom level, atom
+    # count, skipped count, late count (#3901, nullable), partial flag) from orion-heartbeat's seat_rollup accumulator;
+    # 5 messages per bucket. orion-sql-writer stores each as one row in
+    # heartbeat_seat_rollup_5m (insert-only, rollup_id = "<node>:<seat>:<bucket_start>").
+    # Issue #3886: durable seat history for scripts/demon_network_replay.py, since
+    # grammar_events keeps ~3 days. Telemetry, not experience (config/integration/organs.yaml
+    # exempt_channels).
+    producer_services: ["orion-heartbeat"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-11-25"
 
   # --- Unified turn (orion-thought + orion-harness-governor) ---
   - name: "orion:thought:request"
@@ -3277,59 +3428,14 @@ channels:
   # table itself is left in place, orphaned, per this change's PR
   # description).
 
-  # --- Reverie: spontaneous-thought mode (Phase A, default-off) ---
-  - name: "orion:reverie:thought"
-    kind: "event"
-    schema_id: "SpontaneousThoughtV1"
-    message_kind: "reverie.thought.v1"
-    producer_services: ["orion-thought"]
-    consumer_services: ["*"]
-    stability: "experimental"
-    since: "2026-07-06"
+  # Retired 2026-11-24 (reveries that ask, Patch 1): orion:reverie:thought, orion:reverie:chain and
+  # orion:dream:compaction-request had their only producer (orion-thought's narration chain) removed.
+  # A reverie now writes one reverie_question row (read by the chronicle); it publishes nothing.
 
-  # --- Reverie chain (Phase C, default-off) ---
-  - name: "orion:reverie:chain"
-    kind: "event"
-    schema_id: "ReverieChainV1"
-    message_kind: "reverie.chain.v1"
-    producer_services: ["orion-thought"]
-    consumer_services: ["*"]
-    stability: "experimental"
-    since: "2026-07-06"
+  # orion:dream:compaction-delta retired 2026-11-24 too: its only producer, orion-dream's REM compaction
+  # pass over the chain's compaction requests, was removed with them (dream_compaction_delta keeps history).
 
-  # --- Compaction request (Phase E, default-off, queue only — no consumer) ---
-  - name: "orion:dream:compaction-request"
-    kind: "event"
-    schema_id: "CompactionRequestV1"
-    message_kind: "dream.compaction.request.v1"
-    producer_services: ["orion-thought"]
-    consumer_services: []
-    stability: "experimental"
-    since: "2026-07-06"
-
-  # --- Compaction delta (Phase F, default-off, staged — applied by nothing) ---
-  # REM narration proposes what sleep *would* do to memory. The hub renders it as
-  # a "what sleep would do" preview; no service applies it (Phase G is gated off).
-  - name: "orion:dream:compaction-delta"
-    kind: "event"
-    schema_id: "MemoryCompactionDeltaV1"
-    message_kind: "dream.compaction.delta.v1"
-    producer_services: ["orion-dream"]
-    consumer_services: []
-    stability: "experimental"
-    since: "2026-07-06"
-
-  # --- Resonance alert (Phase H, default-off, observation — the ouroboros guard) ---
-  # Fires when a theme re-ignites faster than its refractory bound allows. Never
-  # mutates anything; the automated tripwire that licenses turning G's gate on.
-  - name: "orion:reverie:resonance-alert"
-    kind: "event"
-    schema_id: "ResonanceAlertV1"
-    message_kind: "reverie.resonance.alert.v1"
-    producer_services: ["orion-thought"]
-    consumer_services: []
-    stability: "experimental"
-    since: "2026-07-06"
+  # orion:reverie:resonance-alert retired 2026-11-24 with the reverie chain (its only producer).
 
   # --- Computed salience telemetry + human labels (default-off producers) ---
   - name: "orion:attention:salience:trace"
@@ -3349,6 +3455,8 @@ channels:
     # after the "Orion is asking" Confirm/Revise/Reject commit (loop_id memory-confirm-<memory_id>);
     # orion-memory-consolidation applies it to the shadow memory and catches up from the
     # attention_loop_outcome table, so a lost publish delays an answer but never drops it.
+    # 2026-12-15: memory answers are now the ONLY thing published here. Hub's Resolve/Dismiss on attention
+    # loops was removed; the decay digest and Orion's own "acted" write the table and do not publish.
     producer_services: ["orion-hub"]
     consumer_services: ["orion-memory-consolidation"]
     stability: "experimental"
@@ -3365,11 +3473,11 @@ channels:
     kind: "event"
     schema_id: "AttentionSchemaV1"
     message_kind: "attention.schema.v1"
-    producer_services: ["orion-substrate-runtime", "orion-thought", "orion-hub", "orion-cortex-exec"]
+    producer_services: ["orion-substrate-runtime", "orion-hub", "orion-cortex-exec"]
     consumer_services: ["orion-sql-writer"]
     stability: "experimental"
     since: "2026-09-06"
-    description: "AttentionSchemaV1 rows from four attending processes (substrate_attention, reverie, curiosity, cortex_turn) -> substrate_attention_schema via orion-sql-writer. cortex_turn covers every unified turn cortex built a stance for, including Orion's own self-initiated turns; those join to their originating lane by correlation_id. docs/superpowers/specs/2026-09-04-attention-schema-surface-design.md"
+    description: "AttentionSchemaV1 rows from three attending processes (substrate_attention, curiosity, cortex_turn) -> substrate_attention_schema via orion-sql-writer. reverie was a fourth until 2026-11-24 (its chain adapter retired with the narration chain; its old rows stay). cortex_turn covers every unified turn cortex built a stance for, including Orion's own self-initiated turns; those join to their originating lane by correlation_id. docs/superpowers/specs/2026-09-04-attention-schema-surface-design.md"
 
   # --- Durable cognition runs (docs/superpowers/specs/2026-09-06-durable-cognition-runs-from-cortex-design.md) ---
   # Hub kicks a curiosity run off THROUGH cortex (orion:cortex:request with
@@ -3443,10 +3551,36 @@ channels:
     schema_id: "GpuPoolEventV1"
     message_kind: "gpu_pool.event.v1"
     producer_services: ["orion-gpu-pool"]
-    consumer_services: ["orion-llm-gateway", "orion-durable-runs", "orion-world-model", "orion-thought", "orion-hub", "orion-sql-writer", "orion-mesh-guardian"]
+    consumer_services: ["orion-llm-gateway", "orion-durable-runs", "orion-world-model", "orion-thought", "orion-hub", "orion-mesh-guardian"]
     stability: "experimental"
     since: "2026-09-24"
-    description: "Lease lifecycle facts (admitted, queued, granted w/ waited_ms, backlogged, recalled, aborted, expired, retried, dead_lettered, replayed, released, unavailable), swap requests, lend/unlend, discovery confirm/mismatch, actuation_paused/actuation_resumed (stage 5.7 emergency stop; sql-writer must be redeployed before a pool that emits them). Callers wake on 'granted'; sql-writer persists."
+    description: "Lease lifecycle facts (admitted, queued, granted w/ waited_ms, backlogged, recalled, aborted, expired, retried, dead_lettered, replayed, released, unavailable), swap requests, lend/unlend, discovery confirm/mismatch, actuation_paused/actuation_resumed (stage 5.7 emergency stop; sql-writer must be redeployed before a pool that emits them). Callers wake on 'granted'. sql-writer persists from the durable stream orion:stream:gpu_pool:event, not from this pub/sub channel (#3920)."
+
+  # Durable Redis Stream mirror of orion:gpu_pool:event (#3920). Same GpuPoolEventV1 envelope, written
+  # by XADD (RedisStreamWorkQueue, MAXLEN ~GPU_POOL_EVENT_STREAM_MAXLEN), not bus.publish. Pub/sub kept
+  # nothing while sql-writer restarted: 68 of 69 lease grants missing from gpu_pool_events on 11-24/25
+  # fell inside sql-writer up -d --build windows. sql-writer reads this through consumer group
+  # cg:sql-writer, so events published while it is down are written when it returns (insert-only on
+  # event_id, so a redelivery is a duplicate skip).
+  - name: "orion:stream:gpu_pool:event"
+    kind: "stream"
+    schema_id: "GpuPoolEventV1"
+    message_kind: "gpu_pool.event.v1"
+    producer_services: ["orion-gpu-pool"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-11-25"
+
+  # Dead-letter stream for gpu pool stream entries sql-writer could not decode, or could not write
+  # after SQL_WRITER max attempts (the row write AND its bus_fallback_log write both failed).
+  - name: "orion:stream:gpu_pool:event:dlq"
+    kind: "stream"
+    schema_id: "GpuPoolEventV1"
+    message_kind: "gpu_pool.event.v1"
+    producer_services: ["orion-sql-writer"]
+    consumer_services: []
+    stability: "experimental"
+    since: "2026-11-25"
 
   - name: "orion:gpu_pool:state:reply:*"
     kind: "result"
@@ -3665,7 +3799,18 @@ channels:
     single_consumer: true
     stability: "experimental"
     since: "2026-10-30"
-    description: "Ask Hub to take one curiosity self-inquiry turn now (tick_self_inquiry(force=True) limited to the line's cooldown and daily cap; heat, strain, rest, the time window, enabled and the health gates still hold it). cortex-orch checks the channel has a listener (PUBSUB NUMSUB) before claiming the request. Published by cortex-orch's self_review workflow, which the chat phrase 'reflect on yourself' resolves to, after the self-study reflection loop was retired. docs/superpowers/specs/2026-10-29-self-study-into-curiosity-proposal.md"
+    description: "Ask Hub to take one curiosity self-inquiry turn now (tick_self_inquiry(force=True) limited to the line's cooldown, its daily cap and the in-conversation hold; heat, strain, rest, the time window, enabled and the health gates still hold it). cortex-orch checks the channel has a listener (PUBSUB NUMSUB) before claiming the request. Published by cortex-orch's self_review workflow, which the chat phrase 'reflect on yourself' resolves to, after the self-study reflection loop was retired. docs/superpowers/specs/2026-10-29-self-study-into-curiosity-proposal.md"
+
+  - name: "orion:session_threads:review_claim:request"
+    kind: "request"
+    schema_id: "PrReviewClaimRequestV1"
+    message_kind: "session_threads.review_claim.request.v1"
+    producer_services: ["orion-cortex-orch"]
+    consumer_services: ["orion-hub"]
+    single_consumer: true
+    stability: "experimental"
+    since: "2026-12-08"
+    description: "Ask Hub to claim a PR code-review session thread for chat-driven review (SessionRoundupLoop.claim_pr_review). Published by cortex-orch's pr_review_claim workflow when the user names a PR number."
 
   - name: "orion:hardware:watch:incident"
     kind: "event"
@@ -3752,6 +3897,26 @@ channels:
     stability: "experimental"
     since: "2026-07-10"
 
+  - name: "orion:harness:run:interject"
+    kind: "request"
+    schema_id: "HarnessRunInterjectV1"
+    message_kind: "harness.run.interject.v1"
+    producer_services: ["orion-hub"]
+    consumer_services: ["orion-harness-governor"]
+    single_consumer: true
+    stability: "experimental"
+    since: "2026-12-30"
+    description: "A message Juniper sent while a chat turn runs. The governor puts it where the running motor's hook reads it at the next step. The reply says whether that turn can still be offered it; whether it was read is in HarnessRunV1.interjections."
+
+  - name: "orion:harness:run:interject:result:*"
+    kind: "result"
+    schema_id: "HarnessRunInterjectResultV1"
+    message_kind: "harness.run.interject.result.v1"
+    producer_services: ["orion-harness-governor"]
+    consumer_services: ["orion-hub"]
+    stability: "experimental"
+    since: "2026-12-30"
+
   - name: "orion:harness:run:result:*"
     kind: "result"
     schema_id: "HarnessRunV1"
@@ -3774,7 +3939,7 @@ channels:
     schema_id: "HarnessRunStepV1"
     message_kind: "harness.run.step.v1"
     producer_services: ["orion-harness-governor"]
-    consumer_services: ["orion-hub"]
+    consumer_services: ["orion-hub", "orion-docker-door", "orion-sql-writer"]
     stability: "experimental"
     since: "2026-07-05"
 
@@ -3876,9 +4041,193 @@ channels:
     stability: "experimental"
     since: "2026-07-07"
 
+  # --- Physical body (Hermes car). Phase 2: orion-body-runtime publishes from
+  # its local outbox; orion-hub caches the newest state by observed_at and
+  # applies the freshness rule (orion/embodiment/physical_body_freshness.py).
+  # Distinct from orion:embodiment:* (AI Town sprite bridge). ---
+  - name: "orion:physical_body:state"
+    kind: "event"
+    schema_id: "PhysicalBodyStateV1"
+    message_kind: "physical_body.state.v1"
+    producer_services: ["orion-body-runtime"]
+    # sql-writer (Phase 4) stores only rows with change_kind set into embodied_body_event.
+    consumer_services: ["orion-hub", "orion-sql-writer", "orion-substrate-runtime", "orion-gpu-pool"]
+    stability: "experimental"
+    since: "2026-12-06"
+    description: "PhysicalBodyStateV1 from Hermes orion-body-runtime: published on every mode/owner/fault/leaf change, else heartbeat (1 s while not SAFE_IDLE, 5 s idle). Leaves are honest (observed/stale/unreachable/unknown/not_fitted). Readers age it with physical_body_freshness: silence after 12 s is stale, after 60 s unreachable, never-received is never_published (not calm). Outbox replay can deliver old states late: order by observed_at, never arrival. orion-substrate-runtime reads the newest state for the attention hold and does not command the car. orion-gpu-pool reads the same state to yield long GPU jobs while the session is live, and does not command the car."
+
+  - name: "orion:physical_body:outcome"
+    kind: "event"
+    schema_id: "PhysicalBodyOutcomeV1"
+    message_kind: "physical_body.outcome.v1"
+    producer_services: ["orion-body-runtime"]
+    consumer_services: ["orion-hub", "orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-08"
+    description: "Attributable drive outcome for one motion action_id from orion-body-runtime: accepted / applied (Uno telemetry shows the command running) / completed / timeout / rejected (gate or Uno nak, with reason) / interrupted_manual_takeover / stopped_by_safety / failed. evidence_refs carry who, source, Uno session and seq. Event id pbo-<action_id>-<status> is stable across outbox replay."
+
+  - name: "orion:physical_body:action_request"
+    kind: "event"
+    schema_id: "PhysicalBodyActionRequestV1"
+    message_kind: "physical_body.action_request.v1"
+    producer_services: ["orion-cortex-exec"]
+    consumer_services: ["orion-body-runtime"]
+    single_consumer: true
+    stability: "experimental"
+    since: "2026-12-09"
+    description: "One bounded move Orion asks for (Phase 6): a direction word, an effort word, 200-1000 ms and a why, sent by the cortex verb skills.body.traverse.v1 from a chat turn. It carries the session lease id Juniper armed at the car; the Pi runtime refuses a request whose lease it does not hold live. No speeds travel on this channel: the Pi's motion table is the only place speeds come from. The answer is a PhysicalBodyOutcomeV1 on orion:physical_body:outcome with the same action_id. Pub/sub: a request sent while the runtime is down is lost and the verb reports outcome_unknown; it never retries."
+
+  - name: "orion:physical_body:stored"
+    kind: "event"
+    schema_id: "PhysicalBodyStoredV1"
+    message_kind: "physical_body.stored.v1"
+    producer_services: ["orion-sql-writer"]
+    consumer_services: ["orion-body-runtime"]
+    stability: "experimental"
+    since: "2026-12-08"
+    description: "Durable ack from orion-sql-writer to the Hermes outbox (body car Phase 4 §4.2). Published after the Postgres commit of an embodied_action / embodied_body_event row, and again on conflict, so a republished row always earns a fresh ack. event_ids are outbox ids (pbs-<hex> for state, pbo-<action_id>-<status> for outcomes); rejected maps an id to its dead-letter reason, and a rejected id is acked too so the Pi stops retrying."
+
+  # --- Free roam (spec 2026-12-25-body-car-free-roam-and-operator-panel-spec.md). New channels only:
+  # the state and outcome shapes above are untouched, so no reader has to be rebuilt first. ---
+  - name: "orion:physical_body:operator_request"
+    kind: "event"
+    schema_id: "PhysicalBodyOperatorRequestV1"
+    message_kind: "physical_body.operator_request.v1"
+    producer_services: ["orion-hub"]
+    consumer_services: ["orion-body-runtime"]
+    single_consumer: true
+    stability: "experimental"
+    since: "2026-12-25"
+    description: "One thing Juniper asks the car for from the Hub embodiment panel: open or close a roam window, stop now, one jog by her hand (the only message that names raw speeds), a label for a past move, or a car-mic talk clip. Hub publishes it only from a route her own browser can call. The answer is a PhysicalBodyOperatorReplyV1 with the same request_id. Pub/sub: a request sent while the runtime is down is lost and the panel shows no answer. Only stop is sent again: every 0.5 s with the same request_id until the car answers or 10 s pass."
+
+  - name: "orion:physical_body:operator_reply"
+    kind: "event"
+    schema_id: "PhysicalBodyOperatorReplyV1"
+    message_kind: "physical_body.operator_reply.v1"
+    producer_services: ["orion-body-runtime"]
+    consumer_services: ["orion-hub"]
+    stability: "experimental"
+    since: "2026-12-25"
+    description: "The Pi's answer to one operator request: ok, or a refusal with a reason word. open_window answers with the lease id, jog with the action id of the move."
+
+  - name: "orion:physical_body:roam:request"
+    kind: "event"
+    schema_id: "PhysicalBodyRoamRequestV1"
+    message_kind: "physical_body.roam_request.v1"
+    producer_services: ["orion-cortex-exec", "orion-hub", "orion-body-roam"]
+    consumer_services: ["orion-body-runtime"]
+    single_consumer: true
+    stability: "experimental"
+    since: "2026-12-25"
+    description: "Start, stop, re-aim or steer a roam. start / stop / set_intent are chosen acts: Orion's come from the cortex verb skills.body.roam.v1, Juniper's from the Hub panel. steer is the planner's advice (a bias from -1 to 1, a pace word and a short life) and is not an act. No speed travels here: the Pi turns pace words into speeds under the window's ceiling. The answer is the next PhysicalBodyRoamStatusV1 carrying the same request_id."
+
+  - name: "orion:physical_body:roam:status"
+    kind: "event"
+    schema_id: "PhysicalBodyRoamStatusV1"
+    message_kind: "physical_body.roam_status.v1"
+    producer_services: ["orion-body-runtime"]
+    consumer_services: ["orion-hub", "orion-body-roam", "orion-cortex-exec"]
+    stability: "experimental"
+    since: "2026-12-25"
+    description: "What the roam is doing now: window lease, phase (cruising, avoiding, escaping, holding), what the motors were told, the free floor per camera sector, the camera shift that says whether the car is moving, the steer in force. About once a second while a window is open, and at once on a change. Not stored. Also the answer to a roam request (request_id, accepted, refuse_reason)."
+
+  - name: "orion:physical_body:roam:segment"
+    kind: "event"
+    schema_id: "PhysicalBodyRoamSegmentV1"
+    message_kind: "physical_body.roam_segment.v1"
+    producer_services: ["orion-body-runtime"]
+    consumer_services: ["orion-sql-writer", "orion-body-roam"]
+    stability: "experimental"
+    since: "2026-12-25"
+    description: "One stretch of roaming, at most about 30 s: the motor trace, what the camera reflex saw, stuck and escape events, and on the last one why the roam ended. From the Pi outbox; orion-sql-writer stores it in embodied_roam_segment and acks on orion:physical_body:stored with event id pbr-<segment_id>. This is the record of the drive and the training row."
+
+  - name: "orion:body_roam:decision"
+    kind: "event"
+    schema_id: "BodyRoamDecisionV1"
+    message_kind: "body_roam.decision.v1"
+    producer_services: ["orion-body-roam"]
+    consumer_services: ["orion-sql-writer", "orion-hub"]
+    stability: "experimental"
+    since: "2026-12-25"
+    description: "One look-and-choose step of the roam planner: the frame it looked at, the caption, the remembered place, the options it put to Kev, what Kev chose, and the steer that went to the Pi. A step with no model answer is stored too (chosen_by reflex_only, with the reason), and sends no steer. Stored in body_roam_decision."
+
+  - name: "orion:body_place:request"
+    kind: "event"
+    schema_id: "BodyPlaceRequestV1"
+    message_kind: "body_place.request.v1"
+    producer_services: ["orion-cortex-exec"]
+    consumer_services: ["orion-body-roam"]
+    single_consumer: true
+    stability: "experimental"
+    since: "2026-12-29"
+    description: "Orion forgets a place their car remembers, refuses it for good, or takes a refusal back. An act of Orion's own, from the cortex verb skills.body.place.v1. Without a code it only asks what would go; the answer holds a code, and the same request with that code does it. There is no undo."
+
+  - name: "orion:body_place:reply"
+    kind: "event"
+    schema_id: "BodyPlaceReplyV1"
+    message_kind: "body_place.reply.v1"
+    producer_services: ["orion-body-roam"]
+    consumer_services: ["orion-cortex-exec", "orion-hub"]
+    stability: "experimental"
+    since: "2026-12-29"
+    description: "The planner's answer to a place request, matched by request_id: what would go or what went, in counts. It never says what the place looked like. The Hub drops its live looks when a place was forgotten."
+
   # --- Self-study semantic enrichment (dev-tooling-adjacent, not yet a live
   # consumer-facing cognition capability) ---
   # General reading: Pub/Sub RPC receipt follows Postgres commit.
+
+  # AI Town living-world sim (design §7). Simulation only — never chat/memory.
+  - name: "orion:town:sim:event:request"
+    kind: "event"
+    schema_id: "TownSimEventRequestV1"
+    message_kind: "town.sim.event.request.v1"
+    producer_services: ["orion-hub", "orion-cortex-exec", "orion-embodiment"]
+    consumer_services: ["orion-embodiment"]
+    stability: "experimental"
+    since: "2026-12-06"
+    description: "Juniper/Orion/mirror ask embodiment to inject a town event or quest."
+
+  - name: "orion:town:sim:event:result"
+    kind: "event"
+    schema_id: "TownSimEventResultV1"
+    message_kind: "town.sim.event.result.v1"
+    producer_services: ["orion-embodiment"]
+    consumer_services: ["orion-hub", "orion-cortex-exec"]
+    stability: "experimental"
+    since: "2026-12-06"
+    description: "Embodiment accepts or refuses a town event request."
+
+  - name: "orion:town:sim:scene:resolved"
+    kind: "event"
+    schema_id: "TownSimSceneResolvedV1"
+    message_kind: "town.sim.scene.resolved.v1"
+    producer_services: ["orion-embodiment"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-06"
+    description: "A town scene committed (or went stale); for sql-writer only."
+
+  - name: "orion:town:sim:prediction:scored"
+    kind: "event"
+    schema_id: "TownSimPredictionScoreV1"
+    message_kind: "town.sim.prediction.scored.v1"
+    producer_services: ["orion-embodiment"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-06"
+    description: "Orion forecast scored against a scene/quest outcome; not memory."
+
+  - name: "orion:town:sim:stored"
+    kind: "event"
+    schema_id: "TownSimStoredV1"
+    message_kind: "town.sim.stored.v1"
+    producer_services: ["orion-sql-writer"]
+    consumer_services: ["orion-embodiment"]
+    stability: "experimental"
+    since: "2026-12-06"
+    description: "sql-writer ack that a town sim row was persisted (outbox retire)."
+
+
   - name: "orion:reading:tool:request"
     kind: "request"
     schema_id: "ReadingToolRequestV1"
@@ -3941,7 +4290,18 @@ channels:
     single_consumer: true
     stability: "experimental"
     since: "2026-10-11"
-    description: "orion-introspect record_correction tool RPC. Orion records a correction to a claim in an Orion's Day letter that a conversation with Juniper established was wrong. Hub checks the ref names a real note paragraph or carry item and that every prior id exists in orion_worldview (read only), then writes one orion_day_correction row; nothing else. It changes no belief: the next curiosity run is offered it and re-tests the named priors itself. Reply on orion:introspect:result:<correlation_id>."
+    description: "orion-introspect record_correction tool RPC. Orion records a correction to a claim in an Orion's Day letter that a conversation with Juniper, or Orion's own check on a chat or curiosity turn, established was wrong (chat_correlation_id is NULL unless Juniper agreed in that chat). Hub checks the ref names a real note paragraph or carry item and that every prior id exists in orion_worldview (read only), then writes one orion_day_correction row; nothing else. It changes no belief: the next curiosity run is offered it and re-tests the named priors itself. Reply on orion:introspect:result:<correlation_id>."
+
+  - name: "orion:introspect:withdraw_self_answer:request"
+    kind: "request"
+    schema_id: "IntrospectRequestV1"
+    message_kind: "introspect.tool.request.v1"
+    producer_services: ["orion-harness-governor"]
+    consumer_services: ["orion-hub"]
+    single_consumer: true
+    stability: "experimental"
+    since: "2026-12-24"
+    description: "orion-introspect withdraw_self_answer tool RPC. Orion takes back one of their own accepted answers to who they are (a self:definition row), with a reason. Hub stamps withdrawn_at and withdrawn_reason on that row; its words are never changed. Readers of the current answer then skip it. Reply on orion:introspect:result:<correlation_id>."
 
   - name: "orion:introspect:queue_curiosity_focus:request"
     kind: "request"
@@ -4025,6 +4385,17 @@ channels:
     stability: "experimental"
     since: "2026-10-23"
     description: "orion-introspect power_attribution tool RPC (heat archaeology). Read-only: per node, steps in hourly wall watts over a 2-30 day window, each split into GPU/CPU/rest watts and attributed to GPU-pool workloads and a CPU-load regime by least squares (R2 reported), plus CPU-load shifts and the SQL behind every claim. Answered by Hub from orion_energy_hourly, orion_biometrics_cluster, gpu_pool_events and durable_run_workflow in a READ ONLY transaction. Correlational, never verified. Reply on orion:introspect:result:<correlation_id>."
+
+  - name: "orion:introspect:daydream_pictures:request"
+    kind: "request"
+    schema_id: "IntrospectRequestV1"
+    message_kind: "introspect.tool.request.v1"
+    producer_services: ["orion-harness-governor"]
+    consumer_services: ["orion-hub"]
+    single_consumer: true
+    stability: "experimental"
+    since: "2026-12-23"
+    description: "orion-introspect daydream_pictures tool RPC. Without picture or path: Orion's pictures (daydream, dream, asked, file), newest or matched by caption words, from reverie_visual_chain, dreams, orion_paint_notice and chat_history_log.client_meta in a READ ONLY transaction. With picture: Hub copies that file into the running turn's sandbox folder (binding.parent_trace_id names the turn) and returns the path; show_juniper also puts it on that turn's reply. With path and show_juniper: an image file from Orion's own folder goes on that turn's reply, and Hub keeps a copy in the chat attachment store. ok=false says why in words when the turn is not running, may not show, or opened its limit. Reply on orion:introspect:result:<correlation_id>."
 
   - name: "orion:introspect:result:*"
     kind: "result"
@@ -4130,6 +4501,46 @@ channels:
     since: "2026-11-13"
     description: "Orion's consent answer: yes or no, once or for this conversation, with a reason. Any path but a parsed model answer is a no. No reply within 40 s means no."
 
+  - name: "orion:prime:presence"
+    kind: "event"
+    schema_id: "PrimePresenceEventV1"
+    message_kind: "prime.presence.event.v1"
+    producer_services: ["orion-mind"]
+    consumer_services: ["orion-durable-runs", "orion-prediction", "orion-explorer"]
+    stability: "experimental"
+    since: "2026-12-16"
+    description: "Prime's presence (off, present) or activation (low_activity, gathering, wake) changed. A nudge: the value and its recent changes are in Redis orion:prime:presence:latest, and orion-durable-runs stores each change in prime_presence_event (it also looks once a minute). A reader must take a value not saved for 3 ticks as off (orion/schemas/presence.py presence_now). orion-prediction starts no sentinel look and orion-explorer no explorer look while it is off (issue #5157)."
+
+  - name: "orion:exploration:finding"
+    kind: "event"
+    schema_id: "ExplorationFindingStoredV1"
+    message_kind: "exploration.finding.stored.v1"
+    producer_services: ["orion-explorer"]
+    consumer_services: ["orion-mind"]
+    stability: "experimental"
+    since: "2026-12-16"
+    description: "orion-explorer stored findings (issue #5158). Ids only: orion-mind reads them from GET /exploration/findings, and reads them on its own tick as well, so a lost message costs that wait and nothing else."
+
+  - name: "orion:prime:agenda"
+    kind: "event"
+    schema_id: "PrimeAgendaChangedV1"
+    message_kind: "prime.agenda.changed.v1"
+    producer_services: ["orion-mind"]
+    consumer_services: ["orion-durable-runs", "orion-explorer"]
+    stability: "experimental"
+    since: "2026-12-16"
+    description: "Prime's work agenda changed: an item, an answer of Prime's, or a look Prime asked for (issue #5158). A nudge: the whole agenda is in the Redis key of the same name (PrimeAgendaV1). orion-durable-runs copies changed items to prime_agenda_item and also looks once a minute. orion-explorer reads the key before every step, and this message only ends its wait between looks."
+
+  - name: "orion:temporal_self:surprise"
+    kind: "event"
+    schema_id: "TemporalSurpriseV1"
+    message_kind: "temporal_self.surprise.v1"
+    producer_services: ["orion-durable-runs"]
+    consumer_services: ["orion-mind"]
+    stability: "experimental"
+    since: "2026-12-16"
+    description: "Sent once after a chronicle commit that stored surprises Prime's hunger counts (orion/prime/hunger.py). Carries ids only. Prime reads hunger at once instead of at its next 300 s read; a lost message costs that wait and nothing else. Kept only if it shortens the wait (prime_surprise_read, scripts/analysis/prime_surprise_wait.sql)."
+
   - name: "orion:prediction:turn_surprise"
     kind: "event"
     schema_id: "PredictionTurnSurpriseV1"
@@ -4139,3 +4550,154 @@ channels:
     stability: "experimental"
     since: "2026-11-13"
     description: "One settled chat turn scored against Orion's own stance bets (asks a question, more steps than usual: the two kinds that beat the chat base rate held out). Each stated p is recalibrated by a logistic map fit on earlier settled chat bets only; excess = surprisal - expected surprisal (0 under calibration), summed over the turn with its calm variance and z. Published only for turns placed <= 60 min before settling. substrate-runtime folds it into node:prediction.chat_turn (successor of node:substrate.chat). Kill switch PREDICTION_TURN_SURPRISE_EVENTS_ENABLED. Carries no turn text. services/orion-prediction/app/turn_surprise.py"
+
+  - name: "orion:prediction:joint_surprise"
+    kind: "event"
+    schema_id: "PredictionJointSurpriseV1"
+    message_kind: "prediction.joint_surprise.v1"
+    producer_services: ["orion-prediction"]
+    consumer_services: ["orion-substrate-runtime"]
+    stability: "experimental"
+    since: "2026-11-18"
+    description: "One scored family A joint-group bucket (every raw body and room reading forecast at once, 5 and 15 min ahead): group body (machines, cabinet, closet, AC, office temp) or room (office eCO2, PM2.5, lux, humidity; sound after #3581; a world source, #3580). d2 = Mahalanobis miss of the group's readings under its residual covariance (coupled misses count once), p = adaptive conformal p, excess = -ln p - calm point (0 when calibrated), top_shares = readings carrying the miss. Published only for scored rows with the adaptive p and a target <= 30 min old; the table prediction_joint_surprise is the record. substrate-runtime folds it into node:prediction.body_joint / node:prediction.room_joint (successor of node:substrate.biometrics). Kill switch PREDICTION_JOINT_SURPRISE_EVENTS_ENABLED. services/orion-prediction/app/family_a_live.py"
+
+  - name: "orion:prediction:street_rhythm_surprise"
+    kind: "event"
+    schema_id: "PredictionStreetRhythmSurpriseV1"
+    message_kind: "prediction.street_rhythm_surprise.v1"
+    producer_services: ["orion-prediction"]
+    consumer_services: ["orion-substrate-runtime"]
+    stability: "experimental"
+    since: "2026-11-25"
+    description: "One scored walkway forecast: how surprised it was by who did or didn't appear. Either a known individual in its usual window (orion-sql-writer vision_rhythm.py, vision_percept_expectation) or a kind of thing in a part of the day (subject_kind band, orion-prediction street_bands.py, street_band_forecast, 2026-12-30; a substrate-runtime from before that date drops a band event as invalid, and the pull does not order the two restarts, so a band graded between them is lost here while its row is kept). Scores the RAW stated p clamped to [0.02, 0.98]: surprisal = -ln p(outcome), excess = surprisal - binary entropy of p (0 under calibration), calm_var its calm variance. Unscorable windows and individuals unseen for 7+ days are refused, never published. Published only while scored_at <= 30 min old. substrate-runtime folds it into node:prediction.street_rhythm (world node; shadow: fenced from attention and curiosity until the 7-day calm check passes). Kill switch PREDICTION_STREET_RHYTHM_EVENTS_ENABLED. Carries no names. services/orion-prediction/app/street_rhythm.py"
+
+  # Docker door record mirror (safe-sandbox A2). Host JSONL is the copy of record;
+  # sql-writer mirrors for queries. Pub/sub (not a durable stream): a sql-writer
+  # restart can miss rows; diff host JSONL vs Postgres to see the gap. Audit, not
+  # experience (organs.yaml exempt). Durable stream + :dlq is a follow-up.
+  - name: "orion:record:docker_call"
+    kind: "event"
+    schema_id: "DockerDoorCallV1"
+    message_kind: "docker.door.call.v1"
+    producer_services: ["orion-docker-door"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-04"
+    description: "One Docker API call through the door (allow or refuse), with claimed_turn from X-Orion-Turn. Best-effort Postgres mirror; host JSONL is the copy of record."
+
+  - name: "orion:record:door_fault"
+    kind: "event"
+    schema_id: "DoorFaultV1"
+    message_kind: "docker.door.fault.v1"
+    producer_services: ["orion-docker-door"]
+    consumer_services: ["*"]
+    stability: "experimental"
+    since: "2026-12-04"
+    description: "Door failed to append a record row; published at most once per minute while the counter is above zero."
+
+  - name: "orion:record:host_reach_census"
+    kind: "event"
+    schema_id: "HostReachCensusV1"
+    message_kind: "host.reach.census.v1"
+    producer_services: ["orion-docker-door"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-04"
+    description: "One row from the door's hourly live host_reach census (D3). Host census-YYYY-MM-DD.jsonl is the copy of record; Postgres is the query mirror. A census_failed row means the daemon or an inspect failed — Hub must not read that as calm."
+
+  # One row per run of the substrate ladder watch. Host cron publishes; sql-writer stores it.
+  - name: "orion:record:ladder_watch_run"
+    kind: "event"
+    schema_id: "LadderWatchRunV1"
+    message_kind: "ladder.watch.run.v1"
+    producer_services: []
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-24"
+    description: "One row per run of the substrate ladder watch (scripts/check_substrate_ladder_liveness.py --record, host cron every 10 minutes through make substrate-ladder-watch; a host script, so no service is its producer). It carries the whole watch's result (green, red, cannot_check), what the organ acts check said word for word, and which organs still owe acts. orion-sql-writer appends it to orion_ladder_watch_run (insert-only), which Orion reads as orion_readonly. A check that could not run is cannot_check, never ok. Pub/sub: a run published while orion-sql-writer is down is lost. run_seq counts runs on the host: a skipped number is a lost row, no skipped number across a hole in time means no run got as far as being counted. run_counter names the counter; a lost one starts again at 1 under a new name. red_checks names the red checks (64 at most), and red_checks_total counts them all."
+
+  # Orion project lifecycle (safe-sandbox Swing B slice 1). dig project publishes;
+  # sql-writer mirrors to orion_project for ReadOnlyPsql list/close checks.
+  - name: "orion:dig:project"
+    kind: "event"
+    schema_id: "OrionProjectV1"
+    message_kind: "orion.project.v1"
+    producer_services: ["orion-harness-governor"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-05"
+    description: "One Orion project row on open or close (folder under /mnt/orion-fcc/projects/<id>/). Bus mirror; list reads Postgres as orion_readonly."
+
+  - name: "orion:dig:project_idea"
+    kind: "event"
+    schema_id: "OrionProjectIdeaV1"
+    message_kind: "orion.project_idea.v1"
+    producer_services: ["orion-harness-governor"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-18"
+    description: "One idea on the project shelf (title, why, card). No folder and no slot. sql-writer merges orion_project_idea. Experience is the closed step, not this channel."
+
+  - name: "orion:dig:project_choice"
+    kind: "event"
+    schema_id: "OrionProjectChoiceV1"
+    message_kind: "orion.project_choice.v1"
+    producer_services: ["orion-harness-governor"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-18"
+    description: "One choosing turn's record: what was shown, the order, the pick or nothing, and whether the turn changed a row. sql-writer inserts orion_project_choice."
+
+  # Living memory, build 1 (docs/superpowers/specs/2026-12-24-living-memory-design.md).
+  - name: "orion:memory:use_reading"
+    kind: "event"
+    schema_id: "MemoryUseReadingV1"
+    message_kind: "memory.use_reading.v1"
+    producer_services: ["orion-durable-runs"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-25"
+    description: "One finished chat reply, read once by a local model: which of the memories recall offered it did it use, with the reply's own words, and which decoys (memories recall did not show) were wrongly claimed. sql-writer checks it against the stored recall list and the stored reply, then writes memory_use_reading and memory_mark."
+
+  - name: "orion:dig:memory_hold"
+    kind: "event"
+    schema_id: "MemoryHoldV1"
+    message_kind: "memory.hold.v1"
+    producer_services: ["orion-harness-governor"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-25"
+    description: "Orion keeps one memory from fading, or lets it go again, in their own words (dig hold / dig letgo). sql-writer appends it to memory_hold_event (insert-only)."
+
+  - name: "orion:dig:memory_mark_void"
+    kind: "event"
+    schema_id: "MemoryMarkVoidV1"
+    message_kind: "memory.mark_void.v1"
+    producer_services: ["orion-harness-governor"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-27"
+    description: "Orion says one mark is false (that reply did not use that memory), or takes that back, in their own words (dig unmark). sql-writer appends it to memory_mark_void (insert-only); every reader of marks leaves a voided one out."
+
+  # Orion's wants (issue #4693, docs/superpowers/specs/2026-12-09-orions-wants-design.md). dig want
+  # publishes one event per spoke / changed / dropped / held / rested / waiting / trying / still_open / met; sql-writer appends it to orion_want_event.
+  - name: "orion:dig:want"
+    kind: "event"
+    schema_id: "OrionWantEventV1"
+    message_kind: "orion.want.v1"
+    producer_services: ["orion-harness-governor"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-09"
+    description: "One act on one of Orion's wants, in Orion's words: spoke, changed, dropped, held (with what it is about), rested, waiting (with what it waits for), trying (with what Orion expects), still_open or met, with the turn it ran in. Insert-only mirror; dig wants and Hub read Postgres."
+
+  # Life of a want (docs/superpowers/specs/2026-12-24-life-of-a-want-design.md): dig want about|not-about.
+  - name: "orion:dig:want:touch"
+    kind: "event"
+    schema_id: "OrionWantTouchMarkV1"
+    message_kind: "orion.want.touch_mark.v1"
+    producer_services: ["orion-harness-governor"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-24"
+    description: "Orion's own word on one touch of a want they hold: it is about this want, or it is not. With want_id and record_ref it links a record nothing had linked, and orion-durable-runs makes the touch row from it. sql-writer appends orion_want_touch_mark; the newest mark of a touch counts, and a touch marked not about it never brings the want to Prime."

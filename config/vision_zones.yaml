@@ -17,6 +17,12 @@
 # individuals reducer): "someone is on the patio". Stationary fixtures (a box
 # that has not moved for VISION_STATIONARY_MIN_SEC) are left out of it.
 #
+# asks: false (on a stream, default true) means no camera card is ever opened
+# about anyone seen on it (orion-sql-writer app/ask_bind.py open_camera_ask).
+#
+# rhythm: false (on a stream, default true) means the rhythm learner never
+# expects anyone there at a usual time (orion-sql-writer app/vision_rhythm.py).
+#
 # dwell_rare_sec: dwell longer than this is unusual here (attention score input).
 #
 # Traced 2026-10-15 from a 2560x1920 frame of the mounted walkway camera
@@ -64,6 +70,23 @@ streams:
   cam0:
     zones:
       - name: office
+        embed: true
+        presence: false
+        polygon: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+  # Laptop webcam (carbon, 2026-12-22). One whole-frame zone, so the face and
+  # body crops of whoever sits at the laptop are kept, like the office's.
+  # presence: false -- orion-vision-window already keeps this camera's presence
+  # row. asks: false -- Orion never opens a "Who is this?" card from this camera:
+  # Juniper has too many camera cards already, and a kid leaning into her
+  # webcam is not worth one. The visit still records "someone I don't know"
+  # (vision_office_session.unknown_people).
+  # rhythm: false -- the laptop is often closed, and closed must never read as
+  # "no match for Juniper yet today".
+  carbon:
+    asks: false
+    rhythm: false
+    zones:
+      - name: laptop
         embed: true
         presence: false
         polygon: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]

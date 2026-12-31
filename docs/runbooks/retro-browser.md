@@ -86,9 +86,12 @@ page says so. A lost connection also ends it. No heat or strain gate applies to 
 planner is interactive priority); solo play keeps its own gates. Try Orion goals stays the 60-second
 experiment.
 Pad save and load: hold Select and press L2 to save (like F7), or R2 to load the newest save
-(like F10). The pad's Select is held back until it is released, so a chord never pauses Zelda;
+(like F10). On N64 (which has no Select button; on a Tribute64 this is the left grey button above
+Start), tapping Select alone saves on release, while Select + R2 still loads without saving. On
+NES and SNES, the pad's Select is held back until it is released, so a chord never pauses Zelda;
 Select pressed and released alone reaches the game as a 150 ms tap. The chords work only while
-the game is connected and has focus (or is fullscreen); one chord per Select hold.
+the game is connected and has focus, is fullscreen, or has the chat panel open; one chord per
+Select hold.
 Press any controller button once after connecting it: browsers only list a pad after input.
 Fullscreen play takes pad input without clicking the game first. A competing controller is refused until explicit
 Take this controller; the previous lease then becomes invalid. Focus loss, hidden
@@ -490,3 +493,266 @@ navigator and atlas (Lane A) to be deployed; until then the Hub code is idle.
   Co-play sends one to `app.state.retro_session_end_sink` (none registered means nothing is
   written). It carries Retro's atlas record (`rooms_new`, `deaths`, `controller_frames`), and a
   field stays None when Retro did not report it.
+
+## The sitting record (game company design, patch 1)
+
+Design: [Game company](../superpowers/specs/2026-11-16-game-company-watch-and-commentary-design.md), section 1.
+
+A sitting is one stretch of play by a person. Hub records it. No model is called, and no picture or
+sound of the game is read: the record comes from the controller's input only.
+
+**What counts as play.** A change of the button mask in a browser input message (a press or a
+release), or a stick pushed past its dead zone on N64. The page repeats a held state every 50 ms;
+repeats are not counted. A sitting opens on the first change and ends when no change came for
+`HUB_RETRO_SITTING_GAP_SEC` (300). Its end time is the last change. Stop ends it at once. When an
+input socket closes, its button state is forgotten, so a reconnect cannot count as a press.
+
+**Where it lives.**
+
+- The pure rules: `orion/retro/sitting.py`. The I/O: `services/orion-hub/scripts/retro_sitting.py`,
+  in the process that relays the input (hub-retro-gateway).
+- Redis `orion:retro:sitting`: the open sitting as JSON, refreshed every 15 s, gone when nobody
+  plays (TTL 180 s if the process dies). Hub's chat turn and the office reach-out read it.
+- Postgres `retro_sitting`: one row per sitting, written at open, once a minute, and at close.
+- Postgres `retro_play_sessions`: a sitting of `HUB_RETRO_SITTING_MIN_SEC` (120) or more adds one
+  row of kind `human_play`. Orion's frames are 0. The Temporal Self source `retro_play` turns it
+  into a play arc whose label names the person as the player ("Someone played <game> for 47 min").
+  The row is written 5 minutes after the last press, so the day record reads this table by write
+  time (`created_at`), not by end time.
+
+**After a crash or a database fault.** `recover` runs when the gateway's database pool opens and
+each time a sitting opens. It closes a `retro_sitting` row that a dead process left open (at its
+last input, `end_reason = 'recovered'`), and writes the play row of any closed sitting of the last
+7 days that has none. Both steps are safe to repeat. Log line: `retro_sitting_recovered`.
+
+**Who is playing.** Nothing guesses. The game page asks once per sitting ("Who's playing?"), and
+only the page that holds the controller: a second screen that only watches is not asked.
+`POST /api/retro/sitting/player {"player": "juniper" | "guest", "sitting_id": "<id>"}` stores the
+answer; an answer for a sitting that is no longer open gets 409. "Not now", or no answer, means
+"Someone" in every record. `GET /api/retro/sitting` returns the open sitting.
+
+**What Orion gets from it.**
+
+- One line in the chat prompt's Situation block while a sitting is open: "Play: Someone is playing
+  <game> on your Retro service, for 47 min so far. ..." (`orion/hub/turn_orchestrator.py`
+  `_situation_with_game_sitting`; log line `game_sitting_line`).
+- The same sentence in the office camera's reach-out prompt. The camera is not silenced.
+- After the sitting: one play arc in Orion's day, and one line in the closed-day block.
+
+**Checks.**
+
+```sh
+# the open sitting, as the page sees it
+curl -fsS http://127.0.0.1:${HUB_RETRO_GATEWAY_PORT:-8092}/api/retro/sitting
+# recent sittings
+docker exec orion-athena-sql-db psql -U postgres -d conjourney -Atc \
+  "select started_at, game_title, round(extract(epoch from (coalesce(ended_at,last_input_at)-started_at))/60) min, mask_changes, player_stated, end_reason, backfilled from retro_sitting order by started_at desc limit 10"
+# no human_play row ever credits Orion
+docker exec orion-athena-sql-db psql -U postgres -d conjourney -Atc \
+  "select count(*) from retro_play_sessions where kind='human_play' and orion_frames > 0"
+```
+
+Gateway log lines: `retro_sitting_opened`, `retro_sitting_closed ... recorded=play_row|too_short|no_pool|duplicate|failed`,
+`retro_sitting_recovered`. A fault that repeats is logged once a minute, not once per input message.
+`retro_sitting_unavailable` means the record could not be loaded at start; the game page works without it.
+
+**Baseline.** `scripts/backfill_retro_sittings.py` replays the evidence journals through the same
+rules and fills `retro_sitting` with `backfilled = true` rows. It writes no play row and no
+Temporal Self event. Its default is a dry run; `--apply` is a production write. It stops at the
+first sitting the live recorder stored (or 5 minutes before now), so it can run before or after the
+deploy without storing a sitting twice.
+
+**Off switch.** `HUB_RETRO_SITTING_ENABLED=false`, then recreate hub and hub-retro-gateway. Nothing
+is tracked or written; the page question never shows.
+
+**Needs.** `services/orion-sql-db/manual_migration_retro_watch_v1.sql` (the deploy gate refuses
+orion-hub and orion-durable-runs without it) and `RECALL_PG_DSN` in the gateway's environment.
+
+## Orion's look (game company design, patch 2)
+
+Design: [Game company](../superpowers/specs/2026-11-16-game-company-watch-and-commentary-design.md), revision 4,
+sections 2, 3, 6 (part 8), 8 and 9.
+
+While a person plays, Orion looks at the game screen, as a camera. A look is perception: it does not speak and
+does not judge. Only its words are kept.
+
+**The promise, in one sentence.** Stills only, at most 4 per look, never sound, never a stream, each still gone
+within the hour, and only the words are kept. The engine (`services/orion-retro`) still records nothing and calls
+no model: perception begins in Hub's gateway.
+
+**The path.**
+
+1. The relay hands each video packet it already sends to the browser to `on_media`
+   (`scripts/retro_transport.py`). The gateway keeps one packet every 2 s, compressed, 30 at most
+   (`scripts/retro_watch.py`). Packets flow only while a browser has the game open. No second engine viewer.
+2. Every 2 s while a sitting is open, the newest packet is decoded to a 32 x 28 brightness grid
+   (`orion/retro/frames.py`). Two numbers: the change against the check 30 s earlier (for the game's histogram)
+   and the change since the last look (the trigger).
+3. Gates, in order (`orion/retro/watch.py`): no floor for this game -> the timer (below); change under the floor ->
+   `static_skips` (+ `under_floor_with_input` when a button changed or was held); last press 60 s old or more
+   -> `input_stale_skips`; less than `HUB_RETRO_LOOK_SEC` (60) since the last look -> wait; watch mode off ->
+   no bid.
+4. One bid in family `hub.retro_watch` (tier 1). Only `funded` runs a look. A refused bid opens no act and
+   writes no row; the page shows the market's reason.
+5. The act opens (actor `hub.retro_watch`, verb `look`, object `retro_sitting:<id>`; act key and correlation
+   id = the want id). A GPU pool hold of class `chat` at priority `system`, carrying the want id, waits at most
+   `HUB_RETRO_WATCH_SEAT_WAIT_SEC` (30). At 34 C and above the heat reflex refuses it (the page says "too hot").
+6. At the grant: up to 4 packets spread over the last 30 s, decoded, enlarged 2x with hard edges, PNG,
+   posted to `PERCEPT_STORE_BASE_URL`. One call on route `retro_watch` under the hold, thinking off, <= 160
+   tokens. The prompt: the game title, the minutes played, the frames, nothing else. It says to write
+   "unclear" when unsure and not to quote status-bar numbers.
+7. The note is `stored`, `empty`, `unclear`, `copied` (equal to the previous note) or `failed`. One
+   `retro_watch_look` row. The act closes 1 only for `stored`.
+
+**The floor is per game, from live play.** Every check of every game lands in `retro_watch_change_hist`
+(counts per bin of its change over the last 30 s, split by "a button changed or was held in those 30 s"). The
+30-second window is the look's own window; on the step 0 frames it separated still from play on A Link to the
+Past, and the 2-second step did not (`services/orion-hub/evals/retro_look_replay.py`). Once a minute each game's floor
+is computed again into `retro_watch_floor`: a game gets one when it has 30 minutes of checks and one value has
+at most 10% of the still checks and at least 90% of the played checks at or above it. Nothing is seeded by
+hand.
+
+**A game with no floor looks on a timer** (2026-11-25). Any floor status but `set` (`too_little_play`,
+`one_sided`, `no_separation`) gives one look every `HUB_RETRO_WATCH_NO_FLOOR_LOOK_SEC` (60) while a button
+changed in the last 60 s. The screen change is not read, so a slow screen (SimEarth: 302 checks, 0 looks on
+2026-11-25) still gets a look a minute. No press for 60 s: no look (page code `timer_input_stale`). The first
+timer look comes one interval after the sitting's first check. Each one bids in the same family, with the same
+want and the same GPU seat as a floor look, so chat still wins. Counter: `retro_sitting.timer_looks` (needs
+`manual_migration_retro_watch_v3.sql`; post-pull applies it) and `counts.timer_looks` in `orion:retro:watch`.
+Page/watch status: `timer` (a stored note under 3 min old), `timer_waiting`, `timer_input_stale`, or
+`refused`/`refused_heat`. On a timer look an exact repeat of the previous note is `stored`, not `copied`: the
+prompt is stateless, so on a still screen the same words are a true look (its `similar_to_previous` is 1.0, so
+a line turn groups it; the line gate's newest-note read skips such a repeat, so a still screen earns no extra line). Its act closes 0, not 1 (2026-11-25): it keeps the note fresh but says nothing new, so it does not raise how good the family looks at looking. `timer_looks` counts timer looks that bid. `input_stale_skips` counts the 2-second checks where a due timer look was held back because no button changed in 60 s (a check count, not a look count: 10 idle minutes add about 300). On the timer path it is not a subset of `checks_over_floor`, as it is on the floor path (`static_skips` never counts on the timer path; the screen change is not read there). A running line also holds looks back (the line lock), and that is not counted. Calibration keeps running, so a floor can still be set; then the floor rules apply.
+`HUB_RETRO_WATCH_NO_FLOOR_LOOK_SEC=0` restores the old rule (no floor, no look, "No looks for this game yet").
+Check it live: `redis-cli -u "$ORION_BUS_URL" GET orion:retro:watch` while playing a game with no
+floor shows `"status":"timer"` and a rising `timer_looks`; the gateway log line `retro_watch_look ... trigger=timer`.
+
+**The switch.** Juniper's switch on the game page (Off / Watch quietly / Watch and talk: `POST /api/retro/sitting/watch
+{"mode": "off"|"quiet"|"on"}`, a standing setting for every game; "quiet" means looks and no lines) and Orion's own `dig watch` (`orion/dig/watch.py`:
+`watch off --why "..."`, `watch default <game> off --why "..."`, `watch status`). Orion's choice is an act on
+its ledger (actor `orion.watch_choice`); the gateway copies it into `retro_watch_preference` before every bid.
+The lower of the two is in force. Neither side can turn the other's "off" back on.
+
+**What the page says.** "Orion is watching." only while a stored note is under 3 minutes old. Otherwise why
+not: the watch is off (by Orion, with Orion's words, or by the switch), no floor for this game and the timer
+off, a timer game with no press for N min, a refused bid
+or seat (with the reason), the screen has not changed for N min, or no button press for N min.
+
+**What Orion gets.** The notes reach a line turn's game block (patch 3, below). Only a note a line turn checked
+against its frames and found to hold becomes a Temporal Self event (`retro_look`). The sitting's play row and its
+label say "Orion watched: N notes".
+
+**Checks.**
+
+```sh
+# the watch, as the page sees it
+curl -fsS http://127.0.0.1:${HUB_RETRO_GATEWAY_PORT:-8092}/api/retro/sitting | python3 -m json.tool
+# the counts of the newest sittings, in report order
+docker exec orion-athena-sql-db psql -U postgres -d conjourney -Atc \
+  "select started_at, game_id, ring_checks, checks_over_floor, input_stale_skips, under_floor_with_input, static_skips, bids_funded, model_calls, notes_stored, failed_looks from retro_sitting order by started_at desc limit 5"
+# every look has a want and a lease with the same id (the hold carries it as turn_correlation_id)
+docker exec orion-athena-sql-db psql -U postgres -d conjourney -Atc \
+  "select l.look_id, l.outcome, l.lane_wait_ms, l.seconds, exists(select 1 from want_ledger w where w.want_id = l.want_id) has_want from retro_watch_look l order by looked_at desc limit 10"
+# the floors and the counts they came from
+docker exec orion-athena-sql-db psql -U postgres -d conjourney -Atc \
+  "select game_id, floor, status, checks_input, checks_no_input, round(seconds/60) min from retro_watch_floor"
+```
+
+Gateway log lines: `retro_watch_look ... outcome=`, `retro_watch_bid_refused ... reason=`, `retro_watch_no_seat`,
+`retro_watch_no_bid ... mode=off`, `retro_watch_floor game=... status=`. `retro_watch_unavailable` at start means
+the watch could not be loaded; the game page works without it.
+
+**Turn it off.** `HUB_RETRO_WATCH_ENABLED=false` in `services/orion-hub/.env`, then rebuild `hub-retro-gateway`:
+no packet is kept, no bid, no call.
+
+
+## Orion speaks (game company design, patch 3)
+
+Design: [Game company](../superpowers/specs/2026-11-16-game-company-watch-and-commentary-design.md), revision 4,
+sections 4, 5, 6 (seams 1-3) and 8. Code: `scripts/retro_commentary.py` (hub-app), rules in
+`orion/retro/commentary.py`.
+
+**A line.** Every 15 s while a sitting is open, hub-app checks the gates: the watch mode in force is `on` (watch
+and talk), no turn of Juniper's runs, no line runs, no look is in flight, the last line or chat-box exchange ended
+`HUB_RETRO_LINE_MIN_GAP_SEC` (120) ago, and a note was stored since then. Then one bid in family
+`hub.retro_commentary` (tier 1). Only `funded` runs a line:
+
+1. A `retro_line` row with outcome `running` (no row, no line) and the Redis key `orion:retro:line_turn`, so the
+   gateway bids for no look meanwhile.
+2. The newest frames: hub-app asks the gateway `GET /api/retro/sitting/frames` (loopback, with the Retro hub
+   token). No ring (the browser closed or reconnected): outcome `no_frames`, no turn.
+3. Orion's now: `GET /temporal-self/now?organ=play` on durable-runs, up to 3 items in the game block.
+4. A GPU pool hold of class `chat` at priority `system` (waits at most `HUB_RETRO_LINE_SEAT_WAIT_SEC`). The turn
+   carries the hold (`gpu_lease`): its pre-turn check, stance, motor and finalize all attach to it at the held
+   route's priority (`system`). A line never runs at `interactive`.
+5. A real unified turn through the outreach door (`EndogenousOutreach.compose`), limit
+   `HUB_RETRO_LINE_TIMEOUT_SEC` (240): the Prime block, the game block (game, minutes, who plays as stated -- no
+   name and "may be a child" when nobody said --, up to 12 notes with near-copies grouped, earlier lines) and the
+   frames, staged from the percept store and introduced as "frames of the game screen".
+6. The turn's CHECKS block judges each note whose frame window overlaps the turn's frames (`checked_holds` or
+   `contradicted`); every shown note gets `checkable` and `settled_at`. Also when Orion passes.
+7. PASS: outcome `passed`, one decision row (`orion_passed`), no act. Otherwise delivery claims the row
+   (running -> delivered) and pushes the line to every chat socket (the game page's strip), writes Orion's own
+   chat history row (no prompt, `client_meta.source = retro_commentary`) and opens and closes the act
+   `hub.retro_commentary say retro_sitting:<id>`. No notification.
+
+**Juniper goes first.** A message from any chat socket while a line runs marks the row `yielded` first, then
+cancels the turn (Hub task, motor, hold). Delivery refuses a yielded row, even when its draft finished later. The
+stance call (orion-thought) has no cancel listener (#3658): one in-flight stance call can finish on the GPU, and
+nothing it returns is said.
+
+**The chat box** (on the game page, inside the fullscreen area; T or the Chat button). It uses Hub's `/ws` with
+`disable_tts: true` and `surface_context.surface = "retro"`. hub-app reads who plays from the open sitting at each
+message: Juniper stated -> her normal turn in her session; anyone else -> utterance origin none, history source
+`retro_guest` (never read as "Juniper spoke"). Both get the game's newest frames. A chat reply within 2 minutes of a
+line marks it answered; thumbs (`POST /api/retro/lines/{id}/thumb`) are stored with who gave them (a guest's is a
+guest's).
+
+**Checks.**
+
+```sh
+# lease priorities of each line turn (FAIL on interactive), outcomes, pass share, error rate, stage seconds
+python3 scripts/analysis/check_retro_lines_live.py --hours 24
+docker exec orion-athena-sql-db psql -U postgres -d conjourney -Atc \
+  "select decided_at, outcome, failure, looks_shown, looks_checkable, looks_contradicted, stance_sec, motor_sec, finalize_sec, thumb, thumb_by, replied_by from retro_line order by decided_at desc limit 10"
+```
+
+Hub log lines: `retro_commentary_gate sitting=... gate=`, `retro_commentary_bid_refused`, `retro_commentary_line
+line_id=... outcome=`, `retro_commentary_yielded`, `retro_chat_turn player=... frames=`; gateway:
+`retro_watch_frames_for_turn`, `retro_watch_no_bid ... reason=line_running`.
+
+**Turn it off.** `HUB_RETRO_COMMENTARY_ENABLED=false` in `services/orion-hub/.env`, then rebuild `hub-app`: no line
+and no bid; the chat box still answers. Orion can stop lines itself with `dig watch quiet --why "..."`.
+
+## Prime and attention react to play (game company design, patch 4)
+
+What it does, in plain words: while Orion watches a sitting, the play can win Orion's attention (but never over
+Juniper's chat); a sitting wakes Prime twice at most (once when it passes 3 minutes, once when it ends); Prime can
+slow or quicken Orion's eyes and voice in the game; a finished sitting can become a Prime concern; and Juniper's
+thumbs and replies to lines count toward how much the line family is worth.
+
+- **Attention.** `world:play` in both contests (substrate broadcast, field contest). Eligible only while a sitting is
+  open, the watch is not off, and a look note was stored in the last 3 minutes. Check it:
+  `docker exec orion-athena-sql-db psql -U postgres -d conjourney -Atc "select generated_at, c->>'eligible', c->>'reason', c->>'value' from substrate_attention_broadcast_log, jsonb_array_elements((projection_json->'frame'->'debug'->'world_first'->'candidates')::jsonb) c where c->>'source_id' = 'world:play' order by generated_at desc limit 10"`.
+  Off: `ATTENTION_WORLD_PLAY_ENABLED=false` in orion-substrate-runtime and orion-attention-runtime.
+  **Hunger (2026-11-25).** While Orion watches, play does not need to be busy for its own week. Its pull grows with
+  the time since attention last went to play in this sitting, `1 - exp(-t / 90 s)`: 0.67 after 100 s, 0.91 after
+  one broadcast tick (about 218 s), 0.99 after 7 minutes. A win resets it to 0. So a short sitting gets a turn, and a
+  long one shares attention instead of holding it. Juniper's chat still wins. A watched tick reads
+  `watching; hunger 0.91 (220s without attention this sitting)`; the candidate's `hunger` and `hunger_unfed_sec`
+  are in the same trace. The pull's clock is kept in memory by each contest, so after a restart it counts from
+  the sitting's first input. Off (back to the top-tenth rule): `ATTENTION_WORLD_PLAY_HUNGER_ENABLED=false` in both
+  services.
+- **Line pairing.** A line said while `world:play` holds the workspace carries that loop
+  (`grammar_acts.workspace_ref`) and writes a non-final `acted` verdict on it.
+- **Prime's wakes.** Thought acts whose close note names `retro_sitting:<id>`: at most 2 per sitting.
+  `select act_id, outcome_note from grammar_acts where actor = 'prime' and verb = 'infer' and outcome_note like '%retro_sitting:%' order by opened_at desc limit 10`.
+  Off: `PRIME_SITTING_WAKE_ENABLED=false` in orion-mind.
+- **Prime's slow / quicken.** `hub.retro_watch` and `hub.retro_commentary` declare `[slow, quicken]`; the market
+  records what a signal did to each bid in `orion:prime:regulate:<family>` (fields `w:<want_id>`).
+- **The sitting's event want.** Family `hub.retro_sitting` (tier 2, a proposal), event_ref `retro_sitting:<id>`, on
+  Prime's EVENTS WORTH EFFORT menu when funded. Off: `HUB_RETRO_SITTING_EVENT_WANT_ENABLED=false`.
+- **Engagement.** A line said with "Juniper" stated is a `juniper_replied` act (horizon 300 s); the sql-writer's
+  horizon resolver grades it 1 on her thumb up or her reply within 2 minutes, 0 on a thumb down or silence. A guest's
+  thumb is stored on `retro_line` and never graded.
+- **The replay that chose the rule:** `scripts/analysis/replay_world_play.py` (exports in its docstring).

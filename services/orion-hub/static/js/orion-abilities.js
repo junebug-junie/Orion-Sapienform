@@ -1,6 +1,6 @@
 // "Ask Orion" modal: a catalog of things Orion can do from a chat message.
 //
-// Juniper clicks the button above Send, picks a card, and the card's message is
+// Juniper clicks the button under the message box, picks a card, and the card's message is
 // put into the chat box at the cursor. Nothing is sent: she edits and sends.
 //
 // The catalog lives in one checked-in file, static/catalog/orion-abilities.json.

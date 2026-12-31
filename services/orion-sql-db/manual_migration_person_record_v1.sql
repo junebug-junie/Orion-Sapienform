@@ -18,7 +18,7 @@
 CREATE TABLE IF NOT EXISTS person (
     person_id     TEXT PRIMARY KEY,
     display_name  TEXT NOT NULL,
-    role          TEXT NOT NULL DEFAULT 'other',      -- interlocutor | self | other
+    role          TEXT NOT NULL DEFAULT 'other',      -- interlocutor | self | other | animal
     status        TEXT NOT NULL DEFAULT 'active',     -- active | not_a_person
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()

@@ -169,6 +169,20 @@ def test_streaming_call_on_a_blind_lane_is_stripped_too(mock_cls: MagicMock, cli
 
 
 @patch("app.passthrough_proxy.httpx.AsyncClient")
+def test_lapilli_grant_is_probed_and_stripped(mock_cls: MagicMock, client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app import passthrough_proxy
+
+    monkeypatch.setattr(passthrough_proxy, "granted_backend", lambda grant: "lapilli")
+    upstream = _post_client()
+    mock_cls.return_value = upstream
+    with patch("app.passthrough_proxy.resolve_vision_capability",
+               return_value=VisionCapability(vision=False, source="props", detail="blind")):
+        assert client.post("/v1/messages", json=_read_step()).status_code == 200
+    sent = upstream.post.await_args.kwargs["json"]["messages"][2]["content"][0]["content"][0]
+    assert sent["type"] == "text"
+
+
+@patch("app.passthrough_proxy.httpx.AsyncClient")
 def test_vllm_grant_is_never_probed(mock_cls: MagicMock, client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     # vLLM has no /props: a probe would read as blind and strip images it may accept.
     from app import passthrough_proxy

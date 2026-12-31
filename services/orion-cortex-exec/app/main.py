@@ -30,12 +30,15 @@ from orion.core.bus.rpc_degraded import (
 from orion.core.bus.rpc_health_publish import rpc_health_publish_loop
 from orion.core.verbs import VerbRequestV1, VerbResultV1, VerbEffectV1, VerbRuntime
 
+from orion.prime.look_verb import without_words
 from orion.schemas.cortex.exec import CortexExecResultPayload
 from orion.schemas.cortex.schemas import PlanExecutionRequest, PlanExecutionResult
 from orion.schemas.platform import CoreEventV1
 from orion.schemas.telemetry.cognition_trace import CognitionTracePayload
-from orion.cognition.cortex_payload_extract import looks_like_error_text
+from orion.cognition.autopilot import is_autopilot_verb
+from orion.cognition.cortex_payload_extract import cortex_payload_truncated, looks_like_error_text
 from orion.schemas.metacognitive_trace import MetacognitiveTraceEnvelope, MetacognitiveTraceV1
+from orion.observability.otel_ids import valid_trace_id
 from orion.substrate.appraisal.contract import REPAIR_PRESSURE_CONTRACT_METADATA_KEY
 from .settings import settings
 from .router import PlanRouter
@@ -133,6 +136,7 @@ def build_cognition_trace_metadata(
     *,
     req_extra: dict | None = None,
     ctx: dict | None = None,
+    envelope_trace: dict | None = None,
 ) -> dict[str, Any]:
     extra = req_extra or {}
     incoming = _request_metadata_sources(req_extra=extra, ctx=ctx)
@@ -150,7 +154,7 @@ def build_cognition_trace_metadata(
         thought_source = "metacog_traces"
     elif res.inline_think_content:
         thought_source = "inline_think"
-    return {
+    meta = {
         "request_id": res.request_id,
         "status": res.status,
         "verb": res.verb_name,
@@ -162,6 +166,9 @@ def build_cognition_trace_metadata(
         "reasoning_present": reasoning_present,
         "thinking_present": thinking_present,
         "final_text_present": bool((res.final_text or "").strip()),
+        # The model ran out of tokens. The status stays "success": the caller decides whether a cut answer is
+        # usable (vision-council throws it away), so a reader of the trace needs this to tell.
+        "cut_short": cortex_payload_truncated({"steps": [{"result": s.result} for s in steps]}),
         "canonical_final_step_name": last_step,
         "canonical_thought_source": thought_source,
         "session_id": extra.get("session_id") or extra.get("sessionId") or (ctx or {}).get("session_id"),
@@ -169,6 +176,12 @@ def build_cognition_trace_metadata(
         "root_correlation_id": extra.get("root_correlation_id"),
         **_substrate_trace_fields(incoming),
     }
+    # The chat trace id only. Other envelope trace keys, including the
+    # degraded-reply marker and the Hub span id, stay off this row.
+    trace_id = valid_trace_id(envelope_trace)
+    if trace_id:
+        meta["otel_trace_id"] = trace_id
+    return meta
 
 
 async def _publish_cognition_trace_for_plan_result(
@@ -187,20 +200,23 @@ async def _publish_cognition_trace_for_plan_result(
     if isinstance(packs_used, str):
         packs_used = [packs_used]
 
+    redact_wonder = res.verb_name == "wonder_move"
     trace_payload = CognitionTracePayload(
         correlation_id=corr_id,
         mode=res.mode or "brain",
         verb=res.verb_name,
         packs=packs_used if isinstance(packs_used, list) else [],
         options=extra.get("options", {}) if isinstance(extra, dict) else {},
-        final_text=res.final_text,
-        steps=res.steps,
+        final_text="wonder_move:redacted" if redact_wonder else res.final_text,
+        steps=[] if redact_wonder else without_words(res.steps),  # wonder and camera words stay out of traces
         timestamp=time.time(),
         source_service=settings.service_name,
         source_node=settings.node_name,
         recall_used=res.memory_used,
         recall_debug=res.recall_debug,
-        metadata=build_cognition_trace_metadata(res, req_extra=extra, ctx=ctx),
+        metadata=build_cognition_trace_metadata(
+            res, req_extra=extra, ctx=ctx, envelope_trace=env.trace
+        ),
     )
 
     trace_envelope = CognitionTraceEnvelope(
@@ -212,6 +228,8 @@ async def _publish_cognition_trace_for_plan_result(
 
     await svc.bus.publish(settings.channel_cognition_trace_pub, trace_envelope)
     logger.info("Published CognitionTrace to %s", settings.channel_cognition_trace_pub)
+    if is_autopilot_verb(res.verb_name):
+        return    # stored and embedded below as Orion's reasoning, and it is not
 
     reasoning_trace = next(
         (
@@ -234,7 +252,11 @@ async def _publish_cognition_trace_for_plan_result(
         message_id=str(message_id) if message_id is not None else None,
         trace_role="reasoning",
         trace_stage="pre_answer",
-        content=(reasoning_trace.content if reasoning_trace is not None else (res.final_text or "")).strip(),
+        content=(
+            "wonder_move:redacted"
+            if redact_wonder
+            else (reasoning_trace.content if reasoning_trace is not None else (res.final_text or "")).strip()
+        ),
         model=(reasoning_trace.model if reasoning_trace is not None else "unknown"),
         token_count=reasoning_trace.token_count if reasoning_trace is not None else None,
         confidence=reasoning_trace.confidence if reasoning_trace is not None else None,
@@ -779,7 +801,9 @@ async def handle_trace(env: BaseEnvelope) -> None:
                 source_service=env.source.name,
                 source_node=env.source.node,
             )
-        get_trace_cache().append(trace)
+        # The last few of these are read back to Orion as what they just thought.
+        if not is_autopilot_verb(trace.verb):
+            get_trace_cache().append(trace)
     except Exception as e:
         logger.warning(f"Failed to cache trace: {e}")
 
@@ -1081,6 +1105,11 @@ async def main() -> None:
         settings.orion_bus_url,
         "on" if verb_listener is not None else "off",
         "on" if settings.enable_pre_turn_appraisal_handler else "off",
+    )
+    logger.info(
+        "unified_grounding flag=ORION_UNIFIED_GROUNDING_ENABLED enabled=%s lane=%s",
+        bool(settings.orion_unified_grounding_enabled),
+        settings.exec_lane,
     )
     # Advertise that this process reads the assertion-core graph shapes, so the referent/
     # assertion projectors' readiness gate can open. Background thread; never blocks or raises.

@@ -41,8 +41,8 @@ def _active():
     row = propose(
         MemoryCrystallizationProposeRequestV1(
             kind="semantic",
-            subject="Austin",
-            summary="Headed to Austin and will fly back on Wednesday.",
+            subject="Dayton",  # example text
+            summary="Off to Dayton now and should be home by Thursday.",
             scope=["project:orion"],
             evidence=[CrystallizationEvidenceRefV1(source_kind="chat_turn", source_id="corr-a")],
             proposed_by="test",

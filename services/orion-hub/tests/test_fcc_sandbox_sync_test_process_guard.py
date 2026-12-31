@@ -1,25 +1,21 @@
-"""The connect-time FCC sandbox sync must never fire from a test process.
+"""The Hub runs no git in Orion's FCC sandbox (issue #4358, spec 2026-12-03 A1).
 
-Regression for a live incident on 2026-08-14. The hub suite drives the real
-``websocket_endpoint()`` (test_workflow_schedule_runtime_paths.py), which reaches
-``_sync_fcc_sandbox_background`` with the real ``HUB_AGENT_CLAUDE_WORKSPACE``
-loaded from ``.env`` -- ``/mnt/orion-fcc/repo``, Orion's actual checkout.
-
-That was survivable while the sync only read ``git status`` and declined on a
-dirty tree. Once it gained the rescue-and-reset path, a plain ``pytest`` run
-stashed Orion's working tree and moved its HEAD: confirmed by
-``git log -g refs/stash`` showing an entry authored by the test runner
-(``Athena Orchestration``) at 09:37:03Z, mid-suite.
+Orion is root in the harness governor and can write the sandbox's ``.git/config``
+(``core.fsmonitor``, ``core.hooksPath``, a filter driver). Any git command the Hub ran there
+would run Orion's command next to the Hub's real Docker socket and host network. The sync moved
+into the governor (services/orion-harness-governor/app/sandbox_sync_loop.py); the Hub mounts the
+sandbox read-only. (This file used to hold the 2026-08-14 test-process guard for the Hub's
+connect-time sync; that sync is gone, so a test process can no longer reach it either.)
 """
 
 from __future__ import annotations
 
-import asyncio
 import os
+import subprocess
 import sys
 from pathlib import Path
 
-import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 HUB_ROOT = Path(__file__).resolve().parents[1]
@@ -27,117 +23,84 @@ for candidate in (REPO_ROOT, HUB_ROOT):
     if str(candidate) not in sys.path:
         sys.path.insert(0, str(candidate))
 
-# Same channel defaults the other websocket_handler-importing test declares --
-# settings validation runs at import time.
 os.environ.setdefault("CHANNEL_VOICE_TRANSCRIPT", "orion:voice:transcript")
 os.environ.setdefault("CHANNEL_VOICE_LLM", "orion:voice:llm")
 os.environ.setdefault("CHANNEL_VOICE_TTS", "orion:voice:tts")
 os.environ.setdefault("CHANNEL_COLLAPSE_INTAKE", "orion:collapse:intake")
 os.environ.setdefault("CHANNEL_COLLAPSE_TRIAGE", "orion:collapse:triage")
 
-from scripts import websocket_handler  # noqa: E402
+HUB_CODE = [p for p in (HUB_ROOT / "scripts").rglob("*.py")] + [p for p in (HUB_ROOT / "app").rglob("*.py")]
 
 
-def test_sync_is_skipped_under_pytest(monkeypatch):
-    """The guard keys off PYTEST_CURRENT_TEST, which pytest sets for us."""
-    called: list[str] = []
-    monkeypatch.setattr(
-        websocket_handler,
-        "sync_fcc_sandbox",
-        lambda workspace: called.append(workspace) or "synced",
-    )
-
-    from orion.fcc.sandbox_sync import last_sync_state
-
-    asyncio.run(websocket_handler._sync_fcc_sandbox_background("conn-under-test"))
-
-    assert called == [], "sync_fcc_sandbox must not run against a live workspace in tests"
-    assert last_sync_state()["last_attempt"]["result"] == "skipped_test_process"
+def test_hub_code_never_calls_the_sandbox_sync() -> None:
+    offenders = [str(p.relative_to(HUB_ROOT)) for p in HUB_CODE
+                 if "sync_fcc_sandbox" in p.read_text(encoding="utf-8")]
+    assert offenders == [], f"Hub code runs the sandbox git sync again: {offenders}"
 
 
-def test_sync_runs_when_not_a_test_process(monkeypatch):
-    """The guard must gate on the test markers only -- not disable the sync itself,
-    which would turn the whole feature into a no-op in production.
-
-    Note this test must neutralise BOTH markers, and monkeypatch sync_fcc_sandbox, to
-    simulate production. That is deliberate friction: the earlier single-marker guard
-    could be switched off by deleting one env var, and a future test copying that
-    pattern without also stubbing the sync would reproduce the original incident.
-    """
-    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
-    monkeypatch.setitem(websocket_handler.sys.modules, "pytest", None)
-    monkeypatch.delitem(websocket_handler.sys.modules, "pytest")
-    monkeypatch.setattr(websocket_handler, "active_turns", lambda: [])
-    called: list[str] = []
-    monkeypatch.setattr(
-        websocket_handler,
-        "sync_fcc_sandbox",
-        lambda workspace: called.append(workspace) or "synced",
-    )
-
-    asyncio.run(websocket_handler._sync_fcc_sandbox_background("conn-real"))
-
-    assert len(called) == 1
+def test_hub_mounts_the_sandbox_read_only() -> None:
+    compose = yaml.safe_load((HUB_ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+    for svc in compose["services"].values():
+        for vol in svc.get("volumes") or []:
+            text = vol if isinstance(vol, str) else f"{vol.get('source')}:{vol.get('target')}"
+            if ":/mnt/orion-fcc" in text:
+                assert text.endswith(":ro"), f"Hub sandbox mount must be :ro, got {text}"
 
 
-def test_guard_holds_when_only_the_env_marker_is_cleared(monkeypatch):
-    """The env marker is set per test *item*, so a task outliving the item sees it
-    unset -- which is exactly what this fire-and-forget task is. `sys.modules` is the
-    marker that survives, and it alone must be enough to hold the guard."""
-    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
-    monkeypatch.setattr(websocket_handler, "active_turns", lambda: [])
-    called: list[str] = []
-    monkeypatch.setattr(
-        websocket_handler,
-        "sync_fcc_sandbox",
-        lambda workspace: called.append(workspace) or "synced",
-    )
+def test_websocket_connect_starts_no_sandbox_sync() -> None:
+    from scripts import websocket_handler
 
-    asyncio.run(websocket_handler._sync_fcc_sandbox_background("conn-late-thread"))
-
-    assert called == [], "sys.modules must hold the guard when the env marker is gone"
+    assert not hasattr(websocket_handler, "_sync_fcc_sandbox_background")
+    assert not hasattr(websocket_handler, "sync_fcc_sandbox")
 
 
-def test_status_endpoint_reports_the_configured_workspace_on_a_cold_hub():
-    """Regression: the route spread sync state over a leading "workspace" key, so the
-    state's own None overrode the configured path and a freshly booted hub reported
-    workspace=null -- exactly when an operator checks it and exactly when the sandbox
-    is most likely stale."""
-    import orion.fcc.sandbox_sync as sandbox_sync
-    from scripts.api_routes import api_fcc_sandbox_sync
+def test_status_route_reads_the_governors_state_file(tmp_path: Path, monkeypatch) -> None:
+    import json
 
-    # Cold-boot state: nothing has synced yet.
-    sandbox_sync._LAST_ATTEMPT = {"result": None, "at": None, "workspace": None}
-    sandbox_sync._LAST_SUCCESS = None
+    from scripts import api_routes
 
-    payload = api_fcc_sandbox_sync()
-
-    assert payload["configured_workspace"], "operator must still learn which path is watched"
-    assert payload["last_attempt"]["result"] is None
-    assert payload["last_success"] == {}
+    ws = tmp_path / "repo"
+    ws.mkdir()
+    (tmp_path / ".fcc-sandbox-sync.json").write_text(json.dumps({"last_attempt": {"result": "synced"}}))
+    monkeypatch.setattr(api_routes, "FCC_SANDBOX_WORKSPACE", str(ws))
+    payload = api_routes.api_fcc_sandbox_sync()
+    assert payload["synced_by"] == "orion-harness-governor"
+    assert payload["state"]["last_attempt"]["result"] == "synced"
 
 
-def test_status_endpoint_reports_a_recorded_verdict():
-    from orion.fcc.sandbox_sync import record_sync_skip
-    from scripts.api_routes import api_fcc_sandbox_sync
+def test_hub_code_never_runs_git_in_the_sandbox() -> None:
+    # Stronger than the sync check: no Hub module may shell out to git with the sandbox as cwd
+    # or -C target. (The removed agent-claude input builder used `git remote get-url` there.)
+    offenders = []
+    for p in HUB_CODE:
+        text = p.read_text(encoding="utf-8")
+        if "resolve_github_repo_coordinate" in text or "github_mcp_brief_lines" in text:
+            offenders.append(str(p.relative_to(HUB_ROOT)))
+    assert offenders == [], offenders
 
-    record_sync_skip("/mnt/orion-fcc/repo", "skipped_turn_in_flight_external")
 
-    payload = api_fcc_sandbox_sync()
-    assert payload["last_attempt"]["result"] == "skipped_turn_in_flight_external"
-    assert payload["last_attempt"]["workspace"] == "/mnt/orion-fcc/repo"
+def test_planted_fsmonitor_is_never_run_by_hub_code(tmp_path: Path) -> None:
+    """Acceptance check 3b, offline: a sandbox clone with a planted core.fsmonitor command. Import
+    and drive every Hub entry that used to touch the sandbox; the planted command must not run."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    marker = tmp_path / "fsmonitor-ran"
+    hook = tmp_path / "hook.sh"
+    hook.write_text(f"#!/bin/sh\ntouch {marker}\nexit 1\n")
+    hook.chmod(0o755)
+    subprocess.run(["git", "-C", str(repo), "config", "core.fsmonitor", str(hook)], check=True)
+    # Prove the plant works: git status in this clone does run it.
+    subprocess.run(["git", "-C", str(repo), "status", "--porcelain"], capture_output=True)
+    assert marker.exists(), "the planted fsmonitor must fire for git status, or this test proves nothing"
+    marker.unlink()
 
+    from scripts import api_routes
 
-@pytest.mark.parametrize(
-    "test_file",
-    ["tests/test_workflow_schedule_runtime_paths.py"],
-)
-def test_known_websocket_endpoint_driver_still_exists(test_file):
-    """If this file is renamed or stops driving websocket_endpoint, the guard is
-    still correct -- but the comment pointing at the incident goes stale, so fail
-    loudly rather than let the reasoning rot."""
-    from pathlib import Path
-
-    path = Path(__file__).resolve().parents[1] / test_file
-    assert path.is_file(), f"{test_file} moved; update the guard's incident note"
-    assert "websocket_endpoint" in path.read_text(encoding="utf-8")
+    saved = api_routes.FCC_SANDBOX_WORKSPACE
+    api_routes.FCC_SANDBOX_WORKSPACE = str(repo)
+    try:
+        api_routes.api_fcc_sandbox_sync()
+    finally:
+        api_routes.FCC_SANDBOX_WORKSPACE = saved
+    assert not marker.exists(), "Hub code ran git in the sandbox"

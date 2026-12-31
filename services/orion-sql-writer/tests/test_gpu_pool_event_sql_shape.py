@@ -1,5 +1,5 @@
 """Compile-time shape checks for the gpu_pool_events write path (no Postgres required).
-Same four guarantees as test_durable_run_state_sql_shape.py: subscribed, routed, every
+Same four guarantees as test_durable_run_state_sql_shape.py: read (from the durable stream, #3920), routed, every
 schema field lands on a column, bounded retention."""
 
 from __future__ import annotations
@@ -29,10 +29,15 @@ def _env_example(key: str):
     return json.loads(raw)
 
 
-def test_the_channel_is_actually_subscribed() -> None:
-    assert GPU_POOL_EVENT_CHANNEL in _env_example("SQL_WRITER_SUBSCRIBE_CHANNELS")
-    stale = Settings(SQL_WRITER_SUBSCRIBE_CHANNELS=["orion:biometrics:summary"])
-    assert GPU_POOL_EVENT_CHANNEL in stale.effective_subscribe_channels
+def test_the_events_are_actually_read_from_the_durable_stream_not_pubsub() -> None:
+    """#3920: pub/sub lost every event published while sql-writer restarted. The stream intake
+    is on by default and the pub/sub channel is gone from both the template and the effective list."""
+    assert GPU_POOL_EVENT_CHANNEL not in _env_example("SQL_WRITER_SUBSCRIBE_CHANNELS")
+    stale = Settings(SQL_WRITER_SUBSCRIBE_CHANNELS=["orion:biometrics:summary", GPU_POOL_EVENT_CHANNEL])
+    assert stale.gpu_pool_event_stream_enabled
+    assert GPU_POOL_EVENT_CHANNEL not in stale.effective_subscribe_channels
+    env_example = (SERVICE_ROOT / ".env_example").read_text()
+    assert "SQL_WRITER_GPU_POOL_EVENT_STREAM_ENABLED=true" in env_example
 
 
 def test_route_map_and_model_map_agree() -> None:
@@ -53,3 +58,12 @@ def test_every_schema_field_lands_on_a_column() -> None:
 def test_the_table_has_bounded_retention_by_default() -> None:
     assert "gpu_pool_events" in dict(GRAMMAR_RETENTION_TABLES)
     assert retention_days_for(Settings(SQL_WRITER_SUBSCRIBE_CHANNELS=[]))["gpu_pool_events"] == 30
+
+
+def test_retention_column_is_indexed_in_model_and_migration() -> None:
+    """#3763: retention filters on created_at; with only generated_at indexes it seq-scanned the
+    whole table every 60 s. The model (fresh DBs) and the migration (live DB) both carry it."""
+    indexed = {tuple(c.name for c in ix.columns) for ix in GpuPoolEventSQL.__table__.indexes}
+    assert ("created_at",) in indexed
+    sql = (REPO_ROOT / "services/orion-sql-db/manual_migration_gpu_pool_events_created_at_index.sql").read_text()
+    assert "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_gpu_pool_events_created ON gpu_pool_events (created_at)" in sql

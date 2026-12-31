@@ -25,9 +25,10 @@ T0 = datetime(2026, 10, 20, 6, 44, 20, tzinfo=timezone.utc)
 
 def test_reconstruction_matches_the_live_log() -> None:
     """Five real cam0 rows from substrate_perception_embedding_baseline
-    (2026-10-20 06:44:25..46, verbatim) against the scores substrate-runtime
-    logged for the same frames (substrate_perception_prediction_error_scored):
-    06:44:31 score=0.151 raw=0.00213, then 0.000, 0.000, 0.000."""
+    (2026-10-20 06:44:25..46, verbatim) against the historical clipped-z scores
+    those frames produced under the deleted EWMA-z path (0.151 then zeros).
+    The old ``substrate_perception_prediction_error_scored`` log line is gone
+    (PR #4554); this fixture freezes the arithmetic, not a live grep target."""
     raw_rows = [
         (1792478665.951621, 0.001485940442347584, 2.695045766082508e-07, 419361),
         (1792478671.266253, 0.0016141996169485003, 2.9785574063314236e-07, 419362),

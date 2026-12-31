@@ -167,15 +167,22 @@ def hop_from_motor_boot(
     seq: int,
     prompt: str,
     producer: str = "orion-harness-governor",
+    lived: dict[str, Any] | None = None,
 ) -> CockpitHopV1:
+    """``lived``: which pinned lived lines the prompt carries and why (``summary["lived"]``; the
+    grounding capsule's ``provenance["lived"]``, or ``{"carrier": "none"}``). Left out when the
+    caller cannot know (the governor's marker step carries no capsule)."""
     text = prompt if isinstance(prompt, str) else ""
+    summary: dict[str, Any] = {"prompt_char_len": len(text)}
+    if lived is not None:
+        summary["lived"] = dict(lived)
     return _base_hop(
         correlation_id=correlation_id,
         seq=seq,
         stage="motor_boot",
         visor_line=f"motor_boot · {len(text)} chars",
         status="ok",
-        summary={"prompt_char_len": len(text)},
+        summary=summary,
         raw={"prompt": text, "prompt_char_len": len(text)},
         producer=producer,
     )

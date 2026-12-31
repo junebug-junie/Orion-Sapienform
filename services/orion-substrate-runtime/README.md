@@ -114,6 +114,15 @@ Every bus listener runs through `orion.core.bus.resilience.run_subscription`, wh
 
 `subscribed` means the subscription is open, not that messages are being processed: a hung handler still reads subscribed. A listener stopped on purpose at runtime stays listed as down.
 
+## Graph loop liveness on `/health`
+
+The attention contest and the dynamics tick once stopped for 41 hours while `/health` said ok (issue #5004). `GET /health` now reports both:
+
+- `graph_loops_ok`: false if either loop is stalled. It counts toward `ok`/`status`.
+- `graph_loops.attention_contest` / `graph_loops.dynamics` (only loops that are switched on): `stalled`, `last_progress_age_sec`, `stalled_after_sec`, `last_tick_sec` (how long the last tick took) and `stuck_threads`.
+
+Progress means real output: a stored contest row, or a dynamics tick that completed. A tick that returned but failed, whose row was refused, or that ran on an old graph copy because the FalkorDB read failed, is not progress. Stalled means no progress for twice the tick limit plus the loop interval: about 30 min for the contest, 60 min for dynamics. `HealthMonitor` then raises a critical `substrate_graph_loop_stalled:<loop>` attention card at its next check (every 15 min) and a recovery note later. The card's stored `context` (`notify_requests`) carries `loop`, `last_progress_age_sec`, `stalled_after_sec`, `last_tick_sec` and `stuck_threads`. A contest round whose graph read failed writes no row to `substrate_attention_broadcast_log` (it logs `substrate_attention_broadcast_history_skipped`), so a FalkorDB outage shows there as a gap. The single current row is still updated.
+
 ## Health monitoring -> hub pending-attention box
 
 `GET /grammar/truth`'s `degraded`/`degraded_reasons` used to be manual-curl-only. `app/health_monitor.py::HealthMonitor` (mirrors `orion-self-state-runtime`'s pattern) polls it every `SUBSTRATE_RUNTIME_HEALTH_CHECK_INTERVAL_SEC` (default `900.0`) and fires an `orion-notify` attention request -- which surfaces as a card in orion-hub's pending-attention UI -- on a healthy->unhealthy transition only (not every tick), plus a recovery note on the way back. Requires `NOTIFY_BASE_URL` (default `http://orion-athena-notify:7140`) to actually reach `orion-notify`; fails open (logs and retries next tick) if unreachable.
@@ -224,6 +233,22 @@ seeds and propagates activation pressure from those `prediction_error` values.
 - `SUBSTRATE_DYNAMICS_TICK_INTERVAL_SEC` (default `30.0`): tick cadence. Deliberately slower
   than `GRAMMAR_POLL_INTERVAL_SEC` because each tick issues a bounded but real query
   (`snapshot()`, `limit_nodes=500`) against the configured store backend, not an in-memory read.
+- **When a call hangs** (issue #5004: one hung graph read stopped this tick and the attention
+  contest for 41 hours). Three limits, outermost last. One FalkorDB read gives up after
+  `SUBSTRATE_FALKOR_SOCKET_TIMEOUT_SEC` (30 s), one connect after
+  `SUBSTRATE_FALKOR_CONNECT_TIMEOUT_SEC` (5 s); the tick then runs on the last good graph copy and
+  `falkor_substrate_hydrate_failed` is logged. A whole tick is abandoned after
+  `SUBSTRATE_DYNAMICS_TICK_TIMEOUT_SEC` (1800 s) or, for the contest,
+  `ORION_ATTENTION_BROADCAST_TICK_TIMEOUT_SEC` (900 s): the log says `*_tick_timed_out` and the next
+  tick runs. An abandoned tick that wakes up later starts no new write
+  (`substrate_dynamics_tick_stopped_early` for dynamics); a write already under way can still finish.
+  The stored contest row never goes back to an older one (`substrate_projection_older_write_skipped`;
+  many of these in a row mean the stored row is dated in the future, after a clock jump). After
+  three abandoned ticks of one loop are still hung, new ones wait (`*_tick_skipped`); a restart of
+  the loop does not reset that count. A loop that exits while the service is up is started again
+  after 5 s (`*_loop_exited`). The `*_tick_timed_out` line carries the stack of the hung thread and
+  of every other busy thread, because the hung one may only be waiting for a lock. A loop that
+  stops producing output pages: see "Graph loop liveness" below. Code: `app/loop_guard.py`.
 - `SUBSTRATE_DYNAMICS_DECAY_MODE` (default `since_last`): how the tick decays a node's stored
   activation. `since_last` decays it only by the time since its last decay, recorded on the
   node as `activation_decayed_at` (durable Falkor property, decoded into `metadata`), falling
@@ -429,11 +454,49 @@ EWMA z of the change in two chat pressure hints, not a forecast).
   rests at exactly 0 (85 % of 294 replayed turns, 79 % of node writes).
 - No chat turn = no write: the node ages to stale (absent), never calm. FalkorDB node only.
 - Not an Active-Inference domain (absent between chats by design), so the self-model confidence
-  averages execution and biometrics only.
+  averages execution and biometrics only (execution only since 2026-11-18).
 - `/health` `prediction_turn_surprise`; kill switch `SUBSTRATE_PREDICTION_TURN_SURPRISE_NODE_ENABLED`
   (producer: `PREDICTION_TURN_SURPRISE_EVENTS_ENABLED`).
 - `_chat_tick` still reduces chat grammar into the chat projection (repair appraisal and
   `/projections/chat_session` read it); it no longer writes a prediction error.
+
+## Family A joint surprise nodes (2026-11-18, default on)
+
+`node:prediction.body_joint` and `node:prediction.room_joint`: how much Orion's body and the office
+are surprising Orion's own forecast of every raw reading at once. They replace
+`node:substrate.biometrics` (retired the same PR, #3575: the mean change of the machines' pressure
+hints over a fixed 0.30 scale, not a forecast).
+
+- Listens on `orion:prediction:joint_surprise` (`prediction.joint_surprise.v1` from orion-prediction,
+  one per scored family A joint-group bucket with the adaptive p;
+  `services/orion-prediction/app/family_a_live.py`). Groups (#3580): body = machines, cabinet,
+  closet, AC, office temp; room = office eCO2, PM2.5, lux, humidity (sound after #3581).
+- Folds the last 30 min of independent outcomes per group
+  (`orion/substrate/prediction_joint_surprise.py`): summed excess over its calm variance
+  (Var of -ln p for a uniform conformal p, about 1.0), stored as `clip(z / 3, 0, 1)`. Coupled
+  readings already count once upstream (whitened by the group's residual covariance).
+- `node:prediction.room_joint` is a WORLD source (`_WORLD_NODE_IDS`): it can author a goal through
+  the attended-world rule, reads absent in world-first after 600 s without a write, and the
+  body-only gates and self-readings skip it. `node:prediction.body_joint` is a body signal.
+- No events = no writes: both nodes age to stale (absent), never calm. FalkorDB node only.
+- `/health` `prediction_joint_surprise` (counters, window, top reading); kill switch
+  `SUBSTRATE_PREDICTION_JOINT_SURPRISE_NODES_ENABLED` (producer:
+  `PREDICTION_JOINT_SURPRISE_EVENTS_ENABLED`).
+- **Street rhythm surprise** (2026-11-25, `orion/substrate/prediction_street_rhythm.py`): subscribes to
+  `orion:prediction:street_rhythm_surprise` and folds the walkway rhythm forecasts scored in the last
+  30 min into `node:prediction.street_rhythm`, as `clip(z / 3, 0, 1)` of their summed excess over its calm
+  spread. It writes once per accepted outcome (about 30 a day); a republished outcome is a duplicate and writes nothing; no outcome means the node ages to absent, never
+  calm. It is a WORLD node (absent in world-first after 600 s). It ships in SHADOW
+  (`orion/schemas/attention_candidate.py` `STREET_RHYTHM_SHADOW = True`): it is written, recorded in the
+  history table and shown in `/health` `prediction_street_rhythm` (with `shadow: true`), but the
+  attention contests and curiosity skip it. Going live is that one line, after
+  `services/orion-prediction/evals/run_street_rhythm_calm_eval.py --days 7 --check` passes and #3917's
+  calm-band table has an entry for it (about 200-250 rows a week sits right at the old 200-reading floor).
+  Kill switch `SUBSTRATE_PREDICTION_STREET_RHYTHM_NODE_ENABLED` (producer:
+  `PREDICTION_STREET_RHYTHM_EVENTS_ENABLED`).
+- The biometrics tick still reduces biometrics grammar into the node projection, pressure organ
+  and active pressure; it no longer writes a prediction error (`BIOMETRICS_SILENT_NODE_*` removed
+  with it).
 
 ## Prediction-error magnitude history (2026-10-02, default on)
 
@@ -475,14 +538,95 @@ broadcast still runs with `magnitude=None`.
 3. Rebuild this service.
 4. Only then set the flag.
 
+## Signal history for alarms and camera scene change (2026-11-24, Patch 1, default on)
+
+Design: `docs/superpowers/specs/2026-11-24-pe-retire-perception-and-alarms-design.md` (PR #3781).
+
+Five nodes write into the prediction-error slot but are not forecast misses: the three alarms
+(`node:substrate.cabinet`, `strain`, `street`) and the two camera scene-change scores
+(`node:substrate.perception`, `perception_walkway`). Patch 1 gives them their own table,
+`substrate_node_signal_history` (`kind` = `alarm` or `scene_change`;
+`services/orion-sql-db/manual_migration_node_signal_history_v1.sql`).
+
+When `SUBSTRATE_SIGNAL_HISTORY_ENABLED=true` (Patch 1; the flag was removed in Patch 3):
+
+1. Every reading of those five nodes that the PE-history sampler records is also written to the
+   new table (same node_id, observed_at, value). Strain's direct event row is copied too.
+2. The new table is pruned with the PE table, at `SUBSTRATE_PE_HISTORY_RETENTION_HOURS`.
+3. The PE-table writes do not change. Nothing reads the new table yet, so Orion's behavior does
+   not change. (Patch 1 also added read-both helpers; #3831 removed them.)
+
+The write fails open: without the migration it logs `substrate_signal_history_write_failed`.
+`scripts/backfill_signal_history_from_pe.py` copies the last 7 days of the five nodes from the
+PE table (dry run by default).
+
+### Patch 2: the alarms leave the prediction-error slot (2026-11-24)
+
+The cabinet, strain and street alarms are no longer prediction errors anywhere:
+
+1. **Writer.** `_write_signal_node` writes the node's value to metadata `signal_value` with
+   `signal_kind: alarm`, and no `prediction_error` key, so the first write after deploy clears the
+   old key on the graph. `_write_prediction_error_node` refuses an alarm id (logs
+   `substrate_prediction_error_write_refused_moved_node`), and the store drops any alarm row
+   handed to the PE table (`substrate_pe_history_moved_node_refused`). The alarms' history rows
+   (sampler and strain's event row) go to `substrate_node_signal_history` only, whatever
+   `SUBSTRATE_SIGNAL_HISTORY_ENABLED` says; the flag now gates only the cameras' dual-write.
+2. **Readers.** Every history reader (this service's seed, attention-runtime, equilibrium,
+   thought's self-readings, the Hub node-history dig tool) reads
+   `orion.prediction.signal_history_sql.HISTORY_WITH_MOVED_SOURCE_SQL`: PE rows for every other
+   node, and a per-node read rule for the moved ones (`HISTORY_READ_MODE_BY_NODE_ID`). The alarms
+   first read the signal table plus their old PE rows; once those aged out (0 rows, 2026-12-02),
+   #3831 made them `signal_only`: every alarm row, no scale filter (alarm rows are scale `v1`).
+   The strain restart seed reads `fetch_alarm_event_times` / `count_alarm_signal_history`.
+3. **Meaning.** The glossary files the three under `channel: alarm`; world-first attention and
+   self-readings look each node up under its own channel, so all three still compete as triggers.
+4. **Fence.** `scripts/check_pe_alarm_readers.py` fails CI on any producer that writes
+   `prediction_error` for an alarm id.
+
+### Patch 3: the cameras become "camera scene change" (2026-11-24)
+
+The two camera nodes (`node:substrate.perception`, `node:substrate.perception_walkway`) leave the
+prediction-error slot too. Nothing about them forecasts anything; their value now says how
+unusual the change in the camera's picture over the last 5 minutes is, relative to the last two
+hours of the same camera, ranked against its own last 24 hours.
+
+1. **Score** (`orion/substrate/scene_change.py`). Stage 1 ranks each frame's raw `1 - cos`
+   against the same stream's frames in the last 2 h. Stage 2, every 30 s tick, takes the
+   smallest stage-1 p over the trailing 5 min and ranks it against the node's own 5-min
+   minima over the last 24 h (288 values, one every 5 min). Value = `max(0, -ln p2 - 1)`
+   nats: exactly 0 on 63% of calm intervals, above 2.0 on 5%, at most `ln(289) - 1 = 4.67`.
+   Until stage 1 holds 200 frames over 30 min and stage 2 holds 48 values (4 h) the node
+   writes the `warming` placeholder. Stage 2 is saved in
+   `substrate_perception_embedding_baseline` under `stream_id = 'scene_change_stage2|<node_id>'`
+   (one row per node), so a restart waits only for stage 1. The legacy clipped-z path and
+   `SUBSTRATE_PERCEPTION_SCENE_CHANGE_SCORER` were deleted in step 5b (issue #3851); rollback
+   is a git revert.
+2. **Writer.** `_write_signal_node` writes `signal_value` (nats, unclamped), `signal_kind:
+   scene_change` and `signal_scale` (`v2_partial` until stage 2 holds 24 h, then `v2`). No
+   `prediction_error` key (the first write clears it), no PE-table row, and no field receipt:
+   the cameras left the field's `prediction_error` channel, and orion-field-digester's decay map
+   lost their entries in the same patch. `SUBSTRATE_SIGNAL_HISTORY_ENABLED` is gone: all five
+   signal nodes live only in `substrate_node_signal_history`.
+3. **Readers.** Both cameras are `signal_only` in `HISTORY_READ_MODE_BY_NODE_ID`: signal table,
+   `scale IN ('v2','v2_partial')`. Old clipped-z rows (`scale = 'v1'`, set by the ALTER) are never
+   ranked with new ones, so each camera reads `insufficient_history` in the contests until 200
+   new rows exist: about 13 h at one row per ~4 min sampler pass, after the 4 h first-deploy
+   warm-up (about 17 h in all). Calm checks and win share count `scale = 'v2'` only.
+4. **Migration first.** `services/orion-sql-db/manual_migration_node_signal_history_scale_v1.sql`
+   (additive; the post-pull rebuild applies it before the rebuilds). Every service in its
+   REQUIRED-BY header is refused `up` until it is applied.
+5. **Old-scale data.** `substrate_node_pe_history_snapshot_20261124` (frozen 2026-11-24, 14,472
+   rows of the five nodes, readable by `orion_readonly`) keeps the old clipped-z scale for
+   re-tests. Live cameras write `v2` / `v2_partial` only.
+
 ## Self-tuned prediction expectation (rung 6) -- retired 2026-11-03
 
 From 2026-10-16 to 2026-11-03 this service recorded each execution, chat and
 street-handoff raw reading to `substrate_prediction_raw_reading` and read
 Orion's self-tuned smoothing rate and variance floor from the control surface.
 That tuner proposed 16 times and adopted once; its input reading was mostly
-zeros. It is retired: this service no longer writes the table (kept, not
-dropped) and scores all three domains with their calibrated constants
+zeros. It is retired: this service no longer writes the table (drop staged
+in `manual_migration_retire_prediction_raw_reading_drop.sql`, issue #3505) and scores all three domains with their calibrated constants
 (`prediction_error.py`, `street_attention.py`). Successor: the self-monitor
 organ (design PR #2827, not yet merged).
 
@@ -622,6 +766,18 @@ Post-turn closure logs `post_turn_closure received …` on ingest. When
 reverie). It writes no prediction error: `node:substrate.harness_closure` (a fixed 0.65) was
 retired 2026-11-11 (retire step 3,
 `docs/superpowers/specs/2026-11-08-prediction-error-suite-rebuild-design.md`).
+
+**Retired 2026-11-24 (PE suite rebuild retire step 6, #3576): `node:substrate.execution`, the
+last fake prediction-error node.** It was an EWMA z of the mean change in four cortex-exec
+pressure hints, negatives clipped, /3 -- not a forecast (59% exact 0 from the clipping).
+`execution_prediction_error()`, its receipt and node write are deleted; `_execution_tick` still
+runs the execution trajectory reducer and projection (`/projections/execution_trajectory`, the
+Hub chat-turn trace). Successors are scored forecasts written elsewhere:
+`node:prediction.chat_turn` (the "more steps than usual" turn self-bet) and
+`node:prediction.body_joint`. With it gone, `ACTIVE_INFERENCE_DOMAINS` and
+`_PREDICTION_ERROR_DOMAIN_NODE_IDS` are empty: the self-model's `prediction_error_confidence`
+and `predicted_shift` read unknown (None) every tick, and the world-model publish tick's
+`execution_context` group is zero-filled and named in `meta.zero_filled_groups`.
 
 **Retired 2026-11 (PE suite rebuild step 5): `node:substrate.bus_synaptic` and
 `node:substrate.route`'s prediction error.** Neither was a forecast: bus_synaptic counted the
@@ -1316,6 +1472,36 @@ Juniper is busy, and the candidate is absent (not calm) if the journal query fai
 in-memory cache bounds the read path. Set the flag to `false` and restart substrate-runtime to
 disable it.
 
+**Play is the third world candidate (2026-11-24, game company patch 4).** When
+`ATTENTION_WORLD_PLAY_ENABLED=true` (ships on), `world:play` counts the minutes with player input on the
+Retro service (every minute of a `retro_sitting` row, first to newest mask change) in a trailing 30-minute
+window against its own seven-day minute grid (`orion/attention/world_first.py` `play_candidate`; the read is
+`orion/attention/play_read.py`, shared with orion-attention-runtime, cached 30 s). It competes only while Orion
+WATCHES the open sitting: the watch in force is not off and a look note was stored in the last 3 minutes (the rule
+the replay chose, `scripts/analysis/replay_world_play.py`). It yields to `world:chat`; nothing makes reading yield to
+it. An unreadable `retro_sitting` makes it absent, never calm. Its signal carries `retro_sitting:<id>`, and a game
+line said while it holds the workspace answers that loop (`orion/grammar/act_ledger.py`). **Hunger (2026-11-25):** with
+`ATTENTION_WORLD_PLAY_HUNGER_ENABLED=true` (ships on), a watched sitting does not need to be busy for its own week:
+play is eligible and ranks by its pull, `1 - exp(-t / 90 s)`, t = time since this broadcast last gave play the win
+in this sitting (or since the sitting began). A win resets it, so a short sitting gets a turn and a long one cannot
+take over. The clock is in memory: after a restart a sitting's pull counts from its first input. `false` restores
+the top-tenth rule.
+
+**A feeling that wins attention (2026-12-30).** When the selected loop of a stored contest is `node:substrate.feeling`, the row says which change won (`frame.debug.world_first.feeling_transition_id`), and Redis `orion:feeling:won` hands its facts on once, for 40 minutes. orion-harness-governor and orion-durable-runs read it. A pulse that can not be named is logged as `substrate_feeling_won_unnamed`, never guessed. `FEELING_NOTICED_ENABLED=false` and a restart turn both off. Design: `docs/superpowers/specs/2026-12-30-noticing-a-feeling-design.md`.
+
+**Reactions and Feeling, both off (2026-12-24, mind design steps 5 and 6).** `ATTENTION_REACTIONS_ENABLED=true` adds
+one candidate, `thought:reaction`: the newest thing an organ or a replicant made of a thought that won attention, by its
+stored citation (`orion/attention/reactions.py`). It names the thought it answers in `world_evidence`, wins once, and a chain
+ends at two. `AROUSAL_SPELL_ATTENTION_ENABLED=true`: while Orion has been strained or engaged for longer than is usual for them, a
+source that is only "high" for itself does not win (`orion/feeling/shift.py`, spec
+`docs/superpowers/specs/2026-12-24-feeling-joined-design.md`); chat, alarms and a watched game are never held. Both need
+`scripts/sql/2026-12-24_grant_mind_reactions_and_feeling.sql` first (then `2026-12-24_check_mind_reactions_and_feeling.sql`), and both change who wins, so neither goes on without
+Juniper's yes, or while an attention winner test runs (the last one closed on 2026-12-24). A failed read logs `substrate_reactions_read_failed` or `substrate_arousal_spells_read_failed`
+and changes nothing. On an old graph copy, which stores no `substrate_attention_broadcast_log` row, in the first tick of a new process, and after any tick that left none, neither
+switch acts, and `substrate_attention_switches_held` says why (the row's `mind_joins_held` too, where there is a row). A tick that acted and then could not store its row logs one line, `substrate_attention_switches_acted_without_row`: whether its winner was stored, the switches, the winner, the feeling (level, why, `winner_without`, what it held), and the reaction (its ref, or `none`, `unread`, `off`). An empty `thought:reaction` says in its row what was read and left out. `substrate_reactions_read` says how many reactions were found and what was left
+out, when that changes. `python scripts/analysis/mind_reactions_and_feeling.py trace|reactions|attention` reads what they did, or would do. `false` and
+a restart turn them off.
+
 **`world:chat` carries what Juniper said (2026-11-12).** The chat candidate's label is the fixed
 text "Juniper is talking", so its open-loop id stays the same through a conversation (it used to
 carry the message count, and each new message gave the conversation a new loop id). When a turn is
@@ -1332,9 +1518,9 @@ chat wins (168 h retention), on the broadcast bus message (and the bus mirror, 2
 reverie prompt. It is not in the world-first debug trace or any log line.
 
 One id for all conversations: the fixed label gives `world:chat` one loop id
-(`open-loop-3aa14b029771`) forever, not one per conversation. A Hub resolve/dismiss on it hides
-chat from the broadcast for the 48 h verdict TTL in later conversations too, and reverie's 15-min
-refractory treats chat as one theme. The old 1-message id, the most common, already worked this
+(`open-loop-3aa14b029771`) forever, not one per conversation, and reverie's 15-min
+refractory treats chat as one theme. A Resolve or Dismiss has no effect on the contest (removed
+2026-12-15; until then it hid a loop for 48 h). The old 1-message id, the most common, already worked this
 way. Replay: `evals/run_world_chat_loop_id_replay.py --days 7`; after deploy add
 `--stored-since <deploy time>` to check the stored ids directly.
 
@@ -1383,7 +1569,7 @@ must be flagged in `payload.meta`, not hidden):
 
 | Group | Status | Source |
 |---|---|---|
-| `execution_context` | **Real** | Two of this worker's existing per-domain prediction-error scalars, cached by their own `_execution_tick`/`_chat_tick` methods. Fixed slot order: `[execution, chat]`; slots 2-3 held route/bus_synaptic until their 2026-11 retirement and are now 0.0 like every remaining slot up to `SUBSTRATE_WORLD_MODEL_DIM_EXECUTION_CONTEXT` (default 16, unchanged). |
+| `execution_context` | **Always zero-filled** (since 2026-11-24) | Its only real slot was the execution prediction-error scalar, retired with `node:substrate.execution` (#3576). The dim (16) is unchanged so the world-model consumer is unaffected. |
 | `temporal` | **Real** | Pure function over wall-clock time (`world_model_features.temporal_features`): hour-of-day/day-of-week/minute-of-hour sin/cos pairs + tanh-squashed session-elapsed time. |
 | `vision_embedding` | **Real when available and correctly dimensioned; zero-filled + flagged otherwise** | See "Unresolved vision-embedding dim" below. |
 | `biometrics` | **Always zero-filled** | The real biometrics numeric vector lives in `orion-field-digester`, not cheaply reachable from this process per CLAUDE.md section 5's service-boundary rule. This is a different signal from `node:substrate.biometrics`'s own prediction-error *scalar* (which this worker does compute) -- that scalar is deliberately not folded into `execution_context` either; see `world_model_features.py`'s module docstring. |
@@ -1569,7 +1755,7 @@ each individually live-verified against real running data before being wired in 
 | `lane` | reducer health | freshness + backlog composite | **Pinned regardless of `max()`/`min()`** — a dead reducer lane (`chat_grammar`, 70h+ stale) is either masked (`max`) or becomes a permanent floor (`min`) |
 | `self_state` | Postgres `substrate_self_state` | 13-dim projection read | **Dead.** Zero producer since the 2026-07-22 SelfStateV1 burn (confirmed in `orion-consolidation-runtime/app/store.py`) — this dimension never emits a region. **Removed from the brain-frame contract 2026-10-07.** |
 | `honesty_metrics` | Active Inference | `prediction_error_confidence`, no transform beyond clamp+threshold | **Real, live.** 0.7929–0.9935 over a real 2-minute window |
-| `field_anomaly` | mood-arc encoder (orion-field-digester) | `recon_loss`, calibrated against live-observed range | **Real, live.** Confirmed a genuine anomalous→calm state transition (~0.012 → 0.00012, both real ticks) |
+| `field_anomaly` | mood-arc encoder (orion-field-digester) | `recon_loss` | **Retired 2026-12-02** (#4310): v4 flagged 100% of windows every day; listener, region and schema value removed |
 
 **`honesty_metrics` / `prediction_error_confidence`:** computed live in `_brain_frame_tick()`
 by calling `orion.substrate.attention_self_model.reduce_attention_self_model()` — a pure
@@ -1589,17 +1775,13 @@ whether `predicted_shift` (this same tick's own "what's about to change" claim) 
 (is the system's overall predictive state calm) but would be misleading if read as "how much to
 trust the current predicted_shift claim."
 
-**`field_anomaly` / mood-arc encoder:** `_field_channel_anomaly_listener_loop()` subscribes to
-`orion:field_channel:anomaly_score` (producer: `orion-field-digester`'s
-`app/anomaly_scorer.py`, a real trained sequence autoencoder — `orion/mood_arc/fit_encoder.py`
-— run against live field-channel pressures) and caches the latest `FieldChannelAnomalyScoreV1`.
-`recon_loss` has no natural [0,1] range and a ratio against the encoder's own
-threshold/`recon_error_p95` saturates near-immediately (live-checked: threshold=0.000895,
-`recon_error_p95≈0.0003`, while a real 2-minute window of `recon_loss` read
-4–15x the threshold on every tick) — `_FIELD_ANOMALY_RECON_LOSS_FLOOR`/`_CEILING` in
-`brain_frame_producer.py` are disclosed, live-observed calibration constants instead
-(floor just above the encoder's real threshold, ceiling with headroom above the observed max),
-not an invented squashing formula.
+**`field_anomaly` / mood-arc encoder -- retired 2026-12-02 (#4310):** the listener on
+`orion:field_channel:anomaly_score`, the cached score, `FIELD_CHANNEL_ANOMALY_SCORE_CHANNEL`,
+`_field_anomaly_regions()` and the `"field_anomaly"` value of `BrainRegionV1.dimension` were all
+removed with their producer, orion-field-digester's anomaly scorer, after its v4 encoder marked
+100% of windows anomalous every day. Frames already in `substrate_brain_frame_log` may still
+carry a `field_anomaly` region; they are read back as plain dicts and the Hub rail no longer
+selects that dimension.
 
 **Dropped candidates, all live-checked before being rejected:** `self_state` (dead producer),
 `node_kind`/`lane` region aggregates via both `max()` and `min()` (ceiling/floor-pinned against
@@ -1611,12 +1793,9 @@ substrate-convergence.md`.
 
 Frames live in `substrate_brain_frame_log` (24-hour retention, 5s cadence) and are exposed
 read-only via orion-hub's `/api/self-brain/frames/` endpoints. The Self-Brain tab renders all
-five dimensions above (including the pinned/dead ones, disclosed as such); `services/orion-
-vector-host`'s substrate-state page (`/spark/ui`) renders only the three live-verified signals
-(`honesty_metrics`, `field_anomaly`, plus `frame.spotlight.coalition_stability` --
-`AttentionBroadcastProjectionV1.coalition_stability_score`, confirmed 0.3–0.9 real variance
-over a 7-minute window, already exposed on the frame's existing `spotlight` field with no new
-wiring needed).
+five dimensions above (including the pinned/dead ones, disclosed as such). The old `/spark/ui`
+substrate-state page that drew three of these signals as a synthwave grid was retired 2026-11-25; the
+Hub's drawer is now the Inner Sky (`services/orion-hub/static/inner-sky.html`), which draws stored rows.
 
 **Frame storage / sampling:** Full node/edge graph samples are included (best-effort
 decoration, no continuity guarantee across frames). Regions are the trackable spine.

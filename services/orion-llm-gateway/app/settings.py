@@ -118,6 +118,7 @@ class Settings(BaseSettings):
     # model (bus RPC and HTTP passthroughs), with its correlation id, on orion:llm:call:usage ->
     # sql-writer llm_call_usage. Counts and clocks only, no text. Independent of the grammar flag.
     llm_gateway_call_usage_enabled: bool = Field(True, alias="LLM_GATEWAY_CALL_USAGE_ENABLED")
+
     llm_gateway_anthropic_passthrough_enabled: bool = Field(
         True, alias="LLM_GATEWAY_ANTHROPIC_PASSTHROUGH_ENABLED"
     )
@@ -136,6 +137,15 @@ class Settings(BaseSettings):
         description=(
             "Gateway default for llama.cpp response_format builder: json_object_schema, "
             "json_schema_schema, json_object_only, none, or auto."
+        ),
+    )
+    # Rollback kill switch for exact single-missing-closing-brace repair on completed Strata JSON replies (issue #5560).
+    llm_gateway_strata_missing_brace_repair_enabled: bool = Field(
+        default=True,
+        alias="LLM_GATEWAY_STRATA_MISSING_BRACE_REPAIR_ENABLED",
+        description=(
+            "When true, repair a single missing final root '}' on completed (finish_reason=stop) Strata JSON replies. "
+            "Set false as an immediate env rollback without rebuilding the image."
         ),
     )
 

@@ -5,7 +5,9 @@ from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field
 
 from orion.core.bus.bus_schemas import AttachmentRefV1, LLMMessage
+from orion.llm.resource_lease import GATEWAY_POOL_WAIT_MAX_SEC
 from orion.schemas.cortex.types import StepExecutionResult
+from orion.schemas.gpu_pool import GpuLeaseRefV1
 from orion.schemas.metacognitive_trace import MetacognitiveTraceV1
 
 
@@ -67,6 +69,23 @@ class CortexClientRequest(BaseModel):
     options: Dict[str, Any] = Field(default_factory=dict)
     recall: RecallDirective = Field(default_factory=RecallDirective)
     context: CortexClientContext
+    gpu_lease: Optional[GpuLeaseRefV1] = Field(
+        default=None,
+        description=(
+            "Optional GPU pool hold ref the caller already holds. Forwarded through "
+            "cortex-orch and cortex-exec to orion-llm-gateway as options.gpu_lease "
+            "so the call attaches to the existing hold without double-waiting."
+        ),
+    )
+    gateway_pool_wait_sec: Optional[float] = Field(
+        default=None,
+        gt=0,
+        le=GATEWAY_POOL_WAIT_MAX_SEC,
+        description=(
+            "Optional caller GPU pool seat wait in seconds (capped at 900 s), "
+            "forwarded to orion-llm-gateway on top of the generation budget."
+        ),
+    )
 
 
 ToolFamilyLiteral = Literal[

@@ -43,7 +43,8 @@ class CausalGeometrySnapshotSQL(Base):
     the schema-validated payload's `model_dump()` keys map directly onto these columns.
 
     Produced by orion-field-digester (`orion/substrate/causal_geometry_producer.py`) on
-    channel `orion:causal_geometry:snapshot`, kind `causal.geometry.snapshot.v1`. Read by
+    channel `orion:causal_geometry:snapshot`, kind `causal.geometry.snapshot.v2`
+    (V1 kind still routed here for rollback). Read by
     orion-hub's `/api/causal-geometry/{snapshot,history}` endpoints. `snapshot_id` is the
     primary key; rows are immutable (fresh id per cycle), so this model is in the worker's
     `INSERT_ONLY_MODELS` fast path -- a re-delivered event hits the duplicate-key catch and
@@ -61,3 +62,31 @@ class CausalGeometrySnapshotSQL(Base):
     edges = Column(_JSONSafeList, nullable=False)
     divergence = Column(_JSONSafeList, nullable=False)
     notes = Column(_JSONB, nullable=False)
+
+
+# Daily V2 producer plus leftover V1 rows. Keep the last N by generated_at.
+# Home is sql-writer (it owns inserts). 60 ≈ two months of daily snapshots.
+SNAPSHOT_RETENTION_KEEP = 60
+
+
+def prune_old_snapshots(session, *, keep: int = SNAPSHOT_RETENTION_KEEP) -> int:
+    """Delete snapshots older than the newest `keep` rows. Returns deleted count."""
+    if keep < 1:
+        return 0
+    keepers = (
+        session.query(CausalGeometrySnapshotSQL.snapshot_id)
+        .order_by(
+            CausalGeometrySnapshotSQL.generated_at.desc(),
+            CausalGeometrySnapshotSQL.snapshot_id.desc(),
+        )
+        .limit(keep)
+        .all()
+    )
+    keep_ids = {row[0] for row in keepers}
+    if not keep_ids:
+        return 0
+    return (
+        session.query(CausalGeometrySnapshotSQL)
+        .filter(~CausalGeometrySnapshotSQL.snapshot_id.in_(keep_ids))
+        .delete(synchronize_session=False)
+    )

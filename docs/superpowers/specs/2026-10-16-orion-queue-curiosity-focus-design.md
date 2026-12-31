@@ -7,8 +7,8 @@ sections after it describe what was built.
 
 ## Arsonist summary
 
-Juniper told Orion in chat: "It's your choice on what you want to focus on. Decide then
-queue it up in your Curiosity run." Orion could not do it. Its only curiosity tool reads
+Juniper told Orion in chat that the focus was theirs to pick, and asked them to queue their pick
+for the next curiosity run (restated). Orion could not do it. Its only curiosity tool reads
 past runs; nothing lets a chat turn put a topic in front of the next run. Orion spent 197
 steps looking for a way and the turn died at the context ceiling.
 

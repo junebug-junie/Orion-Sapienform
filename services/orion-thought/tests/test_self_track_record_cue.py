@@ -1,4 +1,4 @@
-"""The self-monitor track record reaches stance_react and reverie (spec step 3), fail-open."""
+"""The self-monitor track record reaches stance_react (spec step 3), fail-open."""
 from __future__ import annotations
 
 import threading
@@ -10,14 +10,11 @@ from jinja2 import Environment
 
 import app.self_track_record_cue as cue_mod
 from app.bus_listener import build_stance_react_context
-from app.reverie import build_reverie_context
-from orion.schemas.attention_frame import AttentionBroadcastProjectionV1, AttentionFrameV1, OpenLoopV1
 from orion.schemas.self_monitor import FacultyRecordV1, SelfMonitorStateV1
 from orion.schemas.thought import HubAssociationBundleV1, StanceReactRequestV1
 
 _REPO = Path(__file__).resolve().parents[3]
 _STANCE = _REPO / "orion" / "cognition" / "prompts" / "stance_react.j2"
-_REVERIE = _REPO / "orion" / "cognition" / "prompts" / "reverie_narrate.j2"
 NOW = datetime(2026, 11, 3, 4, 0, tzinfo=timezone.utc)
 _LINE = ("My walkway-grade journal runs (act.actions.journal.make.walkway_grade) failed to start 22 of 28 times "
          "this week.")
@@ -139,10 +136,6 @@ def _request() -> StanceReactRequestV1:
     )
 
 
-def _broadcast() -> AttentionBroadcastProjectionV1:
-    loop = OpenLoopV1(id="ol-1", description="execution spiked", salience=0.7)
-    return AttentionBroadcastProjectionV1(frame=AttentionFrameV1(open_loops=[loop]),
-                                          selected_open_loop_id="ol-1", attended_node_ids=["node:substrate.execution"])
 
 
 def _render(path: Path, **ctx) -> str:
@@ -164,18 +157,6 @@ def test_stance_context_and_prompt_carry_the_cue() -> None:
     assert "MY TRACK RECORD" not in _render(_STANCE, **_STANCE_BASE)
 
 
-def test_reverie_coalition_branch_only() -> None:
-    ctx = build_reverie_context(_broadcast(), self_track_record=_LINE)
-    out = _render(_REVERIE, **ctx)
-    assert "MY TRACK RECORD" in out and _LINE in out
-    assert "MY TRACK RECORD" not in _render(_REVERIE, **build_reverie_context(_broadcast()))
-    from orion.schemas.reverie import ConcernCardV1
-
-    card = ConcernCardV1.from_harness_turn(
-        coalition_ref="harness_closure:c", user_message_excerpt="Will the deploy slip?",
-        stance_imperative="Name the tradeoff.", created_at=NOW)
-    assert "self_track_record" not in build_reverie_context(_broadcast(), concern_cards=[card],
-                                                            self_track_record=_LINE)
 
 
 def test_context_key_is_classified() -> None:
@@ -207,3 +188,21 @@ def test_warm_claims_the_refresh_so_a_racing_turn_does_not_read_twice(monkeypatc
     monkeypatch.setattr(cue_mod, "_refreshing", False)
     cue_mod.warm()
     assert calls == [1] and cue_mod._refreshing is False and cue_mod._cache[1] is not None
+
+
+def test_a_look_back_turn_gets_no_rate_of_any_kind_of_act() -> None:
+    """"Was it worth doing?" (orion/look_back): neither MY TRACK RECORD nor the live self-state, in the stance prompt or in the prepared context."""
+    import json
+
+    from app.bus_listener import build_stance_react_plan_request
+    from orion.schemas.look_back_run import LOOK_BACK_TAG_PREFIX
+    from orion.self_state.operational import LEFT_OUT, OPERATIONAL_SELF_CTX_KEY
+
+    look_back = _request().model_copy(update={"turn_workflow": f"{LOOK_BACK_TAG_PREFIX}2"})
+    ctx = build_stance_react_context(look_back, self_track_record=_LINE)
+    assert ctx[OPERATIONAL_SELF_CTX_KEY] == LEFT_OUT and "self_track_record" not in ctx
+    assert "MY TRACK RECORD" not in _render(_STANCE, **{**_STANCE_BASE, **ctx}) and _LINE not in json.dumps(ctx, default=str)
+    assert '"left_out"' in build_stance_react_plan_request(look_back).model_dump_json()          # the way ahead of the turn too
+    for other in (None, "chat", "self_inquiry", "curiosity_look_back_2"):
+        ctx = build_stance_react_context(_request().model_copy(update={"turn_workflow": other}), self_track_record=_LINE)
+        assert ctx["self_track_record"] == _LINE and OPERATIONAL_SELF_CTX_KEY not in ctx

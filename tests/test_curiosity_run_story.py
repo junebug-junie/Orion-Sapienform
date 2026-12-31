@@ -296,31 +296,64 @@ def test_can_reply_is_false_when_not_recorded_or_not_wanted() -> None:
 
 def test_a_self_sense_run_comes_from_its_score_rows_alone() -> None:
     """The self-sense line writes no graph and no journal; today it does not
-    even write a lifecycle row. Its four score rows are the whole run."""
+    even write a lifecycle row. One score row per catalogue question is the whole run."""
     rows = RunStoryRows(self_sense=[
         {"run_id": "20260921T174910Z-10faa7", "created_at": _at(i * 300), "question_key": k, "question": q,
          "answer_text": "...", "answer_source": "chat", "self_label_score": 3, "grounded_record_score": 2,
-         "self_definition_version": 24}
-        for i, (k, q) in enumerate([("what_are_you", "What are you?"), ("unasked", "..."), ("cant", "..."), ("who_matters", "...")])
+         "self_definition_version": 24, "notes": None}
+        for i, (k, q) in enumerate(SELF_SENSE_QUESTIONS)
     ])
     story = build_stories(rows)["20260921T174910Z-10faa7"]
     run = story.run
+    last_ms = (len(SELF_SENSE_QUESTIONS) - 1) * 300
     assert run.line == "self_sense_eval" and run.plain_line_label == "Self-sense check"
     assert run.status == STATUS_COMPLETED
     assert run.started_from == "self_sense"
-    assert run.started_at == _ms(0) and run.finished_at == _ms(900)
-    assert run.self_sense["questions_answered"] == 4
+    assert run.started_at == _ms(0) and run.finished_at == _ms(last_ms)
+    assert run.self_sense["questions_answered"] == len(SELF_SENSE_QUESTIONS)
+    assert run.self_sense["questions_expected"] == len(SELF_SENSE_QUESTIONS)
     assert run.self_sense["self_definition_version"] == 24
-    assert [it.kind for it in story.timeline] == ["self_sense_answer"] * 4
+    assert [it.kind for it in story.timeline] == ["self_sense_answer"] * len(SELF_SENSE_QUESTIONS)
     assert run.outcome_kind == OUTCOME_FINISHED
 
 
 def test_a_self_sense_run_with_fewer_answers_than_questions_is_not_called_complete() -> None:
     rows = RunStoryRows(self_sense=[
-        {"run_id": "half", "created_at": _at(0), "question_key": "a", "question": "?", "self_label_score": 1, "grounded_record_score": 1},
-        {"run_id": "half", "created_at": _at(1), "question_key": "b", "question": "?", "self_label_score": 1, "grounded_record_score": 1},
+        {"run_id": "half", "created_at": _at(0), "question_key": "a", "question": "?", "self_label_score": 1, "grounded_record_score": 1, "notes": None},
+        {"run_id": "half", "created_at": _at(1), "question_key": "b", "question": "?", "self_label_score": 1, "grounded_record_score": 1, "notes": None},
     ])
     assert build_stories(rows)["half"].run.status == "unknown"
+
+
+def test_a_self_sense_run_does_not_count_answer_source_none_as_answered() -> None:
+    """Issue #5532: placeholder rows with answer_source='none' must not inflate
+    questions_answered or promote an incomplete run to completed."""
+    rows = RunStoryRows(self_sense=[
+        {"run_id": "partial-none", "created_at": _at(i * 300), "question_key": k, "question": q,
+         "answer_text": "..." if i < 3 else "",
+         "answer_source": "http" if i < 3 else "none",
+         "self_label_score": 0, "grounded_record_score": 1,
+         "self_definition_version": 24, "notes": None}
+        for i, (k, q) in enumerate(SELF_SENSE_QUESTIONS)
+    ])
+    run = build_stories(rows)["partial-none"].run
+    assert run.status == "unknown"
+    assert run.self_sense["questions_answered"] == 3
+    assert run.self_sense["questions_recorded"] == len(SELF_SENSE_QUESTIONS)
+    assert run.self_sense["questions_expected"] == len(SELF_SENSE_QUESTIONS)
+    assert len(run.self_sense["scores"]) == 3
+
+    all_none_rows = RunStoryRows(self_sense=[
+        {"run_id": "all-none", "created_at": _at(i * 300), "question_key": k, "question": q,
+         "answer_text": "", "answer_source": "none",
+         "self_label_score": 0, "grounded_record_score": 0, "self_definition_version": 24, "notes": None}
+        for i, (k, q) in enumerate(SELF_SENSE_QUESTIONS)
+    ])
+    empty_run = build_stories(all_none_rows)["all-none"].run
+    assert empty_run.status == "unknown"
+    assert empty_run.outcome_kind == "wrote_nothing"
+    assert empty_run.self_sense["questions_answered"] == 0
+    assert empty_run.self_sense["scores"] == []
 
 
 def test_a_self_inquiry_run_is_labelled_from_its_finish_row() -> None:
@@ -978,9 +1011,38 @@ def test_about_for_self_sense_lists_the_four_fixed_questions() -> None:
     }
     about = build_stories(rows)[run_id].about
     assert about["source"] == "self_sense_questions"
-    assert about["text"] == "Four fixed self-sense questions"
-    assert len(about["detail"]) == 4
+    assert about["text"] == f"{len(SELF_SENSE_QUESTIONS)} fixed self-sense questions"
+    assert len(about["detail"]) == len(SELF_SENSE_QUESTIONS)
     assert any("what are you" in q.lower() for q in about["detail"])
+
+
+def test_a_run_from_before_a_new_question_is_not_short_of_it() -> None:
+    """The run's own brief is the count. A run asked five questions is five of five, not five of six."""
+    run_id, asked = "20261228T070636Z-875f08", SELF_SENSE_QUESTIONS[:-1]
+    rows = _admission_run(run_id, workflow="self_sense_eval", line="self_sense_eval", bridge=False)
+    rows.admission[0] = {**rows.admission[0], "request": json.dumps({
+        "workflow": "self_sense_eval",
+        "brief": {"line": "self_sense_eval", "prompt": "self-sense eval", "questions": [list(q) for q in asked]}})}
+    rows.self_sense = [
+        {"run_id": run_id, "created_at": _at(i), "question_key": k, "question": q, "answer_text": "...",
+         "answer_source": "http", "self_label_score": 0, "grounded_record_score": 1, "notes": None}
+        for i, (k, q) in enumerate(asked)]
+    run = build_stories(rows)[run_id].run
+    assert run.self_sense["questions_expected"] == run.self_sense["questions_answered"] == len(asked)
+
+
+def test_a_run_with_no_stored_brief_does_not_borrow_todays_question_count() -> None:
+    """Live 2026-12-29: 7 runs of 2026-09-09..21 have no stored request. The four-question run
+    20260921T144902Z-cc2d21 read "of 5", and would have read "of 6"."""
+    run_id, recorded = "20260921T144902Z-cc2d21", SELF_SENSE_QUESTIONS[:4]
+    story = build_stories(RunStoryRows(self_sense=[
+        {"run_id": run_id, "created_at": _at(i), "question_key": k, "question": q, "answer_text": "...",
+         "answer_source": "http", "self_label_score": 0, "grounded_record_score": 1, "notes": None}
+        for i, (k, q) in enumerate(recorded)]))[run_id]
+    assert story.run.self_sense["questions_expected"] is None
+    assert story.run.self_sense["questions_recorded"] == 4 and story.run.status == "unknown"
+    assert story.about["detail"] == [q for _, q in recorded]
+    assert story.about["text"] == "4 self-sense questions on record; no brief found, so how many were asked is unknown"
 
 
 def test_about_ignores_self_sense_placeholder_prompt_on_investigate_misroute() -> None:
@@ -1001,3 +1063,22 @@ def test_about_ignores_self_sense_placeholder_prompt_on_investigate_misroute() -
     about = build_stories(rows)[run_id].about
     assert about["source"] == "finding"
     assert "self_sense_eval_log" in about["text"]
+
+
+def test_a_self_sense_row_marked_not_a_measurement_keeps_its_answer_and_shows_no_score() -> None:
+    """Issue #5600: the turn could not read self:definition, so its scores are not shown."""
+    note = "self_definition_status=read_failed(unreachable); scores are not a measurement"
+    rows = RunStoryRows(self_sense=[
+        {"run_id": "deg", "created_at": _at(i), "question_key": k, "question": q, "answer_text": "...",
+         "answer_source": "http", "self_label_score": 0, "grounded_record_score": 4,
+         "notes": note if i == 0 else "motor_steps=9"}
+        for i, (k, q) in enumerate(SELF_SENSE_QUESTIONS)
+    ])
+    story = build_stories(rows)["deg"]
+    assert story.run.self_sense["questions_answered"] == len(SELF_SENSE_QUESTIONS)
+    assert story.run.self_sense["questions_scored"] == len(SELF_SENSE_QUESTIONS) - 1
+    scores = [(s["self_label_score"], s["grounded_record_score"]) for s in story.run.self_sense["scores"]]
+    assert scores[0] == (None, None) and set(scores[1:]) == {(0, 4)}
+    assert story.timeline[0].data["grounded_record_score"] is None
+    assert [it.data["not_scored"] for it in story.timeline[:2]] == ["self_definition_status=read_failed(unreachable)", ""]
+    assert story.timeline[0].data["answer_text"] == "..."

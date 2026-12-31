@@ -36,6 +36,12 @@ from app.self_sense_graph import (
 )
 from orion.schemas.durable_run import SELF_SENSE_EVAL_NODES
 
+# An empty turn that ran to within this much of its limit counts as cut by the limit. Hub itself stops
+# a held turn up to 340 s early: a 330 s finalize reserve (HUB_CURIOSITY_HELD_TURN_FINALIZE_RESERVE_SEC)
+# and 10 s of transit (orion/hub/turn_orchestrator.py _held_turn_budgets). The other 10 s are clock
+# slack. If the reserve changes, change this with it. Only used to word an empty answer's error.
+HUB_EARLY_STOP_SEC = 350.0
+
 
 def build_admitted_self_sense_graph(deps: Deps, admission: AdmissionDeps, checkpointer: Any):
     from langgraph.graph import END, START, StateGraph
@@ -76,6 +82,13 @@ def build_admitted_self_sense_graph(deps: Deps, admission: AdmissionDeps, checkp
                 {**state, "step_correlation_id": correlation_id, "node_timeout_sec": share}, operation)
         except WorkflowDeadline:
             released = await admission.release(state, "workflow_deadline")
+            existing = state.get("answers") or {}
+            if any(str((a or {}).get("text") or "").strip() for a in existing.values()):
+                # Issue #5491: keep checkpointed answers when the deadline hits mid-run;
+                # record the remaining questions as skipped and publish what we have.
+                update = {**released, "last_error": "workflow_deadline", "last_turn": last_turn,
+                          "attempt": int(state.get("attempt") or 0) + 1}
+                return _give_up(state, update, question_key, correlation_id, skip_rest=True)
             return {**released, "status": "failed", "last_error": "workflow_deadline", "last_turn": last_turn}
         except RunControlPending:
             raise
@@ -108,6 +121,12 @@ def build_admitted_self_sense_graph(deps: Deps, admission: AdmissionDeps, checkp
             replay = await replay_if_requeued(admission, state, {"status": "waiting_resource"})
             if replay is not None:
                 return {**replay, "last_turn": last_turn}
+            if window < share and float(answer.get("harness_elapsed_sec") or 0.0) >= turn_timeout - HUB_EARLY_STOP_SEC:
+                # The run's deadline cut this question's time and the turn used it up, so the row says
+                # that, not only "empty". A turn that failed with time to spare keeps its own error.
+                # Live 2026-12-28 (run 20261228T161451Z-486ad2): the last two questions got 9 s and 1 s.
+                answer["error"] = (f"workflow_deadline: {turn_timeout:.0f}s of a {share:.0f}s share left: "
+                                   f"{answer.get('error') or 'empty_generation'}")[:300]
         answer["attempts"] = int(state.get("attempt") or 0) + 1
         answers = {**(state.get("answers") or {}), question_key: answer}
         update = {"answers": answers, "last_turn": last_turn, "status": "running", "last_error": None,
@@ -160,11 +179,23 @@ def build_admitted_self_sense_graph(deps: Deps, admission: AdmissionDeps, checkp
 
     async def publish(state: SelfSenseRunState) -> dict:
         state = dict(state)
+        guard_released = False
         if admission.guard is not None:
-            # Node boundary: deadline/control, and the hold is let go if the pool recalled it.
-            state["lease"] = await admission.guard(state)
+            # Node boundary: operator control and hold heartbeat, never the deadline -- publish
+            # writes to the bus and holds no GPU, so answers already in hand still publish past
+            # the deadline (issue #5491).
+            no_deadline = {**state, "admission": {**(state.get("admission") or {}), "deadline_at": None}}
+            try:
+                state["lease"] = await admission.guard(no_deadline)
+                guard_released = state["lease"] is None
+            except WorkflowDeadline:
+                # A custom guard that ignores admission.deadline_at still cannot block publish;
+                # release any still-held GPU hold instead of stranding it at the pool.
+                released = await admission.release(state, "workflow_deadline")
+                state.update(released)
+                guard_released = True
         result = await original["publish"](state)
-        if admission.guard is not None and state["lease"] is None:
+        if guard_released:
             result = {**result, "lease": None, "hold": None}   # let go at this boundary: persist it
         return result
 

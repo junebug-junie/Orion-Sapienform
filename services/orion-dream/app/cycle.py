@@ -1,13 +1,12 @@
 """Dream cycle v2: one sleep, end to end.
 
-    pressure --(>= threshold AND idle)--> replay --> REM compaction (staged)
-                                            |
-                                            +--> recombination --> hypotheses
+    pressure --(>= threshold AND idle)--> replay --> recombination --> hypotheses
                                                  (dream arm + control arm)
 
 Nothing here mutates canonical memory. The only writes are the v2 tables
-(cycle_store.CYCLE_WRITE_TABLES) and, when ORION_DREAM_REM_ENABLED, the
-existing staged dream_compaction_delta table.
+(cycle_store.CYCLE_WRITE_TABLES). The REM compaction pass over the reverie chain's compaction
+requests was removed 2026-11-24 with the chain (reveries that ask, Patch 1); cycles carry
+compaction_delta_id = None from then on.
 
 All IO is injected (`CycleDeps`) so the whole cycle runs in tests with fakes.
 """
@@ -57,8 +56,6 @@ class CycleDeps:
     load_last_attempt_end: Callable[[], Optional[datetime]]
     persist_cycle: Callable[[DreamCycleV1], bool]
     complete: Complete
-    # (cycle_id, window since) -> staged delta id or None
-    rem_compaction: Optional[Callable[[str, datetime], Awaitable[Optional[str]]]] = None
     persist_pressure_observation: Optional[Callable[[DreamPressureObservationV1], bool]] = None
     # A completed, saved sleep ends in a story dream: publishes the trigger
     # app/story.py builds. Best effort: a failure never fails or undoes the sleep.
@@ -537,13 +534,10 @@ async def run_cycle_once(deps: CycleDeps, *, trigger: str = "pressure", force: b
         pool = candidates + arcs[:arc_slots] + walkway[:walkway_slots]
 
         compaction_delta_id = None
-        if deps.rem_compaction is not None:
-            try:
-                compaction_delta_id = await deps.rem_compaction(cycle_id, pressure.since)
-            except Exception as exc:
-                logger.warning("dream_cycle rem compaction failed err=%s", exc)
 
-        d_pairs = dream_pairs(replay, settings.DREAM_HYPOTHESES_PER_CYCLE)
+        d_pairs = dream_pairs(
+            replay, settings.DREAM_HYPOTHESES_PER_CYCLE, window_minutes=settings.DREAM_PAIR_WINDOW_MINUTES,
+        )
         c_pairs = control_pairs(
             pool, settings.DREAM_CONTROL_PER_CYCLE, seed=cycle_id, exclude=d_pairs
         )
@@ -552,6 +546,8 @@ async def run_cycle_once(deps: CycleDeps, *, trigger: str = "pressure", force: b
             ttl_hours=settings.DREAM_HYPOTHESIS_TTL_HOURS,
         )
 
+        # Dream pairs, then the control pair. Stored position names the arm. The dream-day prompt
+        # reorders before it prints (prompt_pair_order, issue #4929). Do not print this list in order.
         pairs = d_pairs + c_pairs
         # Every LLM call failed: nothing was recombined, so this sleep must not
         # close the window (the backlog stays for the next attempt, which the
@@ -567,9 +563,11 @@ async def run_cycle_once(deps: CycleDeps, *, trigger: str = "pressure", force: b
             replay=replay,
             hypotheses=rem.hypotheses,
             no_link_count=rem.no_link,
+            echo_count=rem.echo,
             unparseable_count=rem.unparseable,
             llm_failures=rem.failures,
             compaction_delta_id=compaction_delta_id,
+            pair_answers=rem.answers,
             note=f"pairs dream={len(d_pairs)} control={len(c_pairs)}"
             + (f" | arc candidates={len(arcs)}" if deps.load_arc_rows is not None else "")
             + (f" | walkway candidates={len(walkway)}" if deps.load_walkway_rows is not None else "")
@@ -581,11 +579,11 @@ async def run_cycle_once(deps: CycleDeps, *, trigger: str = "pressure", force: b
             logger.warning("dream_cycle %s ran but was not persisted", cycle_id)
         logger.info(
             "dream_cycle %s id=%s pressure=%.2f replay=%d hypotheses=%d (dream=%d control=%d) "
-            "no_link=%d unparseable=%d llm_failures=%d",
+            "no_link=%d echo=%d unparseable=%d llm_failures=%d",
             cycle.status, cycle_id, pressure.pressure, len(replay), len(rem.hypotheses),
             sum(1 for h in rem.hypotheses if h.arm == "dream"),
             sum(1 for h in rem.hypotheses if h.arm == "control"),
-            rem.no_link, rem.unparseable, rem.failures,
+            rem.no_link, rem.echo, rem.unparseable, rem.failures,
         )
     except BaseException as exc:  # noqa: BLE001 -- closed at 0, then re-raised unchanged
         await act.close(False, f"raised:{type(exc).__name__}:{str(exc)[:200]}")

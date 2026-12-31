@@ -1,0 +1,35 @@
+name: explore_next_step
+label: Explore Next Step
+description: >
+  Explorer model picks (docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md, section 4; issue #5619).
+  An explorer follows stored links. When two or more next steps are equally good by code's rule, this verb
+  chooses one of at most 8 things code lists, by its number, or 0 to stop. It cannot name anything else and
+  cannot write a query. Code checks the number. Read-only.
+
+category: ExecutiveControl
+priority: normal
+
+requires_gpu: true
+requires_memory: false
+# It sees the start and the options, nothing else: no recall.
+recall_enabled: false
+timeout_ms: 60000
+
+services:
+  - LLMGatewayService
+
+prompt_template: explore_next_step.j2
+
+steps:
+  - name: llm_explore_next_step
+    order: 0
+    services: [LLMGatewayService]
+    prompt_template: explore_next_step.j2
+    requires_gpu: true
+
+# Body economy: mirrors explore.step in config/physiology/families.yaml. Its bids bind.
+physiology:
+  tier: 2
+  family: explore.step
+  lanes: [fast]
+  deferrable_window_s: 1080

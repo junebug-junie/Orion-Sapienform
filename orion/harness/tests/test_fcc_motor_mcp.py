@@ -477,68 +477,32 @@ def test_maybe_render_mcp_config_wires_orion_fcc_render(monkeypatch: pytest.Monk
         assert path is not None
         assert path.name == "corr-motor-render.json"
         data = json.loads(path.read_text(encoding="utf-8"))
-        assert data["mcpServers"]["github"]["env"]["GITHUB_PERSONAL_ACCESS_TOKEN"] == "ghp_motor_int"
+        assert "github" not in data["mcpServers"]
         assert data["mcpServers"]["firecrawl"]["env"]["FIRECRAWL_API_KEY"] == "fc_motor_int"
         assert "orion-aitown" not in data["mcpServers"]
     finally:
         mcp_config.cleanup_mcp_config(path)
 
 
-def test_maybe_render_mcp_config_passes_github_toolsets_from_fcc_env(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_maybe_render_mcp_config_has_no_github_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Spec 2026-12-03 A1: the GitHub MCP server ran `docker run` per turn; the Docker door refuses
+    # that, and the governor has no socket. Orion uses gh + GH_TOKEN instead.
     import json
 
     import orion.fcc.mcp_config as mcp_config
 
     monkeypatch.setenv("HARNESS_FCC_MCP_ENABLED", "true")
     monkeypatch.delenv("HARNESS_AITOWN_ENABLED", raising=False)
-    monkeypatch.setattr(
-        motor,
-        "load_fcc_env",
-        lambda _p: {
-            "GITHUB_PAT": "ghp_motor_ts",
-            "FIRECRAWL_API_KEY": "fc_motor_ts",
-            "GITHUB_TOOLSETS": "repos,pull_requests,issues",
-            "GITHUB_READ_ONLY": "0",
-        },
-    )
+    monkeypatch.setattr(motor, "load_fcc_env", lambda _p: {"FIRECRAWL_API_KEY": "fc_motor_def"})
     monkeypatch.setattr(motor, "expand_env_path", lambda _p: Path("/fake/.fcc/.env"))
-    monkeypatch.setattr(mcp_config.shutil, "which", lambda cmd: f"/usr/bin/{cmd}")
+    monkeypatch.setattr(mcp_config.shutil, "which", lambda cmd: None if cmd == "docker" else f"/usr/bin/{cmd}")
 
-    path = motor._maybe_render_mcp_config(correlation_id="corr-motor-toolsets")
+    path = motor._maybe_render_mcp_config(correlation_id="corr-motor-no-github")
     try:
         assert path is not None
-        github_env = json.loads(path.read_text(encoding="utf-8"))["mcpServers"]["github"]["env"]
-        assert github_env["GITHUB_TOOLSETS"] == "repos,pull_requests,issues"
-        assert github_env["GITHUB_READ_ONLY"] == "0"
-    finally:
-        mcp_config.cleanup_mcp_config(path)
-
-
-def test_maybe_render_mcp_config_defaults_github_toolsets_when_env_absent(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import json
-
-    import orion.fcc.mcp_config as mcp_config
-
-    monkeypatch.setenv("HARNESS_FCC_MCP_ENABLED", "true")
-    monkeypatch.delenv("HARNESS_AITOWN_ENABLED", raising=False)
-    monkeypatch.setattr(
-        motor,
-        "load_fcc_env",
-        lambda _p: {"GITHUB_PAT": "ghp_motor_def", "FIRECRAWL_API_KEY": "fc_motor_def"},
-    )
-    monkeypatch.setattr(motor, "expand_env_path", lambda _p: Path("/fake/.fcc/.env"))
-    monkeypatch.setattr(mcp_config.shutil, "which", lambda cmd: f"/usr/bin/{cmd}")
-
-    path = motor._maybe_render_mcp_config(correlation_id="corr-motor-toolset-default")
-    try:
-        assert path is not None
-        github_env = json.loads(path.read_text(encoding="utf-8"))["mcpServers"]["github"]["env"]
-        assert github_env["GITHUB_TOOLSETS"] == "repos,pull_requests"
-        assert github_env["GITHUB_READ_ONLY"] == "1"
+        text = path.read_text(encoding="utf-8")
+        assert "github" not in json.loads(text)["mcpServers"]
+        assert '"docker"' not in text and "docker.sock" not in text
     finally:
         mcp_config.cleanup_mcp_config(path)
 

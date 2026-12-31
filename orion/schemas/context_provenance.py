@@ -65,9 +65,84 @@ CONTEXT_PROVENANCE_REGISTRY: dict[str, ContextKeyProvenance] = {
             "orion_self_definition",
             "live_runtime_projection",
             "Latest self:definition row from self_concept_history (Orion's own words, written "
-            "during a self-inquiry curiosity run); hydrated by the felt-state reader.",
+            "during a self-inquiry curiosity run); hydrated by the shared self reader.",
+        ),
+        _entry(
+            "orion_operational_self",
+            "live_runtime_projection",
+            "How Orion is running right now, measured by code: failing faculties, recent changes, machines, "
+            "models, car link. Redis orion:self:operational:latest, written by orion-durable-runs; never "
+            "Orion's own words (orion/self_state/operational.py).",
+        ),
+        _entry(
+            "orion_self_showing_chat",
+            "live_runtime_projection",
+            "Latest self:showing:chat row from self_concept_history (Orion's own note on how they "
+            "show up in chat); hydrated by the shared self reader.",
+        ),
+        _entry(
+            "orion_self_body",
+            "live_runtime_projection",
+            "Metadata pointer for the latest self:body row in self_concept_history (date, version, "
+            "where to read the rest; one-line pointer only); hydrated by the shared self reader.",
+        ),
+        _entry(
+            "orion_lived_gists",
+            "live_runtime_projection",
+            "Orion's own short versions of the pinned lived answers (self:lived_gist:<qid> rows in "
+            "self_concept_history, paired to the current self:lived:<qid> answer by the felt-state "
+            "reader); set by cortex-exec apply_lived_self_to_ctx, rendered in WHO YOU ARE.",
+        ),
+        _entry(
+            "orion_lived_full",
+            "live_runtime_projection",
+            "The one full pinned lived answer a Juniper turn touches (relevance pick in cortex-exec); "
+            "rendered in WHO YOU ARE under the gists.",
+        ),
+        _entry(
+            "orion_positions",
+            "live_runtime_projection",
+            "The positions Orion took in wonder sittings and then lived by for weeks, in their own words "
+            "(wonder_stand and wonder_meeting, orion/curiosity/wonder_mine.py); rendered in WHO YOU ARE. "
+            "Absent while POSITIONS_OPEN is False.",
         ),
         _entry("juniper_relationship_summary", "static_identity_config", "Relationship summary lines."),
+        _entry(
+            "orion_core_page_juniper",
+            "memory_recall",
+            "Latest page:juniper row from self_concept_history: Orion's own page 'who Juniper is to "
+            "me', folded nightly from cited person_fact / episode_memory records "
+            "(orion/memory/pages/juniper.py); hydrated by the felt-state reader.",
+        ),
+        _entry(
+            "orion_core_page_origin",
+            "memory_recall",
+            "Latest page:origin row from self_concept_history: Orion's own page 'how I came to be', "
+            "folded nightly from cited stance / episode_memory / self:definition records "
+            "(orion/memory/pages/origin.py); hydrated by the felt-state reader.",
+        ),
+        _entry(
+            "orion_voice_note",
+            "memory_recall",
+            "Latest self:lived:lived.voice row from self_concept_history: Orion's own voice note "
+            "(how I choose to sound), written in a self-inquiry run after a readout of their reply "
+            "habits; hydrated by the felt-state reader (voice mirror).",
+        ),
+        _entry(
+            "orion_core_page_lately",
+            "memory_recall",
+            "Latest page:lately row from self_concept_history: Orion's own page 'what has mattered "
+            "lately', folded nightly from cited episode_memory rows of the last 14 days, open "
+            "follow-ups and undistilled Hub chat (orion/memory/pages/lately.py); hydrated by the "
+            "felt-state reader.",
+        ),
+        _entry(
+            "orion_core_page_anchor",
+            "static_identity_config",
+            "Latest page:anchor row from self_concept_history: fixed lines Juniper wrote by hand "
+            "(produced_by juniper_anchor), shown first in RELATIONSHIP; the nightly fold never "
+            "writes it (orion/memory/pages/anchor.py); hydrated by the felt-state reader.",
+        ),
         _entry("response_policy_summary", "static_identity_config", "Response policy summary lines."),
         _entry("identity_kernel_source", "static_identity_config", "Which identity kernel file was loaded."),
         _entry("personality_file", "static_identity_config", "Declared personality file for this turn."),
@@ -160,7 +235,7 @@ CONTEXT_PROVENANCE_REGISTRY: dict[str, ContextKeyProvenance] = {
             "Body signals that are high or unusual for themselves right now: a fixed template (no "
             "LLM) over substrate_node_prediction_error_history, each line scored 0-10 against the "
             "signal's own 7 days and citing [pe:<node>@<observed_at>] ([alarm:...] for an alarm). Set by orion-thought for "
-            "stance_react and reverie (app/self_readings_cue.py, orion/attention/self_readings.py).",
+            "stance_react (app/self_readings_cue.py, orion/attention/self_readings.py).",
         ),
         _entry(
             "self_track_record",
@@ -169,16 +244,17 @@ CONTEXT_PROVENANCE_REGISTRY: dict[str, ContextKeyProvenance] = {
             "orion/self_monitor/cue.py) over the self-monitor state orion-durable-runs publishes to "
             "Redis orion:self_monitor:latest -- held broken / unreliable / miscalibrated faculties "
             "only, numbers from each faculty's settled bets over 7 days, <= 300 chars; absent or "
-            "stale state renders nothing. Set by orion-thought for stance_react and reverie "
+            "stale state renders nothing. Set by orion-thought for stance_react "
             "(app/self_track_record_cue.py).",
         ),
         _entry(
-            "recent_arcs",
+            "orion_now",
             "derived_summary",
-            "Orion's last few CLOSED arcs of today, most recent first, local time: one line each "
-            "rendered by a fixed template (no LLM) from orion-durable-runs' current Temporal Self "
-            "frame, each citing [arc:<id>]. Set by orion-thought for reverie_narrate only "
-            "(app/reverie.py build_recent_arcs_text; orion/temporal_self/recent_arcs.py).",
+            "Orion's now for reverie (integration patch 3): the few most salient experiences OTHER "
+            "organs recorded since reverie last looked, one line each from orion-durable-runs' GET "
+            "/temporal-self/now (labels code-written from temporal_self_event rows, no LLM), each citing "
+            "[experience:<id>]. Cites are checked against the shown row (POST /temporal-self/now/use). "
+            "Set by orion-thought for reverie_question only (app/reverie.py build_reverie_now_cue).",
         ),
         _entry(
             "personality_cue",
@@ -186,8 +262,15 @@ CONTEXT_PROVENANCE_REGISTRY: dict[str, ContextKeyProvenance] = {
             "What Orion keeps coming back to: a fixed template (no LLM, orion/personality/cue.py) "
             "over orion-durable-runs' personality graph frame (GET /personality/frame), each line an "
             "excerpt of Orion's own words with the lanes and counts behind it. A record, not an "
-            "instruction. Set by orion-thought for stance_react and reverie "
+            "instruction. Set by orion-thought for stance_react "
             "(app/personality_cue.py) and by Hub for curiosity kickoff and outreach.",
+        ),
+        _entry(
+            "shown_choice",
+            "derived_summary",
+            "What Orion set for the start of their own curiosity and self-inquiry runs: one line, no "
+            "LLM, out of the choices they made with `dig shown` (orion/curiosity/shown.py stance_line), with their reason. Set by "
+            "orion-thought for stance_react on Juniper's turns (app/shown_choice_cue.py).",
         ),
         _entry(
             "admission",
@@ -221,6 +304,11 @@ CONTEXT_PROVENANCE_REGISTRY: dict[str, ContextKeyProvenance] = {
 # the six meaningful kinds above.
 PLUMBING_KEYS: frozenset[str] = frozenset(
     {
+        # Voice mirror: a marker ({age_days}) that Orion's newest voice note is older than 30
+        # days and was not rendered; recorded as voice_note=stale on the turn. Not a memory.
+        "orion_voice_note_stale",
+        # Lived-lane trace: question ids, counts and a reason, never text (capsule provenance["lived"]).
+        "orion_lived_trace",
         "metadata",
         "lane",
         "user_id",

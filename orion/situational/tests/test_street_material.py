@@ -71,7 +71,7 @@ def test_summarize_street_puts_the_caption_line_first() -> None:
         patio=None, now=NOW, tz=TZ, camera="walkway",
         captions=[_cap("A cyclist rides past.", 2), _cap("A cyclist rides past.", 3)],
     )
-    assert lines[0] == "On the walkway just now: A cyclist rides past."
+    assert lines[0] == "On the walkway 2 min ago: A cyclist rides past."
     assert len(lines) == 2
 
 
@@ -352,7 +352,7 @@ def test_brief_line_shows_the_camera_caption_with_its_local_time_alongside_the_c
         captions=[_camcap(STROLLER, 1), _cap("A vehicle is observed in the walkway area.", 2)],
     )
     assert lines[0].startswith(
-        'On the walkway just now: camera caption logged 07:59 (one frame; detector saw person, stroller; '
+        'On the walkway 1 min ago: camera caption logged 07:59 (one frame; detector saw person, stroller; '
         'motion not verified): "A person is pushing a stroller'
     )
     assert lines[0].endswith("; A vehicle is observed in the walkway area.")

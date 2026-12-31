@@ -24,18 +24,18 @@ def test_tray_module_loads_before_app_js() -> None:
     assert (HUB / "static" / "js" / "orion-message-tray.js").is_file()
 
 
-def test_badge_lives_in_the_existing_panel_header() -> None:
+def test_badge_sits_on_the_bell_that_opens_the_tray() -> None:
     html = INDEX.read_text(encoding="utf-8")
-    panel = html.index('id="hubNotificationsPanel"')
-    badge = html.index('id="orionMessagesBadge"')
-    tray_list = html.index('id="notificationList"')
-    assert panel < badge < tray_list
+    # 2026-12-22 (tidier home): the tray is a pop-up, so the badge is on its button in the top bar.
+    bell = html.split('data-hub-pop-open="hubPopNotifications"', 1)[1].split("</button>", 1)[0]
+    assert 'id="orionMessagesBadge"' in bell
+    assert html.index('id="hubPopNotifications"') < html.index('id="hubNotificationsPanel"') < html.index('id="notificationList"')
 
 
 def test_boot_loads_open_orion_messages_from_the_durable_store() -> None:
     js = APP_JS.read_text(encoding="utf-8")
     assert "await loadOrionMessages();" in js
-    assert "/api/chat/messages?status=open&tag=endogenous_outreach" in js
+    assert "/api/chat/messages?${t.pageQuery(pages)}" in js
     assert "replyToOrionMessage(m)" in js
     assert "dismissOrionMessage(m)" in js
 
@@ -50,8 +50,10 @@ def test_hub_proxy_forwards_status_and_tag(monkeypatch) -> None:
     monkeypatch.setattr(api_routes.requests, "get", get)
     monkeypatch.setattr(api_routes.settings, "NOTIFY_BASE_URL", "http://notify")
 
-    assert api_routes.api_chat_messages(limit=100, status="open", tag="endogenous_outreach") == []
+    assert api_routes.api_chat_messages(
+        limit=100, status="open", tag="endogenous_outreach", before="2026-12-20T12:00:00.123456", before_id="m2") == []
     params = get.call_args.kwargs["params"]
+    assert (params["before"], params["before_id"]) == ("2026-12-20T12:00:00.123456", "m2")
     assert params["status"] == "open"
     assert params["tag"] == "endogenous_outreach"
     assert get.call_args.args[0] == "http://notify/chat/messages"

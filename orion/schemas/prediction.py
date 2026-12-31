@@ -22,8 +22,9 @@ Monitoring alerts are not a bus event (nothing would consume one): they are in o
 from __future__ import annotations
 
 from typing import Literal
+from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 PREDICTION_FORECAST_CHANNEL = "orion:prediction:forecast"
 PREDICTION_FORECAST_KIND = "prediction.forecast.v1"
@@ -149,6 +150,91 @@ class PredictionTurnSurpriseV1(BaseModel):
     z: float
 
 
+# --- Joint surprise (family A groups; services/orion-prediction/app/family_a_live.py) ---------------
+
+PREDICTION_JOINT_SURPRISE_CHANNEL = "orion:prediction:joint_surprise"
+PREDICTION_JOINT_SURPRISE_KIND = "prediction.joint_surprise.v1"
+
+
+class PredictionJointSurpriseV1(BaseModel):
+    """One scored joint-group bucket of family A (every raw body / room reading forecast at once), as surprise.
+
+    ``group`` (config/prediction/family_a.v1.yaml, #3580): ``body`` = Orion's machines, cabinet, closet, AC and
+    office temp; ``room`` = office air and light, sound after #3581 (a world source). ``d2`` = squared Mahalanobis miss of
+    the group's readings under the group's residual covariance: misses on coupled readings count once.
+    ``p`` = adaptive conformal p of d^2 (scaled by the hour-before difficulty) against ``n_cal`` calibration
+    rows; ``excess`` = -ln p - ``calm_point`` (E[-ln p] for a uniform p on that grid), 0 on average when the
+    forecaster is calibrated. ``top_shares``: which readings carried the miss (a hint, not a cause).
+
+    Published only for scored rows with the adaptive p whose target is <= 30 min old. substrate-runtime folds
+    it into ``node:prediction.body_joint`` / ``node:prediction.room_joint`` (successor of
+    ``node:substrate.biometrics``). Kill switch ``PREDICTION_JOINT_SURPRISE_EVENTS_ENABLED``.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    joint_id: str = Field(..., min_length=1, max_length=64)
+    family: Literal["family_a"]
+    group: Literal["body", "room"]
+    run_id: str = Field(..., min_length=1, max_length=64)
+    horizon_min: int = Field(..., ge=1)
+    origin_ts: AwareDatetime
+    target_ts: AwareDatetime
+    scored_at: AwareDatetime
+    calibration: Literal["adaptive"]
+    n_observed: int = Field(..., ge=1)
+    n_cal: int = Field(..., ge=1)
+    d2: float = Field(..., ge=0.0)
+    p: float = Field(..., gt=0.0, le=1.0)
+    calm_point: float = Field(..., ge=0.0)
+    excess: float
+    top_shares: dict[str, float] = Field(default_factory=dict, max_length=8)
+
+
+# --- Street rhythm surprise (walkway rhythm forecast; services/orion-prediction/app/street_rhythm.py) ----
+
+PREDICTION_STREET_RHYTHM_SURPRISE_CHANNEL = "orion:prediction:street_rhythm_surprise"
+PREDICTION_STREET_RHYTHM_SURPRISE_KIND = "prediction.street_rhythm_surprise.v1"
+
+
+class PredictionStreetRhythmSurpriseV1(BaseModel):
+    """How surprised the walkway rhythm forecast was by one closed expectation: who did or didn't appear.
+
+    The sql-writer rhythm learner stated, before the window opened, probability ``stated_p`` that a known
+    subject (``individual:<id>``, or a kind over a part of the day, ``band:<kind>``) appears on the walkway in
+    [window_start, window_end],
+    and scored it after: ``happened`` = met. ``p`` = stated_p clamped to [0.02, 0.98] (no recalibration,
+    design rev 4). ``surprisal`` = -ln p(outcome); ``calm_surprisal`` = the binary entropy of p (its mean when
+    p is right); ``excess`` = surprisal - calm_surprisal (mean 0 under calibration); ``calm_var`` = its
+    variance under calibration. ``key_age_days``: days from the individual's first sighting to the window
+    (None for a label subject).
+
+    Published by orion-prediction once per scored outcome (unscorable windows and individuals unseen for 7+
+    days are refused, never published), only while ``scored_at`` is <= 30 min old. substrate-runtime folds it
+    into ``node:prediction.street_rhythm`` (a WORLD node, shadow until its 7-day calm check passes).
+    Kill switch ``PREDICTION_STREET_RHYTHM_EVENTS_ENABLED``. Carries no names: subject_key is a hex id or a
+    class label.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    expectation_id: str = Field(..., min_length=1, max_length=128)
+    stream_id: Literal["walkway"]
+    subject_key: str = Field(..., min_length=1, max_length=128)
+    subject_kind: Literal["individual", "label", "band"]
+    window_start: AwareDatetime
+    window_end: AwareDatetime
+    scored_at: AwareDatetime
+    stated_p: float = Field(..., ge=0.0, le=1.0)
+    p: float = Field(..., ge=0.02, le=0.98)
+    happened: bool
+    surprisal: float = Field(..., ge=0.0)
+    calm_surprisal: float = Field(..., ge=0.0)
+    excess: float
+    calm_var: float = Field(..., ge=0.0)
+    key_age_days: float | None = Field(None, ge=0.0)
+
+
 # --- Action bets (docs/superpowers/specs/2026-10-23-embodied-experience-learning-design.md) -------
 #
 # HTTP contracts only (orion-prediction :8132, /action-bets/*); no bus channel in v1. A body asks for
@@ -162,6 +248,14 @@ ActionBetResult = Literal["success", "failure", "void"]
 ActionBetLevel = Literal["place", "situation", "skill", "prior"]
 
 
+class ActionBetPriorV1(BaseModel):
+    """Starting belief (pseudo-counts) for a way from Juniper, e.g. 3/3 = successes=3, failures=0."""
+    model_config = ConfigDict(extra="forbid")
+
+    successes: float = Field(..., ge=0.0, le=100.0)
+    failures: float = Field(..., ge=0.0, le=100.0)
+
+
 class ActionBetOptionV1(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -169,6 +263,7 @@ class ActionBetOptionV1(BaseModel):
     skill: str = Field(..., min_length=1, max_length=32)
     context: dict[str, str] = Field(default_factory=dict, max_length=8)
     place: str | None = Field(None, max_length=128)
+    prior: ActionBetPriorV1 | None = None
 
 
 class ActionBetQuoteRequestV1(BaseModel):
@@ -218,6 +313,9 @@ class ActionBetPlaceV1(BaseModel):
     # shadow; the service scores them only when feature_version matches its loaded weights.
     features: list[float] | None = Field(None, max_length=64)
     feature_version: str | None = Field(None, max_length=64)
+    prior: ActionBetPriorV1 | None = None
+    ttl_sec: float | None = Field(None, gt=0.0, le=90 * 86400.0)
+    prompted: bool | None = None
 
 
 class ActionBetSettleV1(BaseModel):
@@ -226,6 +324,73 @@ class ActionBetSettleV1(BaseModel):
     result: ActionBetResult
     outcome: str = Field(..., min_length=1, max_length=64)   # the body's own words
     detail: dict = Field(default_factory=dict)
+    settled_by: Literal["code", "orion"] | None = None
+
+
+class ActionBetForgetV1(BaseModel):
+    """Orion forgot a place of the car's house map: its bets go too. Car bets only, so there is no body field."""
+    model_config = ConfigDict(extra="forbid")
+
+    domain: Literal["car:home"]
+    # A bet's place is "<place_id>|<way>", so an id never holds a "|".
+    place_id: str = Field(..., min_length=1, max_length=120, pattern=r"^[^|]+$")
+    dry_run: bool                    # true: only count. No default: a delete is asked for in words
+
+
+class ActionBetForgottenV1(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    bets: int = Field(..., ge=0)     # how many would go (dry run), or how many went
+    deleted: bool
+
+
+class HouseMapCheckV1(BaseModel):
+    """The offline test of the car's house map on new roams (services/orion-body-roam/evals/house_map_replay.py)."""
+    model_config = ConfigDict(extra="forbid")
+
+    what: Literal["check"] = "check"
+    roams: int = Field(..., ge=1)
+    minutes: float = Field(..., gt=0, allow_inf_nan=False)      # of new driving
+    # The map's loss minus counting's, and its 97 percent range. Below zero: the map guesses better.
+    effect: float = Field(..., allow_inf_nan=False)
+    ci_lo: float = Field(..., allow_inf_nan=False)
+    ci_hi: float = Field(..., allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _range_in_order(self) -> "HouseMapCheckV1":
+        if self.ci_lo > self.ci_hi:
+            raise ValueError("ci_lo is above ci_hi")
+        return self
+
+
+class HouseMapEndV1(BaseModel):
+    """The house map used up its driving time or its days. The planner says so, with or without a roam."""
+    model_config = ConfigDict(extra="forbid")
+
+    what: Literal["end"] = "end"
+    why: Literal["minutes", "days"]
+    first_look_at: AwareDatetime
+    minutes_used: float = Field(..., ge=0, allow_inf_nan=False)
+    minutes_allowed: float = Field(..., gt=0, allow_inf_nan=False)
+    days: int = Field(..., ge=1)
+
+
+class HouseMapAskedV1(BaseModel):
+    """Juniper was asked what to do after this end. Stored so that she is asked once."""
+    model_config = ConfigDict(extra="forbid")
+
+    what: Literal["asked"] = "asked"
+    end_id: UUID
+
+
+class HouseMapResultV1(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    result_id: UUID
+    stored: bool                     # False: this id was there already, and the first row stays
+    verdict: str | None = None       # of the stored row
+    summary: str | None = None
+    asked: bool = False              # for an end: Juniper was asked already
 
 
 class ActionBetV1(BaseModel):
@@ -247,8 +412,12 @@ class ActionBetV1(BaseModel):
     chosen_rank: int | None = None
     session_id: str | None = None
     placed_at: AwareDatetime
+    expires_at: AwareDatetime | None = None
     settled_at: AwareDatetime | None = None
     result: ActionBetResult | None = None
     shadow: dict | None = None       # world-model shadow at placing: {model, tag, p, heads}; never served
+    prior: ActionBetPriorV1 | None = None
+    settled_by: Literal["code", "orion"] | None = None
+    prompted: bool | None = None
     outcome: str | None = None
     detail: dict = Field(default_factory=dict)

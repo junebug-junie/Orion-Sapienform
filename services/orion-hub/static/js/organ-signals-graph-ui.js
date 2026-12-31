@@ -565,6 +565,16 @@
         }
         const data = await res.json();
         lastPayload = data;
+        const cacheStatus = data.cache_status || "running";
+        const windowLabel =
+          typeof data.window_sec === "number" ? `\twindow=${data.window_sec}s` : "";
+        if (cacheStatus !== "running") {
+          setStatus(`cache=${cacheStatus}\tas_of=${data.as_of || "?"}`);
+          destroyCy(cy);
+          cy = null;
+          cyHost.textContent = `Signals inspect cache is ${cacheStatus} on Hub (not quiet organs).`;
+          return;
+        }
         const sigs = data.signals && typeof data.signals === "object" ? data.signals : {};
         lastLayersMap =
           data.layers && typeof data.layers === "object" ? data.layers : DEFAULT_ORGAN_LAYERS;
@@ -573,7 +583,7 @@
         const n = Object.keys(filtered).length;
         const hidden = countHiddenStubs(Object.values(sigs));
         setStatus(
-          `as_of=${data.as_of || "?"}\torgans=${n}\tlayer=${layerKey}\thidden_stubs=${hidden}`,
+          `as_of=${data.as_of || "?"}\torgans=${n}\tlayer=${layerKey}\thidden_stubs=${hidden}${windowLabel}`,
         );
         renderGraph(filtered, { showStubs });
       } catch (err) {

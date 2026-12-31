@@ -1,0 +1,113 @@
+# What Orion can change about the start of their own curiosity and self-inquiry runs, with `dig shown`.
+# Design: docs/superpowers/specs/2026-12-30-orion-sets-what-they-are-shown-design.md
+#
+# This file is the list. Code reads it (orion/curiosity/shown.py) and holds no second copy.
+# To make a section always stay, take it out of every `sections` list here.
+# The settings and their order follow what Orion answered on 2026-12-30: they named three things they want to see, first their
+# earlier answer to the same question.
+
+# Each section is one function that writes one part of the prompt, and the kinds of run it is in.
+sections:
+  previous_lived: {at: "orion/curiosity/self_inquiry_prompt.py:_previous_lived_section", runs: [self_inquiry]}
+  continuation: {at: "orion/curiosity/kickoff_prompt.py:_continuation_section", runs: [investigate, self_inquiry]}
+  thread: {at: "orion/curiosity/kickoff_prompt.py:_thread_section", runs: [investigate]}
+  now: {at: "orion/curiosity/now_section.py:format_now_section", runs: [investigate, self_inquiry]}
+
+# A setting is normal, or one of the levels written here (more, short, off). A setting has "more" only where there is more to
+# give: the feed already asks for as many moments as its service serves, so it has none. The sentences are what the prompt says.
+# One with `only` is said only where it is true: `investigate` or `self_inquiry` (that kind of run), or `graph` (Orion's own
+# graph can be written in this run).
+settings:
+  previous_answer:
+    label: your earlier answer to the same question
+    card_label: their earlier answer to the same question
+    sections: [previous_lived]
+    limits: {answer_chars: 400}
+    more:
+      - {only: self_inquiry, say: "If you answered this run's question before, that answer is shown, and with it what came of the run that wrote it, as far as that is stored."}
+      - {only: investigate, say: "This changes self-inquiry runs only. A curiosity run has no question yet when it starts, and a queued question has no stored link to an earlier finding."}
+    short:
+      - {only: self_inquiry, say: "If you answered this run's question before, at most the first {answer_chars} characters of that answer are shown."}
+      - {only: investigate, say: "This changes self-inquiry runs only."}
+    "off":
+      - {only: self_inquiry, say: "If you answered this run's question before, that answer is not shown."}
+      - {only: investigate, say: "This changes self-inquiry runs only."}
+      - {only: graph, say: "The answers you wrote are still in your graph, and you can look them up."}
+    # What Hub's card says to Juniper.
+    card:
+      more: "Self-inquiry runs show the last answer to the same question, and what came of the run that wrote it."
+      short: "Self-inquiry runs show only the first {answer_chars} characters of the last answer to the same question."
+      "off": "Self-inquiry runs do not show the last answer to the same question."
+  continue_note:
+    label: the note your last run left for the next one
+    card_label: the note the last run left for the next one
+    sections: [continuation]
+    # No "off": Orion decided on 2026-12-30 that this note always stays. Short never cuts the follow-up: see follow_up in shown.py.
+    short:
+      - "The note is shown from its first \"Next:\" or \"Next run:\" to its end. A note with no such label is shown whole, because code cannot tell which part of it is the follow-up."
+      - {only: graph, say: "The whole note is still in your graph. When you leave one, start what the next run should pick up with \"Next:\"."}
+    card:
+      short: "The note is shown from its first \"Next:\" or \"Next run:\" to its end. A note with no such label is shown whole."
+  last_runs:
+    label: the list of your last runs
+    card_label: the list of their last runs
+    sections: [thread]
+    limits: {runs: 2, more_runs: 8}
+    more:
+      - {only: investigate, say: "Up to {more_runs} runs are listed, each with its question and what is stored about how it came out."}
+      - {only: self_inquiry, say: "This changes curiosity runs only. A self-inquiry run has no such list."}
+    short:
+      - {only: investigate, say: "At most {runs} runs are listed. This list is also what warns you when you are repeating yourself, so that warning covers only those runs."}
+      - {only: self_inquiry, say: "This changes curiosity runs only. A self-inquiry run has no such list."}
+    "off":
+      - {only: investigate, say: "The list is not shown. This list is also what warns you when you are repeating yourself, so that warning is gone too."}
+      - {only: self_inquiry, say: "This changes curiosity runs only. A self-inquiry run has no such list."}
+    card:
+      more: "Curiosity runs list up to {more_runs} earlier runs, each with its question and what is stored about how it came out."
+      short: "Curiosity runs list at most {runs} earlier runs."
+      "off": "Curiosity runs do not list the earlier runs. That list is also what warns Orion about repeating themselves."
+  feed:
+    label: the feed of what the other organs lived
+    sections: [now]
+    limits: {items: 5}
+    short:
+      - "At most {items} moments are read and shown. When a run finishes, the ones left out do not come back in a later run. A run that has {items} or fewer anyway is as usual."
+      - "Some of the same moments can still reach you through the Prime block, the situation block and \"My day so far\"."
+    "off":
+      - "The feed is not read in these runs. So nothing in it is marked as shown to you, and there is nothing from it to cite. When you turn it on again, it starts where the last finished run that read it stopped, at most 30 days back. Runs on the questions that never change, and voice and showing runs, still read it meanwhile, so most of what arrives while it is off does not come back."
+      - "Prime's own feed, what is pinned in it and what it holds are not touched."
+      - "Some of the same moments can still reach you through the Prime block, the situation block and \"My day so far\"."
+    card:
+      short: "At most {items} moments are read at the start of a run."
+      "off": "The feed is not read at the start of a run. Some of the same moments can still reach Orion another way."
+
+# These always stay. `at` names the functions that write them, and the settings file is refused when a setting names one of them
+# (orion/curiosity/shown.py parse_settings), except for the levels in `may_be`. No setting can turn them off.
+always_stay:
+  - say: the note a run leaves for the next one (it can be short, never off)
+    at: ["orion/curiosity/kickoff_prompt.py:_continuation_section"]
+    may_be: [short]
+  - say: anything from Juniper (her answers, her cards, a question queued with her)
+    at: ["orion/curiosity/ask_juniper.py:answers_section", "orion/curiosity/ask_juniper.py:cards_section"]
+  - say: corrections, and the checks left on an earlier answer
+    at: ["orion/curiosity/kickoff_prompt.py:_corrections_section", "orion/curiosity/answer_check.py:shown_lines"]
+  - say: promises (no part of these runs lists them today, so there is nothing to set)
+    at: []
+  - say: a consult result
+    at: ["orion/consult/beliefs.py:consult_outcomes_section"]
+  - say: a queued focus
+    at: ["orion/curiosity/kickoff_prompt.py:_focus_section"]
+  - say: the list of beliefs (a running trial of the order they are offered in needs it)
+    at: ["orion/curiosity/kickoff_prompt.py:_priors_section"]
+
+# Runs on these questions are never changed. Voice, showing and naming sittings are not changed either.
+untouched_questions:
+  self.now: "the trial of issue #5679 needs its prompt to stay the same"
+  anatomy.as_one: "the trial of issue #5679 needs its prompt to stay the same"
+  anatomy.made_of: "the trial of issue #5679 needs its prompt to stay the same"
+
+# "What happened since". A run's nearest earlier writing counts as its own recent work when it is a finding or an answer of Orion's
+# from the `own_days` before that run. `before_days`: how far back "before" goes. `run_hours`: a run with no row of its own can have
+# begun this long before its finding record. The longest of 385 runs in the 30 days to 2026-12-30 took 5 hours. If runs get longer
+# than this, raise it: a run that began under an earlier choice would else be taken for one at normal.
+since: {run_hours: 6, before_days: 30, own_days: 14}

@@ -12,6 +12,7 @@ from orion.schemas.vision import VisionFramePointerPayload, VisionTaskRequestPay
 
 from .expectation import ExpectationCache
 from .host_trigger import HOST_TRIGGER_SCORE_THRESHOLD
+from .moving_person import SAME_PLACE_IOU, note_boxes, person_boxes
 from .settings import Settings
 from .state import PendingTask, RouterState
 
@@ -56,6 +57,10 @@ class FrameDispatchDecision(BaseModel):
     # itself records whether prediction, detection or an experiment raised
     # the tier.
     triggered_by: str | None = None
+    # Tasks that may be running before this stream must wait (_slots_for); decide_identity keeps to it too.
+    slots: int | None = None
+    # A fast look because somebody is moving (this stream's `moving_person:` block).
+    burst: bool = False
 
 
 def load_policy_file(path: str | Path) -> dict[str, Any]:
@@ -222,6 +227,19 @@ class FrameDispatchPolicy:
                 reason="camera_disabled",
             )
 
+        # Selected-frames-only streams (body car Phase 3 spec §3.2, orion-body):
+        # a frame is analyzed only when its pointer says why it was sent
+        # (drive_window / inspect_look). An idle frame never costs the GPU.
+        required = merged_policy.get("require_selection")
+        if required is not None and frame.selection not in set(required or []):
+            cam_state.last_skip_reason = "not_selected"
+            return FrameDispatchDecision(
+                should_dispatch=False,
+                policy_name=policy_name,
+                dispatch_tier=dispatch_tier,
+                reason="not_selected",
+            )
+
         image_path = (frame.image_path or "").strip()
         sha256 = (frame.sha256 or "").strip()
         require_exists = self.require_image_path_exists(camera_id)
@@ -250,6 +268,15 @@ class FrameDispatchPolicy:
                     dispatch_tier=dispatch_tier,
                     reason="image_path_not_visible",
                 )
+
+        fast = self.moving_person_for(camera_id, stream_id) if now < cam_state.burst_until else {}
+        if fast:
+            # Only the pace changes. The tier, its request and the per-camera cap stay as they are.
+            tier_cfg = _shallow_merge(tier_cfg, {
+                "every_n_frames": 1,
+                "min_seconds_between_tasks_per_camera": float(fast.get("min_seconds_between_tasks", 0.9)),
+            })
+            merged_policy = _shallow_merge(merged_policy, {"leave_free_slots": int(fast.get("leave_free_slots", 1))})
 
         every_n = int(tier_cfg.get("every_n_frames", self.settings.DEFAULT_EVERY_N_FRAMES))
         if every_n > 1 and (cam_state.frames_seen % every_n) != 0:
@@ -283,8 +310,7 @@ class FrameDispatchPolicy:
                 reason="camera_inflight_limit",
             )
 
-        max_total = int(self.global_cfg.get("max_inflight_total", self.settings.MAX_INFLIGHT_TOTAL))
-        if state.inflight_total() >= max_total:
+        if state.inflight_total() >= self._slots_for(merged_policy):
             reason = "global_inflight_limit" if self.drop_when_busy() else "global_inflight_backpressure"
             cam_state.last_skip_reason = reason
             return FrameDispatchDecision(
@@ -314,7 +340,46 @@ class FrameDispatchPolicy:
             reason="dispatch",
             identity_dispatch_cfg=dict(tier_cfg.get("identity_dispatch") or {}),
             triggered_by=triggered_by,
+            slots=self._slots_for(merged_policy),
+            burst=bool(fast),
         )
+
+    def moving_person_for(self, camera_id: str | None, stream_id: str | None) -> dict[str, Any]:
+        """This stream's ``moving_person:`` block, or {} when absent/disabled. Opt-in per stream."""
+        merged, _ = self.resolve_stream_policy(camera_id or "", stream_id)
+        cfg = dict(merged.get("moving_person") or {})
+        return cfg if cfg.get("enabled", False) else {}
+
+    def note_people(
+        self, camera_id: str, stream_id: str | None, result: VisionTaskResultPayload, state: RouterState, *, now: float
+    ) -> bool:
+        """After one ok primary reply: look fast for a while when somebody in it is moving. True = a
+        new burst began (one already running is only made longer)."""
+        cfg = self.moving_person_for(camera_id, stream_id)
+        objects = result.artifact.outputs.objects if result.artifact is not None else None
+        if not cfg or objects is None:
+            return False
+        cam = state.camera(camera_id)
+        cam.person_places, moving = note_boxes(
+            cam.person_places,
+            person_boxes(objects, min_score=float(cfg.get("min_score", HOST_TRIGGER_SCORE_THRESHOLD))),
+            now=now,
+            iou=float(cfg.get("same_place_iou", SAME_PLACE_IOU)),
+        )
+        if not moving:
+            return False
+        began = now >= cam.burst_until
+        if began:
+            if now < cam.burst_rest_until:
+                return False
+            # Quiet time does not count, and earns fast seconds back at the pace of the rest: a whole rest earns them all.
+            earn = float(cfg.get("max_seconds", 60)) / max(float(cfg.get("rest_seconds", 30)), 0.001)
+            cam.burst_began = min(now, cam.burst_began + (now - cam.burst_until) * (1 + earn))
+        end = cam.burst_began + float(cfg.get("max_seconds", 60))
+        cam.burst_until = min(now + float(cfg.get("seconds", 8)), end)
+        if cam.burst_until == end:
+            cam.burst_rest_until = end + float(cfg.get("rest_seconds", 30))
+        return began
 
     def decide_identity(
         self,
@@ -368,10 +433,18 @@ class FrameDispatchPolicy:
             return False
         if cam.last_identity_dispatch_ts is not None and (now - cam.last_identity_dispatch_ts) < min_s:
             return False
-        max_total = int(self.global_cfg.get("max_inflight_total", self.settings.MAX_INFLIGHT_TOTAL))
+        max_total = decision.slots or int(self.global_cfg.get("max_inflight_total", self.settings.MAX_INFLIGHT_TOTAL))
         if state.inflight_total() >= max_total:
             return False
         return True
+
+    def _slots_for(self, merged_policy: dict[str, Any]) -> int:
+        """How many tasks may be running before this stream must wait: the global cap, less the
+        stream's ``leave_free_slots``. A stream that sets it gives way to every other camera; the
+        rest still share first come, first served. Never below 1, or it would never look."""
+        total = int(self.global_cfg.get("max_inflight_total", self.settings.MAX_INFLIGHT_TOTAL))
+        leave = max(0, int(merged_policy.get("leave_free_slots") or 0))
+        return max(1, total - leave) if leave else total
 
     def build_task_request(
         self,
@@ -484,6 +557,33 @@ class FrameDispatchPolicy:
             return False
         task.request["detect_tiles"] = True
         cam.last_tiled_detect_ts = now
+        return True
+
+    def apply_crop_spacing(
+        self,
+        task: VisionTaskRequestPayload,
+        frame: VisionFramePointerPayload,
+        state: RouterState,
+        *,
+        now: float,
+    ) -> bool:
+        """Drop the crop and face work from this task when the camera had some
+        less than the stream's ``crops_min_seconds_between`` ago. The detector
+        still looks. Without the key every task keeps its crops. Person crops are
+        never pruned, so a camera on one seated person must not store one per look.
+        Keep the value well under orion-sql-writer's 10 s continuation gap, or
+        one person at rest splits into many. True = this task carries crops."""
+        request = task.request or {}
+        if not request.get("want_crop_embeddings"):
+            return False
+        merged, _ = self.resolve_stream_policy(frame.camera_id or "", frame.stream_id)
+        gap = float(merged.get("crops_min_seconds_between") or 0)
+        cam = state.camera(frame.camera_id or "unknown")
+        if gap > 0 and cam.last_crops_ts is not None and now - cam.last_crops_ts < gap:
+            request["want_crop_embeddings"] = False
+            request["want_crop_faces"] = False
+            return False
+        cam.last_crops_ts = now
         return True
 
     # ------------------------------------------------------------------

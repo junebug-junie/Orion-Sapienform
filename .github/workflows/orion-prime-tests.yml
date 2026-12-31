@@ -4,12 +4,81 @@ name: orion-prime-tests
 # orion-mind (app/prime_loop.py, an instance of the loop library orion/mindloop/) and its pure logic (orion/prime/): the tick, the thought's answer,
 # plus the loop library's second instance, the curiosity replica (app/replica_loop.py, orion/curiosity/replica/),
 # Prime's acts, how a question settles, the narrator readout's arithmetic, and the frame eval on live
-# inputs captured 2026-10-30. Fake bus, model and market; no DB, Redis or LLM.
+# inputs captured 2026-10-30. Fake bus, model and market; no DB, Redis or LLM. The job `closed-loop` is the other kind: four real
+# services and a real Postgres in one test, from an explorer's finding to Prime's answer and back (issue #5158).
 
 on:
   pull_request:
     paths:
+      - "orion/grammar/output_used_families.py"   # act-open helper (#3953 Patch 1b)
+      - "config/grammar/**"
+      - "orion/prediction/**"
       - "orion/prime/**"
+      # The duties and articles Prime names a value from after a choice (orion/prime/values.py): a changed heading must fail here, not live.
+      - "docs/charter/**"
+      # A missed finding bet wakes Prime (orion/prime/tests/test_finding_bet_wakes_prime.py): its source, its grade, its organ.
+      - "orion/temporal_self/sources.py"
+      - "orion/schemas/temporal_self.py"   # the catch-up and now shapes Prime reads
+      - "orion/schemas/presence.py"
+      - "orion/schemas/agenda.py"
+      - "orion/schemas/prime_look.py"   # Prime asks a camera
+      - "orion/cognition/verbs/skills.perception.prime_look.v1.yaml"
+      - "services/orion-vision-council/app/prime_look.py"
+      - "orion/schemas/registry.py"
+      - "orion/bus/channels.yaml"
+      - "config/integration/postgres_table_writers.yaml"
+      - "services/orion-sql-db/manual_migration_prime_agenda_v1.sql"
+      - "scripts/sql/2026-12-16_grant_*_prime_agenda.sql"
+      - "tests/test_prime_agenda_contract.py"
+      - "orion/blind_registry.py"        # the hidden names that test checks the agenda table against
+      - "orion/exploration/findings.py"   # the agenda counts sources with it
+      # A look Prime asks for, through cortex and back.
+      - "orion/exploration/commission_look.py"
+      - "orion/exploration/domains.py"
+      - "orion/exploration/tests/test_commission_look.py"
+      - "orion/exploration/commission_work.py"
+      - "orion/exploration/tests/test_commission_work.py"
+      - "orion/schemas/exploration_commission.py"
+      - "orion/cognition/verbs/skills.exploration.commission_work.v1.yaml"
+      - "orion/cognition/verbs/skills.exploration.commission_look.v1.yaml"
+      - "orion/docker_callers.py"
+      # The closed loop (tests/test_prime_closed_loop_postgres.py) runs the explorers, the recorder, the chronicle and cortex-exec too.
+      - "tests/test_prime_closed_loop_postgres.py"
+      - "tests/test_prime_investigation_loop_postgres.py"
+      - "services/orion-durable-runs/app/commission*.py"
+      - "services/orion-durable-runs/app/admission_runtime.py"
+      - "services/orion-durable-runs/tests/test_commission_run_postgres.py"
+      - "orion/exploration/**"
+      - "orion/schemas/exploration.py"
+      - "orion/temporal_self/**"
+      - "orion/working_context/**"
+      - "orion/core/bus/**"
+      - "services/orion-explorer/**"
+      - "services/orion-durable-runs/app/prime_agenda.py"
+      - "services/orion-durable-runs/app/experience_graph.py"
+      - "services/orion-durable-runs/app/temporal_self_*.py"
+      - "services/orion-durable-runs/evals/temporal_self_fixture_db.py"
+      - "services/orion-cortex-exec/app/main.py"
+      - "services/orion-cortex-exec/app/router.py"
+      - "services/orion-cortex-exec/app/executor.py"
+      - "services/orion-cortex-exec/app/verb_adapters.py"
+      - "services/orion-sql-db/manual_migration_exploration_v1.sql"
+      - "services/orion-sql-db/manual_migration_scout_look_v1.sql"
+      - "services/orion-sql-db/manual_migration_experience_graph_v1.sql"
+      - "services/orion-sql-db/manual_migration_temporal_self_event_v1.sql"
+      - "scripts/sql/2026-12-16_create_role_orion_explorer.sql"
+      - "scripts/sql/2026-12-16_grant_orion_readonly_exploration.sql"
+      - "scripts/sql/2026-12-16_grant_orion_readonly_scouts.sql"
+      - "scripts/prime_state_to_plain.py"
+      - "scripts/prime_slot_census.py"
+      - "tests/test_prime_slot_census.py"
+      - "orion/curiosity/finding_bet.py"
+      - "config/integration/organs.yaml"
+      # The concern contest's rules (design 2026-11-17 patch 2): Prime's slots are decided by them.
+      - "orion/attention/concern_contest.py"
+      - "orion/attention/reactions.py"  # reads what orion-mind's replicant writes
+      - "orion/attention/world_first.py"
+      - "orion/attention/tests/test_concern_contest.py"
       - "orion/mindloop/**"
       - "orion/curiosity/replica/**"
       - "orion/curiosity/tests/test_replica_*.py"
@@ -21,6 +90,7 @@ on:
       - "orion/curiosity/focus.py"
       - "orion/curiosity/run_story.py"
       - "orion/grammar/acts.py"
+      - "orion/grammar/evals/**"
       - "orion/physiology/client.py"
       - "orion/physiology/prime_charge.py"
       - "orion/physiology/families.py"
@@ -28,6 +98,7 @@ on:
       - "orion/schemas/introspect.py"
       - "orion/schemas/physiology_want.py"
       - "services/orion-mind/**"
+      - "orion/chores/**"   # Prime's daily chore offer (tests/test_prime_loop.py)
       - "orion/self_monitor/**"
       - "scripts/analysis/curiosity_replica_answers_readout.py"
       - "scripts/analysis/tests/test_curiosity_replica_answers_readout.py"
@@ -40,15 +111,89 @@ on:
       - "orion/consult/core.py"
       # The day letter as Prime's end-of-day turn (living Prime Part 3) orders through this contract.
       - "orion/schemas/orion_day.py"
+      - "orion/schemas/dream_day.py"
       # Intentions Prime takes on (choice-as-EFE Step -1) order and deliver through this contract.
       - "orion/schemas/intention.py"
+      # Prime's gate: what it tells Hub, and the migration and the test-id file its tests read.
+      - "orion/schemas/prime_gate.py"
+      - "services/orion-sql-db/manual_migration_prime_gate_v1.sql"
+      - "services/orion-sql-db/manual_migration_prime_gate_v2_run_now.sql"
+      - "config/attention_win_test.json"
       # Prime's choice point publishes this contract (personality rev 4).
       - "orion/schemas/personality.py"
       - ".github/workflows/orion-prime-tests.yml"
   push:
     branches: [main]
     paths:
+      - "orion/grammar/output_used_families.py"   # act-open helper (#3953 Patch 1b)
+      - "config/grammar/**"
+      - "orion/prediction/**"
       - "orion/prime/**"
+      # The duties and articles Prime names a value from after a choice (orion/prime/values.py): a changed heading must fail here, not live.
+      - "docs/charter/**"
+      # A missed finding bet wakes Prime (orion/prime/tests/test_finding_bet_wakes_prime.py): its source, its grade, its organ.
+      - "orion/temporal_self/sources.py"
+      - "orion/schemas/temporal_self.py"   # the catch-up and now shapes Prime reads
+      - "orion/schemas/presence.py"
+      - "orion/schemas/agenda.py"
+      - "orion/schemas/prime_look.py"   # Prime asks a camera
+      - "orion/cognition/verbs/skills.perception.prime_look.v1.yaml"
+      - "services/orion-vision-council/app/prime_look.py"
+      - "orion/schemas/registry.py"
+      - "orion/bus/channels.yaml"
+      - "config/integration/postgres_table_writers.yaml"
+      - "services/orion-sql-db/manual_migration_prime_agenda_v1.sql"
+      - "scripts/sql/2026-12-16_grant_*_prime_agenda.sql"
+      - "tests/test_prime_agenda_contract.py"
+      - "orion/blind_registry.py"        # the hidden names that test checks the agenda table against
+      - "orion/exploration/findings.py"   # the agenda counts sources with it
+      # A look Prime asks for, through cortex and back.
+      - "orion/exploration/commission_look.py"
+      - "orion/exploration/domains.py"
+      - "orion/exploration/tests/test_commission_look.py"
+      - "orion/exploration/commission_work.py"
+      - "orion/exploration/tests/test_commission_work.py"
+      - "orion/schemas/exploration_commission.py"
+      - "orion/cognition/verbs/skills.exploration.commission_work.v1.yaml"
+      - "orion/cognition/verbs/skills.exploration.commission_look.v1.yaml"
+      - "orion/docker_callers.py"
+      # The closed loop (tests/test_prime_closed_loop_postgres.py) runs the explorers, the recorder, the chronicle and cortex-exec too.
+      - "tests/test_prime_closed_loop_postgres.py"
+      - "tests/test_prime_investigation_loop_postgres.py"
+      - "services/orion-durable-runs/app/commission*.py"
+      - "services/orion-durable-runs/app/admission_runtime.py"
+      - "services/orion-durable-runs/tests/test_commission_run_postgres.py"
+      - "orion/exploration/**"
+      - "orion/schemas/exploration.py"
+      - "orion/temporal_self/**"
+      - "orion/working_context/**"
+      - "orion/core/bus/**"
+      - "services/orion-explorer/**"
+      - "services/orion-durable-runs/app/prime_agenda.py"
+      - "services/orion-durable-runs/app/experience_graph.py"
+      - "services/orion-durable-runs/app/temporal_self_*.py"
+      - "services/orion-durable-runs/evals/temporal_self_fixture_db.py"
+      - "services/orion-cortex-exec/app/main.py"
+      - "services/orion-cortex-exec/app/router.py"
+      - "services/orion-cortex-exec/app/executor.py"
+      - "services/orion-cortex-exec/app/verb_adapters.py"
+      - "services/orion-sql-db/manual_migration_exploration_v1.sql"
+      - "services/orion-sql-db/manual_migration_scout_look_v1.sql"
+      - "services/orion-sql-db/manual_migration_experience_graph_v1.sql"
+      - "services/orion-sql-db/manual_migration_temporal_self_event_v1.sql"
+      - "scripts/sql/2026-12-16_create_role_orion_explorer.sql"
+      - "scripts/sql/2026-12-16_grant_orion_readonly_exploration.sql"
+      - "scripts/sql/2026-12-16_grant_orion_readonly_scouts.sql"
+      - "scripts/prime_state_to_plain.py"
+      - "scripts/prime_slot_census.py"
+      - "tests/test_prime_slot_census.py"
+      - "orion/curiosity/finding_bet.py"
+      - "config/integration/organs.yaml"
+      # The concern contest's rules (design 2026-11-17 patch 2): Prime's slots are decided by them.
+      - "orion/attention/concern_contest.py"
+      - "orion/attention/reactions.py"  # reads what orion-mind's replicant writes
+      - "orion/attention/world_first.py"
+      - "orion/attention/tests/test_concern_contest.py"
       - "orion/mindloop/**"
       - "orion/curiosity/replica/**"
       - "orion/curiosity/tests/test_replica_*.py"
@@ -60,6 +205,7 @@ on:
       - "orion/curiosity/focus.py"
       - "orion/curiosity/run_story.py"
       - "orion/grammar/acts.py"
+      - "orion/grammar/evals/**"
       - "orion/physiology/client.py"
       - "orion/physiology/prime_charge.py"
       - "orion/physiology/families.py"
@@ -67,6 +213,7 @@ on:
       - "orion/schemas/introspect.py"
       - "orion/schemas/physiology_want.py"
       - "services/orion-mind/**"
+      - "orion/chores/**"   # Prime's daily chore offer (tests/test_prime_loop.py)
       - "orion/self_monitor/**"
       - "scripts/analysis/curiosity_replica_answers_readout.py"
       - "scripts/analysis/tests/test_curiosity_replica_answers_readout.py"
@@ -79,8 +226,14 @@ on:
       - "orion/consult/core.py"
       # The day letter as Prime's end-of-day turn (living Prime Part 3) orders through this contract.
       - "orion/schemas/orion_day.py"
+      - "orion/schemas/dream_day.py"
       # Intentions Prime takes on (choice-as-EFE Step -1) order and deliver through this contract.
       - "orion/schemas/intention.py"
+      # Prime's gate: what it tells Hub, and the migration and the test-id file its tests read.
+      - "orion/schemas/prime_gate.py"
+      - "services/orion-sql-db/manual_migration_prime_gate_v1.sql"
+      - "services/orion-sql-db/manual_migration_prime_gate_v2_run_now.sql"
+      - "config/attention_win_test.json"
       # Prime's choice point publishes this contract (personality rev 4).
       - "orion/schemas/personality.py"
       - ".github/workflows/orion-prime-tests.yml"
@@ -88,44 +241,125 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   prime:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: |
+            services/orion-mind/requirements.txt
+            requirements-dev.txt
       - name: Install deps
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r services/orion-mind/requirements.txt
           python -m pip install -r requirements-dev.txt
-          # starlette's TestClient (orion-mind's HTTP contract tests) needs httpx.
-          python -m pip install httpx
+          # starlette's TestClient (orion-mind's HTTP contract tests) needs httpx. test_replica_reply_is_readable.py loads orion.substrate, which
+          # needs requests; the service itself does not.
+          python -m pip install httpx requests
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-mind/requirements.txt
+            requirements-dev.txt
       - name: Prime pure logic + readout arithmetic
         run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider orion/prime
+      - name: Work agenda contract (registry, channels, table, grants)
+        run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_prime_agenda_contract.py
+      - name: Prime slot census (7 slots against the 3 before, counted at the same moment on both sides)
+        run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_prime_slot_census.py
+      - name: A look Prime asks for (both ends of the cortex verb, and who may use it)
+        run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider orion/exploration/tests/test_commission_look.py orion/exploration/tests/test_commission_work.py
       - name: Loop library (orion/mindloop; a second instance runs on it with its own key, family and actor)
         run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider orion/mindloop
       - name: Curiosity replica pure parts and contracts (candidates, plan check, frame, grading, answers to Prime)
-        run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider orion/curiosity/tests/test_replica_plan.py orion/curiosity/tests/test_replica_contracts.py orion/curiosity/tests/test_replica_answers.py
+        run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider orion/curiosity/tests/test_replica_plan.py orion/curiosity/tests/test_replica_contracts.py orion/curiosity/tests/test_replica_answers.py orion/curiosity/replica/tests/test_disagreement_eval.py orion/curiosity/replica/tests/test_review.py orion/curiosity/replica/tests/test_frame_eval_redacted_rows.py
       - name: Curiosity replica answers readout (stance from the act note, the 14-day refusal-rate alarm)
         run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider scripts/analysis/tests/test_curiosity_replica_answers_readout.py
       - name: Curiosity three-arm readout (who is in the test, stop rule, permutation test, harm look, fallbacks, E9, family weight)
         run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider scripts/analysis/tests/test_curiosity_three_arm_readout.py
       - name: Curiosity replica frame eval on live inputs (candidates, grounded, bounded, honest gaps, plan layout)
         run: PYTHONPATH=${{ github.workspace }} python orion/curiosity/replica/evals/run_replica_frame_eval.py
+      - name: Curiosity replica disagreement eval harness check (offline stub only; verifies fixture, parser, arm-blindness)
+        run: PYTHONPATH=${{ github.workspace }} python orion/curiosity/replica/evals/run_disagreement_eval.py --offline
       - name: References contract (every kind has a resolver, a dig command and a test)
         run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider orion/dig/tests/test_refs_contract.py
       - name: Frame eval on live inputs (grounded, bounded, honest gaps, settles)
         run: PYTHONPATH=${{ github.workspace }} python orion/prime/evals/run_prime_frame_eval.py
-      - name: Prime block eval on live state (grounded refs, 600-char cap, stale renders absent)
+      - name: Prime block eval on live state (grounded refs, 1600-char cap, stale renders absent)
         run: PYTHONPATH=${{ github.workspace }} python orion/prime/evals/run_prime_block_eval.py
-      - name: Wake replay on the live trigger timeline (attention is not a trigger; rate, daily wake, quiet floor)
-        run: PYTHONPATH=${{ github.workspace }} python orion/prime/evals/run_prime_wake_replay.py
+      - name: Hunger replay on live data (needs replace the quiet floor; budget, damping, planted never-falling need)
+        run: PYTHONPATH=${{ github.workspace }} python orion/prime/evals/run_prime_hunger_replay.py
+      - name: Concern evidence clock replay 11-14..11-17 (#3574; a bare keep no longer renews, the jam ends)
+        run: PYTHONPATH=${{ github.workspace }} python orion/prime/evals/run_concern_evidence_clock_replay.py
+      - name: Concern contest rules (orion/attention/concern_contest.py; quiet first, unscored last, ties keep the incumbent)
+        run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider orion/attention/tests/test_concern_contest.py
+      - name: Concern contest replay 11-17..11-24 (#3574 patch 2, #3656; threads held, no promise lost, no churn)
+        run: PYTHONPATH=${{ github.workspace }} python orion/prime/evals/run_concern_contest_replay.py
+      - name: Two-hour rule replay 11-17..11-24 (cleared in time, nothing unseen, wakes a day, one notice a promise)
+        run: PYTHONPATH=${{ github.workspace }} python orion/prime/evals/run_concern_decide_replay.py
       - name: Take-on replay on the live promise concern d8db9d7b1bba4cf7 (frame, decision, adapter, request, ages out)
         run: PYTHONPATH=${{ github.workspace }} python -m orion.prime.evals.run_intention_take_on_replay
       - name: orion-mind (resident loop + every existing Mind test)
         working-directory: services/orion-mind
         run: PYTHONPATH=${{ github.workspace }}/services/orion-mind:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests
+
+  closed-loop:
+    name: closed loop — explorers, Prime's answer, cortex, recorder and chronicle on a real Postgres
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    services:
+      postgres:
+        image: ghcr.io/junebug-junie/postgres:15  # private GHCR copy of postgres:15 (live is 15)
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: looptest
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      PRIME_LOOP_TEST_DSN: postgresql://postgres:postgres@127.0.0.1:5432/looptest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: |
+            services/orion-durable-runs/requirements.txt
+            requirements-dev.txt
+      - name: Install deps
+        # orion-durable-runs pins the most of what the four services share. psycopg2 is orion-mind's, loguru orion-cortex-exec's.
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r services/orion-durable-runs/requirements.txt -r requirements-dev.txt "loguru>=0.7" "fakeredis[lua]>=2.23,<3"
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-durable-runs/requirements.txt
+            requirements-dev.txt
+      - name: An explorer finds something, Prime answers, and the next look goes another way
+        run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_prime_closed_loop_postgres.py
+      - name: Prime asks for an investigation and a review, and the answers come back across a restart
+        run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_prime_investigation_loop_postgres.py

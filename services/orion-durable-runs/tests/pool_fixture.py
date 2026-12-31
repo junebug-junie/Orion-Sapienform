@@ -17,8 +17,8 @@ from __future__ import annotations
 
 import contextlib
 import importlib
+import inspect
 import sys
-import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import ModuleType
@@ -27,7 +27,7 @@ from langgraph.checkpoint.memory import MemorySaver
 
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.core.bus.codec import OrionCodec
-from orion.gpu_pool.client import Lease, LeaseUnavailable
+from orion.gpu_pool.client import Lease, LeaseUnavailable, build_lease_request, gpu_lease
 from orion.gpu_pool.config import load_pool_config
 from orion.gpu_pool.tests.test_scheduler import cold
 from orion.gpu_pool.discovery import Probe, load_profiles
@@ -49,6 +49,10 @@ MemoryStore = importlib.import_module(f"{_PKG}.store").MemoryStore
 # on-demand path (a hold waits after_wait_sec, the pool loads gpu2). With the live warm default the
 # seat loads on its own after 900 s of diffusion quiet, which is what the pool's own tests pin.
 CFG = cold(load_pool_config())
+# Owner gap sharing off (orion/gpu_pool/scheduler.py H7, owner_gap_wait_sec 0): an owner call recalls a
+# borrowing hold at once. Tests of the recall path itself use this; with H7 on (the live default) a recall
+# happens only after an owner call waits owner_gap_wait_sec, which the recall tests do not stage.
+PRE_H7 = CFG.model_copy(update={"defaults": CFG.defaults.model_copy(update={"owner_gap_wait_sec": 0})})
 PROFILES = load_profiles()
 SOURCE = ServiceRef(name="durable-tests-gpu-pool")
 # What circe's llama.cpp servers report today (same table as services/orion-gpu-pool/tests).
@@ -90,7 +94,9 @@ class _PoolSideBus:
 
 class InProcessPool:
     def __init__(self, *, clock: Clock | None = None, down=(), live=None, can_load: bool = False,
-                 mode: str = "observe"):
+                 mode: str = "observe", cfg=None):
+        cfg = cfg or CFG
+        self.cfg = cfg
         self.clock = clock or Clock()
         self.down = set(down)
         self.live = dict(live or LIVE)
@@ -106,10 +112,10 @@ class InProcessPool:
             _, file, slots, ctx = self.live[role]
             return Probe(True, {"model_path": f"/models/gguf/{file}", "total_slots": slots,
                                 "default_generation_settings": {"n_ctx": ctx}, "modalities": {"vision": False}},
-                         checked_at=self.clock(), backend=CFG.roles[role].backend)
+                         checked_at=self.clock(), backend=cfg.roles[role].backend)
 
-        self.rt = PoolRuntime(cfg=CFG, profiles=PROFILES, store=MemoryStore(),
-                              graph=build_lease_graph(lambda: CFG, MemorySaver()), bus=_PoolSideBus(self),
+        self.rt = PoolRuntime(cfg=cfg, profiles=PROFILES, store=MemoryStore(),
+                              graph=build_lease_graph(lambda: cfg, MemorySaver()), bus=_PoolSideBus(self),
                               prober=prober, now=self.clock, probe_interval_sec=0, mode=mode)
         # Stage 5.7: every seat with a launch block is actuated (no list). ``can_load`` reads the swap
         # guards clear (cabinet cool); otherwise they stay unread and block every load, so a fixture
@@ -123,7 +129,7 @@ class InProcessPool:
             if role in self.down:
                 continue
             await self.rt.on_announce(LlmWorkerAnnounceV1(host="circe", role=role, profile_name=profile,
-                                                          port=CFG.roles[role].port, announced_at=self.rt.now()))
+                                                          port=self.cfg.roles[role].port, announced_at=self.rt.now()))
 
     async def boot(self):
         await self.rt.start()
@@ -198,18 +204,14 @@ class InProcessPool:
 
         @contextlib.asynccontextmanager
         async def fixture_gpu_lease(_bus, **kw):
-            hold = kw.get("hold")
-            common = dict(request_id=kw.get("request_id") or uuid.uuid4().hex, holder=kw["holder"],
-                          work_class=kw["work_class"], priority=kw.get("priority", "system"),
-                          turn_correlation_id=kw.get("turn_correlation_id"),
-                          deadline_at=pool.clock() + timedelta(seconds=float(kw.get("deadline_sec", 60))))
-            if hold is not None:
-                req = GpuLeaseRequestV1(verb="attach", kind="request", hold_lease_id=hold.lease_id,
-                                        hold_generation=hold.generation, **common)
-            else:
-                req = GpuLeaseRequestV1(verb="acquire", kind=kw.get("kind", "request"), **common)
+            # The request is built by the real client's own builder from the gateway's kwargs (PR #4355,
+            # Orion Q1/Q2): every field gpu_lease sends -- route, min_ctx_tokens, retryable, and the next
+            # one it adds -- reaches this pool the same way. Only the deadline runs on the fake clock.
+            req = fixture_lease_request(pool.clock(), **kw)
             reply = await pool.dispatch(req)
-            grants.append({**kw, "pool_verb": req.verb, "pool_status": reply.status, "lease_id": reply.lease_id})
+            # pool_request is what the pool received, so a test can assert on the wire, not the kwargs.
+            grants.append({**kw, "pool_verb": req.verb, "pool_status": reply.status, "lease_id": reply.lease_id,
+                           "pool_request": req.model_dump(mode="json")})
             if reply.status != "granted" or reply.grant is None:
                 if reply.lease_id:
                     await pool.dispatch(GpuLeaseRequestV1(verb="cancel", lease_id=reply.lease_id))
@@ -223,6 +225,20 @@ class InProcessPool:
                 await pool.dispatch(GpuLeaseRequestV1(verb="release", lease_id=reply.lease_id, outcome="ok"))
 
         return fixture_gpu_lease
+
+
+def fixture_lease_request(now: datetime, **kw) -> GpuLeaseRequestV1:
+    """What ``gpu_lease(_bus, **kw)`` would send, with the deadline taken from ``now`` (the fake clock).
+    Rejects a kwarg gpu_lease does not take, as the real call would."""
+    unknown = set(kw) - _GPU_LEASE_KWARGS
+    if unknown:
+        raise TypeError(f"gpu_lease() got unexpected keyword arguments: {sorted(unknown)}")
+    args = {k: v for k, v in kw.items() if k in _BUILD_KWARGS}
+    return build_lease_request(deadline_at=now + timedelta(seconds=float(kw.get("deadline_sec", 60.0))), **args)
+
+
+_GPU_LEASE_KWARGS = set(inspect.signature(gpu_lease).parameters) - {"bus"}
+_BUILD_KWARGS = set(inspect.signature(build_lease_request).parameters) - {"deadline_at"}
 
 
 class PoolBus:

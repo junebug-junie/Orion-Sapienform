@@ -45,12 +45,21 @@ Pure. The runtime (services/orion-mind/app/prime_loop.py) publishes the result, 
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Collection, Mapping, Optional, Sequence
 
 from orion.physiology.weights import endorsement_option_key
-from orion.schemas.personality import CHOICE_OPTION_TEXT_MAX, ChoiceOptionV1, PersonalityChoiceV1
+from orion.prime.day_letter import LETTER_EVENT_PREFIX
+from orion.prime.handback import TURN_EVENT_PREFIX, WHO_WORDS
+from orion.prime.state import PROJECT_EVENT_PREFIX, PROJECT_STOP_RE
+from orion.schemas.personality import (
+    CHOICE_OPTION_DETAIL_MAX,
+    CHOICE_OPTION_TEXT_MAX,
+    ChoiceOptionV1,
+    PersonalityChoiceV1,
+)
 
 LANE = "prime"
 PICK_NONE = "none"
@@ -67,12 +76,15 @@ class ShownConcern:
     # not recorded (a concern from before 2026-11-13), the live list is read instead.
     family: Optional[str] = None
     care_promoted: Optional[bool] = None
+    # ``PrimeConcernV1.promise_text``: the promise sentence. Only ever the option's ``detail`` (``option_detail``).
+    promise_text: Optional[str] = None
 
 
 def shown_concerns(concerns: Sequence[Any]) -> list[ShownConcern]:
     """Snapshot of the concerns in the frame (``PrimeConcernV1``-like objects)."""
     return [ShownConcern(c.concern_id, c.text, getattr(c, "event_ref", None), getattr(c, "event_family", None),
-                         getattr(c, "event_care_promoted", None)) for c in concerns]
+                         getattr(c, "event_care_promoted", None), getattr(c, "promise_text", None))
+            for c in concerns]
 
 
 def market_ranks(shown: Sequence[ShownConcern], ranked_event_ids: Sequence[str]) -> dict[str, Optional[int]]:
@@ -129,12 +141,101 @@ def _text(text: str) -> str:
     return text if len(text) <= CHOICE_OPTION_TEXT_MAX else text[: CHOICE_OPTION_TEXT_MAX - 1] + "…"
 
 
+# --- the option's words in the choice record (live 2026-11-14) ---------------------------------------------
+# A concern's ``text`` leads with where it came from ("a thread from my letter for <date>: ...", "a promise I made
+# in a curiosity run (1 promise, <trace ref>)"), so every tendency label built from the first words of the chosen
+# and declined options read "a thread from my letter over a promise I made". The record's text leads with the
+# SUBJECT instead, then a short "about" clause, with markdown and trace refs taken out. Prime's own prompt keeps
+# ``text`` as it is (its refs are what the citation gate checks); the refs stay on the option's key and the
+# concern. Deterministic, no model.
+_MARKUP = re.compile(r"\*\*|__|`")
+# "[curiosity:7119b210c705]", "[juniper_chat:7a286bdd-acc]", "harness_turn_trace:<id>#promises_made[0]".
+_REF = re.compile(r"\s*\[[a-z_]+:[0-9A-Za-z_-]{6,}[^\]]*\]|\s*\b[a-z_]+_trace:\S+")
+_LETTER = re.compile(r"^a thread from my letter for (?P<day>\d{4}-\d{2}-\d{2}):\s*(?P<thread>.*)$", re.S)
+# Old ("a thread I opened", before 11-12) and current ("a promise I made") promise concern text.
+_PROMISE = re.compile(r"^a (?:promise I made|thread I opened) in an? (?P<words>[^(]+?) \((?P<count>[^)]*)\)"
+                      r"(?::\s*(?P<rest>.*))?$", re.S)
+_JUNIPER_LINE = re.compile(r'^Juniper: "(?P<line>.*?)"(?=\s*(?:/ me:|$))', re.S)
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+_WHO_BY_WORDS = {words: who for who, words in WHO_WORDS.items()}
+
+
+def _plain(text: str) -> str:
+    """Markdown emphasis, backticks and trace refs out; whitespace collapsed."""
+    return " ".join(_REF.sub("", _MARKUP.sub("", text or "")).split())
+
+
+def _short_day(day: str) -> str:
+    return day[5:] if len(day) == 10 else day
+
+
+def _letter_text(day: str, thread: str) -> str:
+    """'<headline> — <rest> (a thread from my letter for MM-DD)'. The headline is the thread's bold lead when
+    it has one (the letter writes "**The walkway render break is unresolved.** 59 failures..."), else its
+    first sentence."""
+    bold = re.match(r"^\s*\*\*(?P<head>.+?)\*\*\s*(?P<rest>.*)$", thread, re.S)
+    if bold:
+        head, rest = _plain(bold["head"]), _plain(bold["rest"])
+    else:
+        parts = _SENTENCE_END.split(_plain(thread), maxsplit=1)
+        head, rest = parts[0], (parts[1] if len(parts) > 1 else "")
+    head = head.rstrip(".").strip() or "(no words)"
+    tail = f"a thread from my letter for {_short_day(day)}"
+    # Cut the middle, never the tail: the record keeps where the thread came from.
+    room = CHOICE_OPTION_TEXT_MAX - len(head) - len(tail) - 6
+    if len(rest) > max(room, 0):
+        rest = rest[: max(room - 1, 0)].rstrip() + "…" if room > 1 else ""
+    return f"{head} — {rest} ({tail})" if rest else f"{head} ({tail})"
+
+
+def _promise_text(words: str, rest: str) -> str:
+    """A promise option, built from the concern's public text only. The promise sentence itself
+    (``PrimeConcernV1.promise_text``) never goes in: it is shown only in Prime's own thinking frame, and the
+    record text becomes tendency labels that reach every turn's Prime block (choice-as-EFE acceptance S-1.8).
+    A chat promise leads with Juniper's own line, the reply she is owed; any other names where it was made."""
+    who = _WHO_BY_WORDS.get(words.strip())
+    where = words.strip()
+    line = _JUNIPER_LINE.match(rest or "")
+    if who == "chat_juniper" or line:
+        asked = _plain(line["line"]) if line else ""
+        return f'"{asked}" — a reply I owe Juniper from chat' if asked else "A reply I owe Juniper from chat"
+    return f"{where[:1].upper()}{where[1:]} promise — the words stay in my own thinking"
+
+
+def option_text(concern: ShownConcern) -> str:
+    """The option's words in the choice record: subject first, then what it is about (see above)."""
+    raw = " ".join((concern.text or "").split())
+    if (concern.event_ref or "").startswith(PROJECT_EVENT_PREFIX):
+        return _text(_plain(PROJECT_STOP_RE.sub("", raw, count=1)))
+    m = _LETTER.match(raw)
+    if m and (not concern.event_ref or concern.event_ref.startswith(LETTER_EVENT_PREFIX)):
+        return _text(_letter_text(m["day"], m["thread"]))
+    p = _PROMISE.match(raw)
+    if p and (not concern.event_ref or concern.event_ref.startswith(TURN_EVENT_PREFIX)):
+        return _text(_promise_text(p["words"], p["rest"] or ""))
+    return _text(_plain(raw))
+
+
+def option_detail(concern: ShownConcern) -> Optional[str]:
+    """A curiosity-run promise's own sentence, for the Hub tendency card only (``ChoiceOptionV1.detail``,
+    Juniper 2026-11-16). Never the option ``text``: that becomes labels and the Prime ``tending:`` line, which
+    reach turn context (S-1.8). None for every other concern."""
+    p = _PROMISE.match(" ".join((concern.text or "").split()))
+    if not p or _WHO_BY_WORDS.get(p["words"].strip()) != "curiosity":
+        return None
+    if concern.event_ref and not concern.event_ref.startswith(TURN_EVENT_PREFIX):
+        return None
+    words = " ".join((concern.promise_text or "").split())
+    return words[:CHOICE_OPTION_DETAIL_MAX] or None
+
+
 def resolve_pick(answer: Any, shown: Sequence[ShownConcern]) -> tuple[Optional[str], Optional[str]]:
     """(pick, why-not). pick is a shown concern_id or PICK_NONE; None with the reason when the answer
     made no usable pick."""
     ids = {c.concern_id for c in shown}
-    move_cid = getattr(getattr(answer, "move", None), "concern_id", None)
-    move_cid = move_cid if move_cid in ids else None
+    # Everything this thought acts on: the move's concern, and the ones it takes on beside it.
+    acted = {cid for a in (getattr(answer, "move", None), *(getattr(answer, "take_on", None) or ()))
+             if (cid := getattr(a, "concern_id", None)) in ids}
     if "pick" in getattr(answer, "model_fields_set", set()):
         raw = answer.pick
         pick = PICK_NONE if raw is None else str(raw).strip()
@@ -144,11 +245,11 @@ def resolve_pick(answer: Any, shown: Sequence[ShownConcern]) -> tuple[Optional[s
             return None, "pick_not_shown"
         # The prompt says a move about a concern picks it: a pick that contradicts the act Orion took is
         # not evidence either way (it would be a false decline or a false departure).
-        if move_cid is not None and pick != move_cid:
+        if acted and pick not in acted:
             return None, "pick_conflicts_move"
         return pick, None
-    if move_cid is not None:
-        return move_cid, None
+    if len(acted) == 1:
+        return acted.pop(), None
     return None, "no_pick"
 
 
@@ -176,8 +277,8 @@ def prime_choice(
         return None, why or "no_pick"
     ranks = market_ranks(shown, ranked_event_ids)
     fams = families or {}
-    options = {c.concern_id: ChoiceOptionV1(key=option_key(c, fams), text=_text(c.text),
-                                            market_rank=ranks[c.concern_id]) for c in shown}
+    options = {c.concern_id: ChoiceOptionV1(key=option_key(c, fams), text=option_text(c),
+                                            market_rank=ranks[c.concern_id], detail=option_detail(c)) for c in shown}
     common = dict(choice_id=f"{LANE}:{thought_id}", lane=LANE, occurred_at=occurred_at,
                   situation=dict(situation or {}), act_id=act_id, correlation_id=correlation_id)
     if pick == PICK_NONE:
@@ -209,5 +310,5 @@ def body_situation(body: Optional[dict[str, Any]], binding: Optional[Sequence[st
 
 
 __all__ = ["LANE", "PICK_NONE", "ShownConcern", "body_situation", "care_promoted_events", "concern_care_promoted",
-           "event_families", "listed_wants", "market_ranks", "option_key", "prime_choice", "resolve_pick",
+           "event_families", "listed_wants", "market_ranks", "option_detail", "option_key", "option_text", "prime_choice", "resolve_pick",
            "shown_concerns"]

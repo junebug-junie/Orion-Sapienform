@@ -12,11 +12,11 @@ undetected.
 `app.js` has no `module.exports` (it is a pure browser IIFE that touches
 `document`/`window` at load time, not requireable in Node -- unlike the
 small, pure-logic modules this repo's `*.test.js` files already cover, e.g.
-`cognitive-loop-card.js`). Extracting the touched functions into a
+`turn-timer.js`). Extracting the touched functions into a
 requireable module is a legitimate follow-up, but a materially bigger
 refactor than this fix warrants. Matches this file's own established
 convention instead (see test_attention_frame_debug_panel.py,
-test_websocket_agent_claude_routing.py): assert on the real source's
+test_websocket_handler_routing.py): assert on the real source's
 control-flow shape.
 """
 from __future__ import annotations
@@ -70,7 +70,7 @@ def test_handle_tts_fields_still_queues_audio_and_reports_errors() -> None:
     tts_error as a visible system message."""
     source = _source()
     idx = source.index("function handleTtsFields(d)")
-    body = source[idx : idx + 800]
+    body = source[idx : source.index("function clearAudioWatchdog", idx)]
     assert "audioQueue.push(" in body
     assert "processAudioQueue()" in body
     assert "d.tts_debug" in body

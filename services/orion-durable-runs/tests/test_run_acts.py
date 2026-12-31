@@ -51,10 +51,25 @@ def test_workflow_strings_match_the_runtime():
     ("pr.field_note", None, "durable.pr_field_note", "make"),   # PR field notes Patch 2
     ("reminiscence.episode", None, "durable.reminiscence", "make"),   # daily reminiscence Patch 2
     ("consult.orion_turn", None, "durable.consult_orion_turn", "ask"),   # consult turns, tier 2 (2026-11-12)
+    ("session_roundup.orion_turn", None, "durable.session_roundup", "ask"),   # session threads (2026-11-15)
+    ("pursuit.turn", None, "durable.pursuit", "make"),   # the next turn of a pursuit (2026-12-26)
 ])
 def test_want_families_map_to_their_fixed_verb(workflow, line, actor, verb):
     family = run_act_family(_state(workflow, line))
     assert (family.actor, family.verb) == (actor, verb)
+
+
+@pytest.mark.parametrize("source, actor", [
+    ("letter_chore", "durable.letter_chore"), ("chore", "durable.intention"), ("turn_promise", "durable.intention")])
+def test_a_letter_fix_is_its_own_family_and_every_carry_names_primes_act(source, actor):
+    state = _state("intention.carry", None, brief={"source": source, "prime_act_id": "act_take_on"})
+    family = run_act_family(state)
+    assert (family.actor, family.verb) == (actor, "make")
+    act = opened_event(family, state, opened_at=T0, grant_entry_id="g").act
+    assert act.parent_act_id == "act_take_on"
+    # Weight honesty: the run act is 1 whenever the run completes. The verdict lives on Prime's act.
+    assert closed_event(family, state, status="completed", opened_at=T0, grant_entry_id="g",
+                        closed_at=T0).act.outcome.value == 1.0
 
 
 @pytest.mark.parametrize("state", [
@@ -62,6 +77,7 @@ def test_want_families_map_to_their_fixed_verb(workflow, line, actor, verb):
     _state("reading.turn", None), _state("reverie.visual", None), _state("dream.carry", None),
     _state("memory.episode_distill", None), _state("curiosity.compaction", None),
     _state("compactor.digest", None), _state("orion_day.letter", None),
+    _state("pr.review_brief", None),
     _state("curiosity.investigate", "some_new_line"),
 ])
 def test_non_want_runs_have_no_family(state):
@@ -97,6 +113,69 @@ def test_a_non_completed_terminal_closes_at_zero_with_the_reason(status):
                          closed_at=T0 + timedelta(seconds=5))
     assert event.act.outcome.value == 0.0
     assert event.act.outcome.note == f"{status}: gpu_pool_unavailable:deadline"
+
+
+@pytest.mark.parametrize("status,last_error,ran", [
+    # #4125: the run's own structured terminal state says it could not run -> ran False on the close.
+    ("cancelled", None, False),
+    ("failed", "workflow_deadline", False),
+    ("failed", "retry_skipped_insufficient_time: RpcPublishedToNobody: no listener", False),
+    ("failed", "HarnessTurnNotRun: harness_step_failed:turn:rpc:RpcNoListener", False),
+    ("failed", "LeaseUnavailable: deadline", False),
+    # Anything else is not said (None): today's behaviour, the miss is surprisal. A turn that ran and missed is a miss.
+    ("failed", "HarnessStepFailed: field_note_no_receipt:#4066:'[Cut short - not a finished answer.]'", None),
+    ("failed", "HarnessStepFailed: harness_step_failed:turn:empty_generation", None),
+    ("failed", "retry_skipped_insufficient_time: ValueError: bad model output", None),
+    ("failed", "retry_skipped_insufficient_time: HarnessStepFailed: harness_step_failed:turn:rpc:TimeoutError", None),
+    ("failed", "deterministic: ValueError: bad brief", None),
+    ("failed", "gpu_pool_unavailable:deadline", None),
+    ("completed", None, None),
+])
+def test_close_says_ran_false_only_from_the_runs_terminal_state(status, last_error, ran):
+    state = _state(last_error=last_error) if last_error else _state()
+    event = closed_event(FAMILIES["self_inquiry"], state, status=status, opened_at=T0, grant_entry_id="g",
+                         closed_at=T0 + timedelta(seconds=5))
+    assert event.act.outcome.ran is ran
+    assert run_acts.run_could_not_run(status, last_error) is (ran is False)
+
+
+@pytest.mark.parametrize("error,not_run", [
+    ("rpc:RpcNoListener", True), ("rpc:RpcPublishedToNobody", True), ("no_bus", True),
+    ("rpc:TimeoutError", False), ("fcc_timeout", False), (None, False),
+    # Hub refused a durable chat turn before running it (issue #5683).
+    ("chat_durable_disabled", True), ("chat_run_not_running", True), ("chat_message_unknown", True),
+    ("chat_message_given_to_live", True), ("chat_message_other_session", True),
+    ("chat_message_claim_expired", True), ("chat_message_path_unreadable", True), ("chat_message_closed", True),
+])
+def test_a_turn_that_never_reached_hub_raises_the_not_run_class(error, not_run):
+    # #4125: the class (not the message) carries "never ran", from the runner's own error code.
+    from app.harness_step import HarnessStepFailed, HarnessTurnNotRun, run_harness_step
+    from orion.schemas.durable_run import CuriosityTurnResultV1
+
+    async def run_turn(req):
+        return CuriosityTurnResultV1(run_id=req.run_id, correlation_id=req.correlation_id, ok=error is None,
+                                     error=error, text="")
+
+    state = {"run_id": "run-1", "attempt": 0}
+    with pytest.raises(HarnessStepFailed) as info:
+        asyncio.run(run_harness_step(run_turn, state, step_key="turn", prompt="p", correlation_id="c-1",
+                                     timeout_sec=5.0, source_tag="t", session_id="s"))
+    assert isinstance(info.value, HarnessTurnNotRun) is not_run
+    # As failed_attempt writes it: "deterministic: " in front when no retry can help.
+    from app.admitted_graph import is_deterministic
+    for_good = error in {"chat_message_unknown", "chat_message_given_to_live", "chat_message_other_session",
+                         "chat_message_claim_expired", "chat_message_closed", "chat_run_not_running", "chat_durable_disabled"}
+    assert is_deterministic(info.value) is for_good
+    prefix = "deterministic: " if for_good else ""
+    assert run_acts.run_could_not_run("failed", f"{prefix}{type(info.value).__name__}: {info.value}") is not_run
+
+
+def test_a_deadline_after_a_failed_attempt_is_not_said():
+    # The attempt that failed before the deadline may have run; its error is gone, so the close says nothing.
+    state = _state(last_error="workflow_deadline", attempt=2)
+    event = closed_event(FAMILIES["self_inquiry"], state, status="failed", opened_at=T0, grant_entry_id="g",
+                         closed_at=T0 + timedelta(seconds=5))
+    assert event.act.outcome.ran is None and event.act.outcome.value == 0.0
 
 
 def test_a_run_deadline_later_than_the_family_horizon_extends_it():
@@ -151,6 +230,19 @@ def test_emitter_closes_only_runs_that_were_granted_and_only_on_a_real_terminal(
     assert asyncio.run(emitter.on_terminal(_state(), "completed")) is True
     [(_, _, event, _)] = sent
     assert event.act.outcome.value == 1.0 and event.act.cost.seconds == 60.0
+
+
+@pytest.mark.parametrize("workflow,line,started,ran", [("pursuit.turn", None, True, None), ("pursuit.turn", None, False, False),
+                                                       ("curiosity.investigate", "investigate", True, False)])
+def test_a_pursuits_turn_stopped_halfway_does_not_say_it_could_not_run(workflow, line, started, ran):
+    """It ran: its trail has the steps. One stopped before it began did not, and no other family changes."""
+    class Store:
+        async def first_event(self, run_id, event):
+            return ("granted:L1:1", T0) if event == "run.resource_granted" else ("started", T0) if started and event == "run.started" else None
+    emitter, sent = _emitter(Store())
+    assert asyncio.run(emitter.on_terminal(_state(workflow, line, last_error=None), "cancelled")) is True
+    [(_, _, event, _)] = sent
+    assert event.act.outcome.value == 0.0 and event.act.outcome.ran is ran and event.act.outcome.note.startswith("cancelled")
 
 
 def test_emitter_off_publishes_nothing_and_never_raises():
@@ -354,3 +446,44 @@ def test_flag_off_emits_nothing():
         assert acts(off) == []
         await off.close()
     asyncio.run(with_database(scenario))
+
+
+def test_dream_day_runs_bet_output_used_and_session_roundup_never_does():
+    # act consequence bets, Patch 1b: dream.day runs open as actor dream.cycle, which is listed in
+    # config/grammar/output_used_families.yaml; durable.session_roundup is never listed (#4008).
+    state = _state()
+    day = run_acts.build_run_act(FAMILIES["dream_day"], state, opened_at=T0, grant_entry_id="g:1")
+    assert day.actor == "dream.cycle" and day.expect.signal_id == "output_used" and day.expect.horizon_sec == 86400.0
+    roundup = run_acts.build_run_act(FAMILIES["session_roundup"], state, opened_at=T0, grant_entry_id="g:1")
+    assert roundup.actor == "durable.session_roundup" and roundup.expect.signal_id == "artifact_produced"
+    inv = run_acts.build_run_act(FAMILIES["curiosity_investigate"], state, opened_at=T0, grant_entry_id="g:1")
+    assert inv.expect.signal_id == "artifact_produced" and inv.expect.horizon_sec == 86400.0
+
+
+def test_shared_run_act_ids_match_the_families_that_open_them():
+    """Hub and the now readers compute a run's act id without this service (#5591); it must be the same act."""
+    from orion.grammar.durable_run_acts import DURABLE_RUN_ACTORS
+
+    from app.run_acts import FAMILIES
+
+    assert DURABLE_RUN_ACTORS == {k: (FAMILIES[k].actor, FAMILIES[k].verb) for k in DURABLE_RUN_ACTORS}
+
+
+def test_a_carried_intention_names_primes_take_on_act_as_its_parent():
+    from datetime import datetime, timezone
+
+    from app.run_acts import FAMILIES, build_run_act
+    from orion.prime.intention import make_act
+
+    prime = make_act("c1", source="turn_promise", horizon_sec=3600.0)
+    at = datetime(2026, 12, 22, tzinfo=timezone.utc)
+
+    def act(family, brief):
+        return build_run_act(FAMILIES[family], {"run_id": "r1", "brief": brief}, opened_at=at, grant_entry_id="g1")
+
+    assert act("intention_carry", {"prime_act_id": prime.act_id}).parent_act_id == prime.act_id
+    assert act("intention_carry", {}).parent_act_id is None
+    assert act("journal_compose", {"prime_act_id": prime.act_id}).parent_act_id is None
+    # An investigate run that took Prime's question (Hub puts the question's act on the brief).
+    assert act("curiosity_investigate", {"parent_act_id": prime.act_id}).parent_act_id == prime.act_id
+    assert act("curiosity_investigate", {}).parent_act_id is None

@@ -27,13 +27,24 @@ Guardrails (all load-bearing, do not relax casually):
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
-from types import SimpleNamespace
+from dataclasses import dataclass, field
+from types import MappingProxyType, SimpleNamespace
 from datetime import datetime, timezone
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 from orion.core.schemas.frontier_curiosity import FrontierInvocationSignalV1
 from orion.schemas.attention_candidate import NO_CURIOSITY_CONSUMER_NODE_IDS
+from orion.substrate.curiosity_seed_bar import (
+    CURIOSITY_SEED_BAR_BY_NODE_ID,
+    seed_bar,
+    seed_ceiling,
+    seed_strength,
+)
+from orion.substrate.signal_history import (
+    SIGNAL_KIND_SCENE_CHANGE,
+    SIGNAL_VALUE_KEY,
+    signal_kind_for,
+)
 from orion.substrate.prediction_error_freshness import (
     is_alarm_node,
     is_retired_prediction_error_node,
@@ -72,47 +83,28 @@ HARD_BUDGET_CEILING = 8
 # shadow-only status for the field-digester receipt path and did not audit
 # this consumer.
 #
-# **First review, same day, found a real problem and it has since been
-# fixed, not just left alone.** `perception_prediction_error()` originally
-# returned a raw `1 - cos(...)` cosine-distance magnitude directly (0.55
-# calibrated for `execution_trajectory`'s real 0-1 z-score range, see that
-# domain's own comment above) -- against 60 real ticks including a real
-# induced stimulus (the camera physically knocked over), the raw magnitude
-# peaked at 0.1219, ~4.5x below `min_error`. That was not "safely bounded,"
-# it was a scale mismatch: this domain could never have contributed a
-# curiosity candidate under any real event, silently, regardless of what
-# this function's generic-by-design architecture intended. Migrated
-# `orion/substrate/prediction_error.py::perception_prediction_error()` the
-# same day to z-score that raw magnitude against its own EWMA baseline
-# before returning it -- same mechanism `execution_prediction_error`/
-# `codebase_prediction_error` already use, see that function's own comment
-# for the full numbers and reasoning. `node:substrate.perception` is now on
-# the same numeric footing as every other z-scored domain reaching this
-# scan, not a scale-mismatched permanent exclusion dressed up as a live gate.
+# **Camera domain history (keep here; the old z-score docstring is gone).**
+# Three live lessons from the clipped-z era, still load-bearing for anyone
+# reading this scan:
+# 1. Publish the *latest* frame's magnitude into the tick, not a window peak
+#    (2026-10-21 honest-input: exact-zero ticks 61% -> 4.5%, curiosity firing
+#    ~7x as often). Scene-change stage 2's min-p1 structure is anti-peak by
+#    construction (`orion/substrate/scene_change.py`).
+# 2. A variance floor of 2e-6 on a near-zero EWMA whipsaws z-scores; do not
+#    reintroduce a borrowed floor without a domain-owned rest check.
+# 3. Calibrated constants from another domain (execution's 0.55 / z/3) do not
+#    transfer. The raw `1 - cos` peaking at 0.1219 on a knocked-over camera
+#    was ~4.5x below `min_error` -- a silent permanent exclusion, not a bound.
+# PE-retire step 5b (issue #3851 / PR #4554) deleted the clipped-z `score`
+# path; cameras now feed scene-change nats via `raw_surprise` only. Calm gate:
+# `services/orion-substrate-runtime/evals/run_scene_change_calm_eval.py`.
+# Close-out report: docs/superpowers/pr-reports/2026-12-07-pe-retire-camera-closeout-pr.md.
 #
 # Left in this generic scan on purpose, same reasoning as bus_synaptic
 # above: this function's own architecture treats "any node with a real,
 # non-degenerate `prediction_error`" as fair game by design, and the budget
 # cap / staleness decay / signals-only-into-rung-6-governance chain gates
 # what a crossed threshold can actually do.
-#
-# **This is live now, not a future opt-in** (review finding, 2026-08-19:
-# the prior version of this note said "not yet re-verified... before
-# trusting a real min_error crossing," phrased as a future gate -- both
-# `ORION_ENDOGENOUS_CURIOSITY_ENABLED` and `SUBSTRATE_PERCEPTION_
-# PREDICTION_ERROR_TICK_ENABLED` are already `true` in this host's live
-# `.env`, so this scan is grading real, not-yet-recalibration-checked
-# perception scores against `min_error` starting on the next restart, not
-# at some later point someone chooses). `perception_prediction_error()`'s
-# own comment names exactly what to check post-restart (calm ticks clamp
-# near 0 across ordinary room activity, not just the one knocked-over-
-# camera event already observed) before treating a real `min_error`
-# crossing from this domain as meaningful rather than a mis-set saturation
-# constant. Until that check runs, a saturating perception candidate could
-# already be consuming a real slot of `HARD_BUDGET_CEILING`, silently
-# crowding out another domain's genuine candidate on ordinary room
-# activity -- not hypothetical, this is what the constant being borrowed
-# rather than derived (see that comment) would actually cause in practice.
 #
 # `node:substrate.perception_walkway` (the outdoor walkway camera's own
 # surprise, same formula as the room node, its own EWMA baseline) joined this
@@ -255,7 +247,13 @@ class EndogenousCuriosityConfig:
     enabled: bool = False
     kill_switch: bool = False
     budget: int = 3
+    # Bar for a node with no entry in ``seed_bar_by_node_id``. The live seedable
+    # nodes each have their own bar on their own calm scale (#3821,
+    # orion/substrate/curiosity_seed_bar.py).
     min_prediction_error: float = 0.55
+    seed_bar_by_node_id: Mapping[str, float] = field(
+        default_factory=lambda: MappingProxyType(dict(CURIOSITY_SEED_BAR_BY_NODE_ID)), hash=False
+    )
     min_repair_level: float = 0.6
     min_loop_salience: float = 0.5
 
@@ -280,6 +278,15 @@ def _clamp01(value: Any) -> float:
         return 0.0
 
 
+def _nonnegative_finite(value: Any) -> float:
+    """A value >= 0 that is a real number, else 0.0 (no upper clamp)."""
+    try:
+        v = float(value or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    return v if v == v and v not in (float("inf"),) and v > 0.0 else 0.0
+
+
 def _prediction_error_candidates(
     nodes: Sequence[Any],
     *,
@@ -287,9 +294,17 @@ def _prediction_error_candidates(
     subject_ref: str | None,
     min_error: float,
     now: datetime,
+    bar_by_node_id: Mapping[str, float] | None = None,
 ) -> list[FrontierInvocationSignalV1]:
     """One candidate per node whose prediction_error is a real measurement and is
-    still above ``min_error`` after staleness decay.
+    still at or above its own seed bar after staleness decay.
+
+    Seed bar (#3821): ``bar_by_node_id`` (default
+    ``orion.substrate.curiosity_seed_bar.CURIOSITY_SEED_BAR_BY_NODE_ID``) gives
+    each live node a bar on its own calm scale; a node with no entry uses
+    ``min_error``. A listed node's ``signal_strength`` is mapped so its own bar
+    reads 0.55 and its ceiling 1.0 (``seed_strength``); an unlisted node's
+    strength is its decayed error, as before.
 
     Value-kind rule (retire step 3, docs/superpowers/specs/2026-11-08-prediction-
     error-suite-rebuild-design.md): a node whose glossary value_kind is not a
@@ -304,18 +319,27 @@ def _prediction_error_candidates(
         node_prediction_error_is_measurement as is_measurement,
     )
 
+    bars = CURIOSITY_SEED_BAR_BY_NODE_ID if bar_by_node_id is None else bar_by_node_id
     candidates: list[FrontierInvocationSignalV1] = []
     for node in nodes:
         try:
             metadata = dict(getattr(node, "metadata", None) or {})
-            raw_error = _clamp01(metadata.get("prediction_error"))
+            node_id = str(getattr(node, "node_id", "") or "")
+            scene_change = signal_kind_for(node_id) == SIGNAL_KIND_SCENE_CHANGE
+            if scene_change:
+                # Camera scene change (PE retire Patch 3): nats from signal_value, NOT clamped
+                # to 0..1 (its bar is 2.0 nats). Its old prediction_error key is never read.
+                raw_error = _nonnegative_finite(metadata.get(SIGNAL_VALUE_KEY))
+            else:
+                raw_error = _clamp01(metadata.get("prediction_error"))
             if raw_error <= 0.0:
                 continue
-            error = raw_error * _prediction_error_staleness_decay(node, now=now)
-            if error < min_error:
-                continue
-            node_id = str(getattr(node, "node_id", "") or "")
             if not node_id or node_id in NO_CURIOSITY_CONSUMER_NODE_IDS:
+                continue
+            # Same 1800 s age decay for both: a camera whose tick stopped lets go too.
+            error = raw_error * _prediction_error_staleness_decay(node, now=now)
+            bar = seed_bar(node_id, min_error, bars)
+            if error < bar:
                 continue
             if is_alarm_node(node_id):
                 # An alarm (cabinet warming, strain news, street event) fired;
@@ -336,10 +360,19 @@ def _prediction_error_candidates(
                     target_zone="concept_graph",
                     task_type_candidate="evidence_gap_scan",
                     focal_node_refs=[node_id],
-                    signal_strength=error,
-                    evidence_summary=f"sustained prediction error on {node_id}",
+                    signal_strength=(
+                        seed_strength(error, bar, seed_ceiling(node_id)) if node_id in bars else error
+                    ),
+                    evidence_summary=(
+                        f"unusual scene change on {node_id}"
+                        if scene_change
+                        else f"sustained prediction error on {node_id}"
+                    ),
                     confidence=0.7,
-                    notes=["endogenous_seed", "source:prediction_error"],
+                    notes=[
+                        "endogenous_seed",
+                        "source:scene_change" if scene_change else "source:prediction_error",
+                    ],
                 )
             )
         except Exception:
@@ -487,6 +520,7 @@ def endogenous_curiosity_candidates(
         subject_ref=subject_ref,
         min_error=cfg.min_prediction_error,
         now=resolved_now,
+        bar_by_node_id=cfg.seed_bar_by_node_id,
     )
     repair = _repair_pressure_candidate(
         repair_appraisal,

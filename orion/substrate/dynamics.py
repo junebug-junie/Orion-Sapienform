@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -69,6 +70,8 @@ class SubstrateDynamicsResultV1:
     # write won the race; the next tick decays the fresh value). Trace for the
     # lost-update fix, 2026-10-11.
     activation_cas_skips: int = 0
+    # True when ``should_stop`` ended the tick before every node was written.
+    stopped_early: bool = False
 
 
 class SubstrateDynamicsEngine:
@@ -105,7 +108,15 @@ class SubstrateDynamicsEngine:
         self._dormancy_threshold = dormancy_threshold
         self._revival_threshold = revival_threshold
 
-    def tick(self, *, now: datetime | None = None) -> SubstrateDynamicsResultV1:
+    def tick(
+        self,
+        *,
+        now: datetime | None = None,
+        should_stop: Callable[[], bool] | None = None,
+    ) -> SubstrateDynamicsResultV1:
+        """``should_stop`` is asked before each node write. A caller that gave
+        up on this tick returns True, so a slow old tick stops writing beside the
+        newer one (issue #5004; pressure has no compare-and-set to protect it)."""
         tick_at = now or datetime.now(timezone.utc)
         if tick_at.tzinfo is None:
             tick_at = tick_at.replace(tzinfo=timezone.utc)
@@ -158,7 +169,11 @@ class SubstrateDynamicsEngine:
         legacy_decay = self._decay_mode == DECAY_MODE_LEGACY
         targeted_write = node_dynamics_writer(self._store)
         activation_cas_skips = 0
+        stopped_early = False
         for node_id, node in updated_nodes.items():
+            if should_stop is not None and should_stop():
+                stopped_early = True
+                break
             prev_activation = node.signals.activation.activation
             combined_activation = activations.get(node_id, prev_activation)
             half_life = node.signals.activation.decay_half_life_seconds
@@ -362,6 +377,7 @@ class SubstrateDynamicsEngine:
             pressure_updates=pressure_updates,
             dormancy_transitions=dormancy_transitions,
             activation_cas_skips=activation_cas_skips,
+            stopped_early=stopped_early,
         )
 
     @staticmethod

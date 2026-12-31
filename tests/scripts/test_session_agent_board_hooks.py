@@ -344,3 +344,23 @@ def test_cursor_hooks_file_calls_agent_board_scripts() -> None:
     assert "session_stop_agent_board.py" in rendered
     # Cursor must go through the dialect bridge so additionalContext lands.
     assert "cursor_bridge.py" in rendered
+
+
+def test_session_start_hook_passes_compact_and_manual_checkin_stays_full(
+    primary_repo: Path, tmp_path: Path
+) -> None:
+    board = tmp_path / "agent-board.jsonl"
+    for i in range(9):
+        add = _run_board_cli(
+            primary_repo, board, "add", "--kind", "finding", "--severity", "note",
+            "--summary", f"note-{i} " + "z" * 400,
+        )
+        assert add.returncode == 0, add.stderr
+
+    hook = _run_hook(START_HOOK, primary_repo, board)
+    ctx = json.loads(hook.stdout)["hookSpecificOutput"]["additionalContext"]
+    manual = _run_board_cli(primary_repo, board, "checkin")
+
+    assert "more items omitted" in ctx and "note-8" not in ctx
+    assert len(ctx) < 4000
+    assert "note-8" in manual.stdout and "omitted" not in manual.stdout

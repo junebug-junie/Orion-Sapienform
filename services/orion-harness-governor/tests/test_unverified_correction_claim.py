@@ -51,9 +51,9 @@ async def _run(final_text, tool_result_texts):
 
 
 @pytest.mark.asyncio
-async def test_an_invented_id_is_replaced_and_the_reply_says_nothing_was_recorded():
+async def test_an_invented_id_is_replaced_and_the_reply_says_this_turn_did_not_record_it():
     run = await _run(LIVE_REPLY, [])
-    assert "Nothing was recorded." in run.final_text
+    assert "This turn did not record it." in run.final_text
     assert "correction_id: [unverified]" in run.final_text
 
 
@@ -86,7 +86,7 @@ async def test_the_degraded_path_without_substrate_appraisal_is_gated_too():
             patch.object(bus_listener, "run_harness_finalize_chain",
                          AsyncMock(side_effect=SubstrateAppraisalUnavailableError("down"))):
         run = await bus_listener.handle_harness_run_request(AsyncMock(), request, reply_to="r")
-    assert run.final_text and "Nothing was recorded." in run.final_text
+    assert run.final_text and "This turn did not record it." in run.final_text
     assert "correction_id: [unverified]" in run.final_text
     assert "corr_9_218_reproduce" not in (run.draft_text or "").split("[Unverified")[0]
 
@@ -97,7 +97,7 @@ def test_the_gate_helper_passes_none_through_and_uses_only_correction_results():
     assert _gate_claims(None, object(), "c") is None
     motor = HarnessMotorResult(draft_text="", grammar_receipts=[], correction_results=(f'{{"correction_id": "{REAL}"}}',))
     assert _gate_claims(f"correction_id: {REAL}", motor, "c") == f"correction_id: {REAL}"
-    assert "Nothing was recorded." in _gate_claims("correction_id: nope_nope_9", motor, "c")
+    assert "This turn did not record it." in _gate_claims("correction_id: nope_nope_9", motor, "c")
 
 
 @pytest.mark.asyncio
@@ -118,5 +118,5 @@ async def test_the_draft_preview_shown_to_the_hub_is_gated_before_it_is_publishe
         )
     assert held is None
     published_text = publish.await_args.kwargs["text"]
-    assert "Nothing was recorded." in published_text and "correction_id: [unverified]" in published_text
+    assert "This turn did not record it." in published_text and "correction_id: [unverified]" in published_text
     assert shown == published_text

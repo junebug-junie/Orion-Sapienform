@@ -11,7 +11,7 @@ success/failure bets (void never counts), strength K = 4. At the skill and situa
 counts as ONE unit (each of its n bets weighs 1/n; a bet without a place weighs 1): live 2026-10-23,
 seven failed walks into one wall made every untried exit read 0.20 under raw pooled counts.
 
-    skill      Beta(1 + s, 1 + f)                            pooled over every domain and body
+    skill      Beta(1 + s, 1 + f)                            same body, pooled over every domain
     situation  Beta(K p_skill + s, K (1 - p_skill) + f)      same domain, same skill, exact context
     place      Beta(K p_situation + s, K (1 - p_situation) + f)  same domain, same place
 
@@ -32,7 +32,6 @@ against the p each bet was served, on the same settled bets, with the same per-s
 from __future__ import annotations
 
 import logging
-import math
 import os
 import time
 from collections import defaultdict
@@ -44,7 +43,7 @@ from scipy import special, stats
 
 from app.backtest import paired_win_p
 from orion.embodiment.transition import TransitionWeights, success_p
-from orion.prediction.grading import grade
+from orion.prediction.grading import bernoulli_entropy, grade
 from app.live import LIVE_ALPHA, MIN_INDEPENDENT
 
 logger = logging.getLogger("orion-prediction.action_bets")
@@ -54,6 +53,10 @@ BASELINE = "action_skill_rate"
 SHADOW_MODEL = "transition_mlp"
 K = 4.0
 EXPIRY = timedelta(hours=1)
+MIND_BODY = "mind"
+MIND_EXPIRY = timedelta(days=14)
+CAR_BODY = "car"
+SUPPORTED_BODIES = ("retro", "mind", CAR_BODY)
 NEVER_SETTLED = "never_settled"
 MIN_REPORTED = 10          # Brier is not reported below this many settled bets
 VERDICT_ROWS = 5000        # most recent settled bets read for the live verdict
@@ -63,12 +66,6 @@ LIVE_TOP_PLACES = 20
 
 
 # --- pure model -------------------------------------------------------------------------------------
-def bernoulli_entropy(p: float) -> float:
-    if p <= 0.0 or p >= 1.0:
-        return 0.0
-    return -(p * math.log(p) + (1 - p) * math.log(1 - p))
-
-
 def beta_eig(a: float, b: float) -> float:
     """Mutual information (nats) between the next outcome and the rate under Beta(a, b):
     H(mean) - E[H(theta)], with E[H(theta)] = psi(a+b+1) - m psi(a+1) - (1-m) psi(b+1)."""
@@ -81,20 +78,23 @@ def beta_interval80(a: float, b: float) -> tuple[float, float]:
     return float(stats.beta.ppf(0.1, a, b)), float(stats.beta.ppf(0.9, a, b))
 
 
-def _sf(c: dict | None) -> tuple[int, int]:
+def _sf(c: dict | None) -> tuple[float, float]:
     if not c:
-        return 0, 0
+        return 0.0, 0.0
     return float(c.get("successes", 0)), float(c.get("failures", 0))
 
 
-def backoff(skill: dict | None, situation: dict | None, place: dict | None, *, has_place: bool) -> dict:
+def backoff(skill: dict | None, situation: dict | None, place: dict | None, *, has_place: bool,
+            prior: dict | None = None) -> dict:
     """``skill`` / ``situation`` / ``place``: {successes, failures} or None (no settled bet). Returns
     p, p_baseline, interval80, eig_nats, level and the per-level counts list (skill, situation,
-    place-if-any) -- the same shape stored on a bet."""
+    place-if-any) -- the same shape stored on a bet. ``prior`` adds starting pseudo-counts at the
+    skill level (e.g. Juniper's ways: {successes: 3, failures: 0}); None is Beta(1, 1)."""
+    ps, pf = _sf(prior)
     s0, f0 = _sf(skill)
     s1, f1 = _sf(situation)
     s2, f2 = _sf(place)
-    a, b = 1.0 + s0, 1.0 + f0
+    a, b = 1.0 + ps + s0, 1.0 + pf + f0
     p_skill = a / (a + b)
     levels = [("skill", a, b, s0 + f0)]
     a1, b1 = K * p_skill + s1, K * (1 - p_skill) + f1
@@ -108,7 +108,7 @@ def backoff(skill: dict | None, situation: dict | None, place: dict | None, *, h
         if lv[3] > 0:
             deepest = lv
     if deepest is None:
-        level, pa, pb = "prior", 1.0, 1.0
+        level, pa, pb = "prior", 1.0 + ps, 1.0 + pf
     else:
         level, pa, pb = deepest[0], deepest[1], deepest[2]
     counts = [{"level": "skill", "successes": s0, "failures": f0},
@@ -119,31 +119,34 @@ def backoff(skill: dict | None, situation: dict | None, place: dict | None, *, h
             "eig_nats": beta_eig(pa, pb), "level": level, "counts": counts}
 
 
-def skill_rate(skill: dict | None) -> dict:
+def skill_rate(skill: dict | None, *, prior: dict | None = None) -> dict:
     """The baseline served as a full quote: the skill level alone."""
+    ps, pf = _sf(prior)
     s0, f0 = _sf(skill)
-    a, b = 1.0 + s0, 1.0 + f0
+    a, b = 1.0 + ps + s0, 1.0 + pf + f0
     return {"p": a / (a + b), "interval80": beta_interval80(a, b), "eig_nats": beta_eig(a, b),
             "level": "skill" if s0 + f0 else "prior"}
 
 
-def backoff_p(skill: dict | None, situation: dict | None, place: dict | None, *, has_place: bool) -> float:
+def backoff_p(skill: dict | None, situation: dict | None, place: dict | None, *, has_place: bool,
+              prior: dict | None = None) -> float:
     """``backoff``'s p only (no quantiles, no digamma): the verdict and grading call it per bet."""
+    ps, pf = _sf(prior)
     s0, f0 = _sf(skill); s1, f1 = _sf(situation); s2, f2 = _sf(place)
-    p = (1.0 + s0) / (2.0 + s0 + f0)
+    p = (1.0 + ps + s0) / (2.0 + ps + pf + s0 + f0)
     p_sit = (K * p + s1) / (K + s1 + f1)
     p_place = (K * p_sit + s2) / (K + s2 + f2) if has_place else None
     if has_place and s2 + f2 > 0:
         return p_place
     if s1 + f1 > 0:
         return p_sit
-    return p if s0 + f0 > 0 else 0.5
+    return p if (s0 + f0 > 0 or ps + pf > 0) else 0.5
 
 
-def model_p_from_counts(counts: list[dict]) -> float:
+def model_p_from_counts(counts: list[dict], *, prior: dict | None = None) -> float:
     """The served model's p, recomputed from a bet's stored counts (identical to what it was at placing)."""
     by = {c["level"]: c for c in counts or []}
-    return backoff_p(by.get("skill"), by.get("situation"), by.get("place"), has_place="place" in by)
+    return backoff_p(by.get("skill"), by.get("situation"), by.get("place"), has_place="place" in by, prior=prior)
 
 
 def live_verdict(rows: Iterable[dict]) -> dict:
@@ -151,8 +154,8 @@ def live_verdict(rows: Iterable[dict]) -> dict:
     One pair per session (mean squared error of the model vs the baseline); a bet without a session
     is its own unit. Same words and rule as app/live.py: better (p < LIVE_ALPHA; one test, so Holm is
     the identity), worse (reverse p < LIVE_ALPHA), unclear, pending (< MIN_INDEPENDENT units)."""
-    return _paired_verdict(rows, lambda r: model_p_from_counts(r["counts"]), lambda r: float(r["p_baseline"]),
-                           MODEL, BASELINE)
+    return _paired_verdict(rows, lambda r: model_p_from_counts(r["counts"], prior=r.get("prior")),
+                           lambda r: float(r["p_baseline"]), MODEL, BASELINE)
 
 
 def shadow_verdict(rows: Iterable[dict]) -> dict:
@@ -201,7 +204,7 @@ def grade_bets(rows: Iterable[dict]) -> dict:
     hits = [r["result"] == "success" for r in rows]
     return {"served": grade([float(r["p"]) for r in rows], hits),
             "baseline": grade([float(r["p_baseline"]) for r in rows], hits),
-            "model": grade([model_p_from_counts(r["counts"]) for r in rows], hits),
+            "model": grade([model_p_from_counts(r["counts"], prior=r.get("prior")) for r in rows], hits),
             "reportable": len(rows) >= MIN_REPORTED, "min_reported": MIN_REPORTED}
 
 
@@ -291,19 +294,20 @@ class ActionBets:
         self.verdict_ttl_sec = verdict_ttl_sec
         self._mono = monotonic
         self._last_expire: float | None = None
-        self._verdict: tuple[float, dict] | None = None
+        self._verdicts: dict[str | None, tuple[float, dict]] = {}
 
     # gate --------------------------------------------------------------------------------------------
-    def verdict(self, force: bool = False) -> dict:
+    def verdict(self, force: bool = False, *, body: str | None = None) -> dict:
         now = self._mono()
-        if not force and self._verdict is not None and now - self._verdict[0] < self.verdict_ttl_sec:
-            return self._verdict[1]
-        v = live_verdict(self.store.settled_action_bets(limit=VERDICT_ROWS))
-        self._verdict = (now, v)
+        cached = self._verdicts.get(body)
+        if not force and cached is not None and now - cached[0] < self.verdict_ttl_sec:
+            return cached[1]
+        v = live_verdict(self.store.settled_action_bets(body=body, limit=VERDICT_ROWS))
+        self._verdicts[body] = (now, v)
         return v
 
-    def served_model(self) -> str:
-        return BASELINE if self.verdict()["verdict"] == "worse" else MODEL
+    def served_model(self, *, body: str | None = None) -> str:
+        return BASELINE if self.verdict(body=body)["verdict"] == "worse" else MODEL
 
     # expiry ------------------------------------------------------------------------------------------
     def expire(self) -> list[str]:
@@ -319,27 +323,28 @@ class ActionBets:
             self.expire()
 
     # quote -------------------------------------------------------------------------------------------
-    def _quote_options(self, domain: str, options: list[dict]) -> tuple[str, list[dict]]:
+    def _quote_options(self, domain: str, options: list[dict], *, body: str | None = None) -> tuple[str, list[dict]]:
         skills = sorted({o["skill"] for o in options})
         places = sorted({o["place"] for o in options if o.get("place")})
-        idx = index_counts(self.store.action_bet_counts(domain, skills, places))
-        served = self.served_model()
+        idx = index_counts(self.store.action_bet_counts(domain, skills, places, body=body))
+        served = self.served_model(body=body)
         out = []
         for o in options:
             sk = idx["skill"].get(o["skill"])
+            prior = o.get("prior")
             q = backoff(sk, idx["situation"].get((domain, o["skill"], _ctx_key(o.get("context")))),
                         idx["place"].get((domain, o["place"])) if o.get("place") else None,
-                        has_place=bool(o.get("place")))
+                        has_place=bool(o.get("place")), prior=prior)
             if served == BASELINE:
-                q.update(skill_rate(sk))
+                q.update(skill_rate(sk, prior=prior))
             q["model"] = served
             q["option_id"] = o.get("option_id")
             out.append(q)
         return served, out
 
-    def quote(self, domain: str, options: list[dict]) -> dict:
+    def quote(self, domain: str, options: list[dict], *, body: str | None = None) -> dict:
         self.maybe_expire()
-        served, quotes = self._quote_options(domain, options)
+        served, quotes = self._quote_options(domain, options, body=body)
         return {"domain": domain, "served_model": served, "quotes": quotes}
 
     # place -------------------------------------------------------------------------------------------
@@ -349,28 +354,41 @@ class ActionBets:
         existing = self.store.get_action_bet(bet["bet_id"])
         if existing is not None:
             return existing, False
-        _, (q,) = self._quote_options(bet["domain"], [bet])
-        row = {"bet_id": bet["bet_id"], "domain": bet["domain"], "body": bet["body"], "skill": bet["skill"],
+        body_name = bet["body"]
+        _, (q,) = self._quote_options(bet["domain"], [bet], body=body_name)
+        now = self.clock()
+        ttl_sec = bet.get("ttl_sec")
+        ttl = timedelta(seconds=float(ttl_sec)) if ttl_sec is not None else (
+            MIND_EXPIRY if body_name == MIND_BODY else EXPIRY
+        )
+        row = {"bet_id": bet["bet_id"], "domain": bet["domain"], "body": body_name, "skill": bet["skill"],
                "context": dict(sorted((bet.get("context") or {}).items())), "place": bet.get("place"),
                "action": bet.get("action") or {}, "model": q["model"], "p": q["p"], "p_baseline": q["p_baseline"],
                "level": q["level"], "counts": q["counts"], "chosen_rank": bet.get("chosen_rank"),
-               "session_id": bet.get("session_id"), "placed_at": self.clock(),
+               "session_id": bet.get("session_id"), "placed_at": now, "expires_at": now + ttl,
+               "prior": bet.get("prior"), "prompted": bet.get("prompted"),
                "shadow": self.shadow.score(bet) if self.shadow else None}
         stored = self.store.insert_action_bet(row)
         created = stored is not None
         if stored is None:                      # lost a race with the same bet_id
             stored = self.store.get_action_bet(bet["bet_id"])
         if created:
+            # A car bet's place is not logged: Orion can forget it, and a log line stays.
             logger.info("action_bet_placed bet_id=%s domain=%s skill=%s place=%s model=%s p=%.3f p_baseline=%.3f "
-                        "level=%s chosen_rank=%s", row["bet_id"], row["domain"], row["skill"], row["place"],
+                        "level=%s chosen_rank=%s", row["bet_id"], row["domain"], row["skill"],
+                        "-" if row["body"] == CAR_BODY else row["place"],
                         row["model"], row["p"], row["p_baseline"], row["level"], row["chosen_rank"])
         return stored, created
 
     # settle ------------------------------------------------------------------------------------------
-    def settle(self, bet_id: str, result: str, outcome: str, detail: dict | None) -> dict | None:
+    def settle(self, bet_id: str, result: str, outcome: str, detail: dict | None, *,
+               settled_by: str | None = None) -> dict | None:
         """Open -> settled only. None: unknown bet. Same result again: the stored bet. Conflicting
         result (including a bet already expired void): ConflictError."""
-        row = self.store.settle_action_bet(bet_id, result, outcome, detail or {}, self.clock())
+        if settled_by is not None:
+            row = self.store.settle_action_bet(bet_id, result, outcome, detail or {}, self.clock(), settled_by=settled_by)
+        else:
+            row = self.store.settle_action_bet(bet_id, result, outcome, detail or {}, self.clock())
         if row is not None:
             logger.info("action_bet_settled bet_id=%s result=%s outcome=%s p=%.3f", bet_id, result, outcome,
                         float(row["p"]))
@@ -382,17 +400,35 @@ class ActionBets:
             return row
         raise ConflictError(row)
 
+    # forget ------------------------------------------------------------------------------------------
+    def forget_car_place(self, domain: str, place_id: str, *, dry_run: bool) -> dict:
+        """Orion forgot a place of the body car's house map: its bets go, open and settled. A car bet's place is
+        "<place_id>|<way>". Only the car's bets: the store's SQL pins the body. dry_run only counts them."""
+        if dry_run:
+            return {"bets": self.store.count_car_place_bets(domain, place_id), "deleted": False}
+        n = self.store.delete_car_place_bets(domain, place_id)
+        for body in (CAR_BODY, None):       # None: the verdict over every body holds car bets too
+            self._verdicts.pop(body, None)
+        logger.info("action_bets_forgotten body=%s bets=%d", CAR_BODY, n)   # never which place
+        return {"bets": n, "deleted": True}
+
     # reads -------------------------------------------------------------------------------------------
     def session_bets(self, session_id: str) -> list[dict]:
         return self.store.action_bets(session_id=session_id, limit=LIST_CAP)
 
     def health(self) -> dict:
         st = self.store.action_bet_status(None, None, self.clock() - timedelta(hours=24))
-        return {"open": st["open"], "never_settled_24h": st["never_settled"], "served_model": self.served_model(),
+        has_ways = getattr(self.store, "supports_ways_columns", lambda: True)()
+        bodies = list(SUPPORTED_BODIES) if has_ways else ["retro"]
+        return {"open": st["open"], "never_settled_24h": st["never_settled"],
+                "served_model": self.served_model(body="retro"),
+                "verdicts_by_body": {b: self.verdict(body=b) for b in bodies},
+                "supported_bodies": bodies,
                 "world_model_shadow": self.shadow.status() if self.shadow else None}
 
-    def live(self, domain: str | None, body: str | None) -> dict:
-        self.maybe_expire()
+    def live(self, domain: str | None, body: str | None, expire: bool = True) -> dict:
+        if expire:
+            self.maybe_expire()
         rows = self.store.action_bet_counts(domain, None, None, body=body, combos=True)
         idx = index_counts(rows)
         situations, places = [], []
@@ -423,10 +459,10 @@ class ActionBets:
         places.sort(key=lambda x: (-(x["successes"] + x["failures"]), x["place"], x["skill"]))
         settled = self.store.settled_action_bets(domain=domain, body=body, limit=VERDICT_ROWS)
         st = self.store.action_bet_status(domain, body, self.clock() - timedelta(hours=24))
-        return {"domain": domain, "body": body, "served_model": self.served_model(), "k": K,
+        return {"domain": domain, "body": body, "served_model": self.served_model(body=body), "k": K,
                 "skills": skill_out, "situations": situations, "places": places[:LIVE_TOP_PLACES],
-                "grading": grade_bets(settled), "live_verdict": self.verdict(),
-                "live_verdict_scope": "all domains (the gate is global)",
+                "grading": grade_bets(settled), "live_verdict": self.verdict(body=body),
+                "live_verdict_scope": f"body={body}" if body else "all bodies",
                 "domain_verdict": live_verdict(settled),
                 "shadow_verdict": shadow_verdict(settled),
                 "world_model_shadow": self.shadow.status() if self.shadow else None,

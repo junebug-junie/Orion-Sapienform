@@ -24,9 +24,9 @@ ENTRIES = [
      "body": "The session opened with Juniper reaching out."},
 ]
 CHATS = [{"id": C1, "created_at": "2026-07-24 00:26:48", "source": "hub_orion", "prompt": "hi, Orion",
-          "response": "Hi, Juniper."},
+          "response": "Hi, Juniper.", "written_by": "", "unsolicited": "", "own_run": ""},
          {"id": "43f137d6-ecc0-43a5-a9e6-7754cc2fa7eb", "created_at": "2026-07-24 14:00:00", "source": "",
-          "prompt": "", "response": "Curiosity generates the raw material."}]
+          "prompt": "", "response": "Curiosity generates the raw material.", "written_by": "", "unsolicited": "yes", "own_run": ""}]
 
 
 def _csv(rows):
@@ -46,6 +46,8 @@ class Runner:
         self.seen.append(sql)
         if self.fail:
             return self.fail, 1
+        if "episode_memory" in sql:
+            return "", 0
         if "count(*)" in sql:
             return _csv(COUNTS), 0
         if "FROM journal_entries" in sql:
@@ -89,6 +91,16 @@ def test_queries_are_plain_sql_the_readonly_runner_accepts():
         assert not any(w in sql.upper() for w in ("INSERT", "UPDATE", "DELETE", "DROP"))
 
 
+def test_a_grade_written_late_counts_under_its_own_night():
+    a, b = days.window(date(2026, 12, 21), date(2026, 12, 21))[2:]
+    for sql in (days.counts_sql(a, b), days.entries_sql(a, b), days.day_sql("journal", J1)):
+        assert "left(split_part(source_ref, ':', 3), 8) || '01 23:59'" in sql and "(:correction)?$" in sql and "least(created_at" in sql
+    sql = days.counts_sql(a, b)   # by name, for the asked nights only: the cost must not grow with the journal
+    assert "source_ref IN ('walkway_grade:walkway:2026-12-21', 'walkway_grade:walkway:2026-12-21:correction')" in sql
+    assert "walkway_grade:walkway:2026-12-22" not in sql and "source_ref LIKE" not in sql
+    assert days.CORRECTED_SQL in days.entries_sql(a, b) and "[corrected by a later entry]" in days.entries_sql(a, b)
+
+
 def test_cmd_days_prints_each_day_cites_ids_and_writes_the_full_file(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
     runner = Runner()
@@ -102,7 +114,19 @@ def test_cmd_days_prints_each_day_cites_ids_and_writes_the_full_file(tmp_path: P
     path = Path(text.rsplit("full record (bodies, every entry and chat): ", 1)[1].strip())
     saved = json.loads(path.read_text())
     assert saved["start"] == "2026-07-23" and len(saved["entries"]) == 2 and len(saved["chats"]) == 2
-    assert len(runner.seen) == 3
+    assert len(runner.seen) == 4 and saved["memories"] == 0  # three record reads and the memory count
+
+
+def test_claudes_reply_is_not_shown_as_something_orion_sent():
+    rows = [{**CHATS[1], "written_by": "Claude"}, {**CHATS[0], "written_by": "Claude"}, {**CHATS[1], "written_by": ""},
+            {**CHATS[1], "unsolicited": "", "own_run": "orion_paint"}, {**CHATS[1], "unsolicited": ""}]
+    read = days.DaysRead(start="2026-07-23", end="2026-07-24", chats=rows)
+    shown = [line for line in days.render(read) if line.startswith("  chat:")]
+    assert "(Claude wrote this, not you) -> Curiosity generates" in shown[0]
+    assert "hi, Orion -> Hi, Juniper." in shown[1]
+    assert "(you reached out first) -> Curiosity generates" in shown[2]
+    assert "(your own run sent this: orion_paint) -> Curiosity generates" in shown[3]
+    assert "(no question stored, and no writer named) -> Curiosity generates" in shown[4]
 
 
 def test_cmd_days_reads_arcs_from_temporal_self_and_says_when_unread(tmp_path: Path, monkeypatch):

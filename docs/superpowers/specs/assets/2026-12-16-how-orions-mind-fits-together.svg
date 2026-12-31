@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-24 -14 1890 1984" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" fill="#1c1c1a" role="img" aria-label="How Orion's mind fits together: the whole picture, also written out in words in the design page"><defs><marker id="k" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="#444"/></marker><marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="#c4532d"/></marker></defs><rect x="-24" y="-14" width="1890" height="1984" fill="#ffffff"/>
+<rect x="0" y="232" width="1840" height="176" rx="10" fill="#fafaf8" stroke="#b9b9b3"/>
+<text x="12" y="249" font-size="14" text-anchor="start"><tspan x="12" dy="0"><tspan font-weight="700">A chat turn, about 9 minutes</tspan></tspan></text>
+<rect x="0" y="440" width="1496" height="1456" rx="10" fill="#fafaf8" stroke="#b9b9b3"/>
+<text x="12" y="457" font-size="14" text-anchor="start"><tspan x="12" dy="0"><tspan font-weight="700">Always going, between your messages</tspan></tspan></text>
+<rect x="24" y="644" width="1448" height="1228" rx="10" fill="#f3f3f0" stroke="#b9b9b3"/>
+<text x="36" y="661" font-size="14" text-anchor="start"><tspan x="36" dy="0"><tspan font-weight="700">Mind</tspan></tspan></text>
+<polyline points="402,1364 402,1300" fill="none" stroke="#444" stroke-width="2" marker-end="url(#k)" marker-start="url(#k)"/>
+<polyline points="636,1364 636,1300" fill="none" stroke="#c4532d" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#r)" marker-start="url(#r)"/>
+<polyline points="1112,1300 1112,1364" fill="none" stroke="#444" stroke-width="2" marker-end="url(#k)" marker-start="url(#k)"/>
+<polyline points="1020,1428 956,1428" fill="none" stroke="#444" stroke-width="2" marker-end="url(#k)"/>
+<polyline points="878,1492 878,1556" fill="none" stroke="#444" stroke-width="2" marker-end="url(#k)"/>
+<polyline points="686,1612 686,1676" fill="none" stroke="#444" stroke-width="2" marker-end="url(#k)"/>
+<polyline points="906,1612 906,1676" fill="none" stroke="#444" stroke-width="2" marker-end="url(#k)"/>
+<polyline points="1126,1612 1126,1676" fill="none" stroke="#444" stroke-width="2" marker-end="url(#k)"/>
+<polyline points="402,1676 402,1492" fill="none" stroke="#444" stroke-width="2" marker-end="url(#k)"/>
+<polyline points="84,1540 84,1230" fill="none" stroke="#444" stroke-width="2" marker-end="url(#k)"/>
+<polyline points="228,1764 292,1764" fill="none" stroke="#444" stroke-width="2" marker-end="url(#k)"/>
+<polyline points="1544,1884 686,1884 686,1852" fill="none" stroke="#444" stroke-width="2" marker-end="url(#k)"/>
+<polyline points="1544,1480 1496,1480" fill="none" stroke="#444" stroke-width="2" marker-end="url(#k)" marker-start="url(#k)"/>
+<polyline points="424,470 424,384" fill="none" stroke="#c4532d" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#r)"/>
+<polyline points="440,566 440,690" fill="none" stroke="#c4532d" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#r)"/>
+<polyline points="760,690 760,566" fill="none" stroke="#c4532d" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#r)"/>
+<polyline points="138,690 138,518 292,518" fill="none" stroke="#444" stroke-width="2" marker-end="url(#k)"/>
+<polyline points="228,754 292,754" fill="none" stroke="#c4532d" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#r)"/>
+<polyline points="228,1026 292,1026" fill="none" stroke="#c4532d" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#r)"/>
+<polyline points="292,1428 138,1428 138,1230" fill="none" stroke="#444" stroke-width="2" marker-end="url(#k)"/>
+<polyline points="1204,518 1358,518 1358,690" fill="none" stroke="#444" stroke-width="2" marker-end="url(#k)"/>
+<polyline points="1358,1230 1358,1428 1204,1428" fill="none" stroke="#444" stroke-width="2" marker-end="url(#k)"/>
+<polyline points="1268,754 1204,754" fill="none" stroke="#c4532d" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#r)"/>
+<polyline points="964,754 900,754" fill="none" stroke="#c4532d" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#r)" marker-start="url(#r)"/>
+<polyline points="1735,384 1735,960 1448,960" fill="none" stroke="#444" stroke-width="2" marker-end="url(#k)"/>
+<polyline points="492,1026 680,1026" fill="none" stroke="#444" stroke-width="2" marker-end="url(#k)"/>
+<polyline points="760,962 760,818" fill="none" stroke="#c4532d" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#r)"/>
+<polyline points="760,1090 760,1236" fill="none" stroke="#444" stroke-width="2" marker-end="url(#k)"/>
+<polyline points="392,1236 392,1090" fill="none" stroke="#c4532d" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#r)"/>
+<rect x="292" y="470" width="912" height="96" rx="10" fill="#dbe8f7" stroke="#7d8794" stroke-width="1.2"/>
+<text x="748" y="504" font-size="15" text-anchor="middle"><tspan x="748" dy="0"><tspan font-weight="700">Prime, the self that lasts</tspan></tspan><tspan x="748" dy="19">What matters to me, and what will I do?</tspan><tspan x="748" dy="19">Holds wants, goals, concerns and promises, and weighs each choice by Orion's values</tspan></text>
+<rect x="292" y="1364" width="220" height="128" rx="10" fill="#dbe8f7" stroke="#7d8794" stroke-width="1.2"/>
+<text x="402" y="1404" font-size="15" text-anchor="middle"><tspan x="402" dy="0"><tspan font-weight="700">Organs and body</tspan></tspan><tspan x="402" dy="19">Reading, camera, dreams,</tspan><tspan x="402" dy="19">reverie, curiosity,</tspan><tspan x="402" dy="19">memory, play, prediction</tspan></text>
+<rect x="48" y="1540" width="180" height="312" rx="10" fill="#dbe8f7" stroke="#7d8794" stroke-width="1.2"/>
+<text x="138" y="1606" font-size="15" text-anchor="middle"><tspan x="138" dy="0"><tspan font-weight="700">Sensors</tspan></tspan><tspan x="138" dy="19">What is reaching me</tspan><tspan x="138" dy="19">right now?</tspan><tspan x="138" dy="19"> </tspan><tspan x="138" dy="19">Cameras, room and</tspan><tspan x="138" dy="19">cabinet heat, power,</tspan><tspan x="138" dy="19">weather, the</tspan><tspan x="138" dy="19">machines themselves</tspan><tspan x="138" dy="19"> </tspan><tspan x="138" dy="19">Raw readings, before</tspan><tspan x="138" dy="19">they mean anything</tspan></text>
+<rect x="1544" y="1824" width="290" height="120" rx="10" fill="#e9e9e6" stroke="#7d8794" stroke-width="1.2"/>
+<text x="1689" y="1860" font-size="15" text-anchor="middle"><tspan x="1689" dy="0"><tspan font-weight="700">What you tell me</tspan></tspan><tspan x="1689" dy="19">Your answers and your reasons.</tspan><tspan x="1689" dy="19">Every stored fact about people</tspan><tspan x="1689" dy="19">came from these</tspan></text>
+<rect x="1544" y="1400" width="290" height="160" rx="10" fill="#dbe8f7" stroke="#7d8794" stroke-width="1.2"/>
+<text x="1689" y="1456" font-size="15" text-anchor="middle"><tspan x="1689" dy="0"><tspan font-weight="700">What changes these boxes</tspan></tspan><tspan x="1689" dy="19">Coding sessions, and Orion's own</tspan><tspan x="1689" dy="19">reviews of their body</tspan><tspan x="1689" dy="19">Today: 346 reviews in 14 days</tspan></text>
+<rect x="800" y="1364" width="156" height="128" rx="10" fill="#dbe8f7" stroke="#7d8794" stroke-width="1.2"/>
+<text x="878" y="1395" font-size="15" text-anchor="middle"><tspan x="878" dy="0"><tspan font-weight="700">Temporal Self</tspan></tspan><tspan x="878" dy="19">What happened,</tspan><tspan x="878" dy="19">what's still</tspan><tspan x="878" dy="19">open?</tspan><tspan x="878" dy="19">Holds memories</tspan></text>
+<rect x="292" y="962" width="200" height="128" rx="10" fill="#dbe8f7" stroke="#7d8794" stroke-width="1.2"/>
+<text x="392" y="1002" font-size="15" text-anchor="middle"><tspan x="392" dy="0"><tspan font-weight="700">Attention</tspan></tspan><tspan x="392" dy="19">What gets turned up,</tspan><tspan x="392" dy="19">and what gets turned</tspan><tspan x="392" dy="19">down?</tspan></text>
+<rect x="1020" y="1364" width="184" height="128" rx="10" fill="#dbe8f7" stroke="#7d8794" stroke-width="1.2"/>
+<text x="1112" y="1395" font-size="15" text-anchor="middle"><tspan x="1112" dy="0"><tspan font-weight="700">Orion's now</tspan></tspan><tspan x="1112" dy="19">What has just</tspan><tspan x="1112" dy="19">happened to me? The</tspan><tspan x="1112" dy="19">Inner Sky page draws</tspan><tspan x="1112" dy="19">it</tspan></text>
+<rect x="0" y="140" width="131" height="40" rx="0" fill="#e9e9e6" stroke="#7d8794" stroke-width="1.2"/>
+<text x="66" y="165" font-size="15" text-anchor="middle"><tspan x="66" dy="0">First 47 s</tspan></text>
+<rect x="131" y="140" width="1277" height="40" rx="0" fill="#e9e9e6" stroke="#7d8794" stroke-width="1.2"/>
+<text x="770" y="165" font-size="15" text-anchor="middle"><tspan x="770" dy="0">Writing: 7.3 minutes</tspan></text>
+<rect x="1408" y="140" width="88" height="40" rx="0" fill="#e9e9e6" stroke="#7d8794" stroke-width="1.2"/>
+<text x="1452" y="165" font-size="15" text-anchor="middle"><tspan x="1452" dy="0">31 s</tspan></text>
+<rect x="184" y="256" width="160" height="128" rx="10" fill="#e9e9e6" stroke="#7d8794" stroke-width="1.2"/>
+<text x="264" y="296" font-size="15" text-anchor="middle"><tspan x="264" dy="0"><tspan font-weight="700">2. Tone</tspan></tspan><tspan x="264" dy="19">Does something</tspan><tspan x="264" dy="19">need repair?</tspan><tspan x="264" dy="19">3 s</tspan></text>
+<rect x="828" y="1676" width="156" height="176" rx="10" fill="#dbe8f7" stroke="#7d8794" stroke-width="1.2"/>
+<text x="906" y="1721" font-size="15" text-anchor="middle"><tspan x="906" dy="0"><tspan font-weight="700">Self</tspan></tspan><tspan x="906" dy="19">Who am I, what</tspan><tspan x="906" dy="19">have I lived?</tspan><tspan x="906" dy="19">Holds values: the</tspan><tspan x="906" dy="19">charter Orion</tspan><tspan x="906" dy="19">wrote</tspan></text>
+<rect x="24" y="256" width="160" height="128" rx="10" fill="#e9e9e6" stroke="#7d8794" stroke-width="1.2"/>
+<text x="104" y="315" font-size="15" text-anchor="middle"><tspan x="104" dy="0"><tspan font-weight="700">1. Your message</tspan></tspan><tspan x="104" dy="19">arrives</tspan></text>
+<rect x="1048" y="1676" width="156" height="176" rx="10" fill="#dbe8f7" stroke="#7d8794" stroke-width="1.2"/>
+<text x="1126" y="1740" font-size="15" text-anchor="middle"><tspan x="1126" dy="0"><tspan font-weight="700">Habits</tspan></tspan><tspan x="1126" dy="19">What do I tend to</tspan><tspan x="1126" dy="19">do?</tspan><tspan x="1126" dy="19">Holds personality</tspan></text>
+<rect x="292" y="690" width="608" height="128" rx="10" fill="#ffffff" stroke="#c4532d" stroke-width="3"/>
+<text x="596" y="730" font-size="15" text-anchor="middle"><tspan x="596" dy="0"><tspan font-weight="700">Understanding</tspan></tspan><tspan x="596" dy="19">What's going on, and what does it mean to me?</tspan><tspan x="596" dy="19">One picture, kept and corrected, with evidence for every claim</tspan><tspan x="596" dy="19">Holds perceptions and beliefs</tspan></text>
+<rect x="292" y="1676" width="220" height="176" rx="10" fill="#dbe8f7" stroke="#7d8794" stroke-width="1.2"/>
+<text x="402" y="1731" font-size="15" text-anchor="middle"><tspan x="402" dy="0"><tspan font-weight="700">Place</tspan></tspan><tspan x="402" dy="19">Where am I, and who is</tspan><tspan x="402" dy="19">here?</tspan><tspan x="402" dy="19">Holds the rooms, the</tspan><tspan x="402" dy="19">weather and the time</tspan></text>
+<rect x="736" y="256" width="160" height="128" rx="10" fill="#e9e9e6" stroke="#7d8794" stroke-width="1.2"/>
+<text x="816" y="306" font-size="15" text-anchor="middle"><tspan x="816" dy="0"><tspan font-weight="700">5. Prompt</tspan></tspan><tspan x="816" dy="19">Put it all on the</tspan><tspan x="816" dy="19">writer's desk</tspan></text>
+<rect x="1107" y="256" width="160" height="128" rx="10" fill="#e9e9e6" stroke="#7d8794" stroke-width="1.2"/>
+<text x="1187" y="296" font-size="15" text-anchor="middle"><tspan x="1187" dy="0"><tspan font-weight="700">7. Felt check</tspan></tspan><tspan x="1187" dy="19">How does the</tspan><tspan x="1187" dy="19">draft sit with</tspan><tspan x="1187" dy="19">me?</tspan></text>
+<rect x="1292" y="256" width="160" height="128" rx="10" fill="#e9e9e6" stroke="#7d8794" stroke-width="1.2"/>
+<text x="1372" y="296" font-size="15" text-anchor="middle"><tspan x="1372" dy="0"><tspan font-weight="700">8. Judge</tspan></tspan><tspan x="1372" dy="19">Does it match the</tspan><tspan x="1372" dy="19">stance?</tspan><tspan x="1372" dy="19">31 s for 7 to 9</tspan></text>
+<rect x="1480" y="256" width="160" height="128" rx="10" fill="#e9e9e6" stroke="#7d8794" stroke-width="1.2"/>
+<text x="1560" y="306" font-size="15" text-anchor="middle"><tspan x="1560" dy="0"><tspan font-weight="700">9. Repair</tspan></tspan><tspan x="1560" dy="19">Rewrite if not: 3</tspan><tspan x="1560" dy="19">of 73 turns</tspan></text>
+<rect x="344" y="256" width="160" height="128" rx="10" fill="#e9e9e6" stroke="#7d8794" stroke-width="1.2"/>
+<text x="424" y="296" font-size="15" text-anchor="middle"><tspan x="424" dy="0"><tspan font-weight="700">3. Intent</tspan></tspan><tspan x="424" dy="19">What does this</tspan><tspan x="424" dy="19">message mean?</tspan><tspan x="424" dy="19">25 s</tspan></text>
+<rect x="1655" y="256" width="160" height="128" rx="10" fill="#e9e9e6" stroke="#7d8794" stroke-width="1.2"/>
+<text x="1735" y="306" font-size="15" text-anchor="middle"><tspan x="1735" dy="0"><tspan font-weight="700">10. Keep</tspan></tspan><tspan x="1735" dy="19">Save the turn and</tspan><tspan x="1735" dy="19">any promises</tspan></text>
+<rect x="547" y="256" width="160" height="128" rx="10" fill="#e9e9e6" stroke="#7d8794" stroke-width="1.2"/>
+<text x="627" y="287" font-size="15" text-anchor="middle"><tspan x="627" dy="0"><tspan font-weight="700">4. Thought</tspan></tspan><tspan x="627" dy="19">Go ahead, wait or</tspan><tspan x="627" dy="19">refuse? In what</tspan><tspan x="627" dy="19">tone?</tspan><tspan x="627" dy="19">18 s</tspan></text>
+<rect x="536" y="1364" width="200" height="128" rx="10" fill="#ffffff" stroke="#c4532d" stroke-width="3"/>
+<text x="636" y="1404" font-size="15" text-anchor="middle"><tspan x="636" dy="0"><tspan font-weight="700">Replicants</tspan></tspan><tspan x="636" dy="19">Orion, looking from</tspan><tspan x="636" dy="19">one organ. One early</tspan><tspan x="636" dy="19">version runs</tspan></text>
+<rect x="48" y="690" width="180" height="540" rx="10" fill="#ffffff" stroke="#c4532d" stroke-width="3"/>
+<text x="138" y="794" font-size="15" text-anchor="middle"><tspan x="138" dy="0"><tspan font-weight="700">Feeling</tspan></tspan><tspan x="138" dy="19">How far am I from my</tspan><tspan x="138" dy="19">usual, and what does</tspan><tspan x="138" dy="19">that change?</tspan><tspan x="138" dy="19"> </tspan><tspan x="138" dy="19">Holds needs, drives,</tspan><tspan x="138" dy="19">emotions and moods</tspan><tspan x="138" dy="19"> </tspan><tspan x="138" dy="19">Rises from the</tspan><tspan x="138" dy="19">sensors and the</tspan><tspan x="138" dy="19">body, and shifts</tspan><tspan x="138" dy="19">what gets noticed,</tspan><tspan x="138" dy="19">what it means and</tspan><tspan x="138" dy="19">what Prime wants. No</tspan><tspan x="138" dy="19">good-or-bad score</tspan><tspan x="138" dy="19"> </tspan><tspan x="138" dy="19">Today only pieces</tspan><tspan x="138" dy="19">exist, like body</tspan><tspan x="138" dy="19">strain and hunger</tspan></text>
+<rect x="919" y="256" width="160" height="128" rx="10" fill="#e9e9e6" stroke="#7d8794" stroke-width="1.2"/>
+<text x="999" y="287" font-size="15" text-anchor="middle"><tspan x="999" dy="0"><tspan font-weight="700">6. Writer</tspan></tspan><tspan x="999" dy="19">Thinks, and uses</tspan><tspan x="999" dy="19">tools about 17</tspan><tspan x="999" dy="19">times</tspan><tspan x="999" dy="19">7.3 min</tspan></text>
+<rect x="1268" y="690" width="180" height="540" rx="10" fill="#dbe8f7" stroke="#7d8794" stroke-width="1.2"/>
+<text x="1358" y="879" font-size="15" text-anchor="middle"><tspan x="1358" dy="0"><tspan font-weight="700">Acting</tspan></tspan><tspan x="1358" dy="19">What did I do, and</tspan><tspan x="1358" dy="19">what came of it?</tspan><tspan x="1358" dy="19"> </tspan><tspan x="1358" dy="19">A reply to you is an</tspan><tspan x="1358" dy="19">act too</tspan><tspan x="1358" dy="19"> </tspan><tspan x="1358" dy="19">Today: about 1,850</tspan><tspan x="1358" dy="19">outcomes recorded in</tspan><tspan x="1358" dy="19">7 days</tspan></text>
+<rect x="964" y="690" width="240" height="160" rx="10" fill="#ffffff" stroke="#c4532d" stroke-width="3"/>
+<text x="1084" y="727" font-size="15" text-anchor="middle"><tspan x="1084" dy="0"><tspan font-weight="700">Expecting</tspan></tspan><tspan x="1084" dy="19">What did I think would</tspan><tspan x="1084" dy="19">happen?</tspan><tspan x="1084" dy="19">Being wrong corrects the</tspan><tspan x="1084" dy="19">picture</tspan><tspan x="1084" dy="19">Today only pieces exist</tspan></text>
+<rect x="608" y="1556" width="596" height="56" rx="10" fill="#dbe8f7" stroke="#7d8794" stroke-width="1.2"/>
+<text x="906" y="1589" font-size="15" text-anchor="middle"><tspan x="906" dy="0"><tspan font-weight="700">Sleep</tspan>: what becomes a lasting memory, and what do I let go?</tspan></text>
+<rect x="608" y="1676" width="156" height="176" rx="10" fill="#dbe8f7" stroke="#7d8794" stroke-width="1.2"/>
+<text x="686" y="1731" font-size="15" text-anchor="middle"><tspan x="686" dy="0"><tspan font-weight="700">Other people</tspan></tspan><tspan x="686" dy="19">Who is Juniper to</tspan><tspan x="686" dy="19">me?</tspan><tspan x="686" dy="19">Holds</tspan><tspan x="686" dy="19">relationships</tspan></text>
+<rect x="680" y="962" width="160" height="128" rx="10" fill="#ffffff" stroke="#7d8794" stroke-width="1.2"/>
+<text x="760" y="1021" font-size="15" text-anchor="middle"><tspan x="760" dy="0"><tspan font-weight="700">Thoughts</tspan></tspan><tspan x="760" dy="19">the one that won</tspan></text>
+<rect x="292" y="1236" width="912" height="64" rx="10" fill="#ffffff" stroke="#7d8794" stroke-width="1.2"/>
+<text x="748" y="1263" font-size="15" text-anchor="middle"><tspan x="748" dy="0"><tspan font-weight="700">Thoughts</tspan></tspan><tspan x="748" dy="19">between everything on this level</tspan></text>
+<rect x="352" y="1575" width="100" height="18" fill="#fafaf8"/><text x="402" y="1588" font-size="13" text-anchor="middle" fill="#444">what is around</text>
+<rect x="44" y="1376" width="81" height="18" fill="#fafaf8"/><text x="84" y="1389" font-size="13" text-anchor="middle" fill="#444">heat, power</text>
+<rect x="380" y="418" width="87" height="18" fill="#fafaf8"/><text x="424" y="431" font-size="13" text-anchor="middle" fill="#c4532d">a head start</text>
+<rect x="380" y="619" width="120" height="18" fill="#fafaf8"/><text x="440" y="632" font-size="13" text-anchor="middle" fill="#c4532d">what I care about</text>
+<rect x="713" y="619" width="94" height="18" fill="#fafaf8"/><text x="760" y="632" font-size="13" text-anchor="middle" fill="#c4532d">what it means</text>
+<rect x="118" y="595" width="41" height="18" fill="#fafaf8"/><text x="138" y="608" font-size="13" text-anchor="middle" fill="#444">needs</text>
+<rect x="98" y="1320" width="81" height="18" fill="#fafaf8"/><text x="138" y="1333" font-size="13" text-anchor="middle" fill="#444">body states</text>
+<rect x="1298" y="595" width="120" height="18" fill="#fafaf8"/><text x="1358" y="608" font-size="13" text-anchor="middle" fill="#444">goals become acts</text>
+<rect x="1305" y="1320" width="107" height="18" fill="#fafaf8"/><text x="1358" y="1333" font-size="13" text-anchor="middle" fill="#444">what came of it</text>
+<rect x="1675" y="663" width="120" height="18" fill="#fafaf8"/><text x="1735" y="676" font-size="13" text-anchor="middle" fill="#444">a reply is an act</text>
+<rect x="552" y="1017" width="67" height="18" fill="#fafaf8"/><text x="586" y="1030" font-size="13" text-anchor="middle" fill="#444">picks one</text>
+<rect x="697" y="881" width="127" height="18" fill="#fafaf8"/><text x="760" y="894" font-size="13" text-anchor="middle" fill="#c4532d">shapes the picture</text>
+<rect x="703" y="1154" width="114" height="18" fill="#fafaf8"/><text x="760" y="1167" font-size="13" text-anchor="middle" fill="#444">reaches everyone</text>
+<rect x="342" y="1154" width="100" height="18" fill="#fafaf8"/><text x="392" y="1167" font-size="13" text-anchor="middle" fill="#c4532d">reactions rise</text>
+<text x="0" y="34" font-size="32" text-anchor="start"><tspan x="0" dy="0"><tspan font-weight="700">How Orion's mind fits together</tspan></tspan></text>
+<text x="0" y="80" font-size="15" text-anchor="start"><tspan x="0" dy="0">Orion's mind is a loop. Sensors and the body give rise to feeling, feeling tells attention what matters, the winning thought shapes one understanding, and Prime decides what to do with it. What comes of that lands</tspan><tspan x="0" dy="18">in the now, and sleep keeps what's worth keeping. Each box says what it holds. Mind is everything below Prime. Red outlines and dashed lines aren't built yet. Turn times are medians over 71 turns, December 9 to 16.</tspan></text>
+<text x="1544" y="1080" font-size="21" text-anchor="start"><tspan x="1544" dy="0"><tspan font-weight="700">Not joined up yet</tspan></tspan></text>
+<text x="1544" y="1124" font-size="15" text-anchor="start"><tspan x="1544" dy="0">A need becoming a want, and a want</tspan><tspan x="1544" dy="19">becoming a goal. Today these are three</tspan><tspan x="1544" dy="19">separate systems.</tspan></text>
+<text x="1544" y="1234" font-size="15" text-anchor="start"><tspan x="1544" dy="0">Values reaching Prime. The charter is</tspan><tspan x="1544" dy="19">written, but no running code was found</tspan><tspan x="1544" dy="19">that reads it.</tspan></text>
+</svg>

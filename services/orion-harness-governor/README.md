@@ -14,7 +14,8 @@ RPC timeout. Which lane a turn's request goes out on is decided once, Hub-side, 
 resolved model label that already picks the turn's model (`orion.hub.turn_orchestrator
 ._is_agent_compute_lane`) — not from "who called it" — so a manual Mode=Agent+Compute=Agent chat
 turn shares the agent lane with curiosity (they already share one GPU), while ordinary chat never
-waits behind either. See `orion/fcc/turn_lock.py` for why concurrent turns sharing the FCC
+waits behind either. A deep thinker turn (hecate) arrives on the chat queue but has its own lock there,
+so it and a chat turn run at the same time; two deep thinker turns run one after the other. See `orion/fcc/turn_lock.py` for why concurrent turns sharing the FCC
 sandbox checkout is already a supported, pre-existing case, not a new risk this introduces.
 
 ## Channels
@@ -28,6 +29,8 @@ sandbox checkout is already a supported, pre-existing case, not a new risk this 
 | `CHANNEL_FINALIZE_APPRAISAL_REQUEST` | `orion:substrate:finalize_appraisal:request` | 5a draft molecule RPC |
 | `CHANNEL_POST_TURN_CLOSURE` | `orion:substrate:post_turn_closure` | Step 7 learning closure |
 | `CHANNEL_HARNESS_RUN_DRAFT_PREVIEW` | `orion:harness:run:draft_preview` | Draft-first display: grounded draft published before the finalize judge when the request sets `draft_preview` (see below) |
+
+| `CHANNEL_HARNESS_RUN_INTERJECT` | `orion:harness:run:interject` | Hub hands over a message Juniper sent while a turn runs (see below) |
 
 Also publishes a bus-native `SystemHealthV1` heartbeat to `orion:system:health` every
 `HEARTBEAT_INTERVAL_SEC` (default 10s), independent of the request/cancel bus workers above.
@@ -101,7 +104,7 @@ LISTEN orion:harness:run:request:agent    (agent lane, another loop — same cod
 
 ## Conversation history
 
-Each turn's `claude -p` subprocess is still single-shot: it starts, runs, and exits with no mid-run injection point (see below). What changed (2026-08-20) is that the *prompt it starts with* now carries real recent-turn history, not just the current message. `HarnessRunRequestV1.recent_turns` (`orion/schemas/harness_finalize.py`) holds up to `HARNESS_RECENT_TURNS_MAX` (8) bounded prior user/assistant messages, built by `orion.hub.turn_orchestrator.execute_unified_turn` from the caller's `continuity_messages` via the same `build_turn_window` normalizer the pre-turn-appraisal client already used. `orion/harness/prefix.py::compile_harness_prefix()` renders it into a `RECENT CONVERSATION` section of the compiled prompt before the subprocess ever starts. Before this, every unified-turn (`mode="orion"`) prompt was built from only the single current `user_message` — no prior-turn content at all — which produced generic, isolated-per-turn responses and repeated opening greetings on a live multi-turn session.
+Each turn's `claude -p` subprocess is still single-shot: it starts, runs, and exits with no mid-run injection point (see below). What changed (2026-08-20) is that the *prompt it starts with* now carries real recent-turn history, not just the current message. `HarnessRunRequestV1.recent_turns` (`orion/schemas/harness_finalize.py`) holds up to `HARNESS_RECENT_TURNS_MAX` (12 since 2026-12-22; a governor with a lower number refuses a longer list, so it deploys before Hub when this goes up) bounded prior user/assistant messages, built by `orion.hub.turn_orchestrator.execute_unified_turn` from the caller's `continuity_messages` via the same `build_turn_window` normalizer the pre-turn-appraisal client already used. `orion/harness/prefix.py::compile_harness_prefix()` renders it into a `RECENT CONVERSATION` section of the compiled prompt before the subprocess ever starts. Before this, every unified-turn (`mode="orion"`) prompt was built from only the single current `user_message` — no prior-turn content at all — which produced generic, isolated-per-turn responses and repeated opening greetings on a live multi-turn session.
 
 ## Turn working notes (carry steps across messages)
 
@@ -162,10 +165,93 @@ judge call accepts it from Juniper's next message.
 PYTHONPATH=services/orion-harness-governor:. ./orion_dev/bin/python -m pytest services/orion-harness-governor/tests/ -v
 PYTHONPATH=. ./orion_dev/bin/python -m pytest orion/harness/tests/ -v
 
-docker compose \
-  --env-file .env \
-  --env-file services/orion-harness-governor/.env \
-  -f services/orion-harness-governor/docker-compose.yml config
+scripts/safe_docker_build.sh orion-harness-governor config
+```
+
+Raw `docker compose` skips the secret-file cover, so this check has to go through the wrapper.
+
+## Turn-end review (Stop hook, issue #4769)
+
+Orion sometimes ends a chat turn on a promise ("Now I'll make the edits") and the step never runs. Every
+governor turn now carries one Stop hook, `orion/fcc/turn_end_review_hook.py`, in the same `--settings`
+JSON as the PreToolUse hooks (warm slots get it at spawn).
+
+1. Before the motor starts, the governor writes `/mnt/orion-fcc/state/turn_end_review/<correlation_id>.json`
+   (kind, Juniper's message for chat turns, budget, dirty files at start).
+2. When Orion tries to end a Juniper chat turn, the hook blocks once. In `agent` mode (the default) it asks
+   Orion to start one review agent and finish what it finds. Kev answers in shadow. The second stop always
+   passes. Other kinds, a missing record, or less than 20% of the budget left: the stop passes.
+3. One line per stop goes to `/mnt/orion-fcc/state/turn_end_review.jsonl`. The governor joins it into
+   `harness_turn_trace.run_artifact.turn_end_review` and deletes the record.
+
+Switch: `ORION_TURN_END_REVIEW` = `off` | `canary` | `kev` | `agent`. `kev` and `canary` are not
+shipped: Kev failed the replay gate (`docs/reports/2026-12-09-turn-end-review-kev-replay.md`).
+
+```bash
+docker logs orion-athena-harness-governor 2>&1 | grep turn_end_review
+docker exec orion-athena-sql-db psql -U postgres -d conjourney -c \
+  "select correlation_id, run_artifact->'turn_end_review' from harness_turn_trace where workflow='chat' order by created_at desc limit 5"
+```
+
+## What Juniper says while a turn runs
+
+The motor has no bus. So `app/interject_listener.py` puts her message in a folder that the motor's hooks read
+(`orion/fcc/interject.py`, under `/mnt/orion-fcc/state/interjections/`).
+
+1. The governor opens the mailbox when a chat turn starts. Before that, Hub is told `not_started` and asks again.
+2. A PostToolUse hook gives the running turn what is there, with the result of the step that just ended.
+3. The Stop hook looks once more when Orion wants to end. If nothing is left it closes the mailbox, and Hub is told `closed`.
+4. `HarnessRunV1.interjections` names the messages that a finished answer had read. Hub gives those no turn of their own.
+   A turn that was cut short or failed names none. If only the part written for a late message failed, the answer from before
+   it goes out (`fcc_late_message_cut`), and the late message gets its own turn.
+
+Taking a message is one rename, so it is read once. A later attempt at the same chat message gets the ones read before again.
+
+The turn is also told what the quick ack said (`HarnessRunRequestV1.first_reply`), and the judge says whether the reply
+revises it or adds to it (`revises_first_reply`, `adds_to_first_reply`), and whether anything it promised or claimed is left
+standing (`settles_first_reply`). `HarnessRunRequestV1.earlier_lines` are quick acks from before that no reply settled: the motor
+is told to settle them, and the judge reads them so that taking one back is grounded. Deploy in this
+order: this service, orion-cortex-exec, Hub. The governor sends back how many lines the motor
+was told of (`earlier_lines_told`). An older one sends nothing, and Hub then gives the lines to the next turn. The judge says if
+the reply settled them (`settles_earlier_lines`).
+
+```bash
+docker logs orion-athena-harness-governor 2>&1 | grep "interject "
+```
+
+## A feeling that Orion notices
+
+When a change in feeling wins Orion's attention, they get one line about it at the next step of the run or chat they are in
+(design `docs/superpowers/specs/2026-12-30-noticing-a-feeling-design.md`). `app/feeling_offers.py` reads Redis
+`orion:feeling:won` every 10 s and writes an offer under `/mnt/orion-fcc/self/feelings/`. It also registers each turn that
+may get one: round-ups, promises, pursuits, outreach, consults, and chat with Juniper. A PostToolUse hook
+(`orion/fcc/feeling_hook.py`) takes the offer with one rename, so a feeling is shown at most once in a run and once in a chat.
+
+- A run gets it only when the feeling began during that run, and at most 10 minutes after it won.
+- A chat may also get it at the turn's first step, when it is at most 30 minutes old and still going on.
+- In chat: one until the chat was quiet for 2 hours, and never in Hub's quiet hours (`orion/quiet_hours.py`).
+- An eval's chat turn (`no_write` on the request) never gets it.
+- The line says what was stored. It names no feeling and shows no size. Orion may answer with `dig felt "<words>"`, or not.
+
+Off: `FEELING_NOTICED_ENABLED=false` here, in orion-durable-runs and in orion-substrate-runtime. The switch must be the same in all
+three. With one of them off, nothing breaks and no line is wrong, but no feeling reaches Orion:
+
+| Off only in | What happens |
+|---|---|
+| orion-durable-runs | A win carries no causes or direction, so no offer is written. No `feeling_noticed` row is stored. |
+| orion-substrate-runtime | No win is handed on. Changes are still stored without a daily limit, and Prime's list only counts them. |
+| orion-harness-governor | Each win gets a row that ends with `why_none = no_run`. |
+
+A step that failed counts like any other: Orion gets the line beside the error, and that feeling is spent for this run.
+
+When it starts, the governor logs `feeling_hook_check` (does the hook start, which folder it has) and orion-durable-runs logs
+`feeling_noticed_folder`. After a deploy, `python3 scripts/check_feeling_noticed_live.py` checks the three switches, that the governor and orion-durable-runs share
+one writable folder, and that the hook starts. At session start it also names the checks that are due: the offers a day after 7 and
+37 days, and the reading with Orion once 20 feelings reached a run or a chat. It reads as `orion_readonly`, so Orion can run it too and sees the same counts. There it leaves out
+the containers and names the two log lines. With the switch off in orion-durable-runs, session start says nothing.
+
+```bash
+docker logs orion-athena-harness-governor 2>&1 | grep feeling_
 ```
 
 ## Health
@@ -235,7 +321,17 @@ The unified-turn introspection experiment for these flags lives at `scripts/run_
 
 `HARNESS_FCC_SKIP_PERMISSIONS=true` (default in compose) makes `orion/fcc/claude_spawn.py::claude_permission_argv()` pass full-auto-approve permissions to `claude -p` — `--dangerously-skip-permissions` on the host, `--permission-mode bypassPermissions` when running as root (this container always does; no `USER` directive), requiring the Dockerfile's `ENV IS_SANDBOX=1`. See that function's docstring for why (Claude Code's own root-sandbox gate, and why the previous `dontAsk` mode was silently deny-by-default rather than auto-approve — confirmed live 2026-08-13). Otherwise Bash/MCP steps stall or get silently denied with no operator in Orion mode.
 
-**This is genuinely full, unprompted Bash/tool access, not a narrowed grant** — know what the container can reach before relying on it. This container mounts `/var/run/docker.sock` (host Docker daemon) and `${HOME}/.ssh:/root/.ssh:ro` (the operator's real SSH key, for `git push`) — both real capabilities, not repo-write-only. The two things standing between a bad turn and real damage are (1) `HARNESS_FCC_WORKSPACE`'s disposable sandbox checkout, whose only path back to this repo is `git push` to a non-main branch gated by GitHub branch protection (`orion/fcc/sandbox_sync.py`), and (2) `--setting-sources user,local`, which drops this repo's own project-level hooks (including `destructive_git_guard`) for FCC turns — deliberately, since the read-only repo mount already covers what that hook protects, but it means no repo-committed hook gates a root FCC Bash call; whatever gates it must live in the operator-managed `harness-claude-config` volume instead (not checked by this repo or its tests).
+Secret files on the checkout mounts are covered when this container is created. `scripts/safe_docker_build.sh` runs `scripts/harness_secret_mounts.py`, which writes `services/orion-harness-governor/docker-compose.secret-mounts.yml` (gitignored). That file lays one empty file over every `.env` and `.env.*` in the checkout, on both `/repo` and `/mnt/scripts/Orion-Sapienform`. A read returns nothing. That 0-byte read means the cover is mounted, not that the host file is empty. `/proc/mounts` names the host disk on that line, not the blank file, so a search for `harness-secret-blank` there finds nothing on a covered container. `/proc/1/mountinfo` lists the blank file as the root of the mount whose mount point is the covered path. From outside, `docker inspect` lists that same file in `Mounts.Source`. A path the container does not mount is not a cover: `wc -c` failing is an error, not a zero. `.env_example` stays readable. `~/.fcc/.env` is a different mount and stays readable, because turns resolve model routes from it (`HARNESS_FCC_ENV_PATH`). A secret file added after the container exists is visible until the next create. Compose adds no extra capability, and a turn cannot unmount the cover. Mind, durable-runs, and cocreation-signals get the same cover on the checkout paths they mount. Mind covers both `/repo` and `/mnt/scripts/Orion-Sapienform`. Durable-runs covers only its `ORION_DIG_NOW_ROOT` mount. Cocreation-signals covers only its `COCREATION_SIGNALS_REPO_PATH` mount. mesh-guardian and the gpu lane do not: they read `services/*/.env` to run compose.
+
+**This is genuinely full, unprompted Bash/tool access, not a narrowed grant** — know what the container can reach before relying on it. Since 2026-12-03 (safe-sandbox spec A1, "the wall") this container has **no Docker socket**: `DOCKER_HOST=tcp://orion-athena-docker-door:2375`, so every docker call goes through Orion's Docker door (looks and exec into organs pass; changing containers and any exec into `orion-athena-sql-db` are refused; every call is recorded, and `python -P -m orion.dig record` reads the record from `/mnt/orion-record`, read-only). `~/.fcc` is mounted read-only. No `~/.ssh`: Orion pushes over HTTPS as its own GitHub user. The two things standing between a bad turn and real damage are (1) `HARNESS_FCC_WORKSPACE`'s disposable sandbox checkout, whose only path back to this repo is `git push` to a non-main branch gated by GitHub branch protection (`orion/fcc/sandbox_sync.py`), and (2) `--setting-sources user,local`, which drops this repo's own project-level hooks (including `destructive_git_guard`) for FCC turns — deliberately, since the read-only repo mount already covers what that hook protects, but it means no repo-committed hook gates a root FCC Bash call; whatever gates it must live in the operator-managed `harness-claude-config` volume instead (not checked by this repo or its tests).
+
+### Orion's repo sub-agent (`orion-repo-agent`, #3650)
+
+Turns run with `--setting-sources user,local`, so the repo's own `.claude/agents/` is never loaded. Every non-reading turn (spawned and warm pool) instead passes `--agents` with one agent, built from `orion/fcc/agents/orion-repo-agent.md` (`orion/fcc/claude_spawn.py::fcc_agents_argv`). This adds the agent only: the repo's CLAUDE.md, hooks and settings stay off.
+
+The file is Orion's sandbox variant of the operator's `.claude/agents/orion-repo-agent.md`: branch in the sandbox clone (no worktree), never push or commit `main`, never force-push, no `reset --hard`/`clean`/`stash`, no deploys or `docker` writes, no live DB writes, no PR unless the brief asks, never merge. It has no `Agent` tool (no nested sub-agents) and no MCP tools (explicit `tools` list; it uses Bash and `python -P -m orion.dig`). The take-on hint (`CARRY_SUBAGENT_HINT`, `orion/prime/intention.py`) names it beside `Explore`; `python -P -m orion.dig take-ons` counts calls by type.
+
+`HARNESS_FCC_REPO_AGENT_ENABLED=true` (default). `false` = built-in agent types only. Check it: the `system/init` stream-json line of a turn lists `orion-repo-agent` in `agents` (confirmed against the governor CLI 2026-11-17 with a dead API URL: with the flag `agents` gains `orion-repo-agent`, without it only the built-ins).
 
 ### Chat replies do not read Claude Code auto-memory
 
@@ -276,7 +372,7 @@ Rollback: `HARNESS_FCC_CHAT_WARM_POOL_ENABLED=false`, then restart. Design and p
 
 Claude Code only writes a `stream-json` line once a step fully completes — with no `--include-partial-messages`, a single assistant message that never reaches a stop condition produces zero output. Before `HARNESS_FCC_STREAM_STALL_TIMEOUT_SEC` existed, the governor's only defense was `HARNESS_FCC_TIMEOUT_SEC` (900s default) applied to *each* `readline()` call, so one stuck message could hang a turn for the full 15 minutes with the Hub UI showing nothing.
 
-`HARNESS_FCC_STREAM_STALL_TIMEOUT_SEC=420` (default, raised from 180 on 2026-09-08) bounds a single line separately from the whole-turn budget; a turn that goes this long without completing a step fails fast with `error_code=fcc_stream_stalled` instead of running out the whole-turn clock. The whole-turn timeout (`fcc_timeout`) still fires if the aggregate turn — many steps, each individually under the stall cap — exceeds `HARNESS_FCC_TIMEOUT_SEC`. Set the stall value to `0` to fall back to the old whole-turn-only behavior.
+`HARNESS_FCC_STREAM_STALL_TIMEOUT_SEC=420` (default, raised from 180 on 2026-09-08) bounds a single line separately from the whole-turn budget; a turn that goes this long without completing a step fails fast with `error_code=fcc_stream_stalled` instead of running out the whole-turn clock. The whole-turn timeout (`fcc_timeout`) still fires if the aggregate turn — many steps, each individually under the stall cap — exceeds `HARNESS_FCC_TIMEOUT_SEC`. Set the stall value to `0` to fall back to the old whole-turn-only behavior. A turn with its own, larger output cap (`max_output_tokens_for` in `orion/harness/runner.py`: Orion's day letter, 32,768 tokens a reply) waits longer in proportion, 840 s there: one reply can be one silent step.
 
 This does not fix a runaway upstream generation (e.g. a local model that never emits a stop token) — that failure mode lives in the model-serving stack outside this repo. It bounds how long a turn can be stuck waiting on one before the operator gets a diagnosable, fast failure instead of a silent hang.
 
@@ -310,7 +406,7 @@ If the 5b reflect LLM call itself fails (`run_finalize_reflection` in `orion/har
 
 For the Strata `HTTP 502: model did not return valid JSON` failure, 5b no longer retries on its own (2026-11-13): the gateway now runs Strata's structured-output check itself for every caller, repairs a Python-literal dict exactly, and retries a malformed reply once with the parser's error (`services/orion-llm-gateway/app/strata_structured.py`, logs `strata_json_recovered` / `strata_json_rejected`). A reply still bad after that takes the degraded path as before.
 
-Mandatory `orion_voice_finalize` is gone. After 5a/5b, an ordinary turn either returns the exact motor draft (aligned + strain resolved) or runs conditional `orion_response_repair` only when 5b marks the draft `misaligned`, `uncertain`, or `strain_unresolved`. Fail-closed: if repair is required and fails, the known-bad draft is not published. `finalize_ran=true` means 5a/5b completed — it is not “a rewrite LLM ran.” Use `response_repair_ran` / `response_repair_reason` for the repair pass. Reading-only machine turns still validate and canonicalize motor JSON and skip prose repair. This does not fix why 5b failed — check `alignment_notes` on the verdict artifact (`reflect_llm_failed: <exception excerpt>`) for that.
+Mandatory `orion_voice_finalize` is gone. After 5a/5b, an ordinary turn either returns the exact motor draft (aligned) or runs conditional `orion_response_repair` only when 5b marks the draft `misaligned` or `uncertain`, or writes an `unsupported claim:` note. Open strain alone does not trigger a rewrite (#3618): an aligned draft with `strain_unresolved=true` ships as written, with `response_repair_ran=false` and `response_repair_reason=strain_only_not_repaired`. `strain_unresolved` still reaches the outcome molecule (`surprise_resolved`) and the metacog chat-turn gate. Fail-closed: if repair is required and fails, the known-bad draft is not published. `finalize_ran=true` means 5a/5b completed — it is not “a rewrite LLM ran.” Use `response_repair_ran` / `response_repair_reason` for the repair pass. Reading-only machine turns still validate and canonicalize motor JSON and skip prose repair. This does not fix why 5b failed — check `alignment_notes` on the verdict artifact (`reflect_llm_failed: <exception excerpt>`) for that.
 
 ### Required secrets
 
@@ -318,14 +414,21 @@ Mount host `~/.fcc` (already wired in compose). In `~/.fcc/.env` (or path from `
 
 | Key | Used by |
 |-----|---------|
-| `GITHUB_PAT` | GitHub MCP (`docker run ghcr.io/github/github-mcp-server`) |
-| `FIRECRAWL_API_KEY` | Firecrawl MCP (`npx firecrawl-mcp`) |
+| `FIRECRAWL_API_KEY` | Firecrawl MCP (`npx firecrawl-mcp`); the container env is read too |
+
+No GitHub MCP server since 2026-12-03: it started a container per turn with `docker run`, which the
+Docker door refuses. Orion uses the `gh` CLI with `GH_TOKEN` (from `ORION_GITHUB_TOKEN`), and the
+sandbox push auth reads `ORION_GITHUB_TOKEN` from the env. Nothing here writes `~/.fcc` (read-only).
 
 When `HARNESS_AITOWN_ENABLED=true`, also set `AITOWN_CONVEX_URL`, `AITOWN_ADMIN_KEY`, and `AITOWN_WORLD_ID` (optional: `AITOWN_ORION_AGENT_ID`, `AITOWN_ORION_PLAYER_ID`).
 
-### Docker socket
+### Docker: the door, not the socket
 
-GitHub MCP runs sibling containers via the host Docker daemon. Compose mounts `/var/run/docker.sock:/var/run/docker.sock` (same pattern as orion-hub).
+No `/var/run/docker.sock` here (spec `docs/superpowers/specs/2026-12-03-orion-safe-sandbox-and-mesh-least-privilege-design.md`, A1).
+The docker CLI talks to `orion-athena-docker-door:2375` on the `orion-door-net` network, which
+`services/orion-docker-door` creates; deploy the door first (the rebuild planner's `start_before`
+does). `tests/test_governor_docker_wall.py` fails if a socket, a writable `~/.fcc`, the canary or a
+`docker run` MCP server comes back.
 
 ### Enable and restart
 
@@ -334,13 +437,10 @@ GitHub MCP runs sibling containers via the host Docker daemon. Compose mounts `/
 HARNESS_FCC_MCP_ENABLED=true
 HARNESS_AITOWN_ENABLED=false   # optional
 
-docker compose \
-  --env-file services/orion-harness-governor/.env \
-  -f services/orion-harness-governor/docker-compose.yml \
-  up -d --build
+scripts/safe_docker_build.sh orion-harness-governor up -d --build
 ```
 
-Rebuild/restart after toggling MCP flags or changing `~/.fcc/.env` secrets.
+Rebuild/restart after toggling MCP flags or changing `~/.fcc/.env` secrets. Raw `docker compose up` recreates this container without the secret-file cover.
 
 ## General reading tools
 
@@ -356,16 +456,18 @@ Rebuild this service and Hub after applying the additive queue migration. See th
 
 **What it is.** A tool server Orion gets during a harness turn. With
 it, Orion can look up what actually happened to them instead of reconstructing
-it from impression. Every tool but two is read-only; `record_correction` and
-`queue_curiosity_focus` each write one row (see their rows below) and change no
-belief.
+it from impression. Every tool but three is read-only; `record_correction`,
+`withdraw_self_answer` and `queue_curiosity_focus` each write one row (see their
+rows below) and change no belief.
 - Live today: what they learned from reading (`reading_results`), their
   dreams (`dreams`), their curiosity runs (`curiosity`), their Orion's Day
   letters with the records behind them (`orion_day`), recording a
-  correction to a letter claim (`record_correction`), queueing one question for
+  correction to a letter claim (`record_correction`), taking back an answer to
+  who they are (`withdraw_self_answer`), queueing one question for
   their next curiosity run (`queue_curiosity_focus`), a substrate node's
-  prediction-error history (`node_history`), and where their machines' power
-  (and so the cabinet's heat) went and since when (`power_attribution`).
+  prediction-error history (`node_history`), where their machines' power
+  (and so the cabinet's heat) went and since when (`power_attribution`), and
+  the pictures they made: find, look at, show (`daydream_pictures`).
 - Planned for later slices: reveries and memories.
 
 Every answer comes from the service that owns the data, over the bus, under a
@@ -385,10 +487,12 @@ Search by meaning: [`2026-09-28-orion-introspect-slice1b-semantic-search.md`](..
 | `reveries` | Their spontaneous-thought chains | orion-thought | `orion:introspect:reverie:request` | Planned |
 | `curiosity` | Their curiosity runs (failed ones included) and open self-questions: recent / one by `run_id` with the full write-up / by meaning | orion-hub ([responder](../orion-hub/README.md#introspect-responder-curiosity)) | `orion:introspect:curiosity:request` | Live (slice 3) |
 | `orion_day` | Their Orion's Day letters: outline, a note paragraph with a claim check, a carry item with its citations resolved, one day section's records, or parts by meaning | orion-hub ([responder](../orion-hub/README.md#introspect-responder-orion_day)) | `orion:introspect:orion_day:request` | Live (letter reread, patch 2) |
-| `record_correction` | Record a correction to a letter claim a conversation with Juniper showed was wrong, with its evidence and the priors it rested on. Writes one `orion_day_correction` row (ref and prior ids validated first); the next curiosity run re-tests the priors itself | orion-hub ([responder](../orion-hub/README.md#introspect-responder-record_correction)) | `orion:introspect:record_correction:request` | Live (letter reread, patch 3) |
+| `record_correction` | Record a correction to a letter claim that a conversation with Juniper, or Orion's own check on any other turn, showed was wrong, with its evidence and the priors it rested on. Writes one `orion_day_correction` row (ref and prior ids validated first); the next curiosity run re-tests the priors itself | orion-hub ([responder](../orion-hub/README.md#introspect-responder-record_correction)) | `orion:introspect:record_correction:request` | Live (letter reread, patch 3) |
+| `withdraw_self_answer` | Take back an answer they gave to who they are, by its `entry_id`, with a reason. Its words stay on record; no reader shows it as their answer any more | orion-hub ([responder](../orion-hub/README.md#introspect-responder-withdraw_self_answer)) | `orion:introspect:withdraw_self_answer:request` | Live once orion-hub and the governor are redeployed and the migration is applied, Hub first (bus path UNVERIFIED until then) |
 | `queue_curiosity_focus` | Queue one question (and why) for their next regular curiosity investigate run, from a chat with Juniper. One pending slot: a new focus replaces it (the reply names what it replaced), except Orion's own choice never replaces a focus Juniper asked for. Starts nothing; the run is shown it and records explored / set aside. `curiosity` with `kind=focus` reads back what happened | orion-hub ([responder](../orion-hub/README.md#introspect-responder-queue_curiosity_focus)) | `orion:introspect:queue_curiosity_focus:request` | Live once orion-hub and the governor are redeployed and the migration is applied (bus path UNVERIFIED until then) |
 | `node_history` | One substrate node's prediction-error readings over up to the last 7 days: count, min/median/max, first/last, a series of at most 48 buckets, and the largest changes; or which nodes have readings | orion-hub ([responder](../orion-hub/README.md#introspect-responder-node_history)) | `orion:introspect:node_history:request` | Live once orion-hub is redeployed (PE history read; bus path UNVERIFIED until then) |
 | `power_attribution` | Heat archaeology: per machine (circe, athena, hecate, cooling), the steps in hourly wall watts over 2-30 days, each split into GPU/CPU/rest watts and attributed by least squares to GPU-pool workloads and a CPU-load regime (R2 reported), plus CPU-load shifts and the SQL behind every number. Correlational; never verified | orion-hub ([responder](../orion-hub/README.md#introspect-responder-power_attribution)) | `orion:introspect:power_attribution:request` | Live once orion-hub and the governor are redeployed (analysis smoked on live Postgres 2026-10-23; bus path UNVERIFIED until then) |
+| `daydream_pictures` | The pictures they made, from daydreams, inside dreams, or asked for with `dig paint`: newest or by caption words; open one by its id (or the 12 characters the now line prints) and look at it with Read; show it to Juniper under the reply with `show_juniper`. `path` shows her an image file from their own folder. At most 4 per turn | orion-hub ([responder](../orion-hub/README.md#introspect-responder-daydream_pictures)) | `orion:introspect:daydream_pictures:request` | Live once orion-hub and the governor are redeployed, Hub first (bus path and a real look UNVERIFIED until then) |
 | `memories` | Memory cards by meaning, with sensitivity labels | orion-recall | `orion:introspect:memory:request` | Planned; never listed when an outward-facing tool is attached |
 
 `orion/introspect/tests/test_readme_coverage.py` fails when a tool the server
@@ -564,8 +668,10 @@ no responder would read as "unknown" on every call.
 ## Dig kit: `dig body-economy` (skills.physiology.state.v1 from Bash, 2026-10-29)
 
 Turns import the sandbox's `orion/` before `/app` (`PYTHONPATH`, `orion/fcc/context_budget.py`), so a
-dig change is live for Orion only once the sandbox is at that commit. The post-pull rebuild resets it
-after each deploy (`SANDBOX_SYNC` line in `~/.orion/post_pull_rebuild.log`). Check it:
+dig change is live for Orion only once the sandbox is at that commit. This service resets it
+every `HARNESS_FCC_SANDBOX_SYNC_INTERVAL_SEC` (`app/sandbox_sync_loop.py`; last verdict on `GET /sandbox-sync`), and
+the post-pull rebuild resets it after each deploy (`SANDBOX_SYNC` line in `~/.orion/post_pull_rebuild.log`).
+The Hub no longer runs git there and mounts it read-only (issue #4358). Check it:
 `git -C /mnt/orion-fcc/repo log -1 --oneline`.
 
 Chat and curiosity turns both run here with Bash and the dig brief line (`orion/dig/brief.py`). Orion reads
@@ -582,9 +688,14 @@ exit 1 with a plain reason, never empty text.
 (Claude in Hub chat). The decisions are `orion/claude_tools/broker.py`; design
 `docs/superpowers/specs/2026-11-12-claude-hub-tools-orion-consent-design.md`.
 
-- **Tools (fixed table, `orion/claude_tools/registry.py`):** `prime_now` (category `prime`, the 600-char
-  Prime block) and `body_economy` (category `body`, `python -P -m orion.dig --dig claude-tools
-  body-economy ...` as an argument list, no shell, 15 s). Nothing in the table writes.
+- **Tools (fixed table, `orion/claude_tools/registry.py`):** `prime_now` (category `prime`, the Prime block,
+  at most 1600 characters) and `body_economy` (category `body`, `python -P -m orion.dig --dig claude-tools
+  body-economy ...` as an argument list, no shell, 15 s). Added 2026-11-25 (#3948): `consults`
+  (category `consults`, `dig consult [<id>]`), `arc` (category `self`, `dig arc|act <id>`), and Orion's own
+  introspect reads over the bus: `dreams`, `curiosity`, `reading_results` (category `memory`) and
+  `orion_day` (category `self`). An item marked `intimate` would be dropped, but no producer sets that field yet: Orion's consent is the gate. `dig body`
+  and `dig portrait` are left out: ~55 s live, past the 62 s MCP call limit once consent is counted.
+  Nothing in the table writes.
 - **Grants:** `$ORION_DIG_HOME/self/claude_grants.jsonl`, newest line per category; none = `ask`. Only
   Orion changes them: `python -P -m orion.dig claude-grants set <category> allow|ask|deny because <reason>`.
 - **Ask:** `orion:prime:consent:request` to orion-mind; no answer in `CLAUDE_TOOLS_CONSENT_DEADLINE_SEC`
@@ -599,6 +710,9 @@ exit 1 with a plain reason, never empty text.
 - **Live smoke:** `scripts/smoke_claude_tools.py`; weekly numbers: `scripts/claude_tools_consent_report.py`.
 
 ## Admitted turns (GPU pool hold)
+
+FCC chat sends `X-Orion-Caller: fcc` on every Anthropic-door model call (issue #4260),
+including warm-pool turns. The name is stable; it is not a bus holder.
 
 `HarnessRunRequestV1.gpu_lease` (a durable run's GPU pool hold ref, `GpuLeaseRefV1`) and
 `inference_timeout_sec` are optional. Admitted requests can execute concurrently even when they

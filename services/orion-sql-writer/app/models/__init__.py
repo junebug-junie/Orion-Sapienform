@@ -10,6 +10,7 @@ from .chat_gpt_import_run import ChatGptImportRunSQL
 from .chat_gpt_conversation import ChatGptConversationSQL
 from .chat_gpt_derived_example import ChatGptDerivedExampleSQL
 from .chat_message import ChatMessageSQL
+from .chat_reply_refusal import ChatReplyRefusalSQL
 from .chat_response_feedback import ChatResponseFeedbackSQL
 from .dreams import Dream
 from .biometrics_telemetry import BiometricsTelemetry
@@ -33,6 +34,11 @@ from .biometrics_summary import BiometricsSummarySQL
 from .biometrics_induction import BiometricsInductionSQL
 from .causal_geometry_snapshot import CausalGeometrySnapshotSQL
 from .bus_traffic_rollup import BusTrafficRollupSQL
+from .bus_tract import BusTractSQL
+from .mind_atlas import MindAtlasConceptSQL, MindAtlasContactSQL, MindAtlasWindowSQL
+from .whole_body_structure import WholeBodyStructureSQL
+from .heartbeat_seat_rollup import HeartbeatSeatRollupSQL
+from .field_goal_episode import FieldGoalEpisodeArtifactSQL, FieldGoalEpisodeSQL
 from .spark_introspection_log import SparkIntrospectionLogSQL
 from .spark_telemetry import SparkTelemetrySQL
 from .notify_models import (
@@ -60,6 +66,11 @@ from .gpu_pool_event import GpuPoolEventSQL
 from .gpu_pool_state import GpuPoolStateSQL
 from .physiology_state import PhysiologyStateSQL
 from .want_ledger import WantLedgerSQL
+from .orion_record import OrionDockerCallSQL, OrionHostReachCensusSQL, OrionTurnStepSQL
+from .orion_project import OrionProjectSQL
+from .orion_project_shelf import OrionProjectChoiceSQL, OrionProjectIdeaSQL
+from .orion_want import OrionWantEventSQL, OrionWantTouchMarkSQL
+from .ladder_watch import LadderWatchRunSQL
 from .claude_tool_call_log import ClaudeToolCallLogSQL
 from .llm_call_usage import LlmCallUsageSQL
 from .transport_baseline_hourly import TransportBaselineHourlySQL
@@ -67,7 +78,6 @@ from .orion_energy_hourly import OrionEnergyHourlySQL
 from .orion_energy_attribution_hourly import OrionEnergyAttributionHourlySQL
 from .act_downstream_use import ActDownstreamUseSQL
 from .self_signal_outcome import SelfSignalHourSQL, SelfSignalOutcomeAssociationSQL
-from .field_channel_anomaly_score import FieldChannelAnomalyScoreSQL
 from .chat_stance_belief import ChatStanceBeliefLogSQL
 from .self_concept_history import SelfConceptHistorySQL
 from .disposition_naming import DispositionNamingSQL
@@ -75,6 +85,9 @@ from .self_sense_eval_log import SelfSenseEvalLogSQL
 from .evidence_unit import EvidenceUnitSQL
 from .social_room_turn import SocialRoomTurnSQL
 from .external_room_message import ExternalRoomMessageSQL
+from .town_sim import TownSimPredictionSQL, TownSimSceneSQL
+from .embodied_body import EmbodiedActionSQL, EmbodiedBodyEventSQL
+from .body_roam import BodyRoamDecisionSQL, EmbodiedRoamSegmentSQL
 from .external_room_participant import ExternalRoomParticipantSQL
 from .endogenous_runtime_record import EndogenousRuntimeRecordSQL
 from .endogenous_runtime_audit import EndogenousRuntimeAuditSQL
@@ -133,6 +146,7 @@ __all__ = [
     "ChatGptConversationSQL",
     "ChatGptDerivedExampleSQL",
     "ChatMessageSQL",
+    "ChatReplyRefusalSQL",
     "ChatResponseFeedbackSQL",
     "Dream",
     "BiometricsTelemetry",
@@ -154,6 +168,11 @@ __all__ = [
     "BiometricsInductionSQL",
     "CausalGeometrySnapshotSQL",
     "BusTrafficRollupSQL",
+    "BusTractSQL",
+    "WholeBodyStructureSQL",
+    "HeartbeatSeatRollupSQL",
+    "FieldGoalEpisodeSQL",
+    "FieldGoalEpisodeArtifactSQL",
     "SparkIntrospectionLogSQL",
     "SparkTelemetrySQL",
     "BusFallbackLog",
@@ -173,6 +192,15 @@ __all__ = [
     "GpuPoolStateSQL",
     "PhysiologyStateSQL",
     "WantLedgerSQL",
+    "OrionDockerCallSQL",
+    "OrionTurnStepSQL",
+    "OrionHostReachCensusSQL",
+    "LadderWatchRunSQL",
+    "OrionProjectSQL",
+    "OrionProjectIdeaSQL",
+    "OrionProjectChoiceSQL",
+    "OrionWantEventSQL",
+    "OrionWantTouchMarkSQL",
     "ClaudeToolCallLogSQL",
     "LlmCallUsageSQL",
     "TransportBaselineHourlySQL",
@@ -181,7 +209,6 @@ __all__ = [
     "ActDownstreamUseSQL",
     "SelfSignalHourSQL",
     "SelfSignalOutcomeAssociationSQL",
-    "FieldChannelAnomalyScoreSQL",
     "JournalEntryIndexSQL",
     "ChatStanceBeliefLogSQL",
     "SelfConceptHistorySQL",

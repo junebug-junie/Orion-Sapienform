@@ -1,0 +1,217 @@
+name: session-threads-tests
+# Session threads: coding sessions send Orion every PR; Orion asks questions every 15 minutes.
+# Design: docs/superpowers/specs/2026-11-15-session-threads-design.md.
+#
+# Runs what no other workflow runs: the store's REAL SQL against Postgres (the Hub
+# full suite runs the same lifecycle on an in-memory store only), and the two Claude
+# Code hooks + CLI as subprocesses (tests/scripts is not run as a folder anywhere).
+
+on:
+  pull_request:
+    paths:
+      - "orion/session_threads/**"
+      - "orion/schemas/session_roundup_run.py"
+      - "orion/schemas/orion_pr_fix_run.py"
+      - "tests/test_orion_pr_fix_chain.py"
+      - "services/orion-hub/scripts/session_roundup_loop.py"
+      - "services/orion-hub/scripts/session_pr_backfill.py"
+      - "services/orion-hub/scripts/pr_review_claim_chat.py"
+      - "services/orion-hub/tests/test_pr_review_claim_loop.py"
+      - "orion/cognition/workflows/registry.py"
+      - "tests/test_pr_review_claim_workflow.py"
+      - "services/orion-cortex-orch/tests/test_pr_review_claim_workflow_runtime.py"
+      - "services/orion-hub/scripts/session_thread_routes.py"
+      - "services/orion-hub/static/js/session-threads.js"
+      - "services/orion-hub/tests/test_session_*.py"
+      - "scripts/first_review_repeats.py"
+      - "tests/scripts/test_first_review_repeats.py"
+      - "services/orion-hub/tests/session_thread_fakes.py"
+      - "services/orion-sql-db/manual_migration_orion_session_thread_v1.sql"
+      - "scripts/orion_session_thread.py"
+      - "scripts/orion_session_thread_lib.py"
+      - "scripts/orion_review_keepup.py"
+      - "tests/scripts/test_orion_review_keepup.py"
+      - "services/orion-hub/scripts/review_keepup_routes.py"
+      - "services/orion-hub/static/js/review-keepup-switch.js"
+      - "services/orion-sql-db/manual_migration_orion_review_keepup_switch_v1.sql"
+      - "scripts/sql/2026-12-26_grant_orion_readonly_review_keepup_switch.sql"
+      - "scripts/smoke_session_threads.py"
+      - "scripts/hooks/post_tool_pr_spec_to_orion.py"
+      - "scripts/hooks/session_pending_orion_questions.py"
+      - "scripts/hooks/wait_for_orion_answer.py"
+      - "scripts/hooks/pr_draft_gate.py"
+      - "scripts/hooks/public_text_gate.py"
+      - "tests/scripts/test_public_text_gate.py"
+      - "scripts/agent_board_lib.py"
+      - ".claude/settings.json"
+      - "tests/scripts/test_orion_session_thread_hooks.py"
+      - "scripts/session_roundup_recon.py"
+      - "tests/scripts/test_session_roundup_recon.py"
+      - "tests/test_roundup_github_read_only_contract.py"
+      - "orion/fcc/mesh_edge_hook.py"
+      - "orion/fcc/tests/test_mesh_edge_hook.py"
+      - "orion/privacy/**"
+      - "orion/consult/ticket.py"
+      - "services/orion-hub/scripts/consult_tickets.py"
+      - "services/orion-hub/tests/test_consult_tickets.py"
+      - "orion/memory/mesh_edge.py"
+      - "config/privacy/personal_terms.sha256"
+      - "config/privacy/personal_terms_files.sha256"
+      - "scripts/chat_words_census.py"
+      - "scripts/check_personal_terms.py"
+      - "services/orion-harness-governor/Dockerfile"
+      - "scripts/gh_shim.sh"
+      - "tests/test_gh_shim.py"
+      - "scripts/install_gh_shim.sh"
+      - "tests/fixtures/gh_help_*.txt"
+      - "orion/harness/fcc_motor.py"
+      - "orion/harness/runner.py"
+      - ".github/workflows/session-threads-tests.yml"
+  push:
+    branches: [main]
+    paths:
+      - "orion/session_threads/**"
+      - "orion/schemas/session_roundup_run.py"
+      - "orion/schemas/orion_pr_fix_run.py"
+      - "tests/test_orion_pr_fix_chain.py"
+      - "services/orion-hub/scripts/session_roundup_loop.py"
+      - "services/orion-hub/scripts/session_pr_backfill.py"
+      - "services/orion-hub/scripts/pr_review_claim_chat.py"
+      - "services/orion-hub/tests/test_pr_review_claim_loop.py"
+      - "orion/cognition/workflows/registry.py"
+      - "tests/test_pr_review_claim_workflow.py"
+      - "services/orion-cortex-orch/tests/test_pr_review_claim_workflow_runtime.py"
+      - "services/orion-hub/scripts/session_thread_routes.py"
+      - "services/orion-hub/static/js/session-threads.js"
+      - "services/orion-hub/tests/test_session_*.py"
+      - "scripts/first_review_repeats.py"
+      - "tests/scripts/test_first_review_repeats.py"
+      - "services/orion-hub/tests/session_thread_fakes.py"
+      - "services/orion-sql-db/manual_migration_orion_session_thread_v1.sql"
+      - "scripts/orion_session_thread.py"
+      - "scripts/orion_session_thread_lib.py"
+      - "scripts/orion_review_keepup.py"
+      - "tests/scripts/test_orion_review_keepup.py"
+      - "services/orion-hub/scripts/review_keepup_routes.py"
+      - "services/orion-hub/static/js/review-keepup-switch.js"
+      - "services/orion-sql-db/manual_migration_orion_review_keepup_switch_v1.sql"
+      - "scripts/sql/2026-12-26_grant_orion_readonly_review_keepup_switch.sql"
+      - "scripts/smoke_session_threads.py"
+      - "scripts/hooks/post_tool_pr_spec_to_orion.py"
+      - "scripts/hooks/session_pending_orion_questions.py"
+      - "scripts/hooks/wait_for_orion_answer.py"
+      - "scripts/hooks/pr_draft_gate.py"
+      - "scripts/hooks/public_text_gate.py"
+      - "tests/scripts/test_public_text_gate.py"
+      - "scripts/agent_board_lib.py"
+      - ".claude/settings.json"
+      - "tests/scripts/test_orion_session_thread_hooks.py"
+      - "scripts/session_roundup_recon.py"
+      - "tests/scripts/test_session_roundup_recon.py"
+      - "tests/test_roundup_github_read_only_contract.py"
+      - "orion/fcc/mesh_edge_hook.py"
+      - "orion/fcc/tests/test_mesh_edge_hook.py"
+      - "orion/privacy/**"
+      - "orion/consult/ticket.py"
+      - "services/orion-hub/scripts/consult_tickets.py"
+      - "services/orion-hub/tests/test_consult_tickets.py"
+      - "orion/memory/mesh_edge.py"
+      - "config/privacy/personal_terms.sha256"
+      - "config/privacy/personal_terms_files.sha256"
+      - "scripts/chat_words_census.py"
+      - "scripts/check_personal_terms.py"
+      - "services/orion-harness-governor/Dockerfile"
+      - "scripts/gh_shim.sh"
+      - "tests/test_gh_shim.py"
+      - "scripts/install_gh_shim.sh"
+      - "tests/fixtures/gh_help_*.txt"
+      - "orion/harness/fcc_motor.py"
+      - "orion/harness/runner.py"
+      - ".github/workflows/session-threads-tests.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  session-threads:
+    name: Session threads — Postgres store (must not skip), hooks, CLI
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    services:
+      postgres:
+        image: ghcr.io/junebug-junie/postgres:16  # private GHCR copy of postgres:16 (Docker Hub rate-limits shared runners)
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: conjourney
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      # A pull_request checkout has no origin/main ref, so tests/test_gh_shim.py's --check test (which reads
+      # origin/main:scripts/...) skipped on every PR. One shallow fetch gives it the ref.
+      # Three tries, then a failure that names the network, so a GitHub hiccup does not read as a code failure in
+      # the test step (Orion's review of PR #4366, round 2, Q6).
+      - name: Fetch origin/main for the gh shim --check test
+        run: |
+          for i in 1 2 3; do
+            git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main && exit 0
+            echo "git fetch origin/main failed (try $i of 3)" >&2; [ "$i" = 3 ] || sleep $((i * 10))
+          done
+          echo "::error title=origin/main fetch failed::git fetch of origin/main failed 3 times (network or auth). This is not a test failure; re-run the job."
+          exit 1
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "off"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          grep -v '^faster-whisper' services/orion-hub/requirements.txt > /tmp/hub-requirements.txt
+          python -m pip install -r /tmp/hub-requirements.txt -r requirements-dev.txt "pytest-timeout>=2.3,<3"
+      - name: Hub — pure rules, lifecycle on the in-memory store AND on Postgres, routes, page
+        working-directory: services/orion-hub
+        env:
+          ORION_MEMORY_EPISODE_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/conjourney
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/services/orion-hub
+        run: |
+          set -o pipefail
+          python -m pytest -q -rs -p no:cacheprovider --timeout=180 \
+            tests/test_session_threads_core.py tests/test_session_roundup_loop.py tests/test_session_pr_backfill.py \
+            tests/test_session_thread_routes.py tests/test_session_threads_js.py tests/test_pr_review_claim_loop.py \
+            tests/test_session_first_review_judgment.py tests/test_session_orion_pr_fix.py \
+            tests/test_ws_unified_history_orion_replies.py tests/test_consult_tickets.py \
+            tests/test_review_keepup_routes.py tests/test_review_keepup_switch_js.py | tee /tmp/session_threads.out
+          if grep -q "SKIPPED" /tmp/session_threads.out; then echo "session threads tests skipped (Postgres or node missing)" >&2; exit 1; fi
+      - name: Review ask -- which chat messages start a PR review, and the number cortex-orch publishes
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python -m pytest -q -p no:cacheprovider --timeout=180 tests/test_pr_review_claim_workflow.py tests/test_chat_workflow_registry.py
+          python -m pip install -r services/orion-cortex-orch/requirements.txt
+          python -m pytest -q -p no:cacheprovider --timeout=180 services/orion-cortex-orch/tests/test_pr_review_claim_workflow_runtime.py
+      - name: Hooks and CLI (real subprocesses, stand-in Hub and gh)
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python -m pytest -q -p no:cacheprovider --timeout=180 tests/scripts/test_orion_session_thread_hooks.py tests/scripts/test_first_review_repeats.py tests/scripts/test_orion_review_keepup.py tests/scripts/test_public_text_gate.py
+      - name: Round-up holds no GitHub write (the rule, tests/test_roundup_github_read_only_contract.py), recon script
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python -m pytest -q -p no:cacheprovider --timeout=180 tests/test_roundup_github_read_only_contract.py tests/test_orion_pr_fix_chain.py \
+            tests/scripts/test_session_roundup_recon.py orion/fcc/tests/test_mesh_edge_hook.py orion/privacy/tests tests/test_gh_shim.py

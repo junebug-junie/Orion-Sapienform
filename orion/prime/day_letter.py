@@ -11,7 +11,7 @@ the runtime does the I/O):
 1. **Day close.** Yesterday (America/Denver) is closed when the temporal chronicle drained it
    (``GET {durable}/temporal-self/day/<date>`` answers 200) and Hub has no ``orion_day_letter`` row for it
    (``GET {hub}/api/orion-day/letters/<date>``). Prime holds that as its own end-of-day concern
-   (``PrimeDayLetterOpenV1``). It is tracked here, not in the 3-slot list of concerns a thought keeps or drops:
+   (``PrimeDayLetterOpenV1``). It is tracked here, not in the list of concerns a thought keeps or drops:
    the tick decides it, not a thought, and a full concern list must never crowd out the day's letter.
 2. **No bid (tier 0).** The letter is not a want: it is not priced, never deferred by the market and not asked of
    the self-monitor gate. Live 11-11: a tier-2 bid was deferred for 10 h, then one failed run ended the day.
@@ -25,7 +25,8 @@ the runtime does the I/O):
 4. **Settle.** The run's terminal state (``GET {durable}/runs/<run_id>``) closes the act: 1 = this run wrote the
    day's letter row, else 0. The letter's threads (the run's finish detail) become Prime concerns, at most
    ``LETTER_CONCERNS_MAX`` and never past ``MAX_CONCERNS``; each places the usual concern bet, so a later Prime
-   ``ask`` about one (curiosity's only way to hear the letter) can settle it. Threads with no room are counted.
+   ``ask`` about one (curiosity's only way to hear the letter) can settle it. Threads with no room wait for a slot
+   (orion/prime/slots.py, the concern contest, 2026-11-24).
 5. **A missed day** (every attempt failed, or Hub refused) is recorded; the next order lists it in
    ``missed_letters`` so the next letter says it could not write that day. Hub adds the day before on its own when
    it has no row and Prime did not list it (Prime was down).
@@ -45,8 +46,10 @@ from zoneinfo import ZoneInfo
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from orion.grammar.acts import build_act
+from orion.grammar.output_used_families import act_signal_for
 from orion.prime.acts import ACTOR
-from orion.prime.state import MAX_CONCERNS, PrimeConcernV1, PrimeStateV1, note_change
+from orion.prime.slots import known_ids, seat_or_wait
+from orion.prime.state import PrimeConcernV1, PrimeStateV1, note_change
 from orion.schemas.grammar import ActV1
 from orion.schemas.orion_day import ORION_DAY_TIMEZONE, MissedLetterV1, orion_day_run_id
 
@@ -200,8 +203,9 @@ def next_attempt(op: PrimeDayLetterOpenV1, why: str) -> PrimeDayLetterOpenV1:
 
 
 def make_act(day: date, *, horizon_sec: float) -> ActV1:
-    return build_act(actor=ACTOR, verb="make", key=f"orion_day:{day.isoformat()}", signal_id="artifact_produced",
-                     horizon_sec=float(horizon_sec), basis=MAKE_BASIS, object_ref=f"{LETTER_EVENT_PREFIX}{day.isoformat()}")
+    return build_act(actor=ACTOR, verb="make", key=f"orion_day:{day.isoformat()}",
+    **act_signal_for("make", ACTOR, horizon_sec=float(horizon_sec), basis=MAKE_BASIS),
+                     object_ref=f"{LETTER_EVENT_PREFIX}{day.isoformat()}")
 
 
 # --- missed days ------------------------------------------------------------------------------------------------
@@ -214,6 +218,21 @@ def missed_for(st: PrimeDayLetterStateV1, day: date) -> list[MissedLetterV1]:
            for d in sorted(st.done, key=lambda d: d.letter_date)
            if d.outcome in ("not_written", "empty") and not d.told and d.letter_date < day]
     return out[-MAX_MISSED_TOLD:]
+
+
+def missed_while_off(st: PrimeDayLetterStateV1, paused_from: datetime, now: datetime) -> PrimeDayLetterStateV1:
+    """Prime is back. It only ever writes yesterday's letter, so the days before that whose turn came while it was off get
+    none: each is recorded, and the next letter says so. Hub leaves out a day that has a letter after all."""
+    day, known = yesterday(paused_from), {d.letter_date for d in st.done} | ({st.open.letter_date} if st.open else set())
+    new = []
+    while day < yesterday(now):
+        if day not in known:
+            new.append(PrimeDayLetterDoneV1(letter_date=day, outcome="not_written", closed_at=now,
+                                            reason="Prime was off when this day's letter was due"))
+        day += timedelta(days=1)
+    if not new:
+        return st
+    return st.model_copy(update={"done": sorted([*st.done, *new], key=lambda d: d.letter_date)[-MAX_DONE:]})
 
 
 def mark_told(st: PrimeDayLetterStateV1, days: list[date]) -> PrimeDayLetterStateV1:
@@ -262,29 +281,31 @@ def thread_concern_id(day: date, index: int) -> str:
 
 def thread_concerns(state: PrimeStateV1, day: date, threads: list[str], now: datetime
                     ) -> tuple[PrimeStateV1, list[str], int]:
-    """Open concerns from the letter's threads, in the letter's order, within the caps. Returns
-    (state, opened concern ids, threads left without room). Deterministic ids: a replay opens nothing twice."""
-    held = {c.concern_id for c in state.concerns}
+    """Open concerns from the letter's threads, in the letter's order: a thread with a free slot (and room in the
+    letter's share, ``LETTER_CONCERNS_MAX``) is held; every other thread waits for a slot (orion/prime/slots.py; the
+    concern contest decides later). Returns (state, opened concern ids, threads left waiting). Deterministic ids: a
+    replay opens or queues nothing twice. Before 2026-11-24 a thread with no room was counted and forgotten."""
     opened: list[str] = []
-    no_room = 0
+    waiting = 0
     for i, thread in enumerate(t.strip() for t in threads):
         if not thread:
             continue
         cid = thread_concern_id(day, i)
-        if cid in held:
-            continue
-        if len(opened) >= LETTER_CONCERNS_MAX or len(state.concerns) >= MAX_CONCERNS:
-            no_room += 1
+        if cid in known_ids(state):
             continue
         text = f"a thread from my letter for {day.isoformat()}: {thread}"[:300]
         concern = PrimeConcernV1(concern_id=cid, text=text, event_ref=f"{LETTER_EVENT_PREFIX}{day.isoformat()}#thread{i}",
                                  opened_at=now, last_evidence_at=now)
-        state = state.model_copy(update={"concerns": [*state.concerns, concern]})
-        opened.append(cid)
+        state, seated = seat_or_wait(state, concern, now)
+        if seated:
+            opened.append(cid)
+        else:
+            waiting += 1
     if opened:
         state = note_change(state, f"my letter for {day.isoformat()} named {len([t for t in threads if t.strip()])} "
-                                   f"thread(s); I now hold {len(opened)} of them as concerns")
-    return state, opened, no_room
+                                   f"thread(s); I now hold {len(opened)} of them as concerns",
+                            code="letter_named_thread", ref=f"{LETTER_EVENT_PREFIX}{day.isoformat()}", at=now)
+    return state, opened, waiting
 
 
 def status_lines(st: PrimeDayLetterStateV1, now: datetime) -> list[str]:
@@ -306,6 +327,6 @@ __all__ = [
     "ACT_HORIZON_GRACE_SEC", "CHECK_INTERVAL_SEC", "DAY_LETTER_COMPONENT", "DAY_LETTER_KEY", "DEFAULT_MAX_ATTEMPTS",
     "LETTER_CONCERNS_MAX", "MAKE_BASIS", "PrimeDayLetterDoneV1", "PrimeDayLetterOpenV1", "PrimeDayLetterStateV1",
     "attempts_note", "can_retry", "finish", "own_run", "handled", "letter_correlation_id", "letter_run_id", "make_act", "mark_told",
-    "missed_for", "next_attempt", "run_outcome", "start", "status_lines", "thread_concern_id", "thread_concerns",
+    "missed_for", "missed_while_off", "next_attempt", "run_outcome", "start", "status_lines", "thread_concern_id", "thread_concerns",
     "yesterday",
 ]

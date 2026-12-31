@@ -15,6 +15,8 @@ from app.services.semantic_segmentation import SemanticConfig, split_blocks
 from app.services.types import BoundaryContext, RowBlock
 from app.services.windowing_provenance import dedup_extend, dedup_row_provenance
 
+from orion.schemas.said import SPEAKER_JUNIPER
+
 if TYPE_CHECKING:
     from app.services.conversation_overrides import Conversation
 
@@ -54,7 +56,10 @@ def _expand_units(
                 text = str(value).strip()
                 if not text:
                     continue
-                units.append(_Unit(row=row, text=text, speaker=spec.column_speakers.get(col)))
+                speaker = spec.column_speakers.get(col)
+                if speaker == SPEAKER_JUNIPER and row.get("words_are_junipers") is False:
+                    speaker = None    # somebody else wrote this row's prompt
+                units.append(_Unit(row=row, text=text, speaker=speaker))
         else:
             text = _row_text(row, text_columns)
             if text:

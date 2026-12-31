@@ -17,11 +17,6 @@ clustering:
   min_community_size: 3
   max_communities_per_scope: 20
 
-summarization:
-  model_hint: "fast"
-  max_tokens: 200
-  fallback_to_structural: true
-
 exemplar_selection:
   max_exemplars_per_region: 5
   prefer_high_salience: true

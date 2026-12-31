@@ -50,7 +50,7 @@ def gate_correction_claims(final_text: str | None, correction_results: Sequence[
     """Replace every claimed correction id no tool result contains, and say so at the end."""
     return _gate(
         final_text, correction_results, _CLAIM,
-        label="correction_id", tool="record_correction", nothing="Nothing was recorded.",
+        label="correction_id", tool="record_correction", nothing="This turn did not record it. An earlier turn, or this turn before a restart, may have.",
     )
 
 

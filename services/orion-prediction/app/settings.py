@@ -63,6 +63,10 @@ class Settings(BaseSettings):
     # hour", settled against chat_message and graded vs a base rate. false = no issue/settle loop.
     reachable_enabled: bool = Field(True, alias="PREDICTION_REACHABLE_ENABLED")
 
+    # Act chain (app/act_chain.py, family B): every 15 min, a forecast of which act Orion does next,
+    # settled from grammar_acts. GET /act-chain. false = no issue/settle loop.
+    act_chain_enabled: bool = Field(True, alias="PREDICTION_ACT_CHAIN_ENABLED")
+
     # Power-bill bet (app/bill_forecast.py): once a day, Orion's projection of the current RMP bill (kWh,
     # pre-tax $) with an 80 % range, settled when the bill lands (energy_bill_actual). false = no loop.
     bill_forecast_enabled: bool = Field(True, alias="PREDICTION_BILL_FORECAST_ENABLED")
@@ -78,9 +82,31 @@ class Settings(BaseSettings):
     # Family A (app/family_a_live.py): every raw body and room reading forecast at once, 5 and 15 min
     # ahead, with the hygiene gate on every issue and one joint surprise per bucket
     # (prediction_joint_surprise). Rides PREDICTION_TICK_SEC / _SETTLE_SEC / _SELECT_INTERVAL_SEC.
-    # false = no family A loop (the other forecasts are unaffected). No consumer reads it yet.
+    # false = no family A loop (the other forecasts are unaffected).
     family_a_enabled: bool = Field(True, alias="PREDICTION_FAMILY_A_ENABLED")
     family_a_config_path: str = Field("/app/config/prediction/family_a.v1.yaml", alias="PREDICTION_FAMILY_A_CONFIG_PATH")
+    # Publish prediction.joint_surprise.v1 (orion:prediction:joint_surprise) for each scored family A joint-group
+    # row (body / room) with the adaptive p and a target <= 30 min old. substrate-runtime folds it into
+    # node:prediction.body_joint / node:prediction.room_joint (successor of node:substrate.biometrics).
+    # false = rows are still stored, nothing is published (both nodes age to stale = absent, never calm).
+    joint_surprise_events_enabled: bool = Field(True, alias="PREDICTION_JOINT_SURPRISE_EVENTS_ENABLED")
+
+    # Street rhythm surprise (app/street_rhythm.py; PE retire design rev 4, item 5): every tick, read the
+    # walkway rhythm expectations orion-sql-writer scored (vision_percept_expectation, read-only), score the
+    # raw stated p and publish prediction.street_rhythm_surprise.v1 (orion:prediction:street_rhythm_surprise)
+    # per scored outcome. substrate-runtime folds it into node:prediction.street_rhythm (shadow until its
+    # 7-day calm check passes). false = kill switch: no loop, the node ages to absent, never calm.
+    street_rhythm_events_enabled: bool = Field(True, alias="PREDICTION_STREET_RHYTHM_EVENTS_ENABLED")
+    street_rhythm_tick_sec: float = Field(60.0, ge=10, alias="PREDICTION_STREET_RHYTHM_TICK_SEC")
+    # The walkway by parts of the day (app/street_bands.py), on the same tick: state tomorrow's five bands for
+    # people, dogs and the mail truck, grade them after. false = no new rows; the nightly journal then carries
+    # only named subjects.
+    street_bands_enabled: bool = Field(True, alias="PREDICTION_STREET_BANDS_ENABLED")
+
+    # Organ sentinels (app/scouts/, issue #5157): one loop forecasts how many rows each kind of chronicle event should leave in
+    # 6 hours, looks, and grades itself into scout_look. At most 60 looks a day, no model call. Prime's presence off (or not
+    # saved for 3 ticks) starts no look. false = no loop and no routes' data; every other forecast is unaffected.
+    scouts_enabled: bool = Field(True, alias="SCOUTS_ENABLED")
 
     # --- weather covariates (shared Open-Meteo client, orion/weather/openmeteo.py) ---
     weather_enabled: bool = Field(True, alias="PREDICTION_WEATHER_ENABLED")
@@ -92,7 +118,7 @@ class Settings(BaseSettings):
     # --- switchback experiment runner (app/experiment_runner.py, POST /experiments/run) ---
     # Performs vision.focus:<stream_id> experiments: holds orion:vision:experiment:<stream_id> = on
     # (bus Redis, ORION_BUS_URL) during ON blocks. false = POST /experiments/run answers 503; the
-    # design/log/analyze endpoints still work for hand-run experiments. Never starts on boot.
+    # design/log/analyze endpoints still work for hand-run experiments, and the queue below is off too.
     experiment_runner_enabled: bool = Field(True, alias="PREDICTION_EXPERIMENT_RUNNER_ENABLED")
     # The frame router's /healthz (per-stream dispatch tier counts = the manipulation check).
     vision_router_url: str = Field("http://orion-vision-frame-router:8010", alias="PREDICTION_VISION_ROUTER_URL")
@@ -101,6 +127,21 @@ class Settings(BaseSettings):
     experiment_tick_sec: float = Field(30.0, ge=5, le=60, alias="PREDICTION_EXPERIMENT_TICK_SEC")
     # Re-run the experiment guard (a forecast build) this often during a run, and before every ON block.
     experiment_guard_every_sec: float = Field(300.0, ge=60, le=1800, alias="PREDICTION_EXPERIMENT_GUARD_EVERY_SEC")
+    # --- Family C Experiment 1: the town-hold runner (app/town_hold.py, POST /experiments/town-hold/run) ---
+    # Holds orion:physiology:run_cap:aitown.session during OFF blocks (TTL = PREDICTION_EXPERIMENT_OVERRIDE_TTL_SEC,
+    # refreshed every PREDICTION_EXPERIMENT_TICK_SEC). Never starts on its own: an operator starts a run, and a
+    # scheduled run resumes after a restart from its next night. false = the endpoints answer 503 and a
+    # scheduled run does not resume.
+    town_hold_enabled: bool = Field(True, alias="PREDICTION_TOWN_HOLD_ENABLED")
+    # orion-embodiment /health (the town's own start gate: start_eligible_at, start_in_flight, run_cap_override).
+    embodiment_url: str = Field("http://orion-athena-embodiment:8130", alias="PREDICTION_EMBODIMENT_URL")
+
+    # --- the experiment queue (app/experiment_queue.py, GET /experiments/queue) ---
+    # Starts randomised experiments by itself: at most two a day, behind the heat guard, only for act families
+    # Juniper approved (today: pausing world pulse reading). false = only an operator starts a run.
+    experiment_queue_enabled: bool = Field(True, alias="PREDICTION_EXPERIMENT_QUEUE_ENABLED")
+    experiment_queue_path: str = Field("/app/config/prediction/experiment_queue.v1.yaml",
+                                       alias="PREDICTION_EXPERIMENT_QUEUE_PATH")
 
     @model_validator(mode="after")
     def _ttl_covers_two_ticks(self) -> "Settings":

@@ -55,7 +55,7 @@ class Settings(BaseSettings):
 
     # Postgres hydration (durable recovery)
     postgres_uri: str = Field(
-        "postgresql://postgres:postgres@orion-athena-sql-db:5432/conjourney",
+        "",
         validation_alias=AliasChoices("POSTGRES_URI", "POSTGRESQL_URI", "DATABASE_URL"),
     )
     spark_telemetry_table: str = Field("spark_telemetry", alias="SPARK_TELEMETRY_TABLE")

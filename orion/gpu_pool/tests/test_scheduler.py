@@ -125,6 +125,18 @@ def test_gpu0_refused_to_borrowers_unless_lent():
     assert grants(run(held + [q], crds=lent))["a"] == "chat"
 
 
+def test_a_wonder_sitting_uses_chats_card_only_while_lent_and_never_another_models_seat():
+    # Live 2026-12-30: sittings waited 96, 254 and 175 minutes for gpu1 alone.
+    held = [lease("memory_distill", "granted", "agent", kind="hold")]
+    q = lease("wonder", lease_id="w", priority="background", kind="hold")
+    lent = cards(gpu0=CardLive("gpu0", lent=True))
+    assert "w" not in grants(run(held + [q])), "gpu2 and hecate are free here, and may run another model"
+    assert grants(run(held + [q], crds=lent))["w"] == "chat"
+    assert grants(run([q], crds=lent))["w"] == "agent", "its own card first"
+    juniper = lease("chat", lease_id="j", priority="interactive")
+    assert grants(run(held + [q, juniper], crds=lent)) == {"j": "chat"}, "Juniper's turn goes first"
+
+
 def test_chat_owner_recalls_lent_gpu0_borrower_then_aborts_after_grace():
     borrower = lease("agent", "granted", "chat", lease_id="b", granted_at=T0)
     owner = lease("chat", lease_id="c", priority="interactive")
@@ -429,3 +441,14 @@ def test_a_frozen_operator_seat_keeps_its_holders_past_max_hold():
                    granted_at=T0 - timedelta(seconds=cfg.roles["experiment"].max_hold_sec + 1))
     assert [r.lease_id for r in of(Recall, schedule(cfg, live(), loaded, [holder], T0))] == ["x"]
     assert not of(Recall, schedule(cfg, live(), loaded, [holder], T0, frozen={"experiment"}))
+
+
+def test_a_hold_expired_this_tick_is_not_also_recalled():
+    """Live 2026-11-24: back from a 3 h outage, a background hold was past its heartbeat TTL and
+    background_max_hold_sec at once. One tick sent Expire then Recall; Recall on retry_wait is
+    illegal and the rejection wedged the lease."""
+    held = lease("agent", "granted", "agent", priority="background", kind="hold", lease_id="h",
+                 granted_at=T0 - timedelta(hours=6), expires_at=T0 - timedelta(hours=3))
+    decisions = run([held])
+    assert [d.lease_id for d in of(Expire, decisions)] == ["h"]
+    assert not [d for d in of(Recall, decisions) if d.lease_id == "h"]

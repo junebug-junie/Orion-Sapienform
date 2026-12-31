@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 from typing import Annotated, Any, TypedDict
 
 from orion.gpu_pool.config import PoolConfig
-from orion.schemas.gpu_pool import URGENT_PREEMPT
+from orion.schemas.gpu_pool import BODY_SESSION, URGENT_PREEMPT
 
 FINAL = frozenset({"released"})
 
@@ -27,26 +27,34 @@ _TABLE: dict[tuple[str, str], str] = {
     ("queued", "unavailable"): "unavailable",
     ("queued", "cancel"): "released",
     ("queued", "release_ok"): "released",
+    ("queued", "mark_yield"): "queued",
+    ("queued", "extend_deadline"): "queued",
     ("backlogged", "requeue"): "queued",
     ("backlogged", "dead_letter"): "dead_letter",
     ("backlogged", "cancel"): "released",
     ("backlogged", "release_ok"): "released",
+    ("backlogged", "mark_yield"): "backlogged",
+    ("backlogged", "extend_deadline"): "backlogged",
     ("granted", "heartbeat"): "granted",
     ("granted", "release_ok"): "released",
     ("granted", "release_failed"): "retry_wait",
     ("granted", "recall"): "recalling",
     ("granted", "expire"): "retry_wait",
     ("granted", "cancel"): "released",
+    ("granted", "extend_deadline"): "granted",
     ("recalling", "heartbeat"): "recalling",
     ("recalling", "release_ok"): "released",
     ("recalling", "release_failed"): "retry_wait",
     ("recalling", "abort"): "retry_wait",
     ("recalling", "expire"): "retry_wait",
     ("recalling", "cancel"): "released",
+    ("recalling", "extend_deadline"): "recalling",
     ("retry_wait", "requeue"): "queued",
     ("retry_wait", "unavailable"): "unavailable",
     ("retry_wait", "cancel"): "released",
     ("retry_wait", "release_ok"): "released",
+    ("retry_wait", "mark_yield"): "retry_wait",
+    ("retry_wait", "extend_deadline"): "retry_wait",
     ("dead_letter", "replay"): "queued",
     ("dead_letter", "cancel"): "released",
     ("unavailable", "replay"): "queued",
@@ -104,8 +112,10 @@ def transition(state: LeaseState, event: dict[str, Any], cfg: PoolConfig) -> dic
     # here dead-lettered a durable run's hold on its third recall (live 2026-09-26..28: every run
     # longer than gpu2's max_hold_sec). A one-inference request lease still spends one.
     retryable = bool(state["request"].get("retryable"))
+    # body_session matches urgent_preempt: the pool took the seat for a live car session,
+    # and a retryable lease keeps its place. A retryable hold already re-queues on any abort.
     requeue_in_place = kind == "abort" and retryable \
-        and (event.get("reason") == URGENT_PREEMPT or state["request"].get("kind") == "hold")
+        and (event.get("reason") in (URGENT_PREEMPT, BODY_SESSION) or state["request"].get("kind") == "hold")
     if requeue_in_place:
         nxt = "queued"
 
@@ -123,6 +133,13 @@ def transition(state: LeaseState, event: dict[str, Any], cfg: PoolConfig) -> dic
         upd.update(expires_at=expiry, reason=state.get("reason"))
     elif kind == "recall":
         upd.update(recall_by=event["recall_by"])
+    elif kind == "extend_deadline":
+        # Bookkeeping while a car session holds the seat. Status and the recall reason stay.
+        request = dict(state["request"])
+        request["deadline_at"] = event["deadline_at"]
+        upd.update(request=request, reason=state.get("reason"))
+    elif kind == "mark_yield":
+        upd["reason"] = event.get("reason") or BODY_SESSION
     elif kind in ("requeue", "replay"):
         upd.update(queued_since=now.isoformat(), not_before=None, role=None)
         if kind == "replay":
@@ -146,9 +163,10 @@ def transition(state: LeaseState, event: dict[str, Any], cfg: PoolConfig) -> dic
         upd.setdefault("role", None if upd["status"] != "released" else state.get("role"))
         upd.update(expires_at=None, recall_by=None)
 
+    history_reason = state.get("reason") if kind == "extend_deadline" else event.get("reason")
     upd["history"] = [{
         "event": kind, "from": status, "status": upd["status"], "at": now.isoformat(),
-        "role": event.get("role") or state.get("role"), "reason": event.get("reason"),
+        "role": event.get("role") or state.get("role"), "reason": history_reason,
         "attempt": upd.get("attempt", state.get("attempt")),
     }]
     return upd

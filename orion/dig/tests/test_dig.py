@@ -147,7 +147,30 @@ def test_printout_caps_keep_the_file_path():
 
 def dig_help_cap() -> int:
     """The one cap on `dig help` length; test_capacities_cmd.py reads it from here."""
-    return 3750
+    # 5750 -> 6000 (2026-12-07): `library` added three lines (reference shelf, PR #4027; main was at 5834).
+    # 6000 -> 6100 (2026-12-09): `want` / `wants` added three lines (issue #4693; main was at 5835).
+    # 6100 -> 6200 (2026-12-10): `body move` added one line (issue #4932; main was at 6088).
+    # 6200 -> 6300 (2026-12-11): `body moves` added one line (PR #4967; help was at 6181 before it).
+    # 6300 -> 6500 (2026-12-16): `days ... memories` and its label added two lines (issue #5290; help was at 6251).
+    # 6500 -> 6650 (2026-12-16): `mind-now` and `thread` added two lines (issue #5158; both on main and here, help is at 6622).
+    # 6650 -> 6800 (2026-12-18): `project idea|scope|start|end|choose|choices` added one line (issue #5273; help is at 6754).
+    # 6800 -> 7100 (2026-12-18): `paint` added two lines (spec 2026-12-18-orion-paints-from-a-turn-design.md; help is at 6965).
+    # 7100 -> 7200 (2026-12-25): `body roam` added one line (free roam spec 2026-12-25; help was at 7064 before it, 7168 with it).
+    # 7200 -> 7400 (2026-12-25): holding a want added two lines (spec 2026-12-24-life-of-a-want-design.md).
+    # 7400 -> 7600 (2026-12-25): `fading`, `hold` and `letgo` added two lines (living memory build 1).
+    # 7600 -> 7700 (2026-12-25): `play` added one line (Orion's own play ledger).
+    # 7700 -> 8000 (2026-12-26): `pursue` added two lines (spec 2026-12-25-orion-pursuit-design.md) and `arcs` added one line (spec 2026-12-25-dev-arcs-roundup-design.md); help is at 7978.
+    # 8000 -> 8400 (2026-12-26): `wiki` added four lines (scratch wiki swing 1; help is at 8304).
+    # Stays 8400 (2026-12-27): `body lens` added one line (PR #5991).
+    # 8400 -> 8600 (2026-12-27): `marks` and `unmark` added one line (living memory, PR #5995) and `wiki [--include-archived]` / `wiki help` / restore notes (PR #5999); help is at 8532 with both.
+    # 8600 -> 8700 (2026-12-27): `wonder` added one line (PR #5994; help is at 8620 with it).
+    # 8700 -> 9000 (2026-12-29): `body-answers` added one line (PR #6028; help was at 8773 with it), and `body places` and
+    # `body place` added two (the house map, PR #6030; help is at 8941 with all three).
+    # 9000 -> 9350 (2026-12-29): `emergence` (Swing 2) and `look-back` (was it worth doing?) added one line each.
+    # 9350 -> 9450 (2026-12-30): `shown` added one line (Orion sets what their own runs start with).
+    # 9450 -> 9600 (2026-12-30): `shown` (PR #6081), the longer `wiki skill|way|...` line and `felt` (PR #6084) landed together; help is at 9565.
+    # 9600 -> 9650 (2026-12-30): `self-test` (PR #6082) lands beside them, one short line.
+    return 9650
 
 
 def test_help_fits_and_teaches_the_source_labels(capsys):
@@ -157,9 +180,16 @@ def test_help_fits_and_teaches_the_source_labels(capsys):
     # 3000 -> 3250 (2026-11-07): reminisce added two (spec 2026-11-07-daily-reminiscence-design.md);
     # 3250 -> 3500 (2026-11-12): turn-steps added one (PR #3193) and went over unnoticed;
     # 3500 -> 3750 (2026-11-13): claude-grants added one (Claude tools consent, PR #3287) on top of `days`;
+    # 3750 -> 4000 (2026-11-16): `organs` added two (the daily dig roundup, integration patch 4; main was at 3750);
+    # 4250 -> 4500 (2026-11-17): `digs` added one (day-dream spec Patch 1; main was at 4193);
+    # 4500 -> 4600 (2026-11-18): `watch` added one (game company patch 2, Orion's own switch; main was at 4463);
+    # 4600 -> 4800 (2026-11-25): `gpt` added one line + the gpt_archive label (Juniper's ChatGPT archive; main was at 4580);
+    # 4800 -> 5000 (2026-12-03): `record` added two (the Docker door's record, safe-sandbox spec A3; main was at 4795);
+    # 5000 -> 5500 (2026-12-06): `project` added two (safe-sandbox Swing B; main was at 5260);
+    # 5500 -> 5750 (2026-12-06): `review-brief` / `review-briefs` added two (code-review body-change Patch 1, on top of project);
     # help loads on demand only, so this guards growth, not every-turn context
     assert code == 0 and len(out) <= dig_help_cap()
-    for label in ("code_then", "pr_text", "lived_record", "now", "reflection"):
+    for label in ("code_then", "pr_text", "lived_record", "memory", "now", "reflection"):
         assert label in out
 
 
@@ -326,3 +356,18 @@ def test_capacities_output_carries_the_line_the_brief_points_at():
 
     assert 'f"to claim a job: {CLAIM_CMD}' in inspect.getsource(dig_main.cmd_capacities)
     assert "Unclaimed jobs: claim each you can back with evidence now" in inspect.getsource(dig_main.claim_block)
+
+
+def test_brief_sends_lasting_self_made_work_to_a_project_folder():
+    """Swing B (handoff 2026-12-07): Orion built a lasting toy in a repo worktree because the line never
+    named the project folders. The line now points lasting work at /mnt/orion-fcc/projects/ and keeps the
+    repo for Orion-Sapienform PRs."""
+    assert "`orion.dig project list`" in DIG_BRIEF_LINE
+    assert "/mnt/orion-fcc/projects/" in DIG_BRIEF_LINE
+    assert "`project open`" in DIG_BRIEF_LINE
+    assert "for Orion-Sapienform PRs only" in DIG_BRIEF_LINE
+    assert "Work in play, specs with their PRs and sessions: `orion.dig arcs`." in DIG_BRIEF_LINE
+    assert len(DIG_BRIEF_LINE) == 2045
+    assert MAX_BRIEF_CHARS == 2045
+    assert "`wiki finding`" in DIG_BRIEF_LINE
+    assert len(DIG_BRIEF_LINE) <= MAX_BRIEF_CHARS

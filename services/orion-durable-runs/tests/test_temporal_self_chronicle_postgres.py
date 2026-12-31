@@ -39,7 +39,7 @@ from app.temporal_self_sources import SourceReader  # noqa: E402
 from app.temporal_self_store import ChronicleStore, StaleWriterError, WindowWrite  # noqa: E402
 from orion.schemas.regulation import ArousalReadingV1  # noqa: E402
 from orion.temporal_self import build_frame, initial_state  # noqa: E402
-from temporal_self_world import TZ, FakeReader, FakeStore, World  # noqa: E402
+from temporal_self_world import TZ, FakeReader, FakeStore, Row, World  # noqa: E402
 from test_temporal_self_chronicle import STEP, T0, cfg, chat, scenario  # noqa: E402
 
 
@@ -120,11 +120,42 @@ def test_source_sql_reads_exactly_what_the_adapters_read():
         fevents = [e for e in fevents if e.event_id != "visual_deferral:att-1"]
         assert sorted(t.log_id for t in ticks) == sorted(t.log_id for t in fticks) and len(ticks) == 39
         assert sorted(e.model_dump_json() for e in events) == sorted(e.model_dump_json() for e in fevents)
-        assert {e.source_kind for e in events} >= {"chat_turn", "field_dominance_run", "reverie_chain", "metacog_observation"}
+        assert {e.source_kind for e in events} >= {"chat_turn", "field_dominance_run", "reverie_question", "metacog_observation"}
         async with pool.connection() as conn:
             await conn.execute("UPDATE reverie_visual_attempt SET outcome = 'deferred_thermal' WHERE attempt_id = 'att-1'")
         _, events = await SourceReader(pool, TZ).read(lo, hi)
         assert "visual_deferral:att-1" in {e.event_id for e in events}
+
+    with_db(scenario_fn)
+
+
+def test_a_concern_raised_in_chat_is_stored_with_its_words():
+    """Issue #5705: the query left ``description`` out, so every stored concern had an empty name. An internal type is named
+    only when the turn's own message holds the phrase, so the real SQL reads a real prompt here."""
+    async def scenario_fn(pool):
+        w = World(T0)
+
+        def raised(n, loop, minute, words, target_type, turn, prompt):
+            w.add("attention_loop_raised", {
+                "trace_id": f"tr-{n}", "loop_id": loop, "scope": "chat", "correlation_id": turn, "chat_turn": True,
+                "created_at": T0 + timedelta(minutes=minute), "description": words, "target_type": target_type,
+                "turn_prompt": prompt})
+
+        async def names():
+            async with pool.connection() as conn:
+                rows = await (await conn.execute("SELECT arc_json FROM temporal_self_arc WHERE kind = 'concern'")).fetchall()
+            return {a["subject_ref"]: a["subject_label"] for a in (canon(r["arc_json"]) for r in rows)}
+
+        hello = "Can we still get the boat home at the weekend?"
+        raised(1, "open-loop-x", 2, "whether the ferry runs on Sunday", "plan", "turn-1", hello)     # reworded, and hers
+        raised(2, "open-loop-y", 3, "fan speed", "concept", "turn-1", hello)                         # not in her message
+        raised(3, "open-loop-z", 4, "door sensor", "concept", "turn-1", hello)
+        await run_pg(pool, w, T0 + timedelta(hours=1))
+        assert await names() == {"open-loop-x": "whether the ferry runs on Sunday", "open-loop-y": "", "open-loop-z": ""}
+        # Raised again while open, in a message that says it: the stored concern gets its words.
+        raised(4, "open-loop-y", 62, "fan speed", "concept", "turn-2", "Is the Fan Speed normal?")
+        await run_pg(pool, w, T0 + timedelta(hours=2))
+        assert await names() == {"open-loop-x": "whether the ferry runs on Sunday", "open-loop-y": "fan speed", "open-loop-z": ""}
 
     with_db(scenario_fn)
 
@@ -167,6 +198,38 @@ def test_presence_transitions_read_from_the_s1_table_and_fold_into_company_arcs(
     with_db(scenario_fn)
 
 
+def test_a_letter_fix_hub_stored_is_read_by_its_own_query():
+    async def scenario_fn(pool):
+        async with pool.connection() as conn:
+            for kind, event_id, body in (
+                    ("letter_chore", "letter_chore:2026-10-09:refused", {"day": "2026-10-09", "verdict": "refused"}),
+                    ("letter_chore", "letter_chore:2026-10-09:won", {"day": "2026-10-09", "verdict": "won"})):  # not a verdict
+                await conn.execute(
+                    "INSERT INTO temporal_self_event (event_id, source_kind, source_table, source_ref, occurred_at, day_id, "
+                    "label, payload_json) VALUES (%s, %s, 'hub', %s, %s, '2026-10-10', 'x', %s)",
+                    (event_id, kind, event_id, T0, json.dumps(body)))
+        _, events = await SourceReader(pool, TZ).read(T0, T0 + timedelta(minutes=1), ticks=False, kinds=["letter_chore"])
+        assert [(e.event_id, e.verdict) for e in events if e is not None] == [("letter_chore:2026-10-09:refused", "refused")]
+
+    with_db(scenario_fn)
+
+
+def test_a_camera_switch_hub_stored_is_read_by_its_own_query():
+    async def scenario_fn(pool):
+        async with pool.connection() as conn:
+            for event_id, body in (("camera_switch:carbon:off:20261010T000000", {"stream_id": "carbon", "state": "off"}),
+                                   ("camera_switch:carbon:dim:20261010T000000", {"stream_id": "carbon", "state": "dim"})):
+                await conn.execute(
+                    "INSERT INTO temporal_self_event (event_id, source_kind, source_table, source_ref, occurred_at, day_id, "
+                    "label, payload_json) VALUES (%s, 'camera_switch', 'hub', %s, %s, '2026-10-10', 'x', %s)",
+                    (event_id, event_id, T0, json.dumps(body)))
+        _, events = await SourceReader(pool, TZ).read(T0, T0 + timedelta(minutes=1), ticks=False, kinds=["camera_switch"])
+        assert [(e.event_id, e.label) for e in events if e is not None] == [
+            ("camera_switch:carbon:off:20261010T000000", "The laptop camera was turned off with Juniper's button in Hub")]
+
+    with_db(scenario_fn)
+
+
 def test_cabinet_text_timestamps_with_either_separator_are_read():
     async def scenario_fn(pool):
         async with pool.connection() as conn:
@@ -205,6 +268,26 @@ def test_live_postgres_run_matches_in_memory_and_survives_a_restart():
         assert await store.day("2026-10-10") is None
         loaded = await store.load_state()
         assert loaded.state == ch.state and loaded.origin.isoformat() == "2026-10-10T06:00:00+00:00"
+
+    with_db(scenario_fn)
+
+
+def test_memory_written_hours_later_is_read_by_write_time_and_folded():
+    """#3400 against the real SQL: the episode_memory read keys on created_at, so a memory distilled
+    3 h after its moment folds in the window it lands in and joins the arc that held that moment."""
+    async def scenario_fn(pool):
+        w = scenario()   # A holds 15:00 to ~15:06
+        occurred, created = T0 + timedelta(minutes=2), T0 + timedelta(hours=3)
+        w.rows.append(Row("memory_episode", {
+            "memory_id": "00000000-0000-0000-0000-000000000001", "episode_id": "ep-1", "purpose": "happened",
+            "occurred_at": occurred, "created_at": created}, created + timedelta(seconds=1)))
+        await run_pg(pool, w, T0 + timedelta(hours=3, minutes=30))
+        store = ChronicleStore(pool)
+        assert await store.late_counts(T0 - timedelta(days=1)) == {}
+        assert (await store.frame())["skipped_at_or_before_watermark"] == 0
+        bound = [a for a in await store.arcs("2026-10-10")
+                 if "memory_episode:00000000-0000-0000-0000-000000000001" in a["context_event_ids"]]
+        assert [a["kind"] for a in bound if a["kind"] == "attention"] == ["attention"]
 
     with_db(scenario_fn)
 
@@ -262,8 +345,13 @@ def test_retention_covers_chronicle_rows_and_arousal_transitions():
                                (now - timedelta(days=100), now - timedelta(days=100), now - timedelta(days=100)))
             await conn.execute("INSERT INTO temporal_self_day (day_id, closed_at, day_json) VALUES ('2025-01-01', %s, '{}')",
                                (now - timedelta(days=400),))
+            # Orion's now: reads and uses go with the events they name (event retention).
+            await conn.execute("INSERT INTO experience_shown (shown_id, reader_organ, event_ids, since, shown_at) VALUES "
+                               "('old', 'prime', '{}', %s, %s), ('new', 'prime', '{}', %s, %s)", (old, old, now, now))
+            await conn.execute("INSERT INTO experience_use (use_id, event_id, citing_organ, citing_ref, shown_id, cited_at) "
+                               "VALUES ('u-old', 'e', 'prime', 'r', 'old', %s)", (old,))
         out = await ChronicleStore(pool).retention(now, event_days=30, arc_days=90, day_days=365)
-        assert out == {"event": 1, "arc": 1, "day": 1}
+        assert out == {"event": 1, "arc": 1, "day": 1, "experience_shown": 1, "experience_use": 1}
         async with pool.connection() as conn:
             left = await (await conn.execute("SELECT source_kind, label FROM temporal_self_event")).fetchall()
             arcs = await (await conn.execute("SELECT arc_id FROM temporal_self_arc")).fetchall()
@@ -357,6 +445,43 @@ def test_retro_play_rows_fold_into_one_play_arc_and_a_missing_table_reads_nothin
             await conn.execute("DROP TABLE retro_play_sessions")
         _, gone = await SourceReader(pool, TZ).read(lo, hi, ticks=False)
         assert not [e for e in gone if e.source_kind == "retro_play"]
+
+    with_db(scenario_fn)
+
+
+LOOK_INSERT = """
+INSERT INTO retro_watch_look (look_id, sitting_id, game_id, looked_at, note, outcome, verdict, want_id,
+  settled_at, settled_by_line)
+VALUES (%(look_id)s, 's1', 'a-link-to-the-past', %(looked_at)s, %(note)s, %(outcome)s, %(verdict)s, 'want-1',
+  %(settled_at)s, %(line)s)
+"""
+
+
+def test_only_settled_checked_holds_looks_are_read_and_the_flag_and_a_missing_table_read_nothing():
+    """Game company patch 3 (spec rev 4 section 8): the chronicle never rewrites a stored event, so the SQL
+    reads a look only once a line turn settled it as checked_holds. Unchecked, contradicted, unsettled and
+    non-stored looks are never read; the event is keyed by settled_at."""
+    async def scenario_fn(pool):
+        t = T0 + timedelta(minutes=10)
+        rows = [("held", "stored", "checked_holds", t), ("contra", "stored", "contradicted", t),
+                ("unchecked", "stored", "unchecked", None), ("unsettled", "stored", "checked_holds", None),
+                ("empty", "empty", "checked_holds", t), ("late", "stored", "checked_holds", t + timedelta(hours=2))]
+        async with pool.connection() as conn:
+            for look_id, outcome, verdict, settled in rows:
+                await conn.execute(LOOK_INSERT, {"look_id": look_id, "looked_at": t - timedelta(minutes=1),
+                                                 "note": f"Link at the castle gate ({look_id})", "outcome": outcome,
+                                                 "verdict": verdict, "settled_at": settled, "line": "line-1"})
+        lo, hi = T0, T0 + timedelta(hours=1)
+        _, events = await SourceReader(pool, TZ).read(lo, hi, ticks=False, kinds=["retro_look"])
+        assert [(e.event_id, e.occurred_at) for e in events] == [("retro_look:held", t)]
+        assert events[0].label == "Saw on the game screen: Link at the castle gate (held)"
+        assert events[0].subject_ref == "retro_sitting:s1" and events[0].payload["settled_by_line"] == "line-1"
+        _, off = await SourceReader(pool, TZ, exclude_kinds=("retro_look",)).read(lo, hi, ticks=False)
+        assert not [e for e in off if e.source_kind == "retro_look"]
+        async with pool.connection() as conn:
+            await conn.execute("DROP TABLE retro_watch_look")
+        _, gone = await SourceReader(pool, TZ).read(lo, hi, ticks=False)
+        assert not [e for e in gone if e.source_kind == "retro_look"]
 
     with_db(scenario_fn)
 
@@ -565,5 +690,229 @@ def test_action_outcome_source_reads_act_rows_only():
         _, events = await SourceReader(pool, TZ).read(T0, T0 + timedelta(hours=1))
         kinds = sorted(e.payload["dispatch_kind"] for e in events if e.source_kind == "action_outcome")
         assert kinds == ["act:make", "self_regulate"]
+
+    with_db(scenario_fn)
+
+
+def test_replica_thought_sql_drops_plans_and_reads_every_answer_and_reply():
+    """Issue #4257 on real Postgres: the replica_thought SQL itself (not only the adapter) never returns a plan act, and
+    leaves out no answer and no reply thought, stamped by the old answer test or not."""
+    async def scenario_fn(pool):
+        at = T0 + timedelta(minutes=10)
+        def act(act_id, actor, obj, note, test_before=None):
+            return {"act_id": act_id, "actor": actor, "verb": "ask", "object_ref": obj, "correlation_id": None,
+                    "opened_at": at, "closed_at": at + timedelta(seconds=5), "outcome_value": 1.0,
+                    "outcome_note": note, "surprise_nats": 0.01, "surprise_kind": "surprisal",
+                    "test_before": test_before}
+        rows = [
+            act("plan", "curiosity.replica", "curiosity_replica_plan:p1", "plan for run r1 | ok"),
+            act("answer", "curiosity.replica.answer", "curiosity_focus:f1", "challenge: vague | focus f1 | delivered"),
+            act("answer_old", "curiosity.replica.answer", "curiosity_focus:f2", "support: ok | focus f2 | recorded", "holdback:treated"),
+            act("reply", "curiosity.replica", "curiosity_replica_reply:r1", "answered Prime's focus f1: challenge, delivered"),
+            act("reply_old", "curiosity.replica", "curiosity_replica_reply:r2", "answered Prime's focus f2: support, delivered",
+                "holdback:treated"),
+            act("reply_fail", "curiosity.replica", "curiosity_replica_reply:r3",
+                "woke: Prime's new focus f2 (act act_p) | failed: invalid_answer"),
+            act("other", "prime", "curiosity_focus:f3", "not the replica"),
+        ]
+        async with pool.connection() as conn:
+            assert await fdb.insert(conn, "grammar_acts", rows) == 7
+        import app.temporal_self_sources as sources_mod
+        seen: list[str] = []
+        adapter = sources_mod.ADAPTERS["replica_thought"]
+        sources_mod.ADAPTERS["replica_thought"] = lambda r, tz: (seen.append(r["act_id"]), adapter(r, tz))[1]
+        try:
+            _, events = await SourceReader(pool, TZ).read(T0, T0 + timedelta(hours=1), kinds=["replica_thought"])
+        finally:
+            sources_mod.ADAPTERS["replica_thought"] = adapter
+        want = ["answer", "answer_old", "reply", "reply_fail", "reply_old"]
+        assert sorted(seen) == want  # the SQL alone
+        assert sorted(e.source_ref for e in events if e.source_kind == "replica_thought") == want
+
+    with_db(scenario_fn)
+
+
+def test_a_late_ack_revises_the_stored_drive_through_the_chronicle():
+    """PR #4797 review (commit 7d25d83454): the revision branch was only tested by calling INSERT_EVENT_SQL directly;
+    live, the chronicle's moved-row guard dropped the re-emitted drive first. This runs the Chronicler against the real
+    store: the drive is stored as timeout, the late ack moves stored_at, and the stored row becomes completed, keeps
+    its salience, keeps the replaced words, and is folded once."""
+    from app.temporal_self_chronicle import ChronicleConfig, SalienceBook
+    from orion.integration.organs import load_organs
+    from orion.temporal_self import ReducerConfig
+    from test_temporal_self_chronicle import ack_late, revised_drive_world
+
+    async def scenario_fn(pool):
+        w, eid = revised_drive_world()
+        store = ChronicleStore(pool)
+        ch = Chronicler(store=store, reader=FakeReader(w), now=lambda: w.now,
+                        cfg=ChronicleConfig(reducer=ReducerConfig(tz_name=TZ), read_lag_sec=300.0, backfill_days=0),
+                        salience=SalienceBook(load_organs().magnitude_rule, store.magnitude_history))
+
+        async def until(t):
+            while w.now < t:
+                w.now += STEP
+                assert (await ch.step())["error"] is None
+
+        async def row():
+            async with pool.connection() as conn:
+                return await (await conn.execute(
+                    "SELECT verdict, label, salience, payload_json, ingested_at, late_unfolded"
+                    " FROM temporal_self_event WHERE event_id = %s", (eid,))).fetchone()
+
+        await until(T0 + timedelta(minutes=40))
+        first = await row()
+        assert first["verdict"] == "timeout"
+        async with pool.connection() as conn:   # as if ranked and shown an hour ago
+            await conn.execute("UPDATE temporal_self_event SET salience = 0.6, ingested_at = ingested_at"
+                               " - interval '1 hour' WHERE event_id = %s", (eid,))
+        aged = await row()
+        ack_late(w)
+        await until(T0 + timedelta(hours=1, minutes=30))
+        after = await row()
+        assert after["verdict"] == "completed" and "after timeout" in after["label"]
+        assert after["salience"] == 0.6                      # a revision arrives unscored: keep the stored rank
+        assert after["ingested_at"] > aged["ingested_at"]     # the now shows it again
+        assert after["late_unfolded"] is False
+        (old,) = after["payload_json"]["supersedes"]
+        assert old["verdict"] == "timeout" and old["label"] == first["label"]
+        assert ch.moved_total == 0 and ch.revision_candidates_total == 1
+
+    with_db(scenario_fn)
+
+
+def test_a_pick_saved_late_takes_back_the_not_saved_note():
+    """Issue #5348 (Orion's review of PR #5876, round 2): the sitting is stored one pick short, then the row lands."""
+    from app.temporal_self_chronicle import ChronicleConfig
+    from app.temporal_self_store import INSERT_EVENT_SQL, event_row
+    from orion.temporal_self import ReducerConfig
+    from orion.temporal_self.sources import choice_sitting
+
+    def sitting(n, stored_at):
+        return {"sitting": "reading:reading:s1", "lane": "reading", "occurred_at": T0 + timedelta(minutes=5),
+                "last_row_at": stored_at, "declined_all": False, "picks_expected": 2, "turned_down": 3,
+                "correlation_id": "turn-1", "picks": [{"choice_id": f"reading:reading:s1:{i}", "text": f"page {i}"} for i in range(n)]}
+
+    async def scenario_fn(pool):
+        w = scenario()
+        short = sitting(1, T0 + timedelta(minutes=5))
+        w.add("choice_sitting", short)
+        eid = choice_sitting(short, TZ).event_id
+        ch = Chronicler(store=ChronicleStore(pool), reader=FakeReader(w), now=lambda: w.now,
+                        cfg=ChronicleConfig(reducer=ReducerConfig(tz_name=TZ), read_lag_sec=300.0, backfill_days=0))
+
+        async def until(t):
+            while w.now < t:
+                w.now += STEP
+                assert (await ch.step())["error"] is None
+
+        async def row():
+            async with pool.connection() as conn:
+                return await (await conn.execute(
+                    "SELECT label, related_refs, payload_json AS p FROM temporal_self_event WHERE event_id = %s", (eid,))).fetchone()
+
+        await until(T0 + timedelta(minutes=40))
+        first = await row()
+        assert "(1 not saved)" in first["label"] and first["p"]["not_saved"] == 1
+        w.rows = [r for r in w.rows if r.kind != "choice_sitting"]
+        w.add("choice_sitting", sitting(2, T0 + timedelta(minutes=50)))
+        await until(T0 + timedelta(hours=1, minutes=30))
+        after = await row()
+        assert after["label"] == "chose 2 links to read next, passed on 3: page 0; page 1"
+        assert after["related_refs"][1:] == ["personality_choice:reading:reading:s1:0", "personality_choice:reading:reading:s1:1"]
+        assert after["p"]["not_saved"] == 0 and len(after["p"]["choice_ids"]) == 2
+        assert [s["label"] for s in after["p"]["supersedes"]] == [first["label"]]
+        assert ch.moved_total == 0 and ch.revision_candidates_total == 1
+        async with pool.connection() as conn:  # a shorter copy never replaces a fuller one
+            await conn.execute(INSERT_EVENT_SQL, event_row(choice_sitting(short, TZ)))
+        assert (await row()) == after
+
+    with_db(scenario_fn)
+
+
+def test_a_chronicle_revised_oldest_lowest_drive_keeps_a_seat_in_the_now():
+    """PR #4797 review round 2, question 4, chronicle to store: three embodied_action rows. The drive the chronicle
+    revises is the oldest and has the lowest stored salience (0.1); two newer drives were felt after it with 0.8 and
+    0.9. NOW_MAX_PER_ORGAN is 2. The revised drive must be one of the two rows offered, with its witness words."""
+    from datetime import datetime as _dt, timezone as _tz
+
+    from app.temporal_self_chronicle import ChronicleConfig, SalienceBook
+    from app.temporal_self_store import INSERT_EVENT_SQL, ExperienceStore, event_row
+    from orion.integration.organs import load_organs
+    from orion.schemas.temporal_self import NOW_MAX_PER_ORGAN
+    from orion.temporal_self import ReducerConfig
+    from orion.temporal_self.now import build_now
+    from orion.temporal_self.sources import embodied_action
+    from test_temporal_self_chronicle import ack_late, drive_row, revised_drive_world
+
+    async def scenario_fn(pool):
+        w, eid = revised_drive_world()
+        store = ChronicleStore(pool)
+        ch = Chronicler(store=store, reader=FakeReader(w), now=lambda: w.now,
+                        cfg=ChronicleConfig(reducer=ReducerConfig(tz_name=TZ), read_lag_sec=300.0, backfill_days=0),
+                        salience=SalienceBook(load_organs().magnitude_rule, store.magnitude_history))
+
+        async def until(t):
+            while w.now < t:
+                w.now += STEP
+                assert (await ch.step())["error"] is None
+
+        await until(T0 + timedelta(minutes=40))
+        async with pool.connection() as conn:   # the drive was ranked low and shown an hour ago
+            await conn.execute("UPDATE temporal_self_event SET salience = 0.1, ingested_at = ingested_at"
+                               " - interval '1 hour' WHERE event_id = %s", (eid,))
+            for i, (aid, sal) in enumerate((("a-mid", 0.8), ("a-new", 0.9)), start=1):
+                ev = embodied_action(drive_row("failed", T0 + timedelta(minutes=20 + i), action_id=aid,
+                                               started_at=T0 + timedelta(minutes=20 + i),
+                                               ended_at=T0 + timedelta(minutes=20 + i, seconds=1)), TZ)
+                await conn.execute(INSERT_EVENT_SQL, event_row(ev, late=False, salience=sal))
+            await conn.execute("UPDATE temporal_self_event SET ingested_at = now() - interval '30 minutes'"
+                               " WHERE event_id IN ('embodied_action:a-mid', 'embodied_action:a-new')")
+        ack_late(w)
+        await until(T0 + timedelta(hours=1, minutes=30))
+        assert ch.revision_candidates_total == 1
+        now = _dt.now(_tz.utc)
+        since = now - timedelta(minutes=45)        # the reader looked after the old drive, before the two new ones
+        rows, total = await ExperienceStore(pool).candidates(since=since, as_of=now + timedelta(minutes=1),
+                                                             own_kinds=[], per_kind=NOW_MAX_PER_ORGAN)
+        body = [r for r in rows if r["source_kind"] == "embodied_action"]
+        assert sorted(r["event_id"] for r in body) == sorted([eid, "embodied_action:a-new"])
+        shown = build_now(rows, "prime", since=since, as_of=now, shown_id="s1", registry=load_organs(),
+                          candidates_total=total)
+        items = [i for i in shown.items if i.source_kind == "embodied_action"]
+        assert items[0].event_id == eid and items[0].label.startswith("revised: ")
+        assert "after timeout" in items[0].label
+        assert [i.salience for i in items][0] == 0.1        # the rank stays the first store's (issue #4841)
+
+    with_db(scenario_fn)
+
+
+def test_census_is_read_only_once_every_registry_clock_has_a_row(monkeypatch):
+    """Orion's review of PR #4859, round 2, question 2: the completeness gate on the real SQL. With the registry at 3
+    clocks, a window with 2 rows gives no census; the third row makes it one census."""
+    import app.temporal_self_sources as sources_mod
+
+    monkeypatch.setattr(sources_mod, "rhythm_clock_count", lambda: 3)
+
+    async def scenario_fn(pool):
+        end = T0 + timedelta(minutes=10)
+
+        def clock(cid, skip=None):
+            return {"clock_id": cid, "window_start": end - timedelta(days=14), "window_end": end,
+                    "rate_period_sec": None if skip else 60.0, "median_tick_gap_sec": None if skip else 60.0,
+                    "spread": None if skip else 0.2, "last_event_phase": None, "load_holds_ge_10m": 0,
+                    "burst": False, "skip_reason": skip}
+
+        reader = SourceReader(pool, TZ)
+        async with pool.connection() as conn:
+            assert await fdb.insert(conn, "rhythm_clock_measure",
+                                    [clock("a"), clock("b", "unverified_source")]) == 2
+        _, events = await reader.read(T0, T0 + timedelta(hours=1), kinds=["rhythm_measure"])
+        assert [e for e in events if e.source_kind == "rhythm_measure"] == []
+        async with pool.connection() as conn:
+            assert await fdb.insert(conn, "rhythm_clock_measure", [clock("c")]) == 1
+        _, events = await reader.read(T0, T0 + timedelta(hours=1), kinds=["rhythm_measure"])
+        (census,) = [e for e in events if e.source_kind == "rhythm_measure"]
+        assert census.payload["clock_count"] == 3 and census.payload["measured_count"] == 2
 
     with_db(scenario_fn)

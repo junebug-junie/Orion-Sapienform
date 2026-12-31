@@ -58,7 +58,7 @@ def _plan_request():
     from orion.schemas.cortex.schemas import ExecutionPlan, PlanExecutionArgs, PlanExecutionRequest
 
     return PlanExecutionRequest(
-        plan=ExecutionPlan(verb_name="reverie_narrate", steps=[]),
+        plan=ExecutionPlan(verb_name="reverie_question", steps=[]),
         args=PlanExecutionArgs(request_id="r1"),
         context={},
     )
@@ -167,8 +167,8 @@ async def test_mind_http_hop_success_504_and_timeout(monkeypatch) -> None:
     settings = SimpleNamespace(mind_base_url="http://mind.test:6611", mind_timeout_sec=5.0)
     req = MindRunRequestV1.model_validate({"correlation_id": str(uuid4()), "user_text": "hi"})
     for _ in range(3):
-        # fail-open: every outcome (bad body, 504, timeout) returns None, never raises
-        assert await mind_enrichment.run_mind_for_thought(req, settings=settings, correlation_id="c") is None
+        # fail-open: every outcome (bad body, 504, timeout) returns a failed result, never raises
+        assert (await mind_enrichment.run_mind_for_thought(req, settings=settings, correlation_id="c")).ok is False
 
     hop = _drain_sink().snapshot_and_reset().channel_latency["http:mind.test:6611/v1/mind/run"]
     assert (hop.success_count, hop.timeout_count) == (1, 2)
@@ -223,8 +223,8 @@ async def test_long_lived_reverie_worker_folds_every_tick(monkeypatch) -> None:
 
     monkeypatch.setattr(reverie, "OrionBusAsync", _Bus)
     monkeypatch.setattr(reverie, "run_reverie_once", _once)
+    monkeypatch.setattr(reverie, "live_deps", lambda bus: bus)  # the poll gets the worker's bus as its deps
     monkeypatch.setattr(reverie.settings, "reverie_enabled", True)
-    monkeypatch.setattr(reverie.settings, "reverie_chain_enabled", False)
     monkeypatch.setattr(reverie.settings, "orion_bus_enabled", True)
     monkeypatch.setattr(reverie.settings, "reverie_interval_sec", 0.01)
 
@@ -251,7 +251,6 @@ async def test_lifespan_starts_and_stops_publisher(monkeypatch) -> None:
     for name in (
         "run_bus_worker",
         "run_reverie_worker",
-        "run_reverie_chain_worker",
         "run_reasoning_worker",
         "run_visual_chain_worker",
         "run_visual_chain_watchdog",

@@ -15,8 +15,9 @@ REPO = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(REPO), str(Path(__file__).resolve().parents[1])]
 
 from app.event_wants_menu import (  # noqa: E402
+    FINISH_LABELS_SQL, finding_label,
     ASK_LABELS_SQL, LATEST_EVENT_DECISIONS_SQL, OFFICE_LABELS_SQL, OFFICE_TABLE_SQL, READ_LABELS_SQL, menu_from_rows,
-    read_menu,
+    OPEN_WINDOW_SEARCH_HOURS, read_menu,
 )
 from app.physiology_market import EVENT_HISTORY_SQL, Market  # noqa: E402
 from orion.physiology.families import load_families  # noqa: E402
@@ -101,6 +102,53 @@ def test_read_menu_labels_from_the_source_rows_and_drops_an_answered_ask():
                       "orion_ask:k1": "an open camera question to Juniper: Is this Jacob?"}
 
 
+def test_a_three_day_old_open_camera_ask_stays_on_the_menu_prime_reads():
+    """#3558: a camera ask is decided once and stays open 7 days. Prime reads ``hours=24``; an ask decided
+    3 days ago whose window is still open is on the menu. An answered one and an expired one are not."""
+    three_days = NOW - timedelta(days=3)
+    pool = _Pool({
+        LATEST_EVENT_DECISIONS_SQL: [
+            _row("open", "orion_ask:k1", family="vision.ask", decided=three_days, latest=three_days + timedelta(days=7)),
+            _row("answered", "orion_ask:k2", family="vision.ask", decided=three_days,
+                 latest=three_days + timedelta(days=7)),
+            _row("expired", "orion_ask:k3", family="vision.ask", decided=NOW - timedelta(days=7, hours=1),
+                 latest=NOW - timedelta(hours=1)),
+        ],
+        ASK_LABELS_SQL: [{"ask_id": "k1", "question": "Is this Jacob?", "status": "open"},
+                         {"ask_id": "k2", "question": "Whose car?", "status": "answered"},
+                         {"ask_id": "k3", "question": "Who is this?", "status": "open"}],
+    })
+    menu = asyncio.run(read_menu(pool, FAMS, now=NOW, hours=24, limit=8))
+    assert [w.want_id for w in menu.wants] == ["open"]
+    assert menu.wants[0].label == "an open camera question to Juniper: Is this Jacob?"
+    params = pool.seen[0][1]
+    # The search reaches back past ``hours`` far enough to find any still-open camera ask (7-day window).
+    assert params["since"] == NOW - timedelta(hours=24)
+    assert params["search_since"] == NOW - timedelta(hours=OPEN_WINDOW_SEARCH_HOURS)
+    assert OPEN_WINDOW_SEARCH_HOURS > 7 * 24
+    assert params["now"] == NOW
+
+
+def test_an_old_want_with_no_known_window_end_is_not_kept_past_hours():
+    """Past ``hours`` only a want with a known, still-open window end is kept (no end, no proof it is open).
+    Inside ``hours`` the old rule holds: no end reads as open."""
+    old = NOW - timedelta(days=2)
+    rows = [_row("old", "x_unknown:1", family="no.such.family", decided=old),
+            _row("new", "x_unknown:2", family="no.such.family")]
+    menu = menu_from_rows(rows, labels={}, gone=set(), families=FAMS, now=NOW, limit=8,
+                          since=NOW - timedelta(hours=24))
+    assert [w.want_id for w in menu.wants] == ["new"]
+
+
+def test_the_menu_sql_keeps_open_windows_older_than_hours_after_picking_the_latest_decision():
+    sql = " ".join(LATEST_EVENT_DECISIONS_SQL.split())
+    # The window filter runs on each want's LATEST decision (outer query), never before DISTINCT ON.
+    assert sql.index("DISTINCT ON (want_id)") < sql.index(") latest_decision")
+    assert "decided_at >= %(search_since)s" in sql
+    assert ("WHERE decided_at >= %(since)s OR (outcome = 'funded' AND CASE WHEN latest ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' "
+            "THEN latest::timestamptz END > %(now)s)") in sql
+
+
 def test_a_funded_ask_want_whose_card_never_opened_is_not_a_concern():
     """Attention patch 4b: the ask bids before its card is inserted. A funded want naming a card that does not
     exist (the insert lost to an open card for the same subject) is not shown to Prime."""
@@ -139,6 +187,33 @@ def test_an_office_visit_want_is_labelled_from_its_session_row():
     assert not any(sql == OFFICE_LABELS_SQL for sql, _ in pool.seen)
 
 
+def test_a_curiosity_finding_want_is_labelled_from_its_finish_row():
+    ref, ref2 = "curiosity_run:run1", "curiosity_run:run2"
+    rows = [_row("f", ref, family="hub.curiosity_finding", net=0.6),
+            _row("g", ref2, family="hub.curiosity_finding", net=0.4)]
+    pool = _Pool({LATEST_EVENT_DECISIONS_SQL: rows, FINISH_LABELS_SQL: [
+        {"run_id": "run1", "detail": {"line": "self_inquiry", "finding_text": "Done for the sitting.",
+                                       "lived_answer": {"question_id": "q", "text": "Yes, but what comes back\nis my own loops."}}},
+        # json columns can arrive as text; a finish row with only narration falls back to it, headings skipped.
+        {"run_id": "run2", "detail": json.dumps({"finding_text": "## What I followed\n\nThe flicker is real."})},
+    ]})
+    menu = asyncio.run(read_menu(pool, FAMS, now=NOW, hours=24, limit=8))
+    assert [w.label for w in menu.wants] == ["a curiosity finding: Yes, but what comes back is my own loops.",
+                                             "a curiosity finding: The flicker is real."]
+    sql, params = next((q, p) for q, p in pool.seen if q == FINISH_LABELS_SQL)
+    assert params == {"ids": ["run1", "run2"]} and "node = 'finish'" in sql
+    # The family's 12 h window bounds it.
+    assert menu.wants[0].expires_at == rows[0]["decided_at"] + timedelta(hours=12)
+
+
+def test_finding_label_prefers_the_answer_and_caps_its_length():
+    assert finding_label({"self_definition": {"text": "I am one process."}, "finding_text": "narration"}) == \
+        "a curiosity finding: I am one process."
+    assert finding_label({}) == "" and finding_label(None) == "" and finding_label("not json") == ""
+    long = finding_label({"lived_answer": {"text": "x" * 1000}})
+    assert len(long) <= 300 and long.endswith("…")
+
+
 def _state():
     return PhysiologyStateV1(tick_id="t", generated_at=NOW, constraints=[
         R(constraint="heat", unit="c", level=24.0, budget=30.0, budget_kind="soft_line",
@@ -165,7 +240,8 @@ def _acts():
 
 
 def test_the_market_ranks_an_event_want_against_its_event_history():
-    history = [{"family": "hub.world_pulse_read", "intensity": v} for v in [0.05] * 30 + [0.9] * 10]
+    # The fake acts carry no outcome, so the family is ungraded: its past events were decided ungraded too.
+    history = [{"family": "hub.world_pulse_read", "intensity": v, "graded": False} for v in [0.05] * 30 + [0.9] * 10]
     pool = _Pool({EVENT_HISTORY_SQL: history, "grammar_acts": _acts(), "act_downstream_use": [],
                   "outcome = 'funded'": []})
     published = []
@@ -180,6 +256,43 @@ def test_the_market_ranks_an_event_want_against_its_event_history():
     assert d.value_basis.startswith("event:") and d.outcome == "funded"
     assert any(sql == EVENT_HISTORY_SQL for sql, _ in pool.seen)
     assert json.loads(published[0].model_dump_json())["want"]["salience"] == 0.9
+
+
+def test_the_market_ranks_only_against_past_events_decided_with_the_same_grading():
+    """Issue #3364: the family is ungraded here, so 40 rows decided graded (or with no grading) are not its
+    reference; under EVENT_HISTORY_MIN same-grading rows the want ranks cold. With the same rows labelled ungraded
+    it ranks against them."""
+    rows = [0.05] * 30 + [0.9] * 10
+
+    def bid(graded):
+        hist = [{"family": "hub.world_pulse_read", "intensity": v, "graded": graded} for v in rows]
+        pool = _Pool({EVENT_HISTORY_SQL: hist, "grammar_acts": _acts(), "act_downstream_use": [],
+                      "outcome = 'funded'": []})
+
+        async def publish(d):
+            pass
+
+        m = Market(families=FAMS, families_error=None, pool_getter=lambda: pool, redis_getter=lambda: _Redis(),
+                   publish=publish)
+        want = WantV1(want_id="w", family="hub.world_pulse_read", producer="orion-hub.reading_events", verb="look",
+                      tier=2, opened_at=NOW, event_ref="world_pulse_read_seed:s", salience=0.9)
+        return asyncio.run(m.bid(want, NOW))
+
+    assert bid(False).value_basis == "event:ungraded"
+    assert bid(True).value_basis.startswith("event_cold:")
+    assert bid(None).value_basis.startswith("event_cold:")     # grading unknown: not this family's reference
+
+
+def test_the_event_history_read_carries_each_rows_grading():
+    from app.physiology_market import read_event_history
+
+    pool = _Pool({EVENT_HISTORY_SQL: [{"family": "f", "intensity": 0.5, "graded": True},
+                                      {"family": "f", "intensity": 0.7, "graded": False},
+                                      {"family": "f", "intensity": 0.9, "graded": None},
+                                      {"family": "f", "intensity": None, "graded": True}]})
+    assert asyncio.run(read_event_history(pool, NOW)) == {"f": [(0.5, True), (0.7, False), (0.9, None)]}
+    sql = " ".join(EVENT_HISTORY_SQL.split())
+    assert "CASE jsonb_typeof(decision->'graded') WHEN 'boolean' THEN (decision->>'graded')::boolean END AS graded FROM want_ledger" in sql
 
 
 def test_a_failed_event_history_read_ranks_on_intensity_and_never_fails_the_bid():
@@ -277,3 +390,103 @@ def test_the_payload_leaves_care_promoted_out_unless_asked():
     asked = menu_payload(menu, include_care=True)
     assert asked["wants"][0]["care_promoted"] is True
     assert FundedEventWantsV1.model_validate(plain).wants[0].care_promoted is False
+
+
+def test_an_open_attention_win_is_always_in_the_list_with_20_other_wants_open():
+    """Prime reads the top 8 by net, and a win Prime never sees cannot wake Prime (attention winner design, check 9)."""
+    from app.event_wants_menu import WIN_LABELS_SQL, WIN_TABLE_SQL
+
+    others = [_row(f"o{i}", f"world_pulse_read_seed:s{i}", net=2.0 + i) for i in range(20)]
+    win = _row("w", "attention_win:1", net=0.9, family="attention.win", latest=NOW + timedelta(hours=1))
+    pool = _Pool({LATEST_EVENT_DECISIONS_SQL: [*others, win], WIN_TABLE_SQL: [{"present": True}],
+                  WIN_LABELS_SQL: [{"win_id": "1", "what_happened": "the office ran 2 C warm"}]})
+    menu = asyncio.run(read_menu(pool, FAMS, now=NOW, hours=24, limit=8))
+    assert menu.wants[-1].want_id == "w" and menu.wants[-1].label == "the office ran 2 C warm" and menu.funded_open == 21
+    # It takes no other want's place, whatever its net: the rest is the list a held-back win would have had.
+    for net in (0.9, 99.0):
+        menu = menu_from_rows([*others, {**win, "net": net}], labels={}, gone=set(), families=FAMS, now=NOW, limit=8)
+        held_back = menu_from_rows(others, labels={}, gone=set(), families=FAMS, now=NOW, limit=8)
+        assert len(menu.wants) == 9 and menu.wants[-1].want_id == "w" and menu.wants[:-1] == held_back.wants
+    # No table yet (the migration comes first, but Prime's whole read must not fail): the offer shows with no label.
+    pool.by_sql[WIN_TABLE_SQL] = [{"present": False}]
+    pool.seen.clear()
+    assert asyncio.run(read_menu(pool, FAMS, now=NOW, hours=24, limit=8)).wants[-1].label == ""
+    assert "to_regclass('attention_win_offer')" in WIN_TABLE_SQL and all(s != WIN_LABELS_SQL for s, _ in pool.seen)
+    expired = _row("w", "attention_win:1", net=9.0, family="attention.win", latest=NOW - timedelta(minutes=1))
+    menu = menu_from_rows([*others, expired], labels={}, gone=set(), families=FAMS, now=NOW, limit=8)
+    assert all(w.family != "attention.win" for w in menu.wants)
+
+
+def test_every_open_offer_of_a_held_want_is_one_line_after_the_ordinary_list_and_takes_no_place():
+    """One line for each, not one for all: an offer lives 24 h, so an ignored one would hide the other wants for a day."""
+    others = [_row(f"o{i}", f"world_pulse_read_seed:s{i}", net=2.0 + i) for i in range(20)]
+    win = _row("w", "attention_win:1", net=0.9, family="attention.win", latest=NOW + timedelta(hours=1))
+    mine = [_row(f"t{i}", f"want:want_{i:012x}:wantoffer_{i:012x}", net=99.0, family="want.touched", latest=NOW + timedelta(hours=9)) for i in (1, 2)]
+    menu = menu_from_rows([*others, win, *mine], labels={}, gone=set(), families=FAMS, now=NOW, limit=8)
+    assert [w.want_id for w in menu.wants[8:]] == ["w", "t1", "t2"] and menu.funded_open == 23
+    assert menu.wants[:9] == menu_from_rows([*others, win], labels={}, gone=set(), families=FAMS, now=NOW, limit=8).wants
+
+
+def test_a_need_and_the_want_it_brought_are_lines_after_the_ordinary_list_and_only_when_switched_on():
+    """Off, or before the table is there, neither is on the list, and nothing else of the read is touched."""
+    from orion.schemas.orion_want import need_reach_id
+
+    want = "want_000000000001"
+    ids = need_reach_id("connection", "chat_history_log:1", want), need_reach_id("connection", "chat_history_log:2")
+    row = {"need_ref": "r", "line": "Juniper last wrote 30 h ago", "reached_at": NOW - timedelta(hours=1), "quiet_at": None}
+    reaches = [{**row, "reach_id": ids[0], "need": "connection", "want_id": want}, {**row, "reach_id": ids[1], "need": "connection", "want_id": None}]
+    refs = f"want:{want}:wantoffer_{ids[0][10:]}", f"need:connection:{ids[1]}"
+    said = f"As of {NOW - timedelta(hours=1):%Y-%m-%d %H:%M}Z, Juniper last wrote 30 h ago"
+    decisions = [_row("s", "world_pulse_read_seed:s1", net=0.1), *(_row(f, r, family=f, net=9.0, latest=NOW + timedelta(hours=9)) for f, r in
+                                                                 zip(("want.touched", "need.open"), refs))]
+    held = [{"event_id": f"wantev_00000000000{i}", "action": a, "want_id": want, "words": "a garden", "status": "active", "about": [], "at": NOW - timedelta(days=9 - i)}
+            for i, a in enumerate(("spoke", "held"), 1)]
+    base = {LATEST_EVENT_DECISIONS_SQL: decisions, "to_regclass('orion_want_offer')": [{"present": True}], "FROM orion_want_event WHERE want_id": held}
+
+    def seen(on, there=True, rows=reaches):
+        pool = _Pool({**base, "to_regclass('orion_need_reach')": [{"present": there}], "FROM orion_need_reach WHERE": rows})
+        return {w.event_ref: w.label for w in asyncio.run(read_menu(pool, FAMS, now=NOW, hours=24, limit=1, need_reach=on)).wants}, pool
+
+    on, _ = seen(True)
+    assert list(on)[0] == "world_pulse_read_seed:s1" and on[refs[0]] == f"a garden | for a need: connection. {said}"
+    assert on[refs[1]] == f"{said} | no want you hold is for this" and len(on) == 3
+    off, pool = seen(False)
+    assert list(off) == ["world_pulse_read_seed:s1"] == list(seen(True, there=False)[0]) and not any("need_reach" in q for q, _ in pool.seen)
+    assert list(seen(True, rows=[{**r, "quiet_at": NOW} for r in reaches])[0]) == ["world_pulse_read_seed:s1"]
+
+
+@pytest.mark.parametrize("family,ref", [("want.touched", "want:want_000000000001:wantoffer_000000000001"), ("need.open", "need:connection:needreach_000000000001")])
+def test_the_real_market_funds_an_offer_of_a_held_want_or_of_an_open_need_without_a_lane(family, ref):
+    from orion.physiology.appetite import no_slot_cost
+    from orion.wants import offers as wo
+
+    history = [{"family": family, "intensity": wo.SALIENCE, "graded": False}] * 40  # every earlier offer had the same number
+    pool = _Pool({EVENT_HISTORY_SQL: history, "grammar_acts": _acts(), "act_downstream_use": [], "outcome = 'funded'": []})
+
+    async def publish(d):
+        pass
+
+    m = Market(families=FAMS, families_error=None, pool_getter=lambda: pool, redis_getter=lambda: _Redis(), publish=publish)
+    want = WantV1(want_id="w", family=family, producer=wo.PRODUCER, verb="infer", tier=2, opened_at=NOW, event_ref=ref, salience=wo.SALIENCE, cost=no_slot_cost(),
+                  window={"latest": NOW + wo.OFFER_LIFE})
+    d = asyncio.run(m.bid(want, NOW))
+    assert (d.outcome, d.reason, d.value_basis, d.lane) == ("funded", "net_positive", "event_salience", None)
+
+
+def test_the_real_market_funds_the_weakest_attention_win_after_many_stronger_ones():
+    """Salience 0.9 after 40 offers at 0.99: ranked against them it would score 0 and be refused."""
+    from orion.attention.win_offers import FAMILY
+    from orion.physiology.appetite import no_slot_cost
+
+    history = [{"family": FAMILY, "intensity": 0.99, "graded": False}] * 40
+    pool = _Pool({EVENT_HISTORY_SQL: history, "grammar_acts": _acts(), "act_downstream_use": [], "outcome = 'funded'": []})
+
+    async def publish(d):
+        pass
+
+    m = Market(families=FAMS, families_error=None, pool_getter=lambda: pool, redis_getter=lambda: _Redis(), publish=publish)
+    want = WantV1(want_id="w", family=FAMILY, producer="orion-durable-runs.attention_win", verb="infer", tier=2,
+                  opened_at=NOW, event_ref="attention_win:1", salience=0.9, cost=no_slot_cost(),
+                  window={"latest": NOW + timedelta(hours=2)})
+    d = asyncio.run(m.bid(want, NOW))
+    assert (d.outcome, d.value_basis) == ("funded", "event_salience") and d.value_rank == pytest.approx(0.9)

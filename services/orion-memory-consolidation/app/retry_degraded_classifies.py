@@ -7,10 +7,14 @@ import json
 import logging
 
 from orion.core.bus.async_service import OrionBusAsync
+from orion.rest_mode.state import LLM_HOST
+from orion.rest_mode.store import RestReader
 from orion.schemas.memory_consolidation import MemoryTurnPersistedV1
+from orion.schemas.said import speaker_is_juniper_sql
 
 from app.boundary import legacy_view
 from app.classify import classify_turn
+from app.missed_turns import place_missed_turns
 from app.settings import settings
 from app.window_state import WindowStore
 from app.worker import ConsolidationSuggestRunner, publish_spark_meta_patch
@@ -44,15 +48,18 @@ async def _prior_turns_for(pool, *, session_id: str | None, created_at) -> list[
     session's OLDEST 20 turns: once a session passed 20 turns, every retry
     scored novelty/shift against a turn from the start of the thread, and
     Hub's ``orion_sid`` never expires, so that was most sessions.
+
+    Only Juniper's turns: the live window holds no others.
     """
     if not session_id or created_at is None:
         return []
     rows = await pool.fetch(
-        """
+        f"""
         SELECT correlation_id, prompt, response, spark_meta
         FROM chat_history_log
         WHERE session_id = $1
           AND created_at < $2
+          AND {speaker_is_juniper_sql()}
           AND coalesce(trim(prompt), '') <> ''
           AND coalesce(trim(response), '') <> ''
         ORDER BY created_at DESC
@@ -81,13 +88,15 @@ async def retry_degraded_classifies(
     window_store: WindowStore,
     suggest_runner: ConsolidationSuggestRunner,
 ) -> None:
+    # The live path does not score a turn somebody else opened, so it is not missing a score.
     rows = await pool.fetch(
-        """
+        f"""
         SELECT correlation_id, prompt, response, spark_meta, session_id, created_at
         FROM chat_history_log
         WHERE coalesce(trim(prompt), '') <> ''
           AND coalesce(trim(response), '') <> ''
           AND created_at > now() - interval '7 days'
+          AND {speaker_is_juniper_sql()}
           AND (
             spark_meta->'turn_change_appraisal' IS NULL
             OR spark_meta->'turn_change_appraisal'->>'turn_change_status' = 'degraded'
@@ -147,16 +156,25 @@ async def run_classify_retry_loop(
     bus: OrionBusAsync,
     window_store: WindowStore,
     suggest_runner: ConsolidationSuggestRunner,
+    episode_store=None,
 ) -> None:
     interval = max(60, int(settings.MEMORY_CLASSIFY_RETRY_INTERVAL_SEC))
+    rest = RestReader()
     while True:
         try:
-            await retry_degraded_classifies(
-                pool=pool,
-                bus=bus,
-                window_store=window_store,
-                suggest_runner=suggest_runner,
-            )
+            # Needs no model, so it also runs while LLM_HOST rests.
+            await place_missed_turns(pool=pool, bus=bus, episode_store=episode_store)
+        except Exception:
+            logger.exception("memory_missed_turns_failed")
+        try:
+            # Every retry needs a model on LLM_HOST. While it rests nothing is asked and no attempt is spent.
+            if LLM_HOST not in await rest.refresh(lambda: bus.redis):
+                await retry_degraded_classifies(
+                    pool=pool,
+                    bus=bus,
+                    window_store=window_store,
+                    suggest_runner=suggest_runner,
+                )
         except Exception:
             logger.exception("memory_classify_retry_loop_error")
         await asyncio.sleep(interval)

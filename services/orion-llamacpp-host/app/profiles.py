@@ -4,7 +4,7 @@ from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field, ConfigDict, AliasChoices
 
-BackendType = Literal["ollama", "vllm", "brain", "llamacpp", "strata"]
+BackendType = Literal["ollama", "vllm", "brain", "llamacpp", "strata", "lapilli"]
 
 
 class GPUConfig(BaseModel):

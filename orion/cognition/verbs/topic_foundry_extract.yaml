@@ -1,0 +1,43 @@
+name: topic_foundry_extract
+label: Topic foundry extract
+description: >
+  One JSON completion for topic-foundry labeling or enrichment. The caller sends its
+  own system and user messages (options.caller_messages_verbatim) and names the lane
+  (quick_background). No recall, no identity injection. Pool shed is still the caller's
+  job: a refused gateway block comes back on the step result.
+
+category: ExecutiveControl
+priority: low
+
+interruptible: true
+can_interrupt_others: false
+
+requires_gpu: true
+requires_memory: false
+recall_enabled: false
+
+timeout_ms: 90000
+max_recursion_depth: 0
+
+services:
+  - LLMGatewayService
+
+prompt_template: topic_foundry_extract.j2
+
+plan:
+  - name: llm_topic_foundry_extract
+    description: Single JSON completion. Messages come from the caller.
+    order: 0
+    prompt_template: topic_foundry_extract.j2
+    services:
+      - LLMGatewayService
+    requires_gpu: true
+    requires_memory: false
+
+safety_rules: []
+
+physiology:
+  tier: 2
+  family: topic_foundry.run
+  lanes: [fast]
+  deferrable_window_s: 86400

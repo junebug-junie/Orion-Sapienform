@@ -89,14 +89,14 @@ test('revision replaces the draft in place and marks it revised with the reason'
   const fin = c.appendChild(finalMessage('Juniper -- I checked two containers'));
   const found = api.findDraft(c, 'corr-2');
   assert.equal(found, draft);
-  const result = api.settleWithFinal(c, found, fin, { revised: true, revised_reason: 'strain_unresolved' }, { document: doc });
+  const result = api.settleWithFinal(c, found, fin, { revised: true, revised_reason: 'misaligned' }, { document: doc });
   assert.equal(result, 'revised');
   assert.equal(c.children.length, 3);
   assert.equal(c.children[1], fin, 'final takes the draft position');
   assert.equal(c.children[2], sys);
   assert.equal(api.findDraft(c, 'corr-2'), null, 'draft is gone');
   assert.equal(fin.children[1].dataset.revisedMarker, '1', 'marker sits under the header');
-  assert.equal(fin.children[1].textContent, 'revised: the check found an unresolved strain');
+  assert.equal(fin.children[1].textContent, 'revised: the check found it out of line with the stance');
   assert.equal(fin.dataset.revised, '1');
 });
 
@@ -150,4 +150,14 @@ test('revisedLabel names the unsupported-claim repairs (finalize perception re-c
     'revised: the check found a claim the notes did not support, and fixed it twice');
   assert.equal(api.revisedLabel('unsupported_claim_unchecked'),
     'revised: the check found a claim the notes did not support (fix not re-checked)');
+});
+
+test('the draft of a failed attempt goes, so the next attempt can show its own', () => {
+  const c = conversation();
+  api.showDraft(c, { correlation_id: 'corr-9', draft_text: 'first try' }, { document: doc });
+  assert.equal(api.dropDraft(c, 'corr-other'), false);
+  assert.equal(api.dropDraft(c, 'corr-9'), true);
+  assert.equal(c.children.length, 1);
+  const second = api.showDraft(c, { correlation_id: 'corr-9', draft_text: 'second try' }, { document: doc });
+  assert.match(second.textContent, /second try/);
 });

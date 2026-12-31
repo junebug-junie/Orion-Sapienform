@@ -117,7 +117,7 @@ def test_reading_turn_published_to_nobody_waits_out_the_deploy_and_completes():
         assert parked["hold"]["retry_at"] == (world.now + timedelta(seconds=60)).isoformat()
         assert world.releases == ["listener_absent"], "the hold is handed back during the wait"
         assert ("run.listener_wait", {"waits": 1, "case": PUBLISHED_TO_NOBODY, "retry_at": parked["hold"]["retry_at"],
-                                      "error": NOBODY}) in world.events
+                                      "error": NOBODY, "attempts_spent": 0}) in world.events
         assert not parked.get("listener_in_flight_resends"), "a publish-time wait is not an in-flight re-send"
         snap = await graph.aget_state(CFG)
         assert snap.next == ("resource_wait",)
@@ -187,7 +187,7 @@ def test_reading_turn_lost_in_flight_waits_resends_and_completes():
         assert parked["last_error"].startswith("listener_wait_in_flight:1/2: ")
         assert world.releases == ["listener_absent"]
         assert ("run.listener_wait", {"waits": 1, "case": LOST_IN_FLIGHT, "retry_at": parked["hold"]["retry_at"],
-                                      "error": AWAITING}) in world.events
+                                      "error": AWAITING, "attempts_spent": 0}) in world.events
         assert (await graph.aget_state(CFG)).next == ("resource_wait",)
 
         world.now += timedelta(seconds=59)
@@ -577,7 +577,7 @@ def _graph_states():
 def test_every_graph_that_can_wait_declares_its_counter(state_cls, waiting):
     # LangGraph silently drops an undeclared key: the count would read 1 forever and the cap never trip.
     assert "listener_waits" in state_cls.__annotations__
-    if state_cls.__name__ == "ReadingState":   # the one workflow that re-sends in-flight turns
+    if state_cls.__name__ in ("ReadingState", "HarnessSmokeState"):   # the workflows that re-send in-flight turns
         assert "listener_in_flight_resends" in state_cls.__annotations__
     assert "hold" in state_cls.__annotations__
     if waiting == "retrying":
@@ -611,9 +611,10 @@ def test_self_sense_unheard_question_waits_then_is_answered_without_spending_an_
         world.grant()
         done = await world.graph(saver).ainvoke(Command(resume=True), SS_CFG)
         # max_attempts=1 in this World: had the unheard turn spent an attempt, its question was given up.
-        assert done["status"] == "completed" and len(world.published) == 4
+        from orion.schemas.self_sense import SELF_SENSE_QUESTIONS
+        assert done["status"] == "completed" and len(world.published) == len(SELF_SENSE_QUESTIONS)
         assert all(not a.get("error") for a in done["answers"].values())
-        assert len(world.turn_calls) == 5
+        assert len(world.turn_calls) == len(SELF_SENSE_QUESTIONS) + 1   # one unheard try, then each question
 
     asyncio.run(scenario())
 
@@ -622,6 +623,12 @@ def test_every_graph_that_opts_into_in_flight_resends_declares_its_counter():
     # LangGraph drops an undeclared key: the in-flight count would read 1 forever and the cap never trip.
     app_dir = Path(__file__).resolve().parents[1] / "app"
     opted = [f for f in sorted(app_dir.glob("*.py")) if "in_flight_resends=" in f.read_text()]
-    assert [f.name for f in opted] == ["reading_graph.py"], "a new opt-in needs its own safety review"
+    # harness_smoke_graph.py: session_roundup.orion_turn only (#4127); nothing leaves Hub until it applies a
+    # completed run, so a re-sent round-up turn duplicates nothing.
+    # admitted_graph.py: the wonder line only. Every turn is saved before the next is asked, and a finished sitting run
+    # again gives back how it ended (Hub's execute_wonder_sitting_run). Its state is declared in graph.py.
+    assert [f.name for f in opted] == ["admitted_graph.py", "harness_smoke_graph.py", "reading_graph.py"], \
+        "a new opt-in needs its own safety review"
     for f in opted:
-        assert "    listener_in_flight_resends: int" in f.read_text(), f.name
+        declared = app_dir / "graph.py" if f.name == "admitted_graph.py" else f
+        assert "    listener_in_flight_resends: int" in declared.read_text(), f.name

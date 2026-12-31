@@ -10,13 +10,30 @@ on:
       - 'orion/schemas/telemetry/system_health.py'
       - 'orion/core/bus/bus_service_chassis.py'
       - '.github/workflows/mesh-guardian-tests.yml'
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
-          python-version: '3.12'
+          python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: |
+            services/orion-mesh-guardian/requirements.txt
+            requirements-dev.txt
       - run: pip install -r services/orion-mesh-guardian/requirements.txt -r requirements-dev.txt
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-mesh-guardian/requirements.txt
+            requirements-dev.txt
       - run: python -m pytest services/orion-mesh-guardian/tests services/orion-mesh-guardian/evals -q

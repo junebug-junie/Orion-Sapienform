@@ -87,8 +87,13 @@ services:
     #
     # Compose's top-level `gpus:` key only accepts the literal 'all' --
     # confirmed live 2026-08-22. Per-device pinning needs the
-    # deploy.resources.reservations.devices form. The NVIDIA runtime accepts
-    # an index, a PCI bus id, or a GPU UUID in device_ids.
+    # deploy.resources.reservations.devices form. With `runtime: nvidia`
+    # device_ids takes an index or a GPU UUID; a PCI bus id does not start.
+    # `runtime: nvidia` is what puts the GPU on systemd's device list for this
+    # container. Without it, the next `systemctl daemon-reload` on the host takes
+    # the GPU away while the container keeps running (issue #5345). Gate:
+    # tests/test_compose_gpu_runtime.py.
+    runtime: nvidia
     deploy:
       resources:
         reservations:

@@ -20,11 +20,33 @@ Spec: `docs/superpowers/specs/2026-10-22-people-one-record-design.md`.
 
 The writer is `services/orion-sql-writer/app/person_record.py` (runs inside the camera individuals cycle).
 
+### Animals (2026-12-17)
+
+An animal the interlocutor knows by name has a card too: `role: animal` in
+`config/person_model/people.yaml` (the only place to add one). `merged_into`
+there joins a second name to the one kept, the first time the row is made.
+
+- An animal never gets a camera link. A person-kind camera cluster that carries
+  its name is reported as the conflict `animal_name`, and no person is made.
+- An animal's sighting is a walkway story where the interlocutor's latest answer names it
+  (`services/orion-hub/scripts/people_routes.py`).
+- Its name is never read as a person's, and its age never gives an age band
+  (`vision_person_model.py`), or a dog of 5 would read as a child.
+
+### Which card may hold which category
+
+`only_for` in `categories.yaml` lists the roles whose cards may hold a category
+(none listed = every card). An animal is asked only where there is an
+`about_animal` question. `sexuality` is only for the interlocutor (2026-12-17:
+nobody else is asked or recorded). Ask `categories_for(role)`, not
+the whole list. The writer takes a fact its card may not hold off the card and
+withdraws the open question about it. Orion's own card may hold gender and goals.
+
 ## What exists (P1 + P2, dry run only)
 
 | File | What it does |
 |---|---|
-| `person.py` | `PersonRefV1` loader, stated-only pronouns, `possessive()` (falls back to the name, never guesses) |
+| `person.py` | `PersonRefV1` loader, stated-only pronouns, `possessive()` (falls back to the name, never guesses). `own_pronouns_line()` builds the "I chose they/them for myself on 2026-11-05." line that closes WHO YOU ARE in Orion's prompt (`orion/harness/prefix.py`). It needs a `chat_response` record of their own words that holds the stated pronouns and has a `stated_on` day (America/Denver); the newest one is used, and with none it renders nothing. The orion-harness-governor and orion-hub images must carry `people.yaml`: their builds fail without the line. `scripts/check_own_pronouns_evidence.py` checks the record against the live row, and with `--live --since <deploy end, UTC>` the newest turn |
 | `extract.py` | Pinned GLiNER extractor (`knowledgator/gliner-multitask-large-v0.5` @ `7a95e16803`, label "person name", threshold 0.85); replay-stable `PersonMentionV1` rows |
 | `normalize.py` | Folding, tokens, possessive heads, prompt-context keys harvested from the templates |
 | `linkage.py` + `linkage_config.yaml` | Two-threshold Fellegi-Sunter reducer: rule outcomes (topic / junk / facet), then a score; auto-merge above upper, auto-reject below lower, the band between goes to the interlocutor |

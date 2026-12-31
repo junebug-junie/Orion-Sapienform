@@ -1,12 +1,17 @@
 """Live eval: does the current-turn probe notice what Juniper shares, and only that?
 
-corr beab81a3: "I'll be pretty busy the next few days with work travel" came back
+corr beab81a3: a line about being away and busy for a few days came back
 from the probe as [] -- nothing for Orion to be curious about. The fix changed the
 probe's prompt/shape (items with a natural follow-up question, plus a
 wants_direct_answer judgement that replaced the policy's regexes). This eval runs
 the real prompt builder and the real parser against a real model and reports:
 
+The first share message is made up. Compare scores only between runs that used the same messages.
+
 - disclosure recall: share-turns that yield >=1 item with a follow-up question
+- the case this eval exists for (_MUST_HIT), on its own: it must yield such an item in more than
+  half of the repeats, or the run is a FAIL whatever the totals say. An error or an unparsed answer
+  counts as a miss. Its phrases and questions are printed in the verdict, to read by eye.
 - false alarms: control turns (tasks, status questions, filler) that yield any item
 - direct-answer accuracy on turns with an unambiguous label
 - parse failures, latency p50/p95 (compare against CURRENT_TURN_SIGNAL_PROBE_TIMEOUT_SEC)
@@ -60,8 +65,9 @@ from app.settings import settings  # noqa: E402
 # (set, kind, message, expected wants_direct_answer or None when ambiguous)
 # kind: "share" -> should yield an item with a question; "control" -> no items;
 # "mixed" -> a request AND something shared: items expected, direct True.
+_AWAY_AND_BUSY = "all quiet here. \n\nI'll be tied up most of this week with a choir tour, so there won't be many evenings left to work on you."  # made up
 _CASES: list[tuple[str, str, str, bool | None]] = [
-    ("tuning", "share", "so far so good. \n\nI'll be pretty busy the next few days with work travel, so won't have much time to do dev on you.", False),
+    ("tuning", "share", _AWAY_AND_BUSY, False),
     ("tuning", "share", "my sister's coming to stay this weekend", False),
     ("tuning", "share", "finally signed up for that pottery class", False),
     ("tuning", "share", "rough day. my manager and I got into it again", False),
@@ -84,6 +90,9 @@ _CASES: list[tuple[str, str, str, bool | None]] = [
     ("heldout", "control", "restart cortex-exec please", True),
     ("heldout", "control", "what do you think about recursion?", True),
 ]
+
+# Cases that must hit on their own: the totals can pass with one of them missing every time.
+_MUST_HIT = (_AWAY_AND_BUSY,)
 
 _RECALL_FLOOR = 0.8
 _FALSE_ALARM_CEILING = 0.2
@@ -136,6 +145,8 @@ def _run(lane, repeats: int) -> int:
     latencies: list[float] = []
     parse_failures = 0
     direct_total = direct_correct = 0
+    must_hits = {m: 0 for m in _MUST_HIT}
+    must_shown: dict[str, list] = {m: [] for m in _MUST_HIT}
     for _ in range(repeats):
         for case_set, kind, message, expected_direct in _CASES:
             s = stats.setdefault(case_set, {"share": 0, "share_hit": 0, "control": 0, "false_alarm": 0})
@@ -169,6 +180,9 @@ def _run(lane, repeats: int) -> int:
                 direct_total += 1
                 direct_correct += int(read["wants_direct_answer"] is expected_direct)
             shown = [(i["phrase"], i.get("natural_question")) for i in items]
+            if message in must_hits:
+                must_hits[message] += int(bool(with_question))
+                must_shown[message].extend(shown)
             print(
                 f"  [{verdict}] {case_set:7s} {message[:55]!r:60s} direct={read['wants_direct_answer']!s:5s} "
                 f"{elapsed:4.2f}s {shown}"
@@ -181,6 +195,12 @@ def _run(lane, repeats: int) -> int:
         fa = s["false_alarm"] / s["control"] if s["control"] else 0.0
         print(f"  {case_set:7s} disclosure recall {s['share_hit']}/{s['share']} = {recall:.2f}   false alarms {s['false_alarm']}/{s['control']} = {fa:.2f}")
         failed |= recall < _RECALL_FLOOR or fa > _FALSE_ALARM_CEILING
+    missed = [m for m, n in must_hits.items() if n * 2 <= repeats]
+    for m, n in must_hits.items():
+        print(f"  must hit [{'MISSED' if m in missed else 'OK'}] {n}/{repeats} repeats (needs more than half): {m[:55]!r}")
+        for phrase, question in must_shown[m]:
+            print(f"      {phrase!r} -> {question!r}")
+    failed |= bool(missed)
     direct_acc = direct_correct / direct_total if direct_total else 0.0
     print(f"  direct-answer accuracy {direct_correct}/{direct_total} = {direct_acc:.2f}")
     print(f"  parse failures {parse_failures}")
@@ -189,7 +209,8 @@ def _run(lane, repeats: int) -> int:
         p95 = ordered[min(len(ordered) - 1, int(round(0.95 * (len(ordered) - 1))))]
         print(f"  latency p50 {statistics.median(ordered):.2f}s  p95 {p95:.2f}s  (budget {settings.current_turn_signal_probe_timeout_sec}s)")
     failed |= direct_acc < _DIRECT_ACCURACY_FLOOR or parse_failures > 0
-    print(f"\nRESULT: {'FAIL' if failed else 'PASS'} (recall >= {_RECALL_FLOOR}, false alarms <= {_FALSE_ALARM_CEILING}, direct accuracy >= {_DIRECT_ACCURACY_FLOOR}, 0 parse failures)")
+    print(f"\nRESULT: {'FAIL' if failed else 'PASS'} (recall >= {_RECALL_FLOOR}, false alarms <= {_FALSE_ALARM_CEILING}, direct accuracy >= {_DIRECT_ACCURACY_FLOOR}, 0 parse failures, "
+          f"must-hit cases missed: {len(missed)} of {len(_MUST_HIT)})")
     return 1 if failed else 0
 
 

@@ -1,9 +1,9 @@
 """Attention patch 4b end to end against real Postgres: the real slow-rule opener (``_open_sighting_asks``) bids
 each candidate before its card opens, and obeys.
 
-Lifecycle on one throwaway schema: a vehicle candidate (Juniper answers 5 of 45) is held and gets no card while a
-person candidate is funded and opens, stamped ``want:<id>``; the held vehicle is not re-bid inside its backoff;
-a later re-bid funds it and it opens; the daily cap still stops a third card; the shadow loop's SQL (ASKS_SQL)
+Lifecycle on one throwaway schema: a candidate the market holds gets no card while another is funded and opens,
+stamped ``want:<id>``; the held one is not re-bid inside its backoff; a later re-bid funds it and it opens; a car,
+which is never asked about (2026-12-30), is never bid; the daily cap still stops a third card; the shadow loop's SQL (ASKS_SQL)
 reads the stamp, so it posts no second want; Juniper's own story card is in no history and never bids; ``shadow``
 opens first with no bid.
 
@@ -40,7 +40,7 @@ CREATE TABLE orion_ask (
     expires_at TIMESTAMPTZ, source_kind TEXT NOT NULL, source_ref TEXT NOT NULL,
     image_refs JSONB NOT NULL DEFAULT '[]'::jsonb, answer_detail JSONB);
 CREATE UNIQUE INDEX orion_ask_open_source_uidx ON orion_ask (source_kind, source_ref) WHERE status = 'open';
-CREATE TABLE vision_individual (individual_id TEXT PRIMARY KEY, kind TEXT NOT NULL, label TEXT,
+CREATE TABLE vision_individual (individual_id TEXT PRIMARY KEY, kind TEXT NOT NULL, stream_id TEXT NOT NULL DEFAULT 'walkway', label TEXT,
     stationary BOOLEAN NOT NULL DEFAULT false, sighting_count INT NOT NULL DEFAULT 0, distinct_days INT NOT NULL DEFAULT 0);
 CREATE TABLE vision_individual_sighting (sighting_id TEXT PRIMARY KEY, individual_id TEXT, started_at TIMESTAMPTZ,
     ended_at TIMESTAMPTZ, thumb_ref TEXT, zone_no_embed BOOLEAN NOT NULL DEFAULT false, face_thumb_ref TEXT,
@@ -51,9 +51,10 @@ CREATE TABLE want_ledger (decision_id TEXT PRIMARY KEY, want_id TEXT NOT NULL, f
 
 TZ = ZoneInfo("America/Denver")
 NOW = datetime(2026, 11, 13, 14, 0, 53, tzinfo=timezone.utc)      # 07:00 MST, the morning batch
-VEHICLE = "420762ba8f4b4e28af57ffe1e66c2889"
+BUSY = "420762ba8f4b4e28af57ffe1e66c2889"
 PERSON = "1f0c6bfb55b5491992dcf7c77865ffc5"
-OTHER_VEHICLE = "8ac2822b05494132af491d488c9ce267"
+OTHER = "8ac2822b05494132af491d488c9ce267"
+CAR = "c4f0b1d2a3e44f55861728394a5b6c7d"
 CFG = IndividualsConfig(ask_daily_cap=2, local_tz="America/Denver")
 
 
@@ -100,14 +101,17 @@ def _past_ask(c, ask_id, iid, at, *, refs=None, detail=None, status="answered"):
                "r": iid, "d": None if detail is None else json.dumps(detail)})
 
 
-def _seed(c):
-    _individual(c, VEHICLE, "vehicle", 30, 6)
-    _individual(c, OTHER_VEHICLE, "vehicle", 20, 5)
+def _seed(c, *, sighting_history=True):
+    _individual(c, CAR, "vehicle", 40, 6)          # would rank first; the opener never proposes a car
+    _individual(c, BUSY, "person", 30, 6)
+    _individual(c, OTHER, "person", 20, 5)
     _individual(c, PERSON, "person", 12, 5)
-    # 30 days of past Orion-made asks about other individuals (the salience history; 25 >= 20).
+    # 30 days of past Orion-made asks about other individuals (the salience history; 25 >= 20). With
+    # ``sighting_history`` four in five are this opener's rule, over the rule floor's 2% (issue #3381); without it
+    # all are the old car cards, so the rule has no open this week.
     for i in range(25):
         hid = f"hist{i:02d}"
-        _individual(c, hid, "person", 2 + i % 7, 1)
+        _individual(c, hid, "vehicle" if i % 5 == 0 or not sighting_history else "person", 2 + i % 7, 1)
         _past_ask(c, f"ask-h{i}", hid, NOW - timedelta(days=3, minutes=i))
     # Juniper's own walkway-story card: in no history, never bids.
     _past_ask(c, "ask-juniper", "story1", NOW - timedelta(days=2),
@@ -125,14 +129,14 @@ def _seed(c):
 
 
 class Market:
-    """Funds an ask whose expected answer is at least ``line`` (the market's rank, simplified), holds the rest."""
+    """Holds the individuals in ``hold``, funds the rest."""
 
-    def __init__(self, line=0.5):
-        self.line, self.wants = line, []
+    def __init__(self, *hold):
+        self.hold, self.wants = {f"vision_individual:{x}" for x in hold}, []
 
     def __call__(self, want):
         self.wants.append(want)
-        ok = want.outcome_value is not None and want.outcome_value >= self.line
+        ok = want.object_ref not in self.hold
         return WantDecisionV1.model_validate({
             "want_id": want.want_id, "family": want.family, "producer": want.producer, "tier": 2, "verb": "ask",
             "decision_id": f"{want.want_id}@{len(self.wants)}", "decided_at": NOW.isoformat(), "shadow": True,
@@ -146,6 +150,7 @@ def _state(monkeypatch):
     ab.reset_state()
     monkeypatch.setattr(settings, "orion_physiology_bid_camera_asks", "on")
     monkeypatch.setattr(settings, "sql_writer_act_camera_asks_enabled", True)
+    monkeypatch.setattr(settings, "orion_camera_ask_rule_floor_enabled", True)
     yield
     ab.reset_state()
 
@@ -164,14 +169,14 @@ def _cards(c):
                           "ORDER BY created_at")).mappings().all()
 
 
-def test_held_vehicle_gets_no_card_funded_person_opens_then_a_later_rebid_opens_the_vehicle(conn, monkeypatch):
+def test_a_held_ask_gets_no_card_a_funded_one_opens_then_a_later_rebid_opens_the_held_one(conn, monkeypatch):
     _seed(conn)
-    market = Market(line=0.5)
+    market = Market(BUSY, OTHER)
     opened = _open(conn, NOW, market, monkeypatch)
-    # Candidates in the opener's order (moving sightings desc): VEHICLE (30), OTHER_VEHICLE (20), PERSON (12).
-    assert [w.object_ref for w in market.wants] == [f"vision_individual:{x}" for x in (VEHICLE, OTHER_VEHICLE, PERSON)]
+    # Candidates in the opener's order (moving sightings desc): BUSY (30), OTHER (20), PERSON (12). Never CAR (40).
+    assert [w.object_ref for w in market.wants] == [f"vision_individual:{x}" for x in (BUSY, OTHER, PERSON)]
     m = 9 / 50                                   # the seeded family: vehicles 5 of 45 + people 4 of 5 answered
-    assert [w.outcome_value for w in market.wants] == pytest.approx([(5 + 2 * m) / 47] * 2 + [(4 + 2 * m) / 7])
+    assert [w.outcome_value for w in market.wants] == pytest.approx([(4 + 2 * m) / 7] * 3)
     assert [o["source_ref"] for o in opened] == [PERSON]
     cards = _cards(conn)
     assert [r["source_ref"] for r in cards] == [PERSON]
@@ -180,7 +185,7 @@ def test_held_vehicle_gets_no_card_funded_person_opens_then_a_later_rebid_opens_
     rows = conn.execute(text(ASKS_SQL), {"since": NOW - timedelta(days=30), "until": NOW}).mappings().all()
     assert "ask-juniper" not in {r["ask_id"] for r in rows} and len(rows) == 25   # the 25 past Orion-made asks
 
-    # Next opener tick, 60 s later: both vehicles are in their backoff -> no bid, no card.
+    # Next opener tick, 60 s later: both held ones are in their backoff -> no bid, no card.
     _open(conn, NOW + timedelta(seconds=60), market, monkeypatch)
     assert len(market.wants) == 3 and len(_cards(conn)) == 1
 
@@ -189,32 +194,46 @@ def test_held_vehicle_gets_no_card_funded_person_opens_then_a_later_rebid_opens_
                      .mappings().all(), now=NOW + timedelta(minutes=5), lookback=timedelta(hours=24))
     assert [(p["ask_id"] == cards[0]["ask_id"], p["bid_want"]) for p in plan] == [(True, market.wants[2].want_id)]
 
-    # After the backoff the market has changed its mind (the line falls under the vehicles' 0.114): the vehicle re-bids
-    # as the SAME want and
-    # opens. The daily cap (2) is then full, so the other vehicle is not even bid.
-    market.line = 0.1
+    # After the backoff the market has changed its mind: BUSY re-bids as the SAME want and opens. The daily cap (2)
+    # is then full, so OTHER is not even bid.
+    market.hold = set()
     t = NOW + timedelta(seconds=601)
     _open(conn, t, market, monkeypatch)
-    assert [r["source_ref"] for r in _cards(conn)] == [PERSON, VEHICLE]
+    assert [r["source_ref"] for r in _cards(conn)] == [PERSON, BUSY]
     assert market.wants[3].want_id == market.wants[0].want_id and market.wants[3].opened_at == NOW
     assert len(market.wants) == 4
     assert _open(conn, t + timedelta(seconds=601), market, monkeypatch) == []
 
 
+def test_a_rule_with_no_open_this_week_opens_through_the_floor_once_then_holds(conn, monkeypatch):
+    """Issue #3381 against real Postgres and the real opener: no ask of this rule opened this week, so the
+    first held candidate opens through the rule floor (stamped: the market answered); that open is counted at once, so
+    the second held one (1 of 26 opens, 3.8%, over 2%) stays held; the funded person still opens."""
+    _seed(conn, sighting_history=False)
+    market = Market(BUSY, OTHER)
+    opened = _open(conn, NOW, market, monkeypatch)
+    assert sorted(o["source_ref"] for o in opened) == sorted([BUSY, PERSON])
+    cards = {r["source_ref"]: r for r in _cards(conn)}          # same created_at: no order between them
+    assert set(cards) == {BUSY, PERSON}
+    assert bid_want_ref(cards[BUSY]["evidence_refs"]) == market.wants[0].want_id
+    held = ab.held_snapshot()
+    assert len(held) == 1 and next(iter(held.values())).n_held == 1          # OTHER
+
+
 def test_shadow_mode_opens_first_with_no_bid(conn, monkeypatch):
     _seed(conn)
     monkeypatch.setattr(settings, "orion_physiology_bid_camera_asks", "shadow")
-    market = Market(line=0.5)
+    market = Market()
     opened = _open(conn, NOW, market, monkeypatch)
     assert market.wants == []
-    assert [o["source_ref"] for o in opened] == [VEHICLE, OTHER_VEHICLE]        # today's order, today's cap
+    assert [o["source_ref"] for o in opened] == [BUSY, OTHER]        # today's order, today's cap
     assert all(bid_want_ref(r["evidence_refs"]) is None for r in _cards(conn))
 
 
 def test_market_down_opens_unstamped_so_the_shadow_loop_still_records_one_want(conn, monkeypatch):
     _seed(conn)
     opened = _open(conn, NOW, lambda want: None, monkeypatch)
-    assert [o["source_ref"] for o in opened] == [VEHICLE, OTHER_VEHICLE]
+    assert [o["source_ref"] for o in opened] == [BUSY, OTHER]
     plan = plan_asks(conn.execute(text(ASKS_SQL), {"since": NOW - timedelta(days=31), "until": NOW + timedelta(minutes=5)})
                      .mappings().all(), now=NOW + timedelta(minutes=5), lookback=timedelta(hours=24))
     assert len(plan) == 2 and all(p["bid_want"] is None for p in plan)
@@ -224,7 +243,7 @@ def test_shadow_loop_sql_one_want_per_card_stamped_late_decided_or_neither(conn,
     """The shadow loop's reads against real Postgres: a stamped card posts nothing; an unstamped card whose
     bid-at-open the market recorded anyway (client timeout) posts nothing; an unstamped card with no row posts one."""
     _seed(conn)
-    _open(conn, NOW, lambda want: None, monkeypatch)                    # market down: both vehicles open unstamped
+    _open(conn, NOW, lambda want: None, monkeypatch)                    # market down: both open unstamped
     cards = _cards(conn)
     late = cards[0]["ask_id"]
     conn.execute(text("INSERT INTO want_ledger VALUES ('d1', 'w1', 'vision.ask', :p, 'funded', 'net_positive', :t, "

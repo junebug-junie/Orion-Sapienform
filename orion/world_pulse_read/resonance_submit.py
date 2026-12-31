@@ -2,6 +2,7 @@
 from __future__ import annotations
 import json
 import logging
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from uuid import NAMESPACE_URL, uuid5
 import httpx
@@ -58,8 +59,12 @@ async def reconcile(conn, *, cfg, graph_url, bus, source, durable_url, lane="age
             response.raise_for_status()
             await conn.execute("UPDATE reading_resonance SET submitted_at=coalesce(submitted_at,$2) WHERE run_id=$1",
                                request.run_id, now)
-            logger.info("reading_resonance_submitted seed=%s run=%s candidates=%d", request.brief.packet.seed_id,
-                        request.run_id, len(request.brief.packet.candidates))
+            brief, threads = request.brief, request.brief.retrieval_basis.get("open_threads") or {}
+            # "No related thread" and "few threads were searchable" must not look the same.
+            logger.info("reading_resonance_submitted seed=%s run=%s candidates=%d kinds=%s threads_eligible=%s "
+                        "threads_not_indexed=%s", brief.packet.seed_id, request.run_id, len(brief.packet.candidates),
+                        dict(Counter(c.ref_kind for c in brief.packet.candidates)), threads.get("eligible"),
+                        threads.get("not_indexed"))
     if client is not None:
         await submit(client)
     else:

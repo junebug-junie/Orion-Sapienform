@@ -31,6 +31,11 @@ from orion.schemas.cortex.contracts import CortexChatResult, CortexClientResult 
 from scripts.api_routes import ContainerBringupRequest, api_debug_container_bringup  # noqa: E402
 
 
+from types import SimpleNamespace  # noqa: E402
+
+_LOCAL = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"))  # the guard refuses Docker-network callers
+
+
 class _FakeCortexClient:
     def __init__(self, *, skill_result: dict | None = None, ok: bool = True) -> None:
         self.requests = []
@@ -60,7 +65,7 @@ def test_dispatch_threads_service_into_skill_args(monkeypatch) -> None:
     client = _FakeCortexClient(skill_result={"service": "orion-widget", "status": "healthy"})
     monkeypatch.setattr(hub_main, "cortex_client", client)
 
-    result = asyncio.run(api_debug_container_bringup(ContainerBringupRequest(service="orion-widget")))
+    result = asyncio.run(api_debug_container_bringup(ContainerBringupRequest(service="orion-widget"), _LOCAL))
 
     assert result["ok"] is True
     assert result["service"] == "orion-widget"
@@ -76,7 +81,7 @@ def test_dispatch_rejects_empty_service(monkeypatch) -> None:
     monkeypatch.setattr(hub_main, "cortex_client", _FakeCortexClient())
 
     with pytest.raises(HTTPException) as exc_info:
-        asyncio.run(api_debug_container_bringup(ContainerBringupRequest(service="   ")))
+        asyncio.run(api_debug_container_bringup(ContainerBringupRequest(service="   "), _LOCAL))
     assert exc_info.value.status_code == 422
 
 
@@ -86,7 +91,7 @@ def test_dispatch_raises_503_when_cortex_client_unavailable(monkeypatch) -> None
     monkeypatch.setattr(hub_main, "cortex_client", None)
 
     with pytest.raises(HTTPException) as exc_info:
-        asyncio.run(api_debug_container_bringup(ContainerBringupRequest(service="orion-widget")))
+        asyncio.run(api_debug_container_bringup(ContainerBringupRequest(service="orion-widget"), _LOCAL))
     assert exc_info.value.status_code == 503
 
 
@@ -96,6 +101,6 @@ def test_dispatch_surfaces_not_ok_result(monkeypatch) -> None:
     client = _FakeCortexClient(skill_result={"status": "blocked", "policy_blocked": True}, ok=False)
     monkeypatch.setattr(hub_main, "cortex_client", client)
 
-    result = asyncio.run(api_debug_container_bringup(ContainerBringupRequest(service="orion-widget")))
+    result = asyncio.run(api_debug_container_bringup(ContainerBringupRequest(service="orion-widget"), _LOCAL))
     assert result["ok"] is False
     assert result["skill_result"]["status"] == "blocked"

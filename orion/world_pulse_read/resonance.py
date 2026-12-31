@@ -73,9 +73,6 @@ class PoolDoc:
     store: str
     excerpt: str
     neighborhood: tuple[ResonanceNeighborV1, ...] = ()
-    # Open concern arcs (1 open on 2026-10-13) are what Orion and Juniper are in the middle
-    # of: offered without the similarity floor, still inside their kind's budget.
-    floorless: bool = False
 
 
 @dataclass(frozen=True)
@@ -121,7 +118,7 @@ def build_packet(
     """Deterministic: same read, same scored pool -> same packet.
 
     Per kind, best rank first: drop excluded refs (the read itself, its root request),
-    drop below-floor candidates (except floorless docs), dedup identical excerpts
+    drop below-floor candidates, dedup identical excerpts
     (Chroma holds duplicate crystallization rows), take up to the kind's budget.
     """
     budget = KIND_BUDGET if budget is None else budget
@@ -130,7 +127,7 @@ def build_packet(
     for s in scored:
         if s.doc.ref_kind not in budget or s.doc.ref_id in excluded:
             continue
-        if not s.doc.floorless and s.centered_cos < floor:
+        if s.centered_cos < floor:
             continue
         by_kind.setdefault(s.doc.ref_kind, []).append(s)
     candidates: list[ResonanceCandidateV1] = []

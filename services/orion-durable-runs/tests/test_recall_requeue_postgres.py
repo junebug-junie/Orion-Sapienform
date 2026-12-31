@@ -29,7 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from orion.schemas.durable_run import DurableRunRequestV1  # noqa: E402
 from orion.schemas.gpu_pool import GpuLeaseReplyV1, GpuLeaseRequestV1, GpuPoolControlV1  # noqa: E402
 from orion.schemas.self_sense import SELF_SENSE_QUESTIONS  # noqa: E402
-from pool_fixture import CFG, InProcessPool  # noqa: E402
+from pool_fixture import CFG, PRE_H7, InProcessPool  # noqa: E402
 from test_admission_runtime_postgres import (  # noqa: E402
     DSN, occupy_agent, request, runtime, until, with_database,
 )
@@ -92,7 +92,7 @@ def test_curiosity_run_recalled_past_grace_three_times_keeps_its_hold_and_comple
     """Live ``HoldLost: gpu_hold_lost:unavailable:recall_grace_exceeded`` (and the two ``queued``
     failures before it): three recalls = three spent attempts on both sides = a failed run."""
     async def scenario(pool, saver, store):
-        gpu = await InProcessPool().boot()
+        gpu = await InProcessPool(cfg=PRE_H7).boot()
         blocker = await occupy_agent(gpu)
         await gpu.rt.control(GpuPoolControlV1(verb="lend", card="gpu0"))
         block = asyncio.Event()
@@ -157,7 +157,7 @@ def test_self_sense_run_recalled_past_grace_waits_for_a_hold_instead_of_failing(
     leave the run waiting (the same hold when the pool kept it; a fresh one when it ended it), then
     finish -- never ``run.failed`` with the live error string."""
     async def scenario(pool, saver, store):
-        gpu = await InProcessPool().boot()
+        gpu = await InProcessPool(cfg=PRE_H7).boot()
         blocker = await occupy_agent(gpu)
         await gpu.rt.control(GpuPoolControlV1(verb="lend", card="gpu0"))
         block = asyncio.Event()
@@ -195,7 +195,7 @@ def test_self_sense_run_recalled_past_grace_waits_for_a_hold_instead_of_failing(
 def test_a_step_that_never_fits_fails_at_the_take_back_limit_instead_of_replaying_forever():
     """DURABLE_RUNS_HOLD_MAX_TAKEBACKS bounds the replay loop (take-backs are not attempts)."""
     async def scenario(pool, saver, store):
-        gpu = await InProcessPool().boot()
+        gpu = await InProcessPool(cfg=PRE_H7).boot()
         blocker = await occupy_agent(gpu)
         await gpu.rt.control(GpuPoolControlV1(verb="lend", card="gpu0"))
         rt = runtime(pool, saver, store, asyncio.Event(), gpu=gpu, DURABLE_RUNS_HOLD_MAX_TAKEBACKS=1)

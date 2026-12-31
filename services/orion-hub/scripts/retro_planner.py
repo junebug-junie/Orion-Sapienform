@@ -38,6 +38,7 @@ async def choose(config, attempt):
         payload = ChatRequestPayload(messages=[LLMMessage(role='user', content=prompt)],
             route='metacog_background', options={'max_tokens': 256, 'purpose': 'retro_goal',
                 'skip_spark_candidate_publish': True,
+                'structured_output_method': 'json_object_only',
                 'chat_template_kwargs': {'enable_thinking': False}})
         envelope = BaseEnvelope(kind='llm.chat.request',
             source=ServiceRef(name='orion-hub-retro', version='1', node=config.NODE_NAME),
@@ -89,6 +90,8 @@ from orion.gpu_pool.shed_backoff import ShedBackoff, gateway_error_reason, gatew
 
 ZELDA_POLICY_ID = 'zelda-navigator-v1'
 ZELDA_ROUTE = 'metacog_background'   # solo leisure: nobody waiting, shed under heat
+# orion-llm-gateway pool_placement.LEASE_TURN_OPTION: the act id the gateway stamps on the GPU lease.
+LEASE_TURN_OPTION = 'gateway_lease_turn_id'
 # Co-play: Juniper is watching the game wait for each decision, a live turn like chat
 # (config/gpu_pool.yaml metacog_turn: interactive, never held by a heat shed).
 COPLAY_ROUTE = 'metacog_turn'
@@ -338,9 +341,9 @@ def _neighbour(room: int, d: str) -> Optional[int]:
 class RoomMemory:
     """The rooms this session walked through on a level Retro's atlas cannot record.
 
-    Retro reads the dungeon number from RAM only once that address is settled by a live probe
-    (services/orion-retro/app/zelda/observe.py VERDICTS 'level_dungeon': UNSETTLED), so inside every
-    dungeon ``level`` is 'unknown', the atlas writes nothing (atlas.py ``observe``) and its view has
+    Retro names the dungeon only in its own field, ``dungeon`` (it names doors for the action bets).
+    It leaves ``level`` 'unknown' there on purpose (services/orion-retro/app/zelda/observe.py VERDICTS
+    'level_dungeon': UNSETTLED), so inside every dungeon ``level`` is 'unknown', the atlas writes nothing (atlas.py ``observe``) and its view has
     no neighbours. Without neighbours every side looks never visited, every side is worth the same,
     the menu breaks the tie by N-S-E-W order, and Link walks 36 -> N -> 20 -> S -> 36 forever
     (live 2026-11-06: 676 decisions over two 30 min sessions, 0 new rooms, every prediction unknown).
@@ -480,8 +483,9 @@ def history_lines(history: Any) -> str:
 
 
 def observation_facts(observation: dict) -> dict:
-    """The observation without the wall grid (the map carries it)."""
-    return {k: v for k, v in observation.items() if k not in ('walls', 'terrain')}
+    """The observation without the wall grid (the map carries it) and without ``dungeon``, which only
+    names doors for the action bets (retro_experience.place_key)."""
+    return {k: v for k, v in observation.items() if k not in ('walls', 'terrain', 'dungeon')}
 
 
 # Live 2026-10-27: told "choose one of these", the model took the highest chance 10 of 10 times,
@@ -679,14 +683,18 @@ def check_decision(decision: Any) -> dict:
 
 
 async def _gateway_chat(config, prompt: str, *, max_tokens: int, route: str = ZELDA_ROUTE,
-                        turn_id: Optional[str] = None) -> tuple[dict, str]:
+                        turn_id: Optional[str] = None, lease_turn_id: Optional[str] = None) -> tuple[dict, str]:
     """One llm.chat.request on the local GPU route. Returns (result payload, ids): the envelope
     correlation (what the gateway log and the GPU lease carry), then this call's own id under a turn.
 
     ``turn_id``: the play act's correlation id. The gateway stamps the envelope's correlation id on
     its GPU lease, and the act ledger charges an act the leases that carry its correlation id
     (orion/grammar/act_ledger.py fill_close_cost), so the act pays for its planner calls. The reply
-    channel stays per call, so a late reply never reaches the next call."""
+    channel stays per call, so a late reply never reaches the next call.
+
+    ``lease_turn_id``: an act id that is not a UUID (the leisure play act, ``retro_self_start:<uuid>``), so it
+    cannot be the envelope's correlation id. It goes to the gateway as ``options["gateway_lease_turn_id"]``,
+    which the gateway stamps on the GPU lease instead of the envelope id (issue #4740)."""
     from orion.core.bus.async_service import OrionBusAsync
     from orion.core.bus.bus_schemas import BaseEnvelope, ChatRequestPayload, LLMMessage, ServiceRef
     bus = OrionBusAsync(str(config.ORION_BUS_URL))
@@ -698,7 +706,8 @@ async def _gateway_chat(config, prompt: str, *, max_tokens: int, route: str = ZE
         payload = ChatRequestPayload(messages=[LLMMessage(role='user', content=prompt)],
             route=route, options={'max_tokens': max_tokens, 'purpose': 'retro_goal_v2',
                 'skip_spark_candidate_publish': True,
-                'chat_template_kwargs': {'enable_thinking': False}})
+                'chat_template_kwargs': {'enable_thinking': False},
+                **({LEASE_TURN_OPTION: lease_turn_id} if lease_turn_id else {})})
         envelope = BaseEnvelope(kind='llm.chat.request',
             source=ServiceRef(name='orion-hub-retro', version='2', node=config.NODE_NAME),
             correlation_id=correlation, reply_to=reply, payload=payload.model_dump(mode='json'))
@@ -714,7 +723,8 @@ async def _gateway_chat(config, prompt: str, *, max_tokens: int, route: str = ZE
 
 
 async def plan_zelda(config, decision: Any, atlas: Optional[dict], history: Any, *, chat=None,
-                     menu: Any = None, route: str = ZELDA_ROUTE, turn_id: Optional[str] = None) -> dict:
+                     menu: Any = None, route: str = ZELDA_ROUTE, turn_id: Optional[str] = None,
+                     lease_turn_id: Optional[str] = None) -> dict:
     """Answer one Retro decision with a GoalV2 body (without sponsor/generation/port/epoch).
 
     ``menu``: scored options from scripts.retro_experience (``Menu.for_planner()``), listed after the
@@ -723,6 +733,9 @@ async def plan_zelda(config, decision: Any, atlas: Optional[dict], history: Any,
 
     ``turn_id``: the play act's correlation id (a UUID string), so the act is charged this call's GPU
     lease. None: each call stands alone and no act pays for it.
+
+    ``lease_turn_id``: the leisure play act's correlation id (not a UUID), stamped on the GPU lease through
+    the gateway option instead of the envelope (``_gateway_chat``), so that act pays for this call.
 
     Raises PlannerBusy (another request in flight), PlannerRejected (nothing to answer, or the
     answer broke the contract), PlannerShed (GPU heat shed; ``details`` carries the pool's
@@ -749,7 +762,8 @@ async def plan_zelda(config, decision: Any, atlas: Optional[dict], history: Any,
                 limit = MENU_MAX_TOKENS if menu_lines(menu) and attempt == 1 else FULL_MAX_TOKENS
                 data, correlation = await (chat(config, prompt, max_tokens=limit) if chat else
                                            _gateway_chat(config, prompt, max_tokens=limit, route=route,
-                                                         turn_id=turn_id))
+                                                         turn_id=turn_id,
+                                                         **({'lease_turn_id': lease_turn_id} if lease_turn_id else {})))
             except PlannerError:
                 outcome = 'pool_unreachable'
                 raise

@@ -40,6 +40,8 @@ def test_build_heartbeat_chassis_uses_digester_settings() -> None:
     assert chassis.cfg.bus_enabled == s.orion_bus_enabled
     assert chassis.cfg.heartbeat_interval_sec == s.heartbeat_interval_sec
     assert chassis.cfg.health_channel == "orion:system:health"
+    assert chassis._heartbeat_details is not None
+    assert chassis._heartbeat_details()["causal_geometry"]["last_cycle"] is None
 
 
 @pytest.mark.asyncio

@@ -42,6 +42,9 @@ services:
       - VECTOR_HOST_EMBED_BACKEND=${VECTOR_HOST_EMBED_BACKEND:-vllm}
       - VECTOR_HOST_EMBEDDING_MODEL=${VECTOR_HOST_EMBEDDING_MODEL}
       - VECTOR_HOST_SEMANTIC_COLLECTION=${VECTOR_HOST_SEMANTIC_COLLECTION:-orion_main_store}
+      # Local cross-encoder behind POST /rerank (app/reranker.py, issue #3533).
+      - VECTOR_HOST_RERANK_MODEL=${VECTOR_HOST_RERANK_MODEL:-BAAI/bge-reranker-v2-m3}
+      - VECTOR_HOST_RERANK_DEVICE=${VECTOR_HOST_RERANK_DEVICE:-cuda}
       # VECTOR_HOST_CHAT_MESSAGE_COLLECTION / VECTOR_HOST_CHAT_TURN_COLLECTION
       # removed 2026-08-14: chat vector-upsert-to-Chroma killed (dead pipeline).
       - VECTOR_HOST_GPT_MESSAGE_COLLECTION=${VECTOR_HOST_GPT_MESSAGE_COLLECTION:-orion_chat_gpt}
@@ -66,10 +69,27 @@ services:
     ports:
       - "8320:8320"
 
+    # The reranker's GPU (issue #3533). The embedder stays on CPU.
+    # `runtime: nvidia` is what puts the GPU on systemd's device list for this
+    # container. Without it, the next `systemctl daemon-reload` on the host takes
+    # the GPU away while the container keeps running (issue #5345). Gate:
+    # tests/test_compose_gpu_runtime.py.
+    runtime: nvidia
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${VECTOR_HOST_RERANK_GPU_DEVICE_ID:-GPU-49b63420-2921-f98c-c1af-3de4dc4e9f69}"]
+              capabilities: [gpu]
+
     volumes:
       # Same tissue snapshot mount spark-introspector's docker-compose.yml
       # used -- see ORION_TISSUE_SNAPSHOT_PATH above.
       - ${ORION_DATA_ROOT:-/mnt/graphdb}/orion/spark:/mnt/graphdb/orion/spark
+      # Persistent Hugging Face cache (embedder + reranker weights, issue #3533): a recreate
+      # loads them from disk instead of downloading ~2.5 GB again.
+      - ${ORION_DATA_ROOT:-/mnt/graphdb}/orion/hf-cache:/root/.cache/huggingface
 
 networks:
   app-net:

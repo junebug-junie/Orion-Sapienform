@@ -63,7 +63,20 @@ def test_load_glossary_has_48_channels_matching_field_digester_channels_py():
     glossary = load_glossary()
     entries = glossary["entries"]
     # + node:prediction.room / node:prediction.body (forecast surprise, 2026-11-11): 58 -> 60.
-    assert len(entries) == 60
+    # - node:substrate.codebase prediction_error entry removed with the node (PE suite
+    #   rebuild, 2026-11-13, #3314): 60 -> 59. (node:substrate.chat was swapped 1:1 for
+    #   node:prediction.chat_turn the same day, no count change.)
+    # - node:substrate.biometrics removed, + node:prediction.body_joint / .room_joint added
+    #   (family A joint surprise, 2026-11-18, #3575): 59 -> 60.
+    # - node:substrate.execution removed (retire step 6, 2026-11-24, #3576): 60 -> 59.
+    # + node:prediction.street_rhythm (walkway rhythm forecast surprise, PE retire Patch 4,
+    #   2026-11-25): 59 -> 60.
+    # + node:substrate.room_arrival (issue #4537 / PR #4627): 60 -> 61.
+    # + node:substrate.feeling (Feeling Patch 2): 61 -> 62.
+    assert len(entries) == 62
+    assert not any(e.node == "node:substrate.biometrics" for e in entries)
+    assert not any(e.node == "node:substrate.execution" for e in entries)
+    assert not any(e.node == "node:substrate.codebase" for e in entries)
     assert not any(e.node == "node:substrate.harness_closure" for e in entries)
     names = {e.channel for e in entries}
     for retired in (
@@ -74,7 +87,14 @@ def test_load_glossary_has_48_channels_matching_field_digester_channels_py():
         "observer_failure_pressure",
     ):
         assert retired not in names
-    assert len(names) == 49, "a node-qualified entry must not introduce a new distinct channel name"
+    # +1 distinct name 2026-11-24 (PE retire Patch 2): the cabinet/strain/street alarms moved from
+    # prediction_error to their own node-qualified `alarm` channel. It is the only exception.
+    # +1 more 2026-11-24 (PE retire Patch 3): the two cameras moved to their own node-qualified
+    # `scene_change` channel. These two are the only exceptions.
+    assert "alarm" in names and "scene_change" in names
+    assert len(names - {"alarm", "scene_change"}) == 49, (
+        "a node-qualified entry must not introduce a new distinct channel name"
+    )
     assert "cpu_pressure" in names
     assert "reliability_pressure" in names
     assert "tension_deviation_pressure" in names
@@ -124,11 +144,11 @@ def test_load_glossary_categories_cover_all_seven_semantic_groups():
 def test_resolve_channel_entry_prefers_node_qualified_over_bare():
     """The whole point of version 2: a node's qualified entry must describe
     that node, not the generic bare "recent prediction missed reality"
-    meaning. (Pinned on bus_synaptic until its 2026-11 retirement.)"""
-    bus = resolve_channel_entry("prediction_error", "node:substrate.execution")
+    meaning. (Pinned on bus_synaptic, then execution, until their 2026-11 retirements.)"""
+    bus = resolve_channel_entry("prediction_error", "node:prediction.chat_turn")
     bare = resolve_channel_entry("prediction_error")
     assert bus is not None and bare is not None
-    assert bus.node == "node:substrate.execution"
+    assert bus.node == "node:prediction.chat_turn"
     assert bare.node is None
     assert bus.meaning != bare.meaning
     assert bus.trend_source

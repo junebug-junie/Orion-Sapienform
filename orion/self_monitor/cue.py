@@ -26,7 +26,7 @@ E2, E3 and the Temporal Self faculty arcs; re-exported here).
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Optional
+from typing import Iterable, Optional
 
 from orion.schemas.self_monitor import FacultyRecordV1, SelfTrackRecordCueV1
 from orion.self_monitor.names import named, plain_name
@@ -125,16 +125,21 @@ def _miss(record: FacultyRecordV1) -> float:
     return 1.0 - (record.reliability if record.reliability is not None else 1.0)
 
 
+def ranked_notable(records: Iterable[FacultyRecordV1]) -> list[FacultyRecordV1]:
+    """The failing or off faculties, worst first (the cue's order; the live self-state uses it too)."""
+    return sorted(
+        (r for r in records if r.status in NOTABLE),
+        key=lambda r: (NOTABLE.index(r.status), -_evidence_tier(r), -round(_miss(r), 6), -_evidence(r),
+                       r.faculty),
+    )
+
+
 def project_track_record_cue(view: SelfMonitorView, *, now: datetime,
                              max_chars: int = MAX_CHARS) -> SelfTrackRecordCueV1:
     """Never raises for a valid view; "" whenever nothing may be shown."""
     if not view.known:
         return SelfTrackRecordCueV1(rendered_at=now, skip_reason=view.reason, state_age_sec=view.age_sec)
-    notable = sorted(
-        (r for r in view.faculties.values() if r.status in NOTABLE),
-        key=lambda r: (NOTABLE.index(r.status), -_evidence_tier(r), -round(_miss(r), 6), -_evidence(r),
-                       r.faculty),
-    )
+    notable = ranked_notable(view.faculties.values())
     lines: list[str] = []
     shown: list[str] = []
     dropped = 0
@@ -162,4 +167,5 @@ def project_track_record_cue(view: SelfMonitorView, *, now: datetime,
                                 state_age_sec=view.age_sec)
 
 
-__all__ = ["MAX_CHARS", "named", "plain_name", "project_track_record_cue", "sentence", "window_phrase"]
+__all__ = ["MAX_CHARS", "named", "plain_name", "project_track_record_cue", "ranked_notable", "sentence",
+           "window_phrase"]

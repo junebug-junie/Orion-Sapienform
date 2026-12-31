@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import logging
+from pathlib import Path
+
 import pytest
 
 from app.grounding_capsule import (
@@ -75,6 +78,22 @@ def test_context_provenance_for_ctx_caches_on_ctx() -> None:
     assert second is first  # cache reused, not recomputed
 
 
+def test_the_capsule_records_the_definition_the_ctx_hydrated() -> None:
+    ctx = {
+        "orion_identity_summary": ["I am Oríon."],
+        "identity_kernel_source": "configured_yaml",
+        "orion_self_definition": {
+            "entry_id": "self-definition:abc",
+            "content": "I am a mesh.",
+            "version": 116,
+        },
+    }
+    capsule = build_grounding_capsule(ctx, pcr_ran=False)
+    assert capsule.provenance["self_definition"] == {"entry_id": "self-definition:abc", "version": 116}
+    bare = build_grounding_capsule({"orion_identity_summary": ["I am Oríon."]}, pcr_ran=False)
+    assert "self_definition" not in bare.provenance
+
+
 def test_build_grounding_capsule_identity_only_when_pcr_missing() -> None:
     ctx = {
         "orion_identity_summary": ["I am Oríon."],
@@ -94,11 +113,24 @@ def test_stance_slice_brief_from_step_text_extracts_mode_and_frame() -> None:
     text = (
         '{"imperative":"Stay present.","tone":"warm",'
         '"stance_harness_slice":{"task_mode":"reflective_dialogue",'
-        '"conversation_frame":"reflective","answer_strategy":"companion"}}'
+        '"conversation_frame":"reflective","interaction_regime":"relational",'
+        '"answer_strategy":"companion"}}'
     )
     brief = stance_slice_brief_from_step_text(text)
     assert brief["task_mode"] == "reflective_dialogue"
     assert brief["conversation_frame"] == "reflective"
+    assert brief["interaction_regime"] == "relational"
+    assert brief["needs_self_model_check"] is False
+
+
+def test_stance_slice_brief_from_step_text_keeps_self_model_flag() -> None:
+    text = (
+        '{"stance_harness_slice":{"task_mode":"identity_dialogue",'
+        '"conversation_frame":"identity_emergence","interaction_regime":"relational",'
+        '"needs_self_model_check":true,"answer_strategy":"check"}}'
+    )
+    brief = stance_slice_brief_from_step_text(text)
+    assert brief["needs_self_model_check"] is True
 
 
 def test_stance_slice_brief_from_step_text_tolerates_garbage() -> None:
@@ -138,19 +170,128 @@ async def test_assemble_ships_identity_only_capsule_when_pcr_raises(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_assemble_returns_none_when_flag_off() -> None:
+async def test_assemble_returns_none_when_flag_off(caplog) -> None:
     cfg = Settings(ORION_UNIFIED_GROUNDING_ENABLED=False)
     ctx: dict = {"orion_identity_summary": ["I am Oríon."]}
-    result = await assemble_stance_grounding(
-        bus=None,
-        source=None,
-        ctx=ctx,
-        correlation_id="c-1",
-        recall_cfg={},
-        stance_step_text="{}",
-        exec_settings=cfg,
-    )
+    with caplog.at_level(logging.INFO, logger="orion.cortex.grounding_capsule"):
+        result = await assemble_stance_grounding(
+            bus=None,
+            source=None,
+            ctx=ctx,
+            correlation_id="c-1",
+            recall_cfg={},
+            stance_step_text="{}",
+            exec_settings=cfg,
+        )
     assert result is None
     # Flag off ⇒ short-circuit before any stance-brief / PCR side effect on ctx.
     assert "grounding_capsule" not in ctx
     assert "chat_stance_brief" not in ctx
+    assert any(
+        "ORION_UNIFIED_GROUNDING_ENABLED" in rec.message and "enabled=false" in rec.message
+        for rec in caplog.records
+    )
+
+
+def test_cortex_exec_startup_names_the_grounding_flag() -> None:
+    text = (Path(__file__).resolve().parents[1] / "app" / "main.py").read_text()
+    assert "unified_grounding flag=ORION_UNIFIED_GROUNDING_ENABLED enabled=%s lane=%s" in text
+
+
+@pytest.mark.asyncio
+async def test_assemble_publishes_classification_from_stance_react_slice(monkeypatch) -> None:
+    """Hub path: stance_react text becomes a classification publish with
+    null anchors and the regime/mode the slice carried."""
+    from app import chat_stance
+
+    calls: list[dict] = []
+
+    def _spy(**kwargs):
+        calls.append(kwargs)
+
+    monkeypatch.setattr(chat_stance, "publish_chat_stance_belief_log_sync", _spy)
+    cfg = Settings(ORION_UNIFIED_GROUNDING_ENABLED=True, CHAT_PCR_ENABLED=False)
+    ctx: dict = {
+        "correlation_id": "corr-ground",
+        "orion_identity_summary": ["I am Oríon."],
+        "juniper_relationship_summary": [],
+        "response_policy_summary": [],
+        "identity_kernel_source": "configured_yaml",
+    }
+    text = (
+        '{"stance_harness_slice":{"task_mode":"reflective_dialogue",'
+        '"conversation_frame":"reflective","interaction_regime":"Relational"}}'
+    )
+    capsule = await assemble_stance_grounding(
+        bus=None,
+        source=None,
+        ctx=ctx,
+        correlation_id="corr-ground",
+        recall_cfg={},
+        stance_step_text=text,
+        exec_settings=cfg,
+    )
+    assert capsule is not None
+    assert ctx["chat_stance_brief"]["interaction_regime"] == "Relational"
+    assert ctx["chat_stance_brief"]["task_mode"] == "reflective_dialogue"
+    assert len(calls) == 1
+    kwargs = calls[0]
+    assert kwargs["ctx"] is ctx
+    assert kwargs["anchors"] is None
+    assert kwargs["degraded_producers"] is None
+    assert kwargs["lineage"] is None
+    assert kwargs["interaction_regime"] == "Relational"
+    assert kwargs["task_mode"] == "reflective_dialogue"
+    assert kwargs["raw_interaction_regime"] is None
+    assert kwargs["raw_task_mode"] is None
+    assert kwargs["classification_mutated"] is None
+
+
+@pytest.mark.asyncio
+async def test_assemble_skips_classification_when_slice_regime_and_mode_blank(monkeypatch) -> None:
+    from app import chat_stance
+
+    calls: list[dict] = []
+
+    def _spy(**kwargs):
+        calls.append(kwargs)
+
+    monkeypatch.setattr(chat_stance, "publish_chat_stance_belief_log_sync", _spy)
+    cfg = Settings(ORION_UNIFIED_GROUNDING_ENABLED=True, CHAT_PCR_ENABLED=False)
+    ctx: dict = {
+        "correlation_id": "corr-blank",
+        "orion_identity_summary": ["I am Oríon."],
+        "juniper_relationship_summary": [],
+        "response_policy_summary": [],
+        "identity_kernel_source": "configured_yaml",
+    }
+    text = (
+        '{"stance_harness_slice":{"task_mode":"","conversation_frame":"technical",'
+        '"interaction_regime":""}}'
+    )
+    capsule = await assemble_stance_grounding(
+        bus=None,
+        source=None,
+        ctx=ctx,
+        correlation_id="corr-blank",
+        recall_cfg={},
+        stance_step_text=text,
+        exec_settings=cfg,
+    )
+    assert capsule is not None
+    assert calls == []
+
+
+def test_a_context_that_leaves_the_track_record_out_reaches_the_motor_prompt_without_it(monkeypatch) -> None:
+    """orion-thought marks a look-back turn. Then the live self-state is not read, and the prompt the harness makes says nothing of it."""
+    from orion.harness.prefix import _format_grounding_self_block
+    from orion.self_state import operational as op
+    from orion.substrate.felt_state_reader import _hydrate_operational_self
+
+    monkeypatch.setattr(op, "read_operational_payload", lambda: {"state": None, "reason": "absent"})
+    for start, shown in (({}, True), ({op.OPERATIONAL_SELF_CTX_KEY: dict(op.LEFT_OUT)}, False)):
+        ctx = {"orion_identity_summary": ["I am Oríon."], **start}
+        _hydrate_operational_self(ctx, None)
+        capsule = build_grounding_capsule(ctx, pcr_ran=False)
+        assert ("HOW I AM RUNNING" in "\n".join(_format_grounding_self_block(capsule))) is shown
+        assert capsule.provenance["operational_self"]["reason"] == ("absent" if shown else "left_out")

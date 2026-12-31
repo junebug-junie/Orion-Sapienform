@@ -96,6 +96,18 @@ class HarnessGovernorSettings(BaseSettings):
         "orion:harness:run:cancel",
         alias="CHANNEL_HARNESS_RUN_CANCEL",
     )
+    # Hub hands over a message Juniper sent while a turn runs (app/interject_listener.py).
+    channel_harness_run_interject: str = Field(
+        "orion:harness:run:interject",
+        alias="CHANNEL_HARNESS_RUN_INTERJECT",
+    )
+    # A feeling that won Orion's attention reaches the run or chat they are in (app/feeling_offers.py). The motor's hook
+    # (orion/fcc/feeling_hook.py) reads the same switch from the environment.
+    feeling_noticed_enabled: bool = Field(True, alias="FEELING_NOTICED_ENABLED")
+    # Never in chat in these hours. The same keys, and the same rule, as Hub's outreach (orion/quiet_hours.py).
+    hub_endogenous_outreach_quiet_start_hour: int = Field(23, alias="HUB_ENDOGENOUS_OUTREACH_QUIET_START_HOUR")
+    hub_endogenous_outreach_quiet_end_hour: int = Field(8, alias="HUB_ENDOGENOUS_OUTREACH_QUIET_END_HOUR")
+    hub_endogenous_outreach_tz: str = Field("America/Denver", alias="HUB_ENDOGENOUS_OUTREACH_TZ")
     # Draft-first display (spec L8): the grounded draft, published before the
     # finalize judge when the Hub asks (HarnessRunRequestV1.draft_preview).
     channel_harness_run_draft_preview: str = Field(
@@ -148,6 +160,14 @@ class HarnessGovernorSettings(BaseSettings):
     orion_promise_ledger_enabled: bool = Field(True, alias="ORION_PROMISE_LEDGER_ENABLED")
 
     harness_fcc_mcp_enabled: bool = Field(False, alias="HARNESS_FCC_MCP_ENABLED")
+    # Epic 0b (PR #4453): emit dig/self_model into source_fetches. Default on
+    # (PR #4665): live has run it since the Epic 0b switch-on, prediction's
+    # fetches_outside settle already skips these rows, and Epic 1 depends on it.
+    # Read at tracker construct time from the environment
+    # (orion/harness/reading_receipts.py); mirrored here for operators.
+    harness_internal_source_fetches_enabled: bool = Field(
+        True, alias="HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED"
+    )
     harness_aitown_enabled: bool = Field(False, alias="HARNESS_AITOWN_ENABLED")
     # Semantic self-indexing MCPs — read at spawn time from the environment in
     # orion/harness/fcc_motor; mirrored here so operators see effective flags.
@@ -178,6 +198,12 @@ class HarnessGovernorSettings(BaseSettings):
     harness_fcc_setting_sources: str = Field(
         "user,local", alias="HARNESS_FCC_SETTING_SOURCES"
     )
+    # Orion's repo sub-agent via --agents (#3650), read directly from the
+    # environment by orion.fcc.claude_spawn.fcc_agents_argv; mirrored here so
+    # operators see the effective value.
+    harness_fcc_repo_agent_enabled: bool = Field(
+        True, alias="HARNESS_FCC_REPO_AGENT_ENABLED"
+    )
     # Auto-memory off for Hub chat-reply turns only, read directly from the
     # environment by orion.harness.fcc_motor.chat_auto_memory_disabled;
     # mirrored here so operators see the effective value.
@@ -205,14 +231,6 @@ class HarnessGovernorSettings(BaseSettings):
     # Chat-reply turns borrow a long-lived claude process instead of spawning one,
     # skipping ~3.4 s of MCP server start-up. Any pool failure falls back to the
     # per-turn spawn. false = every turn spawns, as before.
-    # Restart drain. On SIGTERM the worker stops taking new requests, then waits this long for
-    # turns already running to finish before cancelling the rest (the resume registry
-    # handles those). Live 2026-10-16: a redeploy killed a 229-step run at once. 0 = cancel
-    # at once, as before. Chat turns are short; the agent lane runs curiosity for ~40 min.
-    harness_shutdown_drain_sec_chat: float = Field(90.0, ge=0, le=3600, alias="HARNESS_SHUTDOWN_DRAIN_SEC_CHAT")
-    harness_shutdown_drain_sec_agent: float = Field(900.0, ge=0, le=3600, alias="HARNESS_SHUTDOWN_DRAIN_SEC_AGENT")
-    # Docker's wait before SIGKILL (compose `stop_grace_period`). Read here only to check it outlasts the drain.
-    harness_stop_grace_sec: float = Field(1000.0, ge=0, alias="HARNESS_STOP_GRACE_SEC")
     harness_fcc_chat_warm_pool_enabled: bool = Field(True, alias="HARNESS_FCC_CHAT_WARM_POOL_ENABLED")
     # Processes kept warm. 1 = observed chat concurrency (220 chat turns over 30
     # days, never two at once). Each one keeps its own MCP servers running.
@@ -256,6 +274,12 @@ class HarnessGovernorSettings(BaseSettings):
     # (D) embodiment: publish a deliberate approach intent on the turn correlation_id
     # after a finalized relational turn. Default-off, fail-open (never breaks a turn).
     embodiment_d_finalize_enabled: bool = Field(False, alias="EMBODIMENT_D_FINALIZE_ENABLED")
+
+    # Scratch wiki daily archive pass (Swing 3, spec 2026-12-25-orion-wiki-scratch-design.md).
+    # Deterministic, no LLM. Ships false until Swing 1 has live opens so new pages are not archived early.
+    orion_wiki_archive_enabled: bool = Field(False, alias="ORION_WIKI_ARCHIVE_ENABLED")
+    orion_wiki_archive_days: int = Field(30, ge=1, alias="ORION_WIKI_ARCHIVE_DAYS")
+    orion_wiki_archive_interval_sec: float = Field(86400.0, ge=0.0, alias="ORION_WIKI_ARCHIVE_INTERVAL_SEC")
 
 
 settings = HarnessGovernorSettings()

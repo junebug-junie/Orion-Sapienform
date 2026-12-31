@@ -5,6 +5,7 @@ walking that lease, the lend control POSTing the right verb, and the historical 
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -301,5 +302,69 @@ def test_gpu_pool_panel_emergency_stop_and_hold_refusal():
         page.click('button[data-verb="resume_actuation"]')
         page.wait_for_function("document.getElementById('controlStatus').textContent.includes('resume_actuation: ok')")
         assert posted[-1] == {"verb": "resume_actuation"}
+        assert errors == [], errors
+        browser.close()
+
+
+def test_gpu_pool_panel_shows_debug_lanes_and_ends_them():
+    """A gated debug lane is on the page for as long as Orion's work is kept off it: who, why, until when, and a button
+    that ends it. Accepting a model that is not the usual one needs the key, so the page offers no button for it."""
+    pytest.importorskip("playwright.sync_api")
+    from playwright.sync_api import sync_playwright
+
+    opened = {"role": "chat", "state": "open", "actor": "juniper", "purpose": "Tinfield <b>tasks</b>", "backend": "lapilli",
+              "opened_at": "2026-12-24T19:00:00Z", "expires_at": "2026-12-24T23:00:00Z"}
+    ended = {**opened, "state": "waiting_for_normal_model", "closed_at": "2026-12-24T20:00:00Z", "closed_by": "pool",
+             "close_reason": "idle", "normal_profile": "chat-profile", "expected_profile": "other-profile", "accepted_by": "juniper"}
+    template = (HUB / "templates" / "gpu_pool.html").read_text().replace("{{HUB_UI_ASSET_VERSION}}", "t")
+    script = (HUB / "static" / "js" / "gpu_pool.js").read_text()
+    current: dict = {"session": opened}
+    posted: list[dict] = []
+
+    def state():
+        s = current["session"]
+        return dict(STATE, shed={"debug_sessions": {"chat": s} if s else {}})
+
+    def handle(route):
+        url = route.request.url
+        if url.endswith("/gpu-pool"):
+            return route.fulfill(body=template, content_type="text/html")
+        if "/static/js/gpu_pool.js" in url:
+            return route.fulfill(body=script, content_type="application/javascript")
+        if "/api/gpu-pool/stream" in url:
+            frame = json.dumps({"version": 1, "state": state(), "events": []})
+            return route.fulfill(body=f"event: snapshot\ndata: {frame}\n\n", content_type="text/event-stream")
+        if "/api/gpu-pool/state" in url:
+            return route.fulfill(body=json.dumps(state()), content_type="application/json")
+        if "/api/gpu-pool/control" in url:
+            posted.append(json.loads(route.request.post_data))
+            current["session"] = ended
+            return route.fulfill(body=json.dumps({"ok": True, "reason": "closed", "detail": {}}),
+                                 content_type="application/json")
+        return route.fulfill(status=404, body="")
+
+    asked: list[str] = []
+    with sync_playwright() as p:
+        browser = getattr(p, os.environ.get("GPU_POOL_BROWSER", "chromium")).launch()
+        page = browser.new_page(viewport={"width": 390, "height": 800})
+        errors: list[str] = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.on("dialog", lambda d: (asked.append(d.message), d.accept()))
+        page.route("http://hub.test/**", handle)
+        page.goto("http://hub.test/gpu-pool")
+        page.wait_for_selector('#debugLanes [data-debug-open="true"] button')
+        text = page.inner_text("#debugLanes")
+        assert "Tinfield <b>tasks</b>" in text and "juniper" in text and "lapilli" in text and "Ends by itself at" in text
+        assert "debug lane: chat" in page.inner_text("#poolMode")
+        box = page.locator("#debugPanel").bounding_box()
+        assert box["x"] >= 0 and box["x"] + box["width"] <= 390, "the panel runs off a phone's screen"
+
+        page.click("#debugLanes button")
+        page.wait_for_selector('#debugLanes [data-debug-open="false"]')   # the next state frame
+        assert posted == [{"verb": "debug_close", "role": "chat"}]
+        text = page.inner_text("#debugLanes")
+        assert "Orion's work stays off it until other-profile is loaded there (accepted as its model by juniper)" in text and "idle" in text
+        assert page.locator("#debugLanes button").count() == 0
+        assert len(asked) == 1 and "End the debug session" in asked[0]
         assert errors == [], errors
         browser.close()

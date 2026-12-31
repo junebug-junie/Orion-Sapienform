@@ -7,7 +7,9 @@ per-connection `statement_timeout` GUC, fail-open, never raises to the caller.
 Read-only. This module never writes `vision_events`; `orion-vision-scribe` is
 its only writer.
 
-**Privacy.** Selects the narrative column and nothing else. `entities`, and any
+**Privacy.** Selects the narrative column and nothing else, plus the visit row's
+`who` (2026-12-23), which `orion/vision/room_visit.py` turns into words that can name
+only the person the camera's prior names. `entities`, and any
 future identity-bearing column, are deliberately not read -- see
 `PerceptionContextV1`'s docstring for the exposed-field contract. A percept is
 camera-derived content about a private home, so the cheapest way to keep that
@@ -25,12 +27,14 @@ from typing import Any, Mapping, NamedTuple, Sequence
 from sqlalchemy import bindparam, create_engine, text
 
 from orion.situational.street_material import (
+    NOT_CAMERA_CAPTION_SQL,
     REDUCER_EVENT_TYPES_SQL,
     dedupe_street_captions,
     split_caption_sql,
     street_caption_line,
 )
-from orion.vision.motion_story_gate import gate_passed, tally_from_counts
+from orion.vision.room_visit import LOOK, OPEN_VISITS_SQL, RoomVisit, current_visits
+from orion.vision.motion_story_gate import gate_passed, gate_verdicts_sql, tally_from_counts
 from orion.vision.walkway_rollup import LIVING_KINDS, count_range, local_midnight, split_note, window_peak
 
 logger = logging.getLogger(__name__)
@@ -42,6 +46,9 @@ _ENGINE_URL: str | None = None
 # slow database must degrade to "no percept" rather than delay a reply.
 _QUERY_STATEMENT_TIMEOUT_MS = 1500
 _CONNECT_TIMEOUT_SEC = 3
+DEFAULT_NAMED_SCENE_MAX_AGE_SEC = 1800.0
+DEFAULT_ROOM_SCENE_FRESH_SEC = 900.0
+CAPTION_MAX_CHARS = 240
 
 
 def _dsn() -> str:
@@ -93,7 +100,64 @@ def vision_events_legacy_cutoff() -> datetime:
     return ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
 
 
-def _room_percept_stmt():
+def named_scene_max_age_sec() -> float:
+    raw = (os.getenv("ORION_NAMED_SCENE_MAX_AGE_SEC") or "").strip()
+    if not raw:
+        return DEFAULT_NAMED_SCENE_MAX_AGE_SEC
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        logger.warning("bad ORION_NAMED_SCENE_MAX_AGE_SEC=%r; using default", raw)
+        return DEFAULT_NAMED_SCENE_MAX_AGE_SEC
+
+
+def format_named_scene_age_wording(
+    narrative: str,
+    *,
+    observed_at: datetime,
+    now: datetime,
+    max_age_sec: float,
+) -> str:
+    """Past vs now wording for named_scene rows (issue #4537 patch 4)."""
+    if observed_at.tzinfo is None:
+        observed_at = observed_at.replace(tzinfo=timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    age = max(0.0, (now - observed_at).total_seconds())
+    text = str(narrative or "").strip()
+    if age <= max_age_sec:
+        mins = int(age // 60)
+        if mins <= 0:
+            return f"just now: {text}"
+        return f"{mins} min ago: {text}"
+    # Past the hard cutoff: callers should not show these; if they do, date + clock.
+    stamp = observed_at.astimezone(now.tzinfo).strftime("%Y-%m-%d %H:%M")
+    return f"Earlier, on {stamp}: {text}"
+
+
+def _named_scene_stmt():
+    from sqlalchemy import DateTime, Text, bindparam
+
+    # Portable across Postgres (live) and SQLite (unit tests): bind min_created_at
+    # from Python instead of make_interval; grounded flag as JSON text 'true'.
+    # The CAST is required: entities is jsonb live, and Postgres has no LIKE for
+    # jsonb (issue #4901).
+    # Hard cutoff matches ORION_NAMED_SCENE_MAX_AGE_SEC (Orion PR #4627 q3).
+    return (
+        text(
+            "SELECT narrative, created_at FROM vision_events "
+            "WHERE event_type = 'named_scene' AND narrative IS NOT NULL AND narrative <> '' "
+            "AND stream_id IN :stream_ids "
+            "AND CAST(entities AS TEXT) LIKE '%\"grounded\": true%' "
+            "AND created_at > :min_created_at "
+            "ORDER BY created_at DESC LIMIT 1"
+        )
+        .bindparams(bindparam("stream_ids", expanding=True))
+        .columns(narrative=Text, created_at=DateTime(timezone=True))
+    )
+
+
+def _room_percept_stmt(*, described_only: bool = False):
     """Newest narrated row from a ROOM camera.
 
     `vision_events` is shared by every camera: the council narrates the
@@ -105,14 +169,32 @@ def _room_percept_stmt():
     (`vision_events_legacy_cutoff`) -- they all came from the room cameras,
     the only ones that existed then. A NULL row after the cutoff is refused.
 
+    Three kinds of room-camera row are not the room percept (Orion, PR #5160):
+    reducer grades; a `camera_caption`, one frame's caption, which must carry
+    its label and does so on the street line; and a `named_scene`, which only
+    `_named_scene_stmt` may show, after checking its grounding and age.
+
+    `described_only` also skips `person_presence` ("A person was detected on
+    camera.") and rows older than `:fresh_after`. It says only that somebody was
+    there, so it must not hide a scene that is still fresh (Orion, PR #5160
+    round 2). Who is in view has its own source, `fetch_presence_resolved`.
+
     Expanding IN (not `= ANY`) so the same statement runs on SQLite in tests.
     """
     from sqlalchemy import DateTime, Text, bindparam
 
+    described = (
+        "AND COALESCE(event_type, '') <> 'person_presence' AND created_at >= :fresh_after "
+        if described_only
+        else ""
+    )
     return (
         text(
             "SELECT narrative, created_at FROM vision_events "
             "WHERE narrative IS NOT NULL AND narrative <> '' "
+            f"AND {REDUCER_EVENT_TYPES_SQL} AND {NOT_CAMERA_CAPTION_SQL} "
+            "AND COALESCE(event_type, '') <> 'named_scene' "
+            f"{described}"
             "AND (stream_id IN :stream_ids "
             "     OR (stream_id IS NULL AND created_at < :legacy_cutoff)) "
             "ORDER BY created_at DESC LIMIT 1"
@@ -123,7 +205,10 @@ def _room_percept_stmt():
 
 
 def fetch_latest_percept(
-    *, stream_ids: Sequence[str], legacy_cutoff: datetime | None = None
+    *,
+    stream_ids: Sequence[str],
+    legacy_cutoff: datetime | None = None,
+    fresh_sec: float = DEFAULT_ROOM_SCENE_FRESH_SEC,
 ) -> dict[str, Any] | None:
     """Return the newest vision percept, or None if there is none / on any error.
 
@@ -134,20 +219,52 @@ def fetch_latest_percept(
     Returns ``{"scene_summary": str, "observed_at": datetime}``. The caller owns
     the staleness decision -- this returns the newest row regardless of age, so
     the age gate lives in one place (`situation.py`) rather than being split
-    across the reader and the composer.
+    across the reader and the composer. `fresh_sec` is that same gate, passed in
+    only so a fresh scene is preferred over a newer bare person detection.
     """
     engine = _get_engine()
     if engine is None:
         return None
+    now = datetime.now(timezone.utc)
     try:
         with engine.connect() as conn:
             # A sentinel keeps the expanding IN valid when no stream is
             # configured: legacy rows only, never "every camera".
-            ids = [str(s) for s in stream_ids if str(s).strip()] or ["\x00none"]
+            ids = [str(s) for s in stream_ids if str(s).strip()] or ["__no_room_stream__"]
             cutoff = legacy_cutoff or vision_events_legacy_cutoff()
+            max_age = named_scene_max_age_sec()
+            # Never older than the caller's own gate: the caller would refuse such a
+            # named scene, and it would have hidden a fresh room scene meanwhile.
+            min_created = now - timedelta(seconds=min(max_age, fresh_sec))
+            try:
+                scene_row = conn.execute(
+                    _named_scene_stmt(),
+                    {"stream_ids": ids, "min_created_at": min_created},
+                ).first()
+            except Exception as scene_exc:  # noqa: BLE001 -- fall through to room percept
+                logger.warning("situation_named_scene_read_failed err=%s", scene_exc)
+                scene_row = None
+                # Postgres refuses every later statement in a failed transaction,
+                # so without this the room read below fails too (issue #4901).
+                conn.rollback()
+            if scene_row is not None:
+                observed_at = scene_row[1]
+                if observed_at is not None and observed_at.tzinfo is None:
+                    observed_at = observed_at.replace(tzinfo=timezone.utc)
+                summary = format_named_scene_age_wording(
+                    str(scene_row[0]),
+                    observed_at=observed_at or now,
+                    now=now,
+                    max_age_sec=max_age,
+                )
+                return {"scene_summary": summary, "observed_at": observed_at, "named_scene": True}
+            room = {"stream_ids": ids, "legacy_cutoff": cutoff}
             row = conn.execute(
-                _room_percept_stmt(), {"stream_ids": ids, "legacy_cutoff": cutoff}
+                _room_percept_stmt(described_only=True),
+                {**room, "fresh_after": now - timedelta(seconds=fresh_sec)},
             ).first()
+            if row is None:
+                row = conn.execute(_room_percept_stmt(), room).first()
     except Exception as exc:  # noqa: BLE001 -- fail-open by contract
         logger.warning("situation_perception_read_failed err=%s", exc)
         return None
@@ -159,6 +276,62 @@ def fetch_latest_percept(
     if observed_at is not None and observed_at.tzinfo is None:
         observed_at = observed_at.replace(tzinfo=timezone.utc)
     return {"scene_summary": str(row[0]).strip(), "observed_at": observed_at}
+
+
+_visits_read_warned = False
+
+
+def fetch_room_visits(*, now: datetime | None = None, engine: Any | None = None) -> dict[str, RoomVisit] | None:
+    """stream -> who is at that room camera now (`orion/vision/room_visit.py`). None when it could not be
+    read: the Room line then says "Someone", as it did before, and the brief's diagnostics say "unread", so a
+    missing grant is not mistaken for an empty room. The log says it once, not every turn."""
+    global _visits_read_warned
+    engine = engine if engine is not None else _get_engine()
+    if engine is None:
+        return None
+    try:
+        with engine.connect() as conn:
+            rows = [dict(r._mapping) for r in conn.execute(text(OPEN_VISITS_SQL))]
+        return current_visits(rows, now or datetime.now(timezone.utc))
+    except Exception as exc:  # noqa: BLE001 -- fail-open by contract
+        logger.log(logging.DEBUG if _visits_read_warned else logging.WARNING, "situation_room_visits_read_failed err=%s", exc)
+        _visits_read_warned = True
+        return None
+
+
+def fetch_newest_caption(
+    stream_id: str, *, fresh_sec: float, now: datetime | None = None, engine: Any | None = None
+) -> dict[str, Any] | None:
+    """The newest camera caption on one room camera, or None when it is older than `fresh_sec`.
+
+    A caption says what the person is doing; the council's row for the same minute says "A person wearing
+    clothing is observed in the scene." It describes ONE frame, so the words say that. Same shape as
+    `fetch_latest_percept`, and dated by the caption: an unchanged scene is captioned about every 5
+    minutes, and the age must show it."""
+    from sqlalchemy import DateTime, Text
+
+    engine = engine if engine is not None else _get_engine()
+    if engine is None or not str(stream_id or "").strip():
+        return None
+    now = now or datetime.now(timezone.utc)
+    stmt = text(
+        "SELECT narrative, created_at FROM vision_events WHERE event_type = 'camera_caption' "
+        "AND narrative IS NOT NULL AND narrative <> '' AND stream_id = :s AND created_at >= :lo "
+        "ORDER BY created_at DESC LIMIT 1"
+    ).columns(narrative=Text, created_at=DateTime(timezone=True))
+    try:
+        with engine.connect() as conn:
+            row = conn.execute(stmt, {"s": stream_id, "lo": now - timedelta(seconds=fresh_sec)}).first()
+    except Exception as exc:  # noqa: BLE001 -- fail-open by contract
+        logger.warning("situation_caption_read_failed err=%s", exc)
+        return None
+    if row is None:
+        return None
+    observed_at = row[1] if row[1].tzinfo else row[1].replace(tzinfo=timezone.utc)
+    words = " ".join(str(row[0]).split()).replace('"', "'")   # the caption stands in double quotes
+    if len(words) > CAPTION_MAX_CHARS:
+        words = words[:CAPTION_MAX_CHARS].rsplit(" ", 1)[0].rstrip(" ,;:.") + "..."
+    return {"scene_summary": f'Caption of one frame: "{words}"', "observed_at": observed_at}
 
 
 def fetch_presence(stream_id: str, *, engine: Any | None = None) -> dict[str, Any] | None:
@@ -367,7 +540,8 @@ _NOT_A_NAME = frozenset({"", "unknown", "none", "null", "n/a", "unknown_person"}
 
 
 def presence_fragment(
-    state: str | None, since_sec: float | None, subject: str | None = None
+    state: str | None, since_sec: float | None, subject: str | None = None,
+    visit: RoomVisit | None = None,
 ) -> str | None:
     """One clause, or None. Never mentions 'absent' -- an empty room is the
     default expectation for most rooms most of the time, and saying so every
@@ -384,6 +558,11 @@ def presence_fragment(
     me?" was handed "Someone has been in view for 7 minutes" while the camera
     had matched Juniper at 0.70 a minute earlier).
 
+    `visit`, when the visit's own row says who (`fetch_room_visits`), is used when there is no such
+    match. Its words carry their ground: "Juniper (from the face)", "Juniper (probably)", "someone I
+    don't know". They are about the last minutes, the duration is how long SOMEBODY has been in view, so
+    the two are said apart: nobody checked that it was the same person all along.
+
     Public (promoted from `orion.situational.context`'s own private copy,
     2026-08-25) so a second caller -- `endogenous_outreach.py`'s presence-
     aware outreach prompt block -- reads the exact same interpretation of a
@@ -397,6 +576,11 @@ def presence_fragment(
     name = " ".join(str(subject or "").split())[:40]
     if name.lower() in _NOT_A_NAME:
         who, tag = "Someone", ""
+        if visit is not None and visit.words:
+            if state == "present":
+                return f"In view now: {visit.words}. Someone has been in view for {duration}."
+            # They left: the words are about the minutes before, and nobody checked who it was that left.
+            return f"Someone stepped out of view {duration} ago. In the minutes before: {visit.words}."
     else:
         who, tag = name[:1].upper() + name[1:], " (matched by face)"
     if state == "present":
@@ -625,11 +809,9 @@ STREET_STORY_CHARS = 160
 _STREET_STORY_VERSION_SQL = text(
     "SELECT max(rules_version) AS v FROM vision_motion_story WHERE published AND clean"
 )
-_STREET_STORY_VERDICTS_SQL = text(
-    "SELECT CASE WHEN v.cant_tell THEN 'cant_tell' ELSE v.verdict END AS verdict, count(*) AS n "
-    "FROM vision_motion_story_verdict v JOIN vision_motion_story s ON s.story_id = v.story_id "
-    "WHERE s.published AND s.clean AND s.rules_version = :v GROUP BY 1"
-)
+# The shared gate count (who-card Patch C): a story under an active name correction counts as a
+# wrong name whatever its verdict says (the person-correction ledger, read at gate time).
+_STREET_STORY_VERDICTS_SQL = text(gate_verdicts_sql(":v"))
 _STREET_STORIES_SQL = text(
     "SELECT story_id, started_at, sentence, together_story_ids FROM vision_motion_story "
     "WHERE stream_id = :stream_id AND published AND clean AND rules_version = :v "
@@ -756,6 +938,7 @@ def _plural(kind: str) -> str:
 # splits a person). Anything not listed (vehicle, bicycle, stroller, ...) is a
 # thing and keeps its count. One list, shared with the rollups.
 _LIVING_KINDS = LIVING_KINDS
+_PERSON_KINDS = frozenset({"person", "man", "woman", "child", "kid"})
 
 
 def _recurring_phrase(kind: str, days: list[int]) -> str:
@@ -1043,6 +1226,7 @@ def summarize_street(
     stationary_people: int | Mapping[str, int] | None = None,
     stories: list[dict[str, Any]] | None = None,
     individual_windows: Mapping[str, dict[str, Any]] | None = None,
+    room_visit: RoomVisit | None = None,
 ) -> list[str]:
     """Pure: rows in, a few short plain-English lines out.
 
@@ -1059,6 +1243,8 @@ def summarize_street(
     `individual_windows` maps an individual id to its
     `_STREET_INDIVIDUAL_WINDOWS_SQL` row (None: unread; individuals keep the
     older wording, which can make no absence claim for an old window).
+    `room_visit` is the visit going on at a room camera: its words say who is there, the same as the Room
+    line of the same brief, instead of a second guess from the person records.
     """
     lines: list[str] = []
     camera = (camera or "").strip() or "camera"
@@ -1074,11 +1260,15 @@ def summarize_street(
         ),
         camera=camera,
         tz=tz,
+        now=now,
     )
     if caption:
         lines.append(caption)
 
     # 1. Who is around (last 15 minutes).
+    if room_visit is not None and room_visit.words:
+        lines.append(f"On the {camera} in the last {int(LOOK.total_seconds() // 60)} minutes: {room_visit.words}.")
+        sightings = [r for r in sightings or [] if str(r.get("kind") or "").strip() not in _PERSON_KINDS]
     living = sorted({str(r.get("kind") or "").strip() for r in sightings or []} & _LIVING_KINDS)
     peaks: dict[str, int] | None = None
     if people_windows is not None:
@@ -1298,7 +1488,7 @@ def _read_individual_windows(
 # now: ..."). A stream id that already names a place or a thing is used as is;
 # cam0 is an id, not a word (2026-11-04: the office camera joined the Street
 # line, and "On the cam0 just now" is not English).
-STREET_CAMERA_WORDS = {"cam0": "office camera"}
+STREET_CAMERA_WORDS = {"cam0": "office camera", "carbon": "laptop camera"}
 
 
 def street_camera_word(stream_id: str) -> str:
@@ -1420,6 +1610,8 @@ def fetch_street_summary(
         except Exception as exc:  # noqa: BLE001
             logger.info("situation_street_patio_decode_failed err=%s", exc)
 
+    # Only a room camera has visits; the street's own people never read as one.
+    visit = (fetch_room_visits(now=now, engine=engine) or {}).get(stream_id) if sightings else None
     try:
         lines = summarize_street(
             sightings=sightings,
@@ -1436,6 +1628,7 @@ def fetch_street_summary(
             stationary_people={str(r.get("kind") or ""): int(r.get("n") or 0) for r in stationary_rows or []},
             stories=stories,
             individual_windows=individual_windows,
+            room_visit=visit,
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("situation_street_summarize_failed err=%s", exc)

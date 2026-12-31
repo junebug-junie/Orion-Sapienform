@@ -8,6 +8,10 @@
 # The office camera (cam0): Juniper is almost always the one there. Other
 # household members' names are personal: they go in camera_priors.local.yaml
 # (gitignored, read first; orion.person_model.person.local_first).
+# The laptop webcam (carbon): it is Juniper's laptop, but it travels and a kid can
+# lean in, so a little less sure. A lone person there reads "Juniper (probably)".
 streams:
   cam0:
     Juniper: 0.97
+  carbon:
+    Juniper: 0.90

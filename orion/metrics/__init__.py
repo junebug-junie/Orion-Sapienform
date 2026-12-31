@@ -8,6 +8,9 @@ derived from an entry in one of:
 - orion/inner_state_registry.py                 (inner-state signals)
 - orion/signals/registry.py                     (organ signals)
 - orion/bus/channels.yaml                       (bus channels)
+- orion/schemas/brain_frame.py                  (brain regions)
+- orion/metrics/coupling_rules.py               (the two hourly coupling numbers; built from the
+                                                 constants the producer computes with)
 
 If a metric cannot be derived from one of those, it is unregistered, and that
 is the finding -- not something to hand-author a URN for.

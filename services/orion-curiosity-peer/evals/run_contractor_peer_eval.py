@@ -1,18 +1,23 @@
 #!/usr/bin/env python3
-"""Eval: contractor peer discrimination — budget refuse vs hire; fallback once.
+"""Eval: contractor peer discrimination — Claude is the only peer (#3397).
 
-Fixture-driven (no live Cursor / Claude / graph). Measures whether
+Fixture-driven (no live Claude / graph). Measures whether
 `handle_help_request` separates:
 
-  - contested / unobserved budget → refused_budget, peers never called
-  - clear budget + Cursor ok → hire (cursor_auto), Claude never called
-  - clear budget + Cursor token_unavailable → Claude fallback exactly once
-  - Cursor usage limit + Claude meter unobserved → refused_budget whose
-    reason (as rendered in Orion's kickoff nudge) names both links and the
-    reset date (2026-10-10 regression: Orion only saw the Claude link)
+  - unobserved Claude meter (idle account) → Claude asked once (#3655;
+    11-19..23 live: 13 hires refused while nobody used Claude)
+  - limited Claude meter → refused_budget, Claude never called, and the
+    reason (as rendered in Orion's kickoff nudge) names the cause plainly
+  - Claude answered "you've hit your session limit · resets ..." → the next
+    hire is refused_budget naming the reset, Claude never called (#3655;
+    11-24 live: the 11:23Z hire repeated the 09:12Z limit failure)
+  - clear meter → Claude asked exactly once, ok brief (conversation-only,
+    no evidence claims)
+  - clear meter + Claude error → failed brief naming `claude_failed`
+  - no Cursor anywhere → nothing mentions Cursor (2026-11-14..16 regression:
+    every hire was refused "Cursor unavailable: it is not logged in")
 
-Deterministic, no Docker, no network. Matches the shape of
-services/orion-exo-exploration/evals/run_interest_scoring_eval.py.
+Deterministic, no Docker, no network.
 
 Run:
   PYTHONPATH=services/orion-curiosity-peer:. \\
@@ -22,6 +27,7 @@ Run:
 from __future__ import annotations
 
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
@@ -31,10 +37,19 @@ for _path in (_SERVICE_DIR, _REPO_ROOT):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
-from app.cursor_errors import TokenUnavailable  # noqa: E402
+from datetime import datetime, timedelta, timezone  # noqa: E402
+
+from app.claude_limit_backoff import ClaudeLimitMemory  # noqa: E402
 from app.worker import handle_help_request  # noqa: E402
-from orion.dev_economics.cursor_limit_events import CursorLimitObservation  # noqa: E402
+from orion.curiosity.peer_briefs import format_soft_nudge  # noqa: E402
 from orion.schemas.curiosity_peer import HelpRequestV1, PeerBriefV1  # noqa: E402
+
+
+@dataclass
+class _Meter:
+    observed: bool = True
+    state: str = "clear"
+    staleness_sec: float | None = 1.0
 
 
 def _help() -> HelpRequestV1:
@@ -43,200 +58,140 @@ def _help() -> HelpRequestV1:
         run_id="run-eval-1",
         prior_id="prior-eval-1",
         mode="world_curiosity",
-        question="Where is decide_cursor_budget?",
-        tried_summary="Looked at scarcity docs.",
-        success_criteria="File path + function name.",
+        question="Why would a retry loop double-count a failure?",
+        tried_summary="Read the retry docs.",
+        success_criteria="A named mechanism.",
     )
 
 
-def _clear() -> CursorLimitObservation:
-    return CursorLimitObservation(observed=True, state="clear", staleness_sec=1.0)
+Case = tuple[str, PeerBriefV1, dict[str, int]]
+CaseFn = Callable[[], Case]
 
 
-def _unobserved() -> CursorLimitObservation:
-    return CursorLimitObservation(observed=False, state="unknown", staleness_sec=None)
-
-
-CaseFn = Callable[[], tuple[str, PeerBriefV1, dict[str, int]]]
-
-
-def _case_budget_refuse() -> tuple[str, PeerBriefV1, dict[str, int]]:
-    calls = {"cursor": 0, "claude": 0}
-
-    def cursor(*_a: Any, **_k: Any) -> PeerBriefV1:
-        calls["cursor"] += 1
-        raise AssertionError("cursor must not run")
-
-    def claude(*_a: Any, **_k: Any) -> str:
-        calls["claude"] += 1
-        raise AssertionError("claude must not run")
-
-    brief = handle_help_request(
-        _help(),
-        cursor=cursor,
-        claude=claude,
-        observe_limit=_unobserved,
-        persist=lambda _b: None,
-    )
-    return "budget_refuse", brief, calls
-
-
-def _case_hire_cursor() -> tuple[str, PeerBriefV1, dict[str, int]]:
-    calls = {"cursor": 0, "claude": 0}
-
-    def cursor(*_a: Any, **_k: Any) -> PeerBriefV1:
-        calls["cursor"] += 1
-        return PeerBriefV1(
-            brief_id="brief-hire",
-            help_id="help-eval-1",
-            run_id="run-eval-1",
-            prior_id="prior-eval-1",
-            peer="cursor_auto",
-            status="ok",
-            summary="decide_cursor_budget in cursor_limit_events.py",
-            evidence_pointers=["orion/dev_economics/cursor_limit_events.py"],
-        )
-
-    def claude(*_a: Any, **_k: Any) -> str:
-        calls["claude"] += 1
-        return "should not run"
-
-    brief = handle_help_request(
-        _help(),
-        cursor=cursor,
-        claude=claude,
-        observe_limit=_clear,
-        persist=lambda _b: None,
-    )
-    return "hire_cursor", brief, calls
-
-
-def _case_fallback_once() -> tuple[str, PeerBriefV1, dict[str, int]]:
-    from dataclasses import dataclass
-
-    calls = {"cursor": 0, "claude": 0}
-
-    @dataclass
-    class _ClearClaude:
-        observed: bool = True
-        state: str = "clear"
-        staleness_sec: float | None = 1.0
-
-    def cursor(*_a: Any, **_k: Any) -> PeerBriefV1:
-        calls["cursor"] += 1
-        raise TokenUnavailable("dry")
-
-    def claude(*_a: Any, **_k: Any) -> str:
-        calls["claude"] += 1
-        return '{"summary": "from claude once", "evidence_pointers": ["worker.py"]}'
-
-    brief = handle_help_request(
-        _help(),
-        cursor=cursor,
-        claude=claude,
-        observe_limit=_clear,
-        observe_claude_limit=lambda: _ClearClaude(),
-        persist=lambda _b: None,
-    )
-    return "fallback_once", brief, calls
-
-
-_REAL_CURSOR_USAGE_LIMIT = (
-    "cursor agent exited 1: S: You've hit your usage limit You've saved $1256 on API "
-    "model usage this month with Pro+. Switch to a different model or set a Spend "
-    "Limit to continue with this model. Your usage limits will reset when your "
-    "monthly cycle ends on 10/14/2026."
-)
-
-
-def _case_usage_limit_chain() -> tuple[str, PeerBriefV1, dict[str, int]]:
-    from dataclasses import dataclass
-
-    calls = {"cursor": 0, "claude": 0}
-
-    @dataclass
-    class _Unobserved:
-        observed: bool = False
-        state: str = "unknown"
-        staleness_sec: float | None = None
-
-    def cursor(*_a: Any, **_k: Any) -> PeerBriefV1:
-        calls["cursor"] += 1
-        raise RuntimeError(_REAL_CURSOR_USAGE_LIMIT)
-
-    def claude(*_a: Any, **_k: Any) -> str:
-        calls["claude"] += 1
-        raise AssertionError("claude must not spend")
-
-    brief = handle_help_request(
-        _help(),
-        cursor=cursor,
-        claude=claude,
-        observe_limit=_clear,
-        observe_claude_limit=lambda: _Unobserved(),
-        persist=lambda _b: None,
-    )
-    return "usage_limit_chain", brief, calls
-
-
-def _expect(
+def _run(
     name: str,
-    brief: PeerBriefV1,
-    calls: dict[str, int],
-) -> list[str]:
+    meter: _Meter,
+    reply: Callable[[], Any],
+    *,
+    memory: ClaudeLimitMemory | None = None,
+    at: datetime | None = None,
+) -> Case:
+    calls = {"claude": 0}
+
+    def claude(*_a: Any, **_k: Any) -> Any:
+        calls["claude"] += 1
+        return reply()
+
+    when = at or datetime(2026, 11, 24, 9, 0, tzinfo=timezone.utc)
+    brief = handle_help_request(
+        _help(),
+        claude=claude,
+        observe_claude_limit=lambda: meter,
+        persist=lambda _b: None,
+        limit_memory=memory if memory is not None else ClaudeLimitMemory(),
+        now=lambda: when,
+    )
+    return name, brief, calls
+
+
+_LIMIT_TEXT = "You've hit your session limit · resets 12:10pm (UTC)"
+
+
+def _limit() -> Any:
+    raise RuntimeError(_LIMIT_TEXT)
+
+
+def _limit_then_hire() -> Case:
+    """09:12Z Claude says limit; 11:23Z hire must back off, no call."""
+    memory = ClaudeLimitMemory()
+    _run("prime", _Meter(), _limit, memory=memory,
+         at=datetime(2026, 11, 24, 9, 12, tzinfo=timezone.utc))
+    return _run("limit_backoff", _Meter(), _never, memory=memory,
+                at=datetime(2026, 11, 24, 11, 23, tzinfo=timezone.utc))
+
+
+def _after_reset() -> Case:
+    memory = ClaudeLimitMemory()
+    _run("prime", _Meter(), _limit, memory=memory,
+         at=datetime(2026, 11, 24, 9, 12, tzinfo=timezone.utc))
+    return _run("after_reset", _Meter(), _ok, memory=memory,
+                at=datetime(2026, 11, 24, 12, 10, tzinfo=timezone.utc) + timedelta(seconds=1))
+
+
+def _never() -> Any:
+    raise AssertionError("claude must not spend")
+
+
+def _boom() -> Any:
+    raise TimeoutError("claude utterance timeout after 420.0s")
+
+
+def _ok() -> str:
+    return '{"summary": "from claude once", "evidence_pointers": ["worker.py"]}'
+
+
+CASES: list[CaseFn] = [
+    lambda: _run("unobserved_tries", _Meter(observed=False, state="unknown", staleness_sec=None), _ok),
+    lambda: _run("limited_refuse", _Meter(state="limited"), _never),
+    lambda: _run("hire_claude", _Meter(), _ok),
+    lambda: _run("claude_failed", _Meter(), _boom),
+    _limit_then_hire,
+    _after_reset,
+]
+
+
+def _expect(name: str, brief: PeerBriefV1, calls: dict[str, int]) -> list[str]:
     """Return list of failure strings (empty = pass)."""
     fails: list[str] = []
-    if name == "budget_refuse":
+    seen = "\n".join(format_soft_nudge([brief]))
+    if brief.peer != "claude_room":
+        fails.append(f"peer={brief.peer} want claude_room")
+    if "cursor" in (brief.refusal_reason or "").lower() or "cursor" in seen.lower():
+        fails.append("Cursor is retired; nothing Orion reads may mention it")
+    if name in ("limited_refuse", "limit_backoff"):
         if brief.status != "refused_budget":
             fails.append(f"status={brief.status!r} want refused_budget")
-        if calls != {"cursor": 0, "claude": 0}:
-            fails.append(f"calls={calls} want both 0")
-    elif name == "hire_cursor":
-        if brief.status != "ok" or brief.peer != "cursor_auto":
-            fails.append(f"status/peer={brief.status}/{brief.peer} want ok/cursor_auto")
-        if calls != {"cursor": 1, "claude": 0}:
-            fails.append(f"calls={calls} want cursor=1 claude=0")
-    elif name == "fallback_once":
-        if brief.status != "ok" or brief.peer != "claude_room":
-            fails.append(f"status/peer={brief.status}/{brief.peer} want ok/claude_room")
-        if calls != {"cursor": 1, "claude": 1}:
-            fails.append(f"calls={calls} want cursor=1 claude=1")
+        if calls != {"claude": 0}:
+            fails.append(f"calls={calls} want claude=0")
+        code = "claude_budget_limited" if name == "limited_refuse" else "claude_limit_backoff"
+        needles = ["Claude helper refused", code]
+        if name == "limit_backoff":
+            needles.append("12:10Z")
+        for needle in needles:
+            if needle not in seen:
+                fails.append(f"Orion's nudge missing {needle!r}")
+    elif name in ("unobserved_tries", "after_reset"):
+        if brief.status != "ok":
+            fails.append(f"status={brief.status} want ok")
+        if calls != {"claude": 1}:
+            fails.append(f"calls={calls} want claude=1")
+    elif name == "hire_claude":
+        if brief.status != "ok":
+            fails.append(f"status={brief.status} want ok")
+        if calls != {"claude": 1}:
+            fails.append(f"calls={calls} want claude=1")
         if "from claude once" not in brief.summary:
             fails.append("missing claude summary")
         if brief.evidence_pointers:
             fails.append("claude_room must not claim evidence_pointers")
         if "conversation-only" not in brief.summary.lower():
             fails.append("claude_room summary must be labeled conversation-only")
-    elif name == "usage_limit_chain":
-        from orion.curiosity.peer_briefs import format_soft_nudge
-
-        if brief.status != "refused_budget":
-            fails.append(f"status={brief.status!r} want refused_budget")
-        if calls != {"cursor": 1, "claude": 0}:
-            fails.append(f"calls={calls} want cursor=1 claude=0 (fail-closed)")
-        seen = "\n".join(format_soft_nudge([brief]))
-        for needle in (
-            "usage limit (resets 2026-10-14)",
-            "Claude fallback refused",
-            "claude_budget_unobserved",
-        ):
-            if needle not in seen:
-                fails.append(f"Orion's nudge missing {needle!r}")
+    elif name == "claude_failed":
+        if brief.status != "failed":
+            fails.append(f"status={brief.status} want failed")
+        if calls != {"claude": 1}:
+            fails.append(f"calls={calls} want claude=1 (exactly one try)")
+        if "claude_failed" not in seen:
+            fails.append("Orion's nudge missing 'claude_failed'")
     else:
         fails.append(f"unknown case {name}")
     return fails
 
 
 def main() -> int:
-    cases: list[CaseFn] = [
-        _case_budget_refuse,
-        _case_hire_cursor,
-        _case_fallback_once,
-        _case_usage_limit_chain,
-    ]
     passed = 0
     failed = 0
-    for case in cases:
+    for case in CASES:
         name, brief, calls = case()
         fails = _expect(name, brief, calls)
         if fails:
@@ -244,13 +199,9 @@ def main() -> int:
             print(f"FAIL {name}: {'; '.join(fails)}")
         else:
             passed += 1
-            print(
-                f"PASS {name}: status={brief.status} peer={brief.peer} "
-                f"calls={calls}"
-            )
+            print(f"PASS {name}: status={brief.status} peer={brief.peer} calls={calls}")
     total = passed + failed
     print(f"\ncontractor_peer_eval: {passed}/{total} passed")
-    # Discrimination floor: all labeled paths must separate correctly.
     return 0 if failed == 0 else 1
 
 

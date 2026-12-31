@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.resilience import run_subscription
 from orion.schemas.cortex.types import StepExecutionResult
+from orion.observability.otel_ids import valid_trace_id
 from orion.schemas.telemetry.cognition_trace import CognitionTracePayload
 
 logger = logging.getLogger("orion-hub.cognition_trace_cache")
@@ -112,7 +113,7 @@ class CognitionTraceCache:
         if not corr:
             logger.debug("cognition_trace_cache skip missing correlation_id kind=%s", env.kind)
             return
-        await self.put(corr, trace, otel_trace_id=None)
+        await self.put(corr, trace, otel_trace_id=valid_trace_id(trace.metadata))
 
     async def put(
         self,

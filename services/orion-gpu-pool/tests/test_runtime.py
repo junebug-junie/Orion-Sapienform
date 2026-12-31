@@ -14,6 +14,7 @@ from orion.gpu_pool.discovery import Probe, load_profiles
 from orion.gpu_pool.lease_graph import build_lease_graph
 from orion.gpu_pool.tests.test_scheduler import cold
 from orion.schemas.gpu_pool import GpuLeaseRequestV1, GpuPoolControlV1, LlmWorkerAnnounceV1
+from orion.schemas.physical_body import PhysicalBodyLeafV1, PhysicalBodyOrionSessionV1, PhysicalBodyStateV1
 
 # Warm standby off: these tests pin the on-demand actuation engine (load after after_wait_sec,
 # unload when idle). The live warm-standby default is pinned in tests/test_warm_standby_runtime.py.
@@ -617,3 +618,271 @@ def test_serialize_with_reports_queued_reason_once_then_grants_after_release():
 
 async def store_status(rt, lease_id):
     return (await rt.store.lease(lease_id))["status"]
+
+
+def hold_bg(cls, rid=None, **kw):
+    """A durable run's background hold, as orion-durable-runs asks for it."""
+    return GpuLeaseRequestV1(verb="acquire", work_class=cls, holder="durable-runs:test", request_id=rid,
+                             kind="hold", priority="background", retryable=True, **kw)
+
+
+def test_hold_back_from_an_outage_expires_once_and_is_regranted_not_wedged():
+    """Live 2026-11-24: a planned mesh shutdown froze a granted background hold for 3 h. On the
+    first tick back it was past both its heartbeat TTL and background_max_hold_sec, so one tick
+    sent Expire AND Recall. Recall on retry_wait is illegal; the rejection wedged the lease thread
+    and every later requeue was dropped without a word."""
+    async def go():
+        rt, clock = make()
+        await boot(rt)
+        r = await rt.acquire(hold_bg("agent"))
+        assert r.status == "granted"
+        await later(rt, clock, CFG.defaults.background_max_hold_sec + 3 * 3600)   # the outage
+        row = await rt.store.lease(r.lease_id)
+        assert row["status"] == "retry_wait"
+        assert not rt.bus.events("recalled")
+        await later(rt, clock, CFG.defaults.retry.max_sec + 1)     # past any retry backoff
+        await later(rt, clock, 1)
+        row = await rt.store.lease(r.lease_id)
+        assert row["status"] == "granted", row
+        snap = await rt.graph.aget_state(rt._thread(r.lease_id))
+        assert snap.next == ("wait",)
+    run(go())
+
+
+def test_illegal_event_is_rejected_without_wedging_the_lease_thread():
+    async def go():
+        rt, clock = make()
+        await boot(rt)
+        r = await rt.acquire(hold_bg("agent"))
+        clock.advance(CFG.defaults.hold_lease_ttl_sec + 1)
+        await rt.tick()
+        assert (await rt.store.lease(r.lease_id))["status"] == "retry_wait"
+        assert await rt._resume(r.lease_id, {"type": "recall", "reason": "x",
+                                             "recall_by": clock().isoformat()}) is None
+        snap = await rt.graph.aget_state(rt._thread(r.lease_id))
+        assert snap.next == ("wait",) and not any(t.error for t in snap.tasks)
+        await later(rt, clock, CFG.defaults.retry.max_sec + 1)
+        await later(rt, clock, 1)
+        assert (await rt.store.lease(r.lease_id))["status"] == "granted"
+    run(go())
+
+
+def test_a_thread_wedged_by_older_code_heals_on_its_next_event():
+    """The live lease wedged on 2026-11-24 still carries the errored task in its checkpoint: the
+    next event heals it instead of being dropped."""
+    from langgraph.types import Command
+
+    async def go():
+        rt, clock = make()
+        await boot(rt)
+        r = await rt.acquire(hold_bg("agent"))
+        clock.advance(CFG.defaults.hold_lease_ttl_sec + 1)
+        await rt.tick()
+        cfg = rt._thread(r.lease_id)
+        try:   # what the old _resume did: hand the illegal event straight to the graph
+            await rt.graph.ainvoke(Command(resume={"type": "recall", "at": clock().isoformat(),
+                                                   "recall_by": clock().isoformat()}), cfg)
+        except Exception:  # noqa: BLE001
+            pass
+        assert (await rt.graph.aget_state(cfg)).next == ()          # wedged, as live
+        await later(rt, clock, CFG.defaults.retry.max_sec + 1)
+        await later(rt, clock, 1)
+        assert (await rt.store.lease(r.lease_id))["status"] == "granted"
+        assert (await rt.graph.aget_state(cfg)).next == ("wait",)
+    run(go())
+
+
+def _body(at, *, status="live"):
+    obs = lambda: PhysicalBodyLeafV1(availability="observed", observed_at=at, source="t", value={"x": 1})
+    nf = lambda: PhysicalBodyLeafV1(availability="not_fitted", source="atlas")
+    return PhysicalBodyStateV1(
+        event_id="e", observed_at=at, control_mode="SAFE_IDLE", command_owner="none",
+        pi=obs(), uno=obs(), serial=obs(), motor_driver=obs(), battery=nf(), e_stop=nf(),
+        orion_session=PhysicalBodyOrionSessionV1(
+            lease_id="sess", who="juniper", status=status, armed_at=at,
+            live_at=at if status == "live" else None,
+            expires_at=at + timedelta(minutes=15), moves_max=4,
+            ended_reason="stopped" if status == "ended" else None,
+        ),
+    )
+
+
+def test_a_live_car_session_steps_a_background_hold_aside_and_credits_the_deadline():
+    async def go():
+        rt, clock = make()
+        await boot(rt)
+        deadline = clock() + timedelta(seconds=900)
+        bg = await rt.acquire(hold_bg("agent", deadline_at=deadline))
+        assert bg.status == "granted" and bg.grant.role == "agent"
+        rt.note_body_state(_body(clock()), clock())
+        await rt.tick()
+        row = await rt.store.lease(bg.lease_id)
+        assert row["status"] == "recalling" and row["reason"] == "body_session"
+        clock.advance(CFG.defaults.urgent_preempt_grace_sec)
+        await rt.tick()
+        row = await rt.store.lease(bg.lease_id)
+        assert row["status"] == "queued" and row["reason"] == "body_session" and row["attempt"] == 1
+        speech = await rt.acquire(acq("chat", priority="interactive"))
+        assert speech.status == "granted" and speech.grant.role == "chat"
+        parked = await rt.acquire(hold_bg("agent"))
+        assert parked.status == "queued"
+        clock.advance(1)
+        rt.note_body_state(_body(clock(), status="ended"), clock())
+        await rt.tick()
+        row = await rt.store.lease(bg.lease_id)
+        waited = timedelta(seconds=CFG.defaults.urgent_preempt_grace_sec + 1)
+        assert row["deadline_at"] == deadline + waited
+        assert row["status"] == "granted"
+        assert (await rt.store.lease(parked.lease_id))["status"] == "queued"
+    run(go())
+
+
+def test_a_dropped_deadline_credit_is_retried_once_and_not_applied_twice():
+    async def go():
+        rt, clock = make()
+        await boot(rt)
+        deadline = clock() + timedelta(seconds=900)
+        first = await rt.acquire(hold_bg("agent", deadline_at=deadline))
+        rt.note_body_state(_body(clock()), clock())
+        await rt.tick()
+        clock.advance(CFG.defaults.urgent_preempt_grace_sec)
+        await rt.tick()
+        second = await rt.acquire(hold_bg("agent", deadline_at=deadline))
+        assert (await rt.store.lease(second.lease_id))["status"] == "queued"
+        missed_box: dict[str, str] = {}
+        real = rt._resume
+
+        async def wrapped(lease_id, event):
+            if event.get("type") == "extend_deadline" and "id" not in missed_box:
+                missed_box["id"] = lease_id
+                raise RuntimeError("credit dropped")
+            return await real(lease_id, event)
+
+        rt._resume = wrapped
+        clock.advance(1)
+        rt.note_body_state(_body(clock(), status="ended"), clock())
+        await rt.tick()
+        waited = timedelta(seconds=CFG.defaults.urgent_preempt_grace_sec + 1)
+        missed = missed_box["id"]
+        other = first.lease_id if missed == second.lease_id else second.lease_id
+        assert (await rt.store.lease(missed))["deadline_at"] == deadline
+        assert (await rt.store.lease(other))["deadline_at"] == deadline + waited
+        assert rt._body_yield_delta == waited
+        await rt.tick()
+        assert (await rt.store.lease(missed))["deadline_at"] == deadline + waited
+        assert (await rt.store.lease(other))["deadline_at"] == deadline + waited
+        assert rt._body_yield_delta is None
+    run(go())
+
+
+def test_a_deadline_credit_or_yield_mark_emits_no_second_status_event():
+    async def go():
+        rt, clock = make()
+        await boot(rt)
+        deadline = clock() + timedelta(seconds=900)
+        held = await rt.acquire(hold_bg("agent", deadline_at=deadline))
+        waiting = await rt.acquire(hold_bg("agent", deadline_at=deadline))
+        assert held.status == "granted" and waiting.status == "queued"
+        before = len(rt.bus.events())
+        moved = deadline + timedelta(seconds=30)
+        assert await rt._resume(held.lease_id, {"type": "extend_deadline", "deadline_at": moved.isoformat()})
+        assert await rt._resume(waiting.lease_id, {"type": "mark_yield", "reason": "body_session"})
+        assert len(rt.bus.events()) == before
+        row = await rt.store.lease(held.lease_id)
+        assert row["status"] == "granted" and row["deadline_at"] == moved
+        assert (await rt.store.lease(waiting.lease_id))["reason"] == "body_session"
+    run(go())
+
+
+def test_a_flapping_session_recalls_again_and_spends_no_attempt():
+    async def go():
+        rt, clock = make()
+        await boot(rt)
+        deadline = clock() + timedelta(seconds=900)
+        bg = await rt.acquire(hold_bg("agent", deadline_at=deadline))
+        grace = CFG.defaults.urgent_preempt_grace_sec
+        for _ in range(2):
+            rt.note_body_state(_body(clock()), clock())
+            await rt.tick()
+            assert (await rt.store.lease(bg.lease_id))["status"] == "recalling"
+            clock.advance(grace)
+            await rt.tick()
+            assert (await rt.store.lease(bg.lease_id))["status"] == "queued"
+            clock.advance(13)  # the Pi goes quiet past the 12 s freshness bound
+            await rt.tick()
+            row = await rt.store.lease(bg.lease_id)
+            assert row["status"] == "granted" and row["attempt"] == 1 and row["reason"] is None
+        assert row["deadline_at"] > deadline
+    run(go())
+
+
+def test_heartbeat_skips_checkpoint_and_preserves_expiry_across_recall():
+    """Live 2026-12-28: heartbeats must extend expires_at directly on gpu_pool_leases without
+    resuming the LangGraph checkpoint, and a later recall past the grant-time TTL must not
+    clobber that newer expires_at back to the stale checkpoint value."""
+    async def go():
+        rt, clock = make()
+        await boot(rt)
+        r = await rt.acquire(hold_bg("agent"))
+        assert r.status == "granted"
+        initial_history_len = len((await rt.graph.aget_state(rt._thread(r.lease_id))).values["history"])
+
+        # Heartbeat past the original grant-time TTL without ever reading or writing LangGraph.
+        original_ainvoke = rt.graph.ainvoke
+        original_aget_state = rt.graph.aget_state
+        graph_calls = {"ainvoke": 0, "aget_state": 0}
+
+        async def counting_ainvoke(*args, **kwargs):
+            graph_calls["ainvoke"] += 1
+            return await original_ainvoke(*args, **kwargs)
+
+        async def counting_aget_state(*args, **kwargs):
+            graph_calls["aget_state"] += 1
+            return await original_aget_state(*args, **kwargs)
+
+        rt.graph.ainvoke = counting_ainvoke
+        rt.graph.aget_state = counting_aget_state
+        for _ in range(3):
+            clock.advance(CFG.defaults.hold_lease_ttl_sec // 2)
+            beat = await rt.heartbeat(r.lease_id)
+            assert beat.status == "granted"
+        assert graph_calls == {"ainvoke": 0, "aget_state": 0}
+        after_beats = await rt.store.lease(r.lease_id)
+        assert after_beats["expires_at"] == clock() + timedelta(seconds=CFG.defaults.hold_lease_ttl_sec)
+        rt.graph.ainvoke = original_ainvoke
+        rt.graph.aget_state = original_aget_state
+        assert len((await rt.graph.aget_state(rt._thread(r.lease_id))).values["history"]) == initial_history_len
+
+        # Now recall the hold (which resumes LangGraph) after grant-time TTL has long passed.
+        recall_by = (clock() + timedelta(seconds=30)).isoformat()
+        recalled = await rt._resume(r.lease_id, {"type": "recall", "reason": "test_recall", "recall_by": recall_by})
+        assert recalled is not None and recalled["status"] == "recalling"
+        assert recalled["expires_at"] == after_beats["expires_at"]
+
+        # Next tick must keep it in recalling, not expire it from the stale grant-time checkpoint.
+        clock.advance(5)
+        await rt.tick()
+        assert (await rt.store.lease(r.lease_id))["status"] == "recalling"
+
+        # Warm boot sync (_sync_row) also preserves the heartbeat-extended expiry even when
+        # projection healing rewrites the row (e.g. a naive checkpoint string vs aware DB row).
+        stale_row = {"status": "recalling", "operator": False,
+                     "expires_at": (clock() - timedelta(seconds=10)).replace(tzinfo=None)}
+        rt._keep_heartbeat_expiry(stale_row, after_beats)
+        assert stale_row["expires_at"] == after_beats["expires_at"]
+    run(go())
+
+
+def test_operator_hold_heartbeat_keeps_no_expiry():
+    async def go():
+        rt, clock = make()
+        await boot(rt)
+        r = await rt.acquire(GpuLeaseRequestV1(
+            verb="acquire", work_class="agent", holder="operator:juniper",
+            priority="interactive", kind="hold"), operator=True)
+        assert r.status == "granted"
+        clock.advance(30)
+        beat = await rt.heartbeat(r.lease_id)
+        assert beat.status == "granted"
+        assert (await rt.store.lease(r.lease_id))["expires_at"] is None
+    run(go())

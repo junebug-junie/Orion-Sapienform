@@ -51,10 +51,15 @@ def _h(c: str) -> str:
     return h
 
 
+# Letters NFKD leaves as they are.
+_FOLDED = str.maketrans({"Ø": "O", "ø": "o", "Ł": "L", "ł": "l", "Đ": "D", "đ": "d", "ı": "i", "ß": "ss", "Æ": "Ae", "æ": "ae",
+                         "Œ": "Oe", "œ": "oe", "Þ": "Th", "þ": "th", "Ð": "D", "ð": "d"})
+
+
 def _ascii_fold(text: str) -> str:
     if text.isascii():
         return text
-    return "".join(ch for ch in unicodedata.normalize("NFKD", text) if not unicodedata.combining(ch))
+    return "".join(ch for ch in unicodedata.normalize("NFKD", text.translate(_FOLDED)) if not unicodedata.combining(ch))
 
 
 def _email_variants(addr: str) -> set[str]:
@@ -62,6 +67,26 @@ def _email_variants(addr: str) -> set[str]:
     local, _, domain = addr.partition("@")
     parts = local.split(".")
     return {".".join(parts[i:]) + "@" + domain for i in range(len(parts))}
+
+
+REPLACEMENT = "[a private name]"
+LINE_WITHHELD = "[line withheld: it holds a private name]"
+
+
+def redact_terms(text: str, hashes: set[str]) -> str:
+    """``text`` with every listed word or email replaced. Only a line that holds one is touched (its
+    accents fold too); a line that still matches afterwards is withheld whole."""
+    out = []
+    for line in text.split("\n"):
+        if line_hits(line, hashes):
+            line = _ascii_fold(line)
+            line = re.sub(_EMAIL.pattern, lambda m: REPLACEMENT if line_hits(m.group(0), hashes) else m.group(0),
+                          line, flags=re.IGNORECASE)
+            line = _TOKEN.sub(lambda m: REPLACEMENT if _h(m.group(0).lower()) in hashes else m.group(0), line)
+            if line_hits(line, hashes):
+                line = LINE_WITHHELD
+        out.append(line)
+    return "\n".join(out)
 
 
 def line_hits(line: str, hashes: set[str]) -> set[str]:

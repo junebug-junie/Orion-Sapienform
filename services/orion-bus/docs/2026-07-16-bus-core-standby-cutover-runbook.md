@@ -414,6 +414,39 @@ Choose one of two paths depending on why you cut over in the first place:
   fresh primary data so the standby stays a trustworthy target for the
   *next* incident instead of a silently stale one.
 
+## Hub no-TTL keys (issue #4468)
+
+Hub stores durable strings on bus Redis with **no TTL** (inventory:
+`services/orion-hub/redis_durable_keys.yaml`). Today that is the AI Town
+train ledger:
+
+- `orion:hub:topic_foundry:aitown:last_train_decision`
+- `orion:hub:topic_foundry:aitown:last_train_ok`
+
+These keys survive a Hub container recreate because they live on bus-core's
+AOF-backed volume. They survive a **bus-core cutover** only when the
+standby's restored AOF/RDB snapshot contains them.
+
+If the standby comes up without those keys (empty restore, partial
+snapshot, or keys written after the snapshot was taken):
+
+1. That is expected — this cutover is restore-then-repoint, not live replica
+   sync.
+2. Hub does **not** need a special re-seed job: the next AI Town train
+   scheduler tick that reaches a decision calls
+   `record_aitown_train_decision` and writes both keys again.
+3. Until that tick, operators reading the ledger may see a miss; that is a
+   stale-read window, not a permanent loss of the write path.
+
+After cutover, confirm with:
+
+```bash
+redis-cli GET orion:hub:topic_foundry:aitown:last_train_decision
+```
+
+If empty, wait for (or trigger) a Hub topic-foundry scheduler tick rather
+than hand-editing Redis.
+
 ## Known gaps in this runbook (be honest about these)
 
 - The "51 / 3 / 20" service breakdown in Step 2 was produced entirely from

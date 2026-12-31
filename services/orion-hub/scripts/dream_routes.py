@@ -19,7 +19,7 @@ from sqlalchemy import create_engine, text
 
 from app.settings import settings
 from orion.curiosity.worldview import WorldviewReader
-from orion.dream.hypotheses import score_hypotheses
+from orion.dream.hypotheses import OFFERED_SQL, score_hypotheses
 from orion.reverie.visual_storage import SUPPORTED_MIMES, load_visual_artifact, sniff_image
 from orion.schemas.dream_cycle import SleepPressureV1
 
@@ -143,8 +143,7 @@ def _prior_rows() -> list[dict]:
 def scorecard(response: Response) -> dict:
     _no_store(response)
     offered = _rows(
-        "SELECT hypothesis_id, arm FROM dream_hypothesis WHERE offered_at IS NOT NULL "
-        f"LIMIT {SCORE_LIMIT + 1}"
+        f"{OFFERED_SQL} LIMIT {SCORE_LIMIT + 1}"
     )
     try:
         priors = _prior_rows()

@@ -13,7 +13,7 @@ from typing import get_args
 from orion.prime import handback as hb
 from orion.prime.block import render_prime_block
 from orion.prime.intention_sources import turn_promise
-from orion.prime.state import (CONCERN_TTL, PROMISE_CONCERN_TTL, PROMISE_EVENT_PREFIX, QUIET_FLOOR, PrimeConcernV1,
+from orion.prime.state import (CONCERN_TTL, PROMISE_CONCERN_TTL, PROMISE_EVENT_PREFIX, PrimeConcernV1,
                                PrimeSnapshotV1, PrimeStateV1, concern_ttl, concerns_view, observe)
 from orion.prime.thought import SYSTEM_PROMPT, FrameInputs, build_frame, system_prompt
 from orion.schemas.cockpit_sighting import CockpitHopV1
@@ -30,6 +30,7 @@ def _hops(corr=CORR, session=SESSION, *, mode="orion", promises=({"offer": False
     ingress = {"session_id": session, "user_message": "ok im off to play zelda for a bit", "attachment_count": 0}
     if mode is not None:
         ingress["mode"] = mode
+        ingress["surface_context"] = {"surface": "hub_desktop", "input_modality": "typed"}
     fin = {"correlation_id": corr, "final_text": final or f"Have fun!\n\n{QUOTE} and see what stands out.",
            "compliance_verdict": "completed",
            "reflection": {"promises_made": [dict(p) for p in promises], "promises_kept": []}}
@@ -70,7 +71,7 @@ def test_the_promise_sentence_stays_out_of_the_prime_block_and_the_published_vie
     block = render_prime_block(state, ticked_at=now, now=now)
     assert "d8db9d7b1bba4cf7" in block.text and QUOTE not in block.text and "Hyrule" not in block.text
     assert "Hyrule" not in concerns_view(state, now=now).model_dump_json()
-    assert all("Hyrule" not in line for line in state.pending_changes)
+    assert all("Hyrule" not in line.text for line in state.pending_changes)
 
 
 def test_a_reply_that_opens_with_the_promise_still_keeps_the_quote_out_of_the_block():
@@ -116,14 +117,14 @@ def test_a_promise_concern_survives_48h_unkept_and_fades_after_72h():
     assert observe(state, PrimeSnapshotV1(), opened + timedelta(hours=72)).concerns == state.concerns
     gone = observe(state, PrimeSnapshotV1(), opened + timedelta(hours=72, seconds=1))
     assert gone.concerns == [] and gone.concern_record[-1].end == "faded"
-    assert any("not kept for 3 days" in line for line in gone.pending_changes)
+    assert any("nothing renewed it for 3 days" in line.text for line in gone.pending_changes)
 
 
 def test_an_ordinary_concern_still_fades_at_24h():
     state = PrimeStateV1(concerns=[_ordinary()])
     assert observe(state, PrimeSnapshotV1(), PROMISED + timedelta(hours=24)).concerns == state.concerns
     gone = observe(state, PrimeSnapshotV1(), PROMISED + timedelta(hours=24, seconds=1))
-    assert gone.concerns == [] and gone.concern_record[-1].note == "faded: not kept for a day"
+    assert gone.concerns == [] and gone.concern_record[-1].note == "faded: nothing renewed it for a day"
 
 
 def test_both_kinds_held_together_fade_on_their_own_clocks():
@@ -146,11 +147,11 @@ def test_an_unkept_promise_older_than_a_day_lives_on_but_does_not_block_the_next
     early = PROMISED + timedelta(hours=20)
     st0, t0, _ = _fold(_hops())
     _, _, f2 = hb.fold_turn_signals(st0, t0, [hb.signal_from_hop(h) for h in _hops(corr="next-2", at=early)], early)
-    assert f2[0].thread_refused == "already holding 1 concern opened by a turn"
+    assert f2[0].thread_refused == "waiting: already holding 1 concern opened by a turn"
 
 
-def test_the_ttls_and_the_quiet_floor():
-    assert CONCERN_TTL == timedelta(hours=24) and QUIET_FLOOR == timedelta(hours=6)
+def test_the_ttls():
+    assert CONCERN_TTL == timedelta(hours=24)
     # The promise TTL is the intention ledger's promise horizon, and the kind is the adapter's prefix.
     assert PROMISE_CONCERN_TTL == timedelta(seconds=turn_promise.HORIZON_SEC)
     assert PROMISE_EVENT_PREFIX == turn_promise.PREFIX == hb.TURN_EVENT_PREFIX

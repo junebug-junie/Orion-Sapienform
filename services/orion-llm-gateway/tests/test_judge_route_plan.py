@@ -15,6 +15,7 @@ from orion.llm.routes import CORTEX_OVERRIDE_SYSTEM_ROUTES, normalize_llm_route
 
 from app import llm_backend as lb
 from app import pool_placement
+from app.fast_thinking import GPU3_WORK_CLASSES, with_gpu3_route_defaults
 from app.llm_backend import plan_llm_chat
 from app.models import ChatBody, ChatMessage
 
@@ -42,6 +43,24 @@ def test_judge_off_the_hold_plans_on_class_judge_never_the_gpu2_seat():
     assert plan.error is None
     assert (plan.route, plan.work_class) == ("judge", "judge")
     assert "agent-gpu2" not in CFG.classes[plan.work_class].roles
+
+
+def test_the_understanding_grader_plans_on_its_own_class_at_system_priority():
+    # The options orion-durable-runs' verb_payload sends for it: no hold, no turn. On a route the gateway does not know as
+    # its own, an agent-lane call becomes class agent, and that class may land on gpu2 or hecate.
+    for lane in ("chat", "agent"):
+        plan = _plan("understanding_judge", llm_lane=lane)
+        assert plan.error is None and (plan.route, plan.work_class) == ("understanding_judge", "understanding_judge")
+    assert CFG.routes["understanding_judge"].priority == "system" and CFG.classes["understanding_judge"].roles == ["agent", "chat"]
+
+
+def test_a_commission_plans_on_its_own_class_and_gets_what_metacog_gets():
+    # The options orion-durable-runs' verb_payload sends. On a route the gateway does not know, a chat-lane call becomes `quick`, at system.
+    plan = _plan("commission", llm_lane="chat")
+    assert plan.error is None and (plan.route, plan.work_class) == ("commission", "commission")
+    asked = {"temperature": 0.7, "max_tokens": 1200, "chat_template_kwargs": {"enable_thinking": False}}
+    assert "commission" in GPU3_WORK_CLASSES
+    assert with_gpu3_route_defaults(asked, "commission") == with_gpu3_route_defaults(asked, "metacog") == asked | {"top_p": 0.90, "presence_penalty": 0.20}
 
 
 def test_judge_on_an_agent_hold_stays_attached_on_route_agent():

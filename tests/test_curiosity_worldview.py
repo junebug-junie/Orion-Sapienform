@@ -30,7 +30,6 @@ from orion.curiosity.worldview import (
     read_run_footprint,
     read_snapshot,
     read_turn_outcome,
-    rows_from_reply,
     run_edge_footprint_cypher,
     run_footprint_cypher,
     collapse_duplicate_priors,
@@ -127,26 +126,21 @@ def _prior_row(pid="p1", claim="a claim", confidence="0.55", status="open", test
     }
 
 
-# --- the reply shape is the contract with FalkorDB -------------------------
+# --- the reply shape: orion/graph/tests/test_compact_reply.py --------------
 
 
-def test_rows_come_back_keyed_by_column_name() -> None:
-    reply = [["claim", "confidence"], [["a", "0.5"], ["b", "0.9"]], ["stats"]]
-    assert rows_from_reply(reply) == [
-        {"claim": "a", "confidence": "0.5"},
-        {"claim": "b", "confidence": "0.9"},
+def test_a_query_returns_rows_keyed_by_column_with_real_lists() -> None:
+    from orion.graph.compact_reply import compact_reply
+
+    class _Client:
+        def execute_command(self, *argv):
+            assert argv[-1] == "--compact", "a plain reply can crash FalkorDB (issue #5896)"
+            return compact_reply(["claim", "evidence"], [["a", ["x, y", "z"]]])
+
+    reader = WorldviewReader(host="x", port=1, graph_name="g", client=_Client())
+    assert reader.query("MATCH (p) RETURN p.claim AS claim, p.evidence AS evidence") == [
+        {"claim": "a", "evidence": ["x, y", "z"]}
     ]
-
-
-def test_a_header_of_type_name_pairs_still_resolves_to_the_name() -> None:
-    """FalkorDB has shipped both shapes. Taking `h[-1]` handles either."""
-    reply = [[[1, "claim"]], [["a"]], []]
-    assert rows_from_reply(reply) == [{"claim": "a"}]
-
-
-@pytest.mark.parametrize("reply", [None, [], ["only-a-header"], "not a list", 7])
-def test_an_unrecognised_reply_is_empty_not_an_exception(reply) -> None:
-    assert rows_from_reply(reply) == []
 
 
 def test_a_float_written_as_a_string_still_reads_as_a_number() -> None:
@@ -852,9 +846,7 @@ def test_one_run_is_not_a_thread() -> None:
 
 
 def test_several_priors_from_one_run_collapse_to_that_one_run() -> None:
-    """One row per (run, claim) because FalkorDB hands `collect()` back as a
-    flat STRING under decode_responses -- `'[claim one, claim two]'` -- and
-    claims contain commas, so there is nothing safe to split on."""
+    """The query returns one row per (run, claim), and claims contain commas."""
     from orion.curiosity.worldview import build_recent_runs
 
     rows = [
@@ -887,8 +879,124 @@ def test_an_undated_run_sorts_last_in_the_thread_too() -> None:
 def test_the_thread_query_does_not_use_collect() -> None:
     from orion.curiosity.worldview import RECENT_RUNS_CYPHER
 
-    assert "collect(" not in RECENT_RUNS_CYPHER
-    assert "p.claim AS claim" in RECENT_RUNS_CYPHER
+    from orion.curiosity.worldview import recent_run_claims_cypher
+
+    claims = recent_run_claims_cypher(["abc123"])
+    assert "collect(" not in RECENT_RUNS_CYPHER and "collect(" not in claims
+    assert "p.claim AS claim" in claims
+
+
+# --- #3398: the run menu was frozen on the oldest 200 of 752 joined rows -----
+
+
+class _GraphLikeReader(_FakeReader):
+    """Holds outcomes and priors and answers the way the graph does: an
+    unordered MATCH returns insertion order (oldest first), ORDER BY ... DESC
+    returns integer stamps newest first and string stamps after them, and
+    LIMIT cuts whatever order the query asked for."""
+
+    def __init__(self, outcomes, priors) -> None:
+        super().__init__()
+        self.outcomes, self.priors = list(outcomes), list(priors)
+
+    def query(self, cypher: str):
+        import re
+
+        self.queries.append(cypher)
+        if "MATCH (t:TurnOutcome)" in cypher:
+            rows = list(self.outcomes)
+            if "OPTIONAL MATCH (p:Prior" in cypher:  # the old join shape
+                rows = [
+                    {**o, "claim": p["claim"]}
+                    for o in rows
+                    for p in ([p for p in self.priors if p["run_id"] == o["run_id"]] or [{"claim": None}])
+                ]
+            if "ORDER BY t.written_at DESC" in cypher:
+                ints = sorted((r for r in rows if isinstance(r["written_at"], int)),
+                              key=lambda r: r["written_at"], reverse=True)
+                rows = ints + [r for r in rows if not isinstance(r["written_at"], int)]
+            limit = re.search(r"LIMIT (\d+)", cypher)
+            return rows[: int(limit.group(1))] if limit else rows
+        if "MATCH (p:Prior) WHERE p.run_id IN" in cypher:
+            wanted = set(re.findall(r"'([0-9a-f]+)'", cypher))
+            return [p for p in self.priors if p["run_id"] in wanted]
+        return []
+
+
+def _history(n_runs: int):
+    """`n_runs` runs, oldest first, two priors each -- more joined rows than the old LIMIT 200."""
+    outcomes = [
+        {"run_id": f"{i:06x}", "written_at": 1_790_000_000_000 + i * 1000, "continue_note": f"note {i}"}
+        for i in range(n_runs)
+    ]
+    priors = [
+        {"run_id": o["run_id"], "claim": f"claim {k} of {o['run_id']}"}
+        for o in outcomes for k in (1, 2)
+    ]
+    return outcomes, priors
+
+
+def test_recent_runs_are_the_newest_when_history_is_longer_than_one_old_read() -> None:
+    from orion.curiosity.worldview import read_recent_runs
+
+    outcomes, priors = _history(400)  # 800 joined rows; the old read kept the oldest 200
+    reader = _GraphLikeReader(outcomes, priors)
+
+    recent = read_recent_runs(reader, limit=4)
+
+    assert [r.run_id for r in recent] == ["00018f", "00018e", "00018d", "00018c"]
+    assert recent[0].claims == ["claim 1 of 00018f", "claim 2 of 00018f"]
+    # Claims are read for the shown runs only, not the whole history.
+    claims_query = reader.queries[-1]
+    assert "'00018f'" in claims_query and "'000000'" not in claims_query
+
+
+def test_the_old_join_shape_would_have_shown_the_oldest_runs() -> None:
+    """Pins the defect: this is the query #3398 replaced, on the same data."""
+    from orion.curiosity.worldview import build_recent_runs
+
+    outcomes, priors = _history(400)
+    old_cypher = (
+        "MATCH (t:TurnOutcome) OPTIONAL MATCH (p:Prior {run_id: t.run_id}) "
+        "RETURN t.run_id AS run_id, t.written_at AS written_at, "
+        "t.continue_note AS continue_note, p.claim AS claim LIMIT 200"
+    )
+    rows = _GraphLikeReader(outcomes, priors).query(old_cypher)
+    assert build_recent_runs(rows, limit=4)[0].run_id == "000063"  # run 99 of 400
+
+
+def test_recent_runs_read_through_the_snapshot_and_an_iso_stamp_still_sorts() -> None:
+    outcomes, priors = _history(300)
+    # The newest run wrote an ISO string. The graph sorts it after every integer.
+    outcomes.append({"run_id": "feedbeef", "written_at": "2030-01-01T00:00:00Z", "continue_note": "iso run"})
+    reader = _GraphLikeReader(outcomes, priors)
+
+    snap = read_snapshot(reader, sample=4, stale_after=3, recent_runs=4)
+
+    assert [r.run_id for r in snap.recent_runs][:2] == ["feedbeef", "00012b"]
+    assert snap.recent_runs[0].claims == ["iso run"]  # no prior written: its note stands in
+
+
+def test_recent_runs_warn_when_the_outcome_read_is_cut(caplog) -> None:
+    from orion.curiosity.worldview import RECENT_RUNS_LIMIT, read_recent_runs
+
+    outcomes, priors = _history(RECENT_RUNS_LIMIT + 5)
+    with caplog.at_level("WARNING"):
+        recent = read_recent_runs(_GraphLikeReader(outcomes, priors), limit=1)
+    assert recent[0].run_id == f"{RECENT_RUNS_LIMIT + 4:06x}"  # still the newest
+    assert any("curiosity_worldview_recent_runs_truncated" in m for m in caplog.messages)
+
+
+def test_a_run_id_that_is_not_hex_never_reaches_the_query_text() -> None:
+    from orion.curiosity.worldview import read_recent_runs, recent_run_claims_cypher
+
+    assert recent_run_claims_cypher(["x'] RETURN 1 //"]) is None
+    reader = _GraphLikeReader(
+        [{"run_id": "x'] RETURN 1 //", "written_at": 5, "continue_note": "odd id"}], []
+    )
+    recent = read_recent_runs(reader, limit=4)
+    assert recent[0].claims == ["odd id"]
+    assert len(reader.queries) == 1  # no claims query was built
 
 
 # --- edges are part of the footprint ----------------------------------------
@@ -1047,10 +1155,9 @@ def test_an_unreadable_graph_is_none_and_no_findings_is_zero() -> None:
 
 
 def test_a_reply_the_driver_could_not_parse_is_unreadable_not_empty() -> None:
-    """`rows_from_reply` returns `[]` ONLY on a reply shape it does not
-    recognise -- a driver or protocol change under us -- because a genuine
-    zero-finding run comes back as a real `(0, 0)` row (asserted above, and
-    confirmed against the live graph).
+    """This query always yields one row: a genuine zero-finding run comes back
+    as a real `(0, 0)` row (asserted above, and confirmed against the live
+    graph). A reply with no rows part raises before it gets here.
 
     So no rows means the INSTRUMENT broke, and rendering it as the benign
     `no findings` would log a healthy-looking string on every run while the
@@ -1482,11 +1589,10 @@ def test_prompt_forms_a_prior_with_merge_not_create():
     """A CREATE here forks the node on every repeat; MERGE binds the existing one."""
     text = "\n".join(_write_section(own_graph="orion_worldview", run_id="RID", max_hops=3))
     assert 'MERGE (p:Prior {prior_id: "<something unique>"})' in text
-    # `CREATE (:Prior {` exactly -- `CREATE (:PriorRevision {` is correct and
-    # must stay: a revision is an append-only record of a claim MOVING, so a
-    # second one is a second real event, not a fork of an identity.
     assert "CREATE (:Prior {" not in text
-    assert "CREATE (:PriorRevision {" in text
+    # A revision MERGEs on the whole move (#3395): a replay folds, a second
+    # real move in the same run does not.
+    assert "MERGE (v:PriorRevision {" in text
 
 
 def test_prompt_sets_prior_properties_only_ON_CREATE():
@@ -1523,8 +1629,7 @@ def test_prompt_never_creates_a_prior_node_under_any_variable():
 
     text = "\n".join(_write_section(own_graph="orion_worldview", run_id="RID", max_hops=3))
     assert re.search(r"CREATE\s*\(\s*\w*\s*:Prior\s*\{", text) is None
-    # A revision is an append-only record of a claim MOVING; it stays a CREATE.
-    assert "CREATE (:PriorRevision {" in text
+    assert re.search(r"CREATE\s*\(\s*\w*\s*:(PriorRevision|Finding)\s*\{", text) is None
 
 
 def test_prompt_warns_that_a_bound_merge_writes_nothing():
@@ -1822,3 +1927,51 @@ def test_head_ids_skip_stale_unknown_and_duplicate_ids_and_never_exceed_the_orde
     assert ids[:6] == ["p09", "p08", "p07", "p06", "p05", "p04"]  # capped at sample - coverage
     assert "p19" not in ids[:6]
     assert len(set(ids)) == len(ids) == 8
+
+
+# --- #3395 Patch F: worldview writes that are safe to repeat ------------------
+
+
+def _taught() -> str:
+    return "\n".join(_write_section(own_graph="orion_worldview", run_id="RID", max_hops=3))
+
+
+def test_prompt_merges_a_finding_on_finding_id_alone():
+    text = _taught()
+    assert 'MERGE (f:Finding {finding_id: "<something unique>"})' in text
+    at = text.index("MERGE (f:Finding")
+    assert "ON CREATE SET f.text" in text[at:at + 300]
+    assert "new finding is lost" in text
+
+
+def test_prompt_merges_a_revision_on_the_whole_move():
+    text = _taught()
+    at = text.index("MERGE (v:PriorRevision {")
+    key = text[at:text.index("})", at)]
+    for prop in ("prior_id", "run_id", "from_confidence", "to_confidence", "from_status", "to_status"):
+        assert prop in key, prop
+    assert "written_at" not in key
+    assert "ON CREATE SET v.written_at = timestamp()" in text
+
+
+def test_prompt_counts_a_test_once_per_run_in_one_command():
+    """Update, count and last_run_id in ONE command (#3395 follow-up, Orion Q1):
+    attention_schema, consult, atlas and value read last_run_id as "this run
+    tested it", so the count must move in the same write or they split."""
+    text = _taught()
+    assert "last_counted_run_id" not in text
+    assert "p.times_tested = p.times_tested + 1" not in text
+    lines = text.splitlines()
+    at = next(i for i, line in enumerate(lines) if 'MATCH (p:Prior {prior_id: "..."}) SET' in line)
+    cmd = " ".join(lines[at:at + 3])
+    assert 'CASE WHEN coalesce(p.last_run_id, "") <> "<RUN_ID>" THEN 1 ELSE 0 END' in cmd
+    assert 'p.last_run_id = "<RUN_ID>"' in cmd and "p.confidence" in cmd
+    assert "counts RUNS" in text
+
+
+def test_prompt_forbids_empty_or_placeholder_ids_and_explains_partial_batches():
+    text = _taught()
+    assert "AN ID IS NEVER EMPTY AND NEVER A PLACEHOLDER" in text
+    assert "<RUN_ID>-why-x-fails" in text
+    assert "read the output, not the exit code" in text
+    assert "unique constraint violation on node of type Prior" in text

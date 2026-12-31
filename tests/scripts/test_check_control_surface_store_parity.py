@@ -99,3 +99,15 @@ class TestImportDiscovery:
 
 def test_the_repo_currently_passes_its_own_gate() -> None:
     assert gate.main() == 0
+
+
+def test_a_reference_to_the_services_own_dsn_counts_when_the_example_sets_it() -> None:
+    """Swing 3 (PR #5480): compose copies the role DSN into the control-plane key.
+    That resolves when the service's .env_example sets the role DSN, and not when it does not."""
+    compose = "      SUBSTRATE_CONTROL_PLANE_POSTGRES_URL: ${CORTEX_ORCH_PG_DSN}\n"
+    example = "CORTEX_ORCH_PG_DSN=postgresql://orion_cortex_orch:@orion-athena-sql-db:5432/conjourney\n"
+    assert gate._nonempty_assignment(compose, "SUBSTRATE_CONTROL_PLANE_POSTGRES_URL", example) is True
+    assert gate._nonempty_assignment(compose, "SUBSTRATE_CONTROL_PLANE_POSTGRES_URL", "") is False
+    assert gate._nonempty_assignment(compose, "SUBSTRATE_CONTROL_PLANE_POSTGRES_URL", "CORTEX_ORCH_PG_DSN=\n") is False
+    selfref = "      SUBSTRATE_CONTROL_PLANE_POSTGRES_URL: ${SUBSTRATE_CONTROL_PLANE_POSTGRES_URL}\n"
+    assert gate._nonempty_assignment(selfref, "SUBSTRATE_CONTROL_PLANE_POSTGRES_URL", selfref) is False

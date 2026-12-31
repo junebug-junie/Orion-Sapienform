@@ -9,7 +9,15 @@ from uuid import uuid4
 
 from orion.thought.json_extract import extract_first_json_object_text
 from orion.schemas.pre_turn_appraisal import TurnAppraisalBundleV1
-from orion.schemas.thought import StanceHarnessSliceV1, StanceReactRequestV1, ThoughtEventV1, HubAssociationBundleV1
+from orion.schemas.thought import (
+    HubAssociationBundleV1,
+    StanceHarnessSliceV1,
+    StanceReactRequestV1,
+    ThoughtEventV1,
+    coerce_needs_self_model_check,
+    coerce_stance_flag,
+    coerce_stance_needs,
+)
 from orion.thought.coalition import (
     align_evidence_refs_to_coalition,
     coalition_ids_from_association,
@@ -177,7 +185,16 @@ def normalize_stance_react_raw(raw: dict[str, Any]) -> dict[str, Any]:
     )
     data["strain_refs"] = _coerce_str_list(data.get("strain_refs"))
     data["evidence_refs"] = _coerce_str_list(data.get("evidence_refs"))
-    data["disposition_reasons"] = _coerce_str_list(data.get("disposition_reasons"))
+    # Case and spacing only. A word that is none of the three still fails validation, so a mangled no is never read as a yes.
+    data["disposition"] = _coerce_required_str(data.get("disposition"), default="proceed").lower()
+    # Reasons are the words behind a no or a wait, and the first one is shown to the person. A turn that goes ahead has
+    # none. A refuse with no words says only "refuse", so a gate's code is never shown as if Orion said it.
+    reasons = [r[:240] for r in _coerce_str_list(data.get("disposition_reasons"))]
+    if data["disposition"] == "proceed":
+        reasons = []
+    elif data["disposition"] == "refuse" and not reasons:
+        reasons = ["refuse"]
+    data["disposition_reasons"] = reasons
 
     slice_raw = data.get("stance_harness_slice")
     if not isinstance(slice_raw, dict):
@@ -188,6 +205,10 @@ def normalize_stance_react_raw(raw: dict[str, Any]) -> dict[str, Any]:
     sl["answer_strategy"] = _coerce_required_str(sl.get("answer_strategy"), default="direct")
     sl["interaction_regime"] = _coerce_optional_str(sl.get("interaction_regime"))
     sl["companion_closing_move"] = _coerce_optional_str(sl.get("companion_closing_move"))
+    sl["needs_self_model_check"] = coerce_needs_self_model_check(sl.get("needs_self_model_check"))
+    sl["invites_emergence_supplied"] = "invites_emergence" in slice_raw
+    sl["invites_emergence"] = coerce_stance_flag(sl.get("invites_emergence"))
+    sl["needs"] = coerce_stance_needs(sl.get("needs"))
     sl["response_priorities"] = _coerce_str_list(sl.get("response_priorities"))
     sl["response_hazards"] = _coerce_str_list(sl.get("response_hazards"))
     data["stance_harness_slice"] = sl
@@ -218,6 +239,7 @@ def build_stance_react_failure_thought(
         evidence_refs=[],
         disposition="defer",
         disposition_reasons=[reason[:240]],
+        stance_failed=True,
         stance_harness_slice=StanceHarnessSliceV1(
             task_mode="mixed",
             conversation_frame="mixed",
@@ -306,6 +328,8 @@ def parse_stance_react_payload(
     raw.pop("autonomy_slice", None)
     # And for the day-citation check: the gate's result, never the model's claim about it.
     raw.pop("day_citations", None)
+    # And for the mark of a failed stance call: a stance that parsed did not fail.
+    raw.pop("stance_failed", None)
     # Record identity is owned by the transport, never the stance LLM: it has no
     # clock and no id source, and invents plausible values when asked.
     raw.pop("event_id", None)

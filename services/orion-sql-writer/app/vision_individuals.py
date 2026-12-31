@@ -12,6 +12,8 @@ since ``vision_individuals_cursor`` and:
    no confident face match) the crop joins the nearest same-kind
    ``vision_individual`` appearance centroid on its stream if cosine
    similarity is at or above the threshold, else opens a new individual.
+   At a camera whose body names Juniper found wrong too often, a new visit
+   does not join a NAMED person by the body (``body_quiet_streams``).
    Centroids are running means of unit vectors, renormalized. Two crops from
    the same frame never join the same individual (two people side by side
    are two people).
@@ -57,12 +59,14 @@ import math
 import uuid
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
+
+from orion.person_model.picture_verdicts import overridden_sql
 
 import numpy as np
 
-from orion.vision.stationary import StillRun, advance, box_iou, is_stationary
+from orion.vision.stationary import StillRun, StreamRule, advance, box_iou, is_stationary, stream_rules
 from orion.vision.zones import Zone
 
 logger = logging.getLogger("sql-writer.vision_individuals")
@@ -350,6 +354,8 @@ class BatchResult:
     # new individuals = assigned.
     assigned_by_continuation: int = 0
     assigned_by_reid: int = 0
+    # Crops whose best body match was a group in ``no_body_join``, on a visit of its own.
+    body_names_refused: int = 0
 
 
 def box_centre_distance_in_heights(a: Sequence[float], b: Sequence[float]) -> float:
@@ -374,20 +380,25 @@ def _dt(t: float) -> datetime:
 
 
 def advance_stationary(
-    ind: Individual, box: Sequence[float], at: datetime, *, iou: float, min_sec: float, max_gap_sec: float
+    ind: Individual, box: Sequence[float], at: datetime, *, iou: float, min_sec: float, max_gap_sec: float,
+    room: bool = False, face: bool = False,
 ) -> None:
     """Fold one observation into the individual's "box has not moved" run.
 
-    Older-than-the-run observations are ignored. While the individual is
-    already stationary a gap does not break the run (the prop is still in the
-    same place after a night the detector missed it); a moved box always does.
+    Older-than-the-run observations are ignored. On an outdoor camera, while
+    the individual is already stationary a gap does not break the run (the
+    prop is still in the same place after a night the detector missed it); a
+    moved box always does. On a room camera (``room``) a gap always breaks it
+    and a crop with a face starts a new run: a person who sat still at the
+    office desk is a person again the moment they come back (#3614).
     ``min_sec <= 0`` disables the rule (nothing is ever stationary).
     """
     run = None
     if ind.still_box and ind.still_since is not None and ind.still_last is not None:
         run = StillRun(tuple(ind.still_box), _ts(ind.still_since), _ts(ind.still_last))
     nxt = advance(run, box, _ts(at), iou_threshold=iou,
-                  max_gap_sec=None if ind.stationary else max_gap_sec)
+                  max_gap_sec=max_gap_sec if (room or not ind.stationary) else None,
+                  restart=room and face)
     ind.still_box = [float(v) for v in nxt.box]
     ind.still_since = _dt(nxt.since)
     ind.still_last = _dt(nxt.last)
@@ -429,12 +440,15 @@ def apply_batch(
     stationary_iou: float = 0.5,
     stationary_max_gap_sec: float = 300.0,
     stationary_streams: Optional[Iterable[str]] = None,
+    stationary_room_streams: Iterable[str] = (),
+    stationary_room_min_sec: Optional[float] = None,
     cannot_link: Optional[Dict[str, Iterable[str]]] = None,
     cannot_link_margin: float = 0.10,
     continuation_threshold: Optional[float] = None,
     continuation_gap_sec: float = 10.0,
     continuation_max_disp: float = 1.5,
     prior_observations: Iterable[Tuple[str, datetime, Sequence[float]]] = (),
+    no_body_join: Iterable[str] = (),
 ) -> BatchResult:
     """Cluster crops into individuals and group them into sightings.
 
@@ -476,7 +490,14 @@ def apply_batch(
     otherwise the best of all individuals joins at >= ``match_threshold``.
     With the continuation lane off this is exactly the single body rule it
     replaces.
+
+    ``no_body_join``: groups a NEW visit may not join by re-identification
+    (named people, at a camera whose body names were wrong too often). The crop
+    then takes the best group outside ``no_body_join``, or starts its own. A crop
+    whose best match has a visit within ``merge_gap_sec`` still joins it.
     """
+    # stream -> stationary rule (unused when stationary_streams is None).
+    rules = stream_rules(stationary_streams or (), stationary_min_sec, stationary_room_streams, stationary_room_min_sec)
     forbidden = set(no_embed_zones)
     inds = {k: replace(v, centroid=list(v.centroid),
                        face_centroid=list(v.face_centroid) if v.face_centroid else None,
@@ -503,6 +524,8 @@ def apply_batch(
     blocked = 0
     by_continuation = 0
     by_reid = 0
+    held = frozenset(no_body_join)
+    names_refused = 0
     crop_stationary: Dict[str, bool] = {}
     crop_individual: Dict[str, str] = {}
     # Time-sorted (t, individual_id, box) observations: the continuation
@@ -565,6 +588,10 @@ def apply_batch(
                     by_continuation += 1
         if best_id is None:
             aid, asim = index.nearest(crop, taken)
+            if (aid in held and asim >= match_threshold
+                    and _nearest_sighting(cands.get(aid, []), crop.observed_at, merge_gap_sec) is None):
+                names_refused += 1
+                aid, asim = index.nearest(crop, taken | held)     # no other name either, not even of somebody who is on a visit now
             if aid is not None and asim >= match_threshold:
                 best_id = aid
                 by_reid += 1
@@ -604,12 +631,16 @@ def apply_batch(
         if continuation_threshold is not None:
             _observe(ind.individual_id, crop.observed_at, crop.box_xyxy)
         assigned += 1
-        # Prop detection only on streams that have props (None: every stream).
-        # The office camera stays out: a person at a desk sits still for hours
-        # (2026-11-04), and a prop gets no asks, attention or "who is around".
-        if stationary_streams is None or crop.stream_id in stationary_streams:
+        # Prop detection only on streams that have props (None: every stream
+        # with the outdoor rule). A prop gets no asks, attention or "who is
+        # around". Room cameras (the office) use the room rule: a person at a
+        # desk sits still (2026-11-04), boxes on the floor did 4-5 h (11-16).
+        key = str(crop.stream_id or "").strip().lower()
+        rule = rules.get(key) if (stationary_streams is not None or key in rules) else StreamRule(stationary_min_sec)
+        if rule is not None:
             advance_stationary(ind, crop.box_xyxy, crop.observed_at, iou=stationary_iou,
-                               min_sec=stationary_min_sec, max_gap_sec=stationary_max_gap_sec)
+                               min_sec=rule.min_sec, max_gap_sec=stationary_max_gap_sec,
+                               room=rule.room, face=bool(crop.face_embedding))
         crop_stationary[crop.crop_id] = ind.stationary
 
         zone_key = crop.zone or _NO_ZONE
@@ -651,7 +682,7 @@ def apply_batch(
         assigned_by_face=by_face, crop_stationary=crop_stationary,
         became_stationary=_mark_run_sightings(inds, individuals, cands, touched),
         crop_individual=crop_individual, face_blocked_by_cannot_link=blocked,
-        assigned_by_continuation=by_continuation, assigned_by_reid=by_reid,
+        assigned_by_continuation=by_continuation, assigned_by_reid=by_reid, body_names_refused=names_refused,
     )
 
 
@@ -1159,6 +1190,10 @@ class IndividualsConfig:
     # Streams the stationary rule applies to (VISION_STATIONARY_STREAMS). Others
     # never mark an individual stationary. None = every stream.
     stationary_streams: Optional[Tuple[str, ...]] = None
+    # Room cameras (VISION_STATIONARY_ROOM_STREAMS): own hold, a gap ends a
+    # run, a face restarts it (orion.vision.stationary.StreamRule, #3614).
+    stationary_room_streams: Tuple[str, ...] = ()
+    stationary_room_min_sec: float = 7200.0
     # Visual confirmation asks (2026-10-15). A person with at least this many
     # face crops gets "who is this?" the same day, and only people with this
     # many faces are compared for "are these the same person?". <= 0 disables both.
@@ -1313,10 +1348,14 @@ def run_one_individuals_cycle(
             streams |= {r[0] for r in conn.execute(text("SELECT stream_id FROM vision_individuals_cursor")).fetchall()}
             # Zone head counts must be able to decay to "absent" on a quiet street.
             streams |= {s for s, zs in zones_by_stream.items() if any(z.counts_presence for z in zs)}
+        # body_checks_read None: her checks could not be read, and body_quiet is what the last good read said.
+        quiet, summary["body_checks_read"] = body_quiet_streams(engine)
+        summary["body_quiet"] = sorted(quiet)
 
         for stream_id in sorted(streams):
             try:
-                _one_stream(engine, stream_id, ts, tz, cfg, zones_by_stream.get(stream_id, []), summary)
+                _one_stream(engine, stream_id, ts, tz, cfg, zones_by_stream.get(stream_id, []), summary,
+                            body_names=stream_id not in quiet)
                 summary["streams"] += 1
             except MigrationMissing:
                 raise
@@ -1327,6 +1366,14 @@ def run_one_individuals_cycle(
 
         with engine.begin() as conn:
             summary["answers_applied"] = _apply_answers(conn, ts)
+        # Link undos the Hub's story card asked for (who-card Patch D), under this cycle's lock.
+        try:
+            from app.vision_link_undo import apply_link_undos
+
+            with engine.begin() as conn:
+                summary.update(apply_link_undos(conn, ts))
+        except Exception as exc:
+            logger.warning("vision_link_undo_failed error=%s", exc)
         if cfg.split_on_verdict_enabled:
             from app.vision_split import apply_splits
 
@@ -1343,6 +1390,15 @@ def run_one_individuals_cycle(
             except Exception as exc:
                 summary["person_model_error"] = str(exc)[:200]
                 logger.warning("vision_person_model_failed error=%s", exc)
+        # Every tick, not with the person model: who is at the laptop now must not wait ten minutes.
+        from app.vision_belief import run_beliefs
+
+        try:
+            with engine.begin() as conn:
+                summary.update(run_beliefs(conn, ts, tz))
+        except Exception as exc:
+            summary["beliefs_error"] = str(exc)[:200]
+            logger.warning("vision_belief_failed error=%s", exc)
         with engine.begin() as conn:
             summary["asks_expired"] = conn.execute(text(
                 "UPDATE orion_ask SET status='expired' WHERE status='open' "
@@ -1417,8 +1473,45 @@ def _row_to_crop(r) -> CropRow:
     )
 
 
+_body_quiet_unread = False      # said once, until it can be read again
+_body_quiet_last: FrozenSet[str] = frozenset()      # what the last good read said: a fault must not bring wrong names back
+
+
+def body_quiet_streams(engine) -> Tuple[FrozenSet[str], Optional[int]]:
+    """(Cameras whose names from the body alone Juniper found wrong too often (orion/vision/belief_gate.py body_quiet), checks read).
+    When her checks cannot be read: the cameras of the last good read, and None. No good read since the start: no camera."""
+    global _body_quiet_unread, _body_quiet_last
+    from sqlalchemy import text
+
+    from app.vision_belief import kept_names
+    from orion.vision.belief_gate import BODY_CHECKS_SQL, body_quiet, under_kept_names
+
+    try:
+        with engine.begin() as conn:
+            if conn.execute(text("SELECT to_regclass('vision_belief_check') IS NULL")).scalar():
+                raise LookupError("no vision_belief_check table yet")
+            rows = [dict(r._mapping) for r in conn.execute(text(BODY_CHECKS_SQL))]
+            quiet = frozenset(body_quiet(under_kept_names(rows, kept_names(conn))))
+    except Exception as exc:  # noqa: BLE001 -- her checks not being readable must not stop the matching
+        if not _body_quiet_unread:
+            logger.warning("body_quiet_not_read still_quiet=%s: %s", ",".join(sorted(_body_quiet_last)) or "none", str(exc)[:200])
+        _body_quiet_unread = True
+        return _body_quiet_last, None
+    _body_quiet_unread, _body_quiet_last = False, quiet
+    return quiet, len(rows)
+
+
+def named_people(conn, individuals: Iterable[Individual]) -> FrozenSet[str]:
+    """Ids of the groups that carry a person's name. A prop or an animal with a name is not one."""
+    from app.vision_person_model import PEOPLE_KINDS, not_a_person_names
+
+    things = not_a_person_names(conn)
+    return frozenset(i.individual_id for i in individuals if i.kind in PEOPLE_KINDS and (i.label or "").strip()
+                     and i.label.strip().casefold() not in things)
+
+
 def _one_stream(engine, stream_id: str, now: datetime, tz: ZoneInfo, cfg: IndividualsConfig,
-                zones: List[Zone], summary: dict) -> None:
+                zones: List[Zone], summary: dict, body_names: bool = True) -> None:
     from sqlalchemy import text
 
     forbidden = {z.name for z in zones if not z.embed}
@@ -1513,10 +1606,13 @@ def _one_stream(engine, stream_id: str, now: datetime, tz: ZoneInfo, cfg: Indivi
                 stationary_min_sec=cfg.stationary_min_sec, stationary_iou=cfg.stationary_iou,
                 stationary_max_gap_sec=cfg.stationary_max_gap_sec,
                 stationary_streams=None if cfg.stationary_streams is None else set(cfg.stationary_streams),
+                stationary_room_streams=cfg.stationary_room_streams,
+                stationary_room_min_sec=cfg.stationary_room_min_sec,
                 continuation_threshold=cfg.continuation_threshold if cfg.continuation_enabled else None,
                 continuation_gap_sec=min(cfg.continuation_gap_sec, cfg.merge_gap_sec),
                 continuation_max_disp=cfg.continuation_max_disp,
                 prior_observations=prior_obs,
+                no_body_join=() if body_names else named_people(conn, individuals.values()),
             )
             logger.info("[VISION_MATCH] stream=%s face=%d continuation=%d reid=%d new=%d",
                         stream_id, batch.assigned_by_face, batch.assigned_by_continuation,
@@ -1524,6 +1620,7 @@ def _one_stream(engine, stream_id: str, now: datetime, tz: ZoneInfo, cfg: Indivi
             summary["assigned_by_continuation"] = (summary.get("assigned_by_continuation", 0)
                                                    + batch.assigned_by_continuation)
             summary["assigned_by_reid"] = summary.get("assigned_by_reid", 0) + batch.assigned_by_reid
+            summary["body_names_refused"] = summary.get("body_names_refused", 0) + batch.body_names_refused
             summary["assigned"] += batch.assigned
             summary["assigned_by_face"] = summary.get("assigned_by_face", 0) + batch.assigned_by_face
             summary["stationary_crops"] = summary.get("stationary_crops", 0) + sum(
@@ -1880,26 +1977,47 @@ def picture_rows(ask_id: str, individual_id: str, detail: Dict[str, Any], answer
     return out
 
 
-def _record_pictures(conn, rows: List[dict]) -> int:
+# A story-card picture verdict that repeats one already kept (same individual, crop, verdict and name)
+# is not kept twice (who-card Patch A, Orion's question 4: a linked person answered again after a
+# mid-story merge must not double the "same" pictures a later reader counts). Only an earlier row
+# that still counts is a repeat: her newest answer on a picture wins (#3854), so after "yes, no",
+# a second "yes" is kept (it is the newest answer), not dropped as a copy of the replaced first one.
+_DUPLICATE_STORY_VERDICT_SQL = (
+    "AND NOT EXISTS (SELECT 1 FROM vision_ask_picture_verdict d WHERE d.individual_id = :ind "
+    "AND d.crop_id = CAST(:crop AS text) AND d.verdict = :v "
+    "AND lower(coalesce(d.name, '')) = lower(coalesce(CAST(:name AS text), '')) "
+    f"AND NOT {overridden_sql('d')}) "
+)
+
+
+def _record_pictures(conn, rows: List[dict], *, story_card: bool = False) -> int:
     """Keep each picture's verdict. Nothing here moves a crop: app/vision_split.py
-    acts on the 'different' rows later in the same cycle (when enabled)."""
+    acts on the 'different' rows later in the same cycle (when enabled).
+    ``story_card``: the answer came from a walkway story card (answer_detail.story_id);
+    a verdict it repeats is skipped. Returns the rows kept."""
     from sqlalchemy import text
 
     if not rows:
         return 0
     crop = _crops_for_refs(conn, [r["ref"] for r in rows])
+    kept = 0
     for r in rows:
-        conn.execute(text(
+        params = {k: v for k, v in {**r, "crop": r.get("crop_id") or crop.get(r["ref"])}.items() if k != "crop_id"}
+        dedupe = story_card and params["crop"] is not None
+        kept += conn.execute(text(
             "INSERT INTO vision_ask_picture_verdict (ask_id, image_ref, picture_index, individual_id, verdict, name, "
-            "crop_id, answered_at) VALUES (:ask, :ref, :idx, :ind, :v, :name, :crop, :at) "
-            "ON CONFLICT (ask_id, image_ref) DO NOTHING"),
-            {k: v for k, v in {**r, "crop": r.get("crop_id") or crop.get(r["ref"])}.items() if k != "crop_id"})
+            "crop_id, answered_at) SELECT :ask, :ref, :idx, :ind, :v, :name, CAST(:crop AS text), :at WHERE true "
+            + (_DUPLICATE_STORY_VERDICT_SQL if dedupe else "")
+            + "ON CONFLICT (ask_id, image_ref) DO NOTHING"), params).rowcount or 0
     others = [r for r in rows if r["v"] != "same"]
     if others:
         logger.info("[VISION_PICTURE_VERDICT] ask_id=%s individual_id=%s pictures=%d not_same=%s",
                     rows[0]["ask"], rows[0]["ind"], len(rows),
                     ",".join(f"{r['idx']}:{r['v']}" for r in others))
-    return len(rows)
+    if kept < len(rows):
+        logger.info("[VISION_PICTURE_VERDICT_REPEAT] ask_id=%s individual_id=%s skipped=%d",
+                    rows[0]["ask"], rows[0]["ind"], len(rows) - kept)
+    return kept
 
 
 def same_name_target(conn, individual_id: str, name: str, *, exclude: Sequence[str] = ()) -> Optional[str]:
@@ -2005,9 +2123,10 @@ def _apply_answers(conn, now: datetime) -> int:
             label = _clean_name(answer)
             if label:
                 _apply_typed_name(conn, ref, label, ask_id, at, now)
-                _record_pictures(conn, picture_rows(ask_id, ref, _detail(detail), at))
+                d = _detail(detail)
+                _record_pictures(conn, picture_rows(ask_id, ref, d, at), story_card="story_id" in d)
         elif kind == SOURCE_KIND_STORY_PERSON:
-            _record_pictures(conn, picture_rows(ask_id, ref, _detail(detail), at))
+            _record_pictures(conn, picture_rows(ask_id, ref, _detail(detail), at), story_card=True)
         elif kind == SOURCE_KIND_PERSON_CONFIRM:
             _apply_person_confirm(conn, ask_id, ref, answer, at, now, _detail(detail))
         else:
@@ -2109,6 +2228,11 @@ def _apply_pair_answer(conn, ask_id: str, ref: str, answer: Optional[str], at: d
     names = pair_names(pair, same, detail)
     logger.info("[VISION_PAIR_VERDICT] ask_id=%s a=%s b=%s verdict=%s face_cosine=%s cosine_source=%s names=%d",
                 ask_id, a, b, "same" if same else "different", sim, sim_source, len(names))
+    if not same:
+        # A 'different' written over a 'same' row (Juniper's "not the same person" on a story card,
+        # who-card Patch A) splits the group: a name only copied across that link must follow
+        # what is left of each side, not stay behind.
+        rederive_copied_labels(conn, [a, b], ask_id, at)
     if names:
         for iid in (a, b):
             if iid in names:
@@ -2118,6 +2242,61 @@ def _apply_pair_answer(conn, ask_id: str, ref: str, answer: Optional[str], at: d
         if len(labels) == 1:
             (named, label), = labels.items()
             _propagate_label(conn, named, label, ask_id, at)
+
+
+def same_group_of(conn, individual_id: str) -> List[str]:
+    """Every individual joined to ``individual_id`` by 'same' rows (transitively), itself included."""
+    from sqlalchemy import text
+
+    return sorted({r[0] for r in conn.execute(text(
+        "WITH RECURSIVE g(id) AS (SELECT CAST(:i AS text) UNION "
+        "  SELECT CASE WHEN v.individual_a = g.id THEN v.individual_b ELSE v.individual_a END "
+        "  FROM vision_individual_pair_verdict v JOIN g ON g.id IN (v.individual_a, v.individual_b) "
+        "  WHERE v.verdict = 'same') SELECT id FROM g"), {"i": individual_id}).fetchall()})
+
+
+def rederive_copied_labels(conn, individual_ids: Sequence[str], ask_id: str,
+                           at: datetime) -> Dict[str, Optional[str]]:
+    """After a 'same' link is removed: every COPIED label in the groups of ``individual_ids``
+    is recomputed from what is left of its group -- the newest name Juniper typed in it
+    (``_propagate_label``'s rule: copies follow the newest typed name), or cleared when no
+    typed name is left. A typed name (``label_copied = false``) is never touched. Returns
+    {individual_id: new label or None} for the labels that changed."""
+    from sqlalchemy import text
+
+    changed: Dict[str, Optional[str]] = {}
+    done: set = set()
+    for start in individual_ids:
+        if start in done:
+            continue
+        group = same_group_of(conn, start)
+        done.update(group)
+        rows = conn.execute(text(
+            "SELECT individual_id, label, label_copied, labeled_at, label_ask_id FROM vision_individual "
+            "WHERE individual_id = ANY(:ids)"), {"ids": group}).fetchall()
+        typed = [r for r in rows if r[1] and not r[2]]
+        typed.sort(key=lambda r: (r[3] is not None, r[3] or at, r[0]))
+        source = typed[-1] if typed else None
+        for r in rows:
+            if not r[2] or not r[1]:
+                continue
+            if source is None:
+                conn.execute(text(
+                    "UPDATE vision_individual SET label=NULL, labeled_at=NULL, label_ask_id=NULL, label_copied=false, "
+                    "updated_at=now() WHERE individual_id=:i AND label_copied"), {"i": r[0]})
+                changed[r[0]] = None
+            elif r[1].strip().casefold() != source[1].strip().casefold():
+                # Only a different name is rewritten: a copy that already carries it keeps its own
+                # provenance (label_ask_id keys the person model's pair_same exemplars).
+                conn.execute(text(
+                    "UPDATE vision_individual SET label=:l, labeled_at=:at, label_ask_id=:a, label_copied=true, "
+                    "updated_at=now() WHERE individual_id=:i AND label_copied"),
+                    {"l": source[1], "at": source[3] or at, "a": source[4], "i": r[0]})
+                changed[r[0]] = source[1]
+    if changed:
+        logger.info("[VISION_LABEL_REDERIVED] ask_id=%s changed=%s", ask_id,
+                    ",".join(f"{k}->{v!r}" for k, v in sorted(changed.items())))
+    return changed
 
 
 # The slow "who is this?" rule (10 sightings over 5 days) counts only its own
@@ -2151,7 +2330,10 @@ PRIOR_CONFIRM_ASKED_TODAY_SQL = (
 )
 CONFIRM_ASKED_TODAY_SQL = (
     "SELECT count(*) FROM orion_ask WHERE created_at >= :d AND (source_kind = :same "
-    "OR (source_kind = 'vision_individual' AND evidence_refs @> CAST(:face AS jsonb)))"
+    "OR (source_kind = 'vision_individual' AND evidence_refs @> CAST(:face AS jsonb))) "
+    # Juniper's own "not the same person" on a walkway story card (who-card Patch A, 2026-11-24) is a
+    # vision_same_individual row too, written already answered: not a question Orion asked.
+    "AND NOT coalesce(answer_detail ? 'story_id', false)"
 )
 
 # An earlier ask about the same subject blocks a new one: open, answered or
@@ -2204,6 +2386,10 @@ def _images(srows, now: datetime, cfg: IndividualsConfig, *, limit: int = 3, fac
 def _open_asks(conn, now: datetime, tz: ZoneInfo, cfg: IndividualsConfig) -> List[dict]:
     """Face asks first (their own cap), then the slow 10-sightings rule (its cap),
     then "Is this <name>?" (its own cap)."""
+    from app.ask_bind import cards_blocked
+
+    if cards_blocked():
+        return []
     out = _open_face_asks(conn, now, tz, cfg)
     out.extend(_open_sighting_asks(conn, now, tz, cfg))
     out.extend(_open_person_confirm_asks(conn, now, tz, cfg))
@@ -2213,7 +2399,7 @@ def _open_asks(conn, now: datetime, tz: ZoneInfo, cfg: IndividualsConfig) -> Lis
 def _open_face_asks(conn, now: datetime, tz: ZoneInfo, cfg: IndividualsConfig) -> List[dict]:
     from sqlalchemy import text
 
-    from app.ask_bind import open_camera_ask
+    from app.ask_bind import no_ask_streams, open_camera_ask
     from orion.schemas.ask import OrionAskV1
 
     if cfg.ask_face_min_faces <= 0:
@@ -2227,6 +2413,7 @@ def _open_face_asks(conn, now: datetime, tz: ZoneInfo, cfg: IndividualsConfig) -
         return []
     cool = now - timedelta(days=cfg.ask_cooldown_days)
     people = sorted(_PEOPLE_KINDS)
+    quiet = sorted(no_ask_streams())
     out: List[dict] = []
     expires = now + timedelta(days=cfg.ask_expiry_days)
 
@@ -2235,8 +2422,8 @@ def _open_face_asks(conn, now: datetime, tz: ZoneInfo, cfg: IndividualsConfig) -
     frows = conn.execute(text(
         "SELECT individual_id, kind, face_centroid, face_n, label FROM vision_individual "
         "WHERE face_centroid IS NOT NULL AND face_n >= :f AND NOT stationary AND kind = ANY(:k) "
-        "AND (label IS NOT NULL OR last_seen_at > :recent)"),
-        {"f": cfg.ask_face_min_faces, "k": people,
+        "AND NOT (stream_id = ANY(:quiet)) AND (label IS NOT NULL OR last_seen_at > :recent)"),
+        {"f": cfg.ask_face_min_faces, "k": people, "quiet": quiet,
          "recent": now - timedelta(days=cfg.candidate_days)}).fetchall()
     cands = [FaceCandidate(r[0], r[1], tuple(r[2]), int(r[3] or 0), r[4]) for r in frows if r[2]]
     by_id = {c.individual_id: c for c in cands}
@@ -2278,7 +2465,7 @@ def _open_face_asks(conn, now: datetime, tz: ZoneInfo, cfg: IndividualsConfig) -
         SELECT i.individual_id, i.kind, i.face_n, i.sighting_count, i.label, i.stationary
         FROM vision_individual i
         WHERE i.label IS NULL AND NOT i.stationary AND i.face_n >= :f AND i.kind = ANY(:k)
-          AND i.last_seen_at > :recent
+          AND i.last_seen_at > :recent AND NOT (i.stream_id = ANY(:quiet))
           AND {_NOT_ASKED_SQL.format(kind="'vision_individual'", ref="i.individual_id")}
           AND NOT EXISTS (SELECT 1 FROM orion_ask p WHERE p.source_kind=:same AND p.status='open'
                           AND (p.source_ref LIKE i.individual_id || '|%' OR p.source_ref LIKE '%|' || i.individual_id))
@@ -2286,7 +2473,7 @@ def _open_face_asks(conn, now: datetime, tz: ZoneInfo, cfg: IndividualsConfig) -
                           AND split_part(p.source_ref, '|', 1) = i.individual_id)
         ORDER BY i.face_n DESC, i.individual_id
     """), {"f": cfg.ask_face_min_faces, "k": people, "recent": now - timedelta(days=cfg.candidate_days),
-           "cool": cool, "same": SOURCE_KIND_SAME}).fetchall()
+           "cool": cool, "same": SOURCE_KIND_SAME, "quiet": quiet}).fetchall()
     # One "who is this?" per person: individuals Juniper said are the same
     # share an answer (_propagate_label), so a group already asked is skipped.
     asked_groups = {groups.get(r[0], r[0]) for r in conn.execute(text(
@@ -2322,7 +2509,7 @@ def _open_face_asks(conn, now: datetime, tz: ZoneInfo, cfg: IndividualsConfig) -
 def _open_sighting_asks(conn, now: datetime, tz: ZoneInfo, cfg: IndividualsConfig) -> List[dict]:
     from sqlalchemy import text
 
-    from app.ask_bind import in_backoff, open_camera_ask
+    from app.ask_bind import in_backoff, no_ask_streams, open_camera_ask
     from orion.schemas.ask import OrionAskV1
 
     asked_today = conn.execute(text(ASKED_TODAY_SQL), {"d": local_day_start(now, tz),
@@ -2334,6 +2521,8 @@ def _open_sighting_asks(conn, now: datetime, tz: ZoneInfo, cfg: IndividualsConfi
     # the counts, and an individual that is a fixture right now is not asked about.
     # No LIMIT: a candidate skipped below (no picture) must not use up a slot,
     # or it would block everyone behind it on every tick.
+    # Never a car: Juniper cannot tell from these pictures whose it is, and she dismissed
+    # 40 of 45 of them (2026-12-30).
     cands = conn.execute(text(f"""
         SELECT i.individual_id, i.kind, v.n, v.d, i.label FROM vision_individual i
         JOIN LATERAL (
@@ -2341,14 +2530,14 @@ def _open_sighting_asks(conn, now: datetime, tz: ZoneInfo, cfg: IndividualsConfi
             FROM vision_individual_sighting s
             WHERE s.individual_id = i.individual_id AND NOT s.stationary
         ) v ON true
-        WHERE i.label IS NULL AND NOT i.stationary AND i.sighting_count >= :n AND i.distinct_days >= :d
-          AND v.n >= :n AND v.d >= :d
+        WHERE i.label IS NULL AND i.kind <> 'vehicle' AND NOT i.stationary AND i.sighting_count >= :n AND i.distinct_days >= :d
+          AND v.n >= :n AND v.d >= :d AND NOT (i.stream_id = ANY(:quiet))
           AND {_NOT_ASKED_SQL.format(kind="'vision_individual'", ref="i.individual_id")}
           AND NOT EXISTS (SELECT 1 FROM orion_ask p WHERE p.source_kind='vision_person_confirm' AND p.status='open'
                           AND split_part(p.source_ref, '|', 1) = i.individual_id)
         ORDER BY v.n DESC, i.individual_id
     """), {"n": cfg.ask_min_sightings, "d": cfg.ask_min_days, "tz": str(tz.key),
-           "cool": now - timedelta(days=cfg.ask_cooldown_days)}).fetchall()
+           "cool": now - timedelta(days=cfg.ask_cooldown_days), "quiet": sorted(no_ask_streams())}).fetchall()
     out: List[dict] = []
     for iid, kind, sc, dd, label in cands:
         if len(out) >= budget:
@@ -2356,8 +2545,7 @@ def _open_sighting_asks(conn, now: datetime, tz: ZoneInfo, cfg: IndividualsConfi
         if not should_ask(label=label, sighting_count=sc, distinct_days=dd,
                           min_sightings=cfg.ask_min_sightings, min_days=cfg.ask_min_days):
             continue
-        rule = "vehicle" if kind == "vehicle" else "sighting"     # camera_ask_acts.ask_rule for this opener
-        if in_backoff(rule, SOURCE_KIND_INDIVIDUAL, iid, now):
+        if in_backoff("sighting", SOURCE_KIND_INDIVIDUAL, iid, now):
             continue  # held by the market, next bid not due: skip the picture work (attention patch 4b)
         srows = _sighting_rows(conn, iid)
         minutes = [r[1].astimezone(tz).hour * 60 + r[1].astimezone(tz).minute for r in srows]
@@ -2400,7 +2588,7 @@ def _open_person_confirm_asks(conn, now: datetime, tz: ZoneInfo, cfg: Individual
     picture, no ask; a skipped candidate never uses up a slot."""
     from sqlalchemy import text
 
-    from app.ask_bind import open_camera_ask
+    from app.ask_bind import no_ask_streams, open_camera_ask
     from orion.schemas.ask import OrionAskV1
 
     if conn.execute(text("SELECT to_regclass('vision_person_attribution')")).scalar() is None:
@@ -2428,7 +2616,7 @@ def _open_person_confirm_asks(conn, now: datetime, tz: ZoneInfo, cfg: Individual
         SELECT g.individual_id, g.person_label, i.sighting_count, i.distinct_days, {basis_col} AS basis
         FROM vision_person_attribution g JOIN vision_individual i USING (individual_id)
         WHERE g.revoked_at IS NULL AND g.band = 'unsure' AND i.label IS NULL AND NOT i.stationary
-          AND i.sighting_count >= :min_s
+          AND i.sighting_count >= :min_s AND NOT (i.stream_id = ANY(:quiet))
           -- Asked before about this individual and this name (any casing): open, answered or
           -- dismissed for good; expired only for the cooldown.
           AND NOT EXISTS (SELECT 1 FROM orion_ask a WHERE a.source_kind = 'vision_person_confirm'
@@ -2438,7 +2626,8 @@ def _open_person_confirm_asks(conn, now: datetime, tz: ZoneInfo, cfg: Individual
                 (o.source_kind = 'vision_individual' AND o.source_ref = g.individual_id) OR
                 (o.source_kind = 'vision_person_confirm' AND o.source_ref LIKE g.individual_id || '|%')))
         ORDER BY ({basis_col} IS NOT DISTINCT FROM 'prior'), g.score DESC, g.individual_id
-    """), {"cool": now - timedelta(days=cfg.ask_cooldown_days), "min_s": PERSON_CONFIRM_MIN_SIGHTINGS}).fetchall()
+    """), {"cool": now - timedelta(days=cfg.ask_cooldown_days), "min_s": PERSON_CONFIRM_MIN_SIGHTINGS,
+           "quiet": sorted(no_ask_streams())}).fetchall()
     out: List[dict] = []
     opened = {"evidence": 0, "prior": 0}
     for iid, person, sc, dd, basis in cands:
@@ -2582,9 +2771,15 @@ def _prune(conn, now: datetime, cfg: IndividualsConfig, summary: dict) -> None:
         "DELETE FROM vision_crop_observation WHERE crop_id IN (SELECT crop_id FROM vision_crop_observation "
         "WHERE observed_at < :c AND label <> ALL(CAST(:keep AS text[])) LIMIT 20000)"),
         {"c": crop_cut, "keep": list(cfg.crop_retention_keep_labels)}).rowcount or 0
+    # A person crop from before crops recorded their group is found only through the visits of that moment.
+    # While one is kept, so are those visits: else nobody could tell whose picture it is, or delete it.
+    old_crop = ("EXISTS (SELECT 1 FROM vision_crop_observation c WHERE c.individual_id IS NULL "
+                "AND c.label = 'person' AND c.embedding IS NOT NULL AND c.stream_id = s.stream_id "
+                "AND c.observed_at BETWEEN s.started_at - interval '1 minute' AND s.ended_at + interval '1 minute')")
     summary["pruned_sightings"] = conn.execute(text(
-        "DELETE FROM vision_individual_sighting WHERE sighting_id IN (SELECT sighting_id FROM "
-        "vision_individual_sighting WHERE started_at < :c LIMIT 20000)"), {"c": sight_cut}).rowcount or 0
+        "DELETE FROM vision_individual_sighting WHERE sighting_id IN (SELECT s.sighting_id FROM "
+        f"vision_individual_sighting s WHERE s.started_at < :c AND NOT {old_crop} LIMIT 20000)"),
+        {"c": sight_cut}).rowcount or 0
     # Unlabeled individuals nobody has seen for the whole sighting retention
     # go too. Labeled ones stay: Juniper named them.
     summary["pruned_individuals"] = conn.execute(text(
@@ -2592,4 +2787,6 @@ def _prune(conn, now: datetime, cfg: IndividualsConfig, summary: dict) -> None:
         "AND NOT EXISTS (SELECT 1 FROM orion_ask a WHERE a.status='open' AND ("
         "(a.source_kind='vision_individual' AND a.source_ref=i.individual_id) OR "
         "(a.source_kind='vision_same_individual' AND (a.source_ref LIKE i.individual_id || '|%' "
-        "OR a.source_ref LIKE '%|' || i.individual_id))))"), {"c": sight_cut}).rowcount or 0
+        "OR a.source_ref LIKE '%|' || i.individual_id)))) "
+        f"AND NOT EXISTS (SELECT 1 FROM vision_individual_sighting s WHERE s.individual_id = i.individual_id AND {old_crop})"),
+        {"c": sight_cut}).rowcount or 0

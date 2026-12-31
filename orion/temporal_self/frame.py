@@ -23,11 +23,14 @@ from orion.schemas.temporal_self import (
     TemporalSelfFrameV1,
     TemporalSelfStateV1,
 )
-from orion.temporal_self.arcs import DAY_LIST_CAP, ReducerConfig
+from orion.retro.sitting import SITTING_SUBJECT_PREFIX
+from orion.temporal_self.arcs import DAY_LIST_CAP, ReducerConfig, _DAY_CONTEXT_KINDS, tick_gap_sec
 from orion.temporal_self.day import day_phase_for, day_window
 
 ACTIVE_KINDS = ("attention", "conversation")
-PREVIOUS_KINDS = ("attention", "conversation", "curiosity", "sleep", "imagery")
+# Only "roam" joins PREVIOUS_KINDS: review, pursuit, carry, and wonder stay out so stance cue cites
+# via POST /temporal-self/arcs/use do not shift output_used grades.
+PREVIOUS_KINDS = ("attention", "conversation", "curiosity", "sleep", "imagery", "roam")
 
 
 def summarize(arc: TemporalSelfArcV1) -> ArcSummaryV1:
@@ -63,18 +66,28 @@ def build_frame(state: TemporalSelfStateV1, now: datetime, cfg: ReducerConfig = 
     # push Orion's own arcs (sleep, conversation, strain, company) out of a busy day's frame.
     # Faculty arcs (self-monitor patch 2) are days-long facts about Orion's track record, read by the
     # Day letter from the closed day's full arc list: in the frame they also only fill leftover slots.
-    ranked = sorted(arcs, key=lambda a: (a.kind in ("reverie", "street", "faculty"), -a.began_at.timestamp(),
+    # Review arcs (up to ~51 PRs/day on peak review days) also fill leftover slots so evening review bursts
+    # never evict morning conversation or sleep arcs from ARCS_IN_FRAME_CAP.
+    ranked = sorted(arcs, key=lambda a: (a.kind in ("reverie", "street", "faculty", "review"), -a.began_at.timestamp(),
                                          a.arc_id))[:ARCS_IN_FRAME_CAP]
 
     def _latest(kind: str):
         return max((a for a in arcs if a.kind == kind), key=lambda a: (a.ended_at or a.began_at, a.arc_id),
                    default=None)
 
-    # Pinned however busy the day. Orion plays Zelda (section F): today's latest Retro session, so the
-    # stance cue can still say Orion played (it reads arcs_today; a closed play arc has no
-    # active_by_kind entry to fall back on). Street: today's latest outside event, so recent arcs can
-    # still name it.
-    pins = [a for a in (_latest("play"), _latest("street")) if a is not None]
+    def _latest_play(person: bool):
+        return max((a for a in arcs if a.kind == "play" and a.subject_ref.startswith(SITTING_SUBJECT_PREFIX) == person),
+                   key=lambda a: (a.ended_at or a.began_at, a.arc_id), default=None)
+
+    # Pinned however busy the day. Orion plays Zelda (section F): today's latest Retro session of
+    # Orion's own, so the stance cue can still say Orion played (it reads arcs_today; a closed play
+    # arc has no active_by_kind entry to fall back on), and today's latest sitting of a person, pinned
+    # apart so neither pushes the other out. Street: today's latest outside event, so recent arcs can
+    # still name it. Roam and open pursuits (max 5): pinned so Orion's body roams and live pursuits stay visible.
+    open_pursuits = sorted((a for a in arcs if a.kind == "pursuit" and a.status != "closed"),
+                           key=lambda a: (a.last_seen_at, a.arc_id), reverse=True)[:5]
+    pins = [a for a in (_latest_play(False), _latest_play(True), _latest("street"), _latest("roam"), *open_pursuits)
+            if a is not None]
     if any(a not in ranked for a in pins):
         rest = [a for a in ranked if a not in pins]
         ranked = rest[: ARCS_IN_FRAME_CAP - len(pins)] + pins
@@ -101,11 +114,13 @@ def build_frame(state: TemporalSelfStateV1, now: datetime, cfg: ReducerConfig = 
     resolved = resolved_all[:DAY_LIST_CAP]
 
     # Flushed unbound context plus what is still buffered and unbound, without mutating state.
+    # The buffer only holds items folded into this day, so no lower bound: a memory written today
+    # about an earlier day is part of today (#3584).
     unbound = set(state.day_context_event_ids)
     unbound.update(
         i.event_id for i in state.context_buffer
-        if i.source_kind in ("metacog_observation", "memory_episode", "chat_turn") and not i.bound_arc_ids
-        and start <= i.at <= now
+        if i.source_kind in _DAY_CONTEXT_KINDS and not i.bound_arc_ids
+        and i.at <= now
     )
     unbound_sorted = sorted(unbound)
 
@@ -140,8 +155,11 @@ def _warnings(state: TemporalSelfStateV1, arcs: list[TemporalSelfArcV1], now: da
     if state.correlation_overflow:
         out.append(f"{state.correlation_overflow} chat correlation ids over the per-arc cap (consolidation closes may fall to the day)")
     if state.tick_source_gaps_today:
-        out.append(f"broadcast log gaps today: {state.tick_source_gaps_today} (recorder outage or restart)")
-    if state.tick_prev_at is not None and (now - state.tick_prev_at).total_seconds() > cfg.max_tick_gap_sec:
+        # The log says only that rows were far apart, not why: no outage or restart is claimed (#3400).
+        out.append(f"broadcast log gaps today: {state.tick_source_gaps_today} "
+                   f"(rows more than {cfg.tick_gap_median_factor:g} times the usual interval apart, "
+                   f"and more than {cfg.max_tick_gap_sec:g} s; cause not recorded)")
+    if state.tick_prev_at is not None and (now - state.tick_prev_at).total_seconds() > tick_gap_sec(state, cfg):
         out.append(f"broadcast log silent for {int((now - state.tick_prev_at).total_seconds())} s")
     for a in arcs:
         for w in a.warnings:

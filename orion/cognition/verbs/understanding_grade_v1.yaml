@@ -1,0 +1,22 @@
+name: understanding_grade_v1
+label: Check of the standing picture (shadow)
+description: Judge whether the cited evidence supports each claim of Orion's standing picture.
+category: Generative
+priority: normal
+requires_gpu: true
+requires_memory: false
+timeout_ms: 600000
+services: [LLMGatewayService]
+prompt_template: understanding_grade_v1.j2
+steps:
+  - name: understanding_grade_v1
+    order: 0
+    services: [LLMGatewayService]
+    prompt_template: understanding_grade_v1.j2
+
+# The prompt itself is built in orion/understanding/grader.py. Called only by durable-runs' grader loop.
+physiology:
+  tier: 2
+  family: durable.understanding
+  lanes: [agent]
+  deferrable_window_s: 86400

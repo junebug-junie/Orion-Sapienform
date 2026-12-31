@@ -64,7 +64,7 @@ def test_view_from_state_uses_the_config_the_pool_sent():
     assert routes["chat-burst"]["status"] == "operator_closed" and routes["chat-burst"]["gate_open"] is False
 
 
-ROUTES_ADDED_AFTER_GOLDEN = {"agent-deep",          # hecate, 2026-10-08
+ROUTES_ADDED_AFTER_GOLDEN = {"deep.thinker.v1", "agent-deep",          # hecate, 2026-10-08
                              "metacog_perception",  # Orion's sight, 2026-10-23 (pinned below)
                              "quick_turn",          # repair-pressure probe, 2026-10-23 (pinned below)
                              "quick_embodied",      # Orion's town speech, 2026-10-23
@@ -72,6 +72,10 @@ ROUTES_ADDED_AFTER_GOLDEN = {"agent-deep",          # hecate, 2026-10-08
                              "prime_starved",       # Prime after a try that got no seat, 2026-11-03 (pinned below)
                              "judge",               # finalize 5b judge off a gpu2 hold, 2026-11-12 (pinned below)
                              "prime_consent",       # Orion's consent to a Claude tool, 2026-11-13 (pinned below)
+                             "retro_watch",         # Orion's look at a game screen, 2026-11-18 (pinned below)
+                             "understanding_judge",  # the check of Orion's standing picture, 2026-12-23
+                             "commission",           # work Prime commissions, 2026-12-25
+                             "wonder",               # Orion wonder sittings, 2026-12-26
                              # operator work (evals), 2026-11-12 (pinned below)
                              "operator", "operator_chat", "operator_agent", "operator_agent_gpu2",
                              "operator_agent_deep", "operator_metacog", "operator_fast"}
@@ -239,6 +243,23 @@ def test_prime_consent_route_is_the_chat_worker_at_interactive():
     assert "prime_consent" not in METACOG_LLM_ROUTES
 
 
+def test_retro_watch_route_is_the_sighted_chat_worker_at_system():
+    """Orion's look at a person's game screen (2026-11-18, game company patch 2): the chat worker (the only
+    sighted lane), at system priority (below Juniper's turn, shed by the heat reflex), system-only. Hub's
+    gateway takes its hold in the route's class (orion/retro/watch.py POOL_CLASS)."""
+    from orion.llm.routes import BACKGROUND_LLM_ROUTES, METACOG_LLM_ROUTES, SYSTEM_LLM_ROUTES
+    from orion.retro.watch import POOL_CLASS, POOL_ROUTE
+    view = build_route_view(None, CFG)
+    [chat] = [e for e in view["routes"] if e["id"] == "chat"]
+    [r] = [e for e in view["routes"] if e["id"] == POOL_ROUTE]
+    same = lambda e: {k: v for k, v in e.items() if k not in ("id", "priority")}  # noqa: E731
+    assert same(r) == same(chat)
+    spec = CFG.routes[POOL_ROUTE]
+    assert (spec.work_class, spec.priority) == (POOL_CLASS, "system") == ("chat", "system")
+    assert POOL_ROUTE in SYSTEM_LLM_ROUTES and POOL_ROUTE not in BACKGROUND_LLM_ROUTES
+    assert POOL_ROUTE not in METACOG_LLM_ROUTES
+
+
 def test_judge_route_is_agent_work_that_never_lands_on_the_gpu2_seat():
     """The finalize 5b judge off a hold (2026-11-12, orion/harness/finalize.py): gpu1, then chat's card
     only while lent; never agent-gpu2 or hecate. System priority, system-only, a cortex-exec override."""
@@ -265,3 +286,34 @@ def test_operator_routes_are_background_and_land_only_on_their_pinned_role():
         assert cfg.routes[rid].work_class == rid
     assert routes["operator_chat"]["role"] == "chat"
     assert routes["operator_agent_gpu2"]["role"] == "agent-gpu2"
+
+
+def test_deep_profile_exposes_actual_context_and_unmeasured_cost():
+    view = _by_id(build_route_view(_state([_role("agent-deep", model_file="deep.thinker.v1",
+                                                    ctx_per_slot=262144, slots=1)])))
+    deep = view["deep.thinker.v1"]
+    assert deep["n_ctx"] == 262144
+    assert deep["reasoning"]["usable_prompt_budget"] == 229376
+    assert deep["reasoning"]["output_token_budget"] == 32768
+    assert deep["reasoning"]["estimated_execution_cost"] is None
+    assert deep["reasoning"]["hardware_cards"] == ["hecate-gpu0", "hecate-gpu1"]
+
+
+def test_a_swapped_in_model_is_shown_with_its_own_engine():
+    from orion.gpu_pool.discovery import load_profiles
+
+    for profile, backend in (("deep.thinker.v1", "vllm"), ("tinfield-1-q4kxl-lapilli-2xv100-hecate", "lapilli")):
+        state = _state([_role("agent-deep", profile_name=profile, model_file="m", ctx_per_slot=262144, slots=1)])
+        assert _by_id(build_route_view(state, None, load_profiles()))["deep.thinker.v1"]["backend"] == backend
+
+
+@pytest.mark.parametrize("state", ["open", "waiting_for_normal_model"])
+def test_a_debug_lane_is_never_shown_as_a_model_orion_can_reach(state):
+    pool = _state([_role("agent", model_file="Tinfield.basalt", ctx_per_slot=4096), _role("chat")])
+    assert _by_id(build_route_view(pool))["memory_distill"]["model"] == "Tinfield.basalt"
+    pool["shed"] = {"debug_sessions": {"agent": {"role": "agent", "state": state}}}
+    routes = _by_id(build_route_view(pool))
+    assert not [r["id"] for r in routes.values() if r["model"] == "Tinfield.basalt" or r["role"] == "agent"]
+    closed = routes["memory_distill"]
+    assert (closed["status"], closed["n_ctx"]) == ("operator_closed", None)
+    assert routes["chat"]["status"] == "up"

@@ -179,14 +179,12 @@ def test_situation_and_github_briefs_key_on_the_task_not_the_imperative(
         workspace="/tmp",
         situation_prompt_fragment="Situation:\n- Local context: evening, America/Denver.",
     )
-    assert "GitHub MCP is available" in prompt
+    assert "GitHub MCP is available" not in prompt  # no GitHub MCP server since 2026-12-03 (spec A1)
     assert "How to read the Situation block above" in prompt
     assert "serves this turn's imperative" not in prompt
     assert "imperative needs" not in prompt
     assert "imperative explicitly needs" not in prompt
     assert "this turn's task (the user message)" in prompt
-    assert "this turn's task needs PR/issue/repo facts" in prompt
-    assert prompt.index(HARNESS_TURN_RULES_HEADER) < prompt.index("GitHub MCP is available")
 
 
 def test_short_continuation_reads_the_task_with_the_recent_conversation(

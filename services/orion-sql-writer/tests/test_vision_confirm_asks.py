@@ -416,7 +416,7 @@ def _hub_dismiss(conn, ask_id: str, *, dont_know: bool, at=NOW) -> None:
 
 @needs_pg
 def test_i_dont_know_stores_no_name_and_asks_again_only_after_the_cooldown(pg) -> None:
-    """2026-10-27: "I don't know" on "Do you know whose vehicle this is?" closes the
+    """2026-10-27: "I don't know" on a "who is this" card closes the
     card without a label (live: four vehicles were named "no" / "unsure" / "I do not
     know whose vehicle this is." because typing was the only way to say it). It is
     re-asked after the cooldown, counted from when she said it; plain Dismiss never."""
@@ -424,16 +424,15 @@ def test_i_dont_know_stores_no_name_and_asks_again_only_after_the_cooldown(pg) -
 
     cfg = vi.IndividualsConfig(ask_face_min_faces=0, ask_daily_cap=5)
     with pg.begin() as conn:
-        _add_regular(conn, "car1", 10, thumbs=True, kind="vehicle")
-        _add_regular(conn, "car2", 10, thumbs=True, kind="vehicle")
+        _add_regular(conn, "who1", 10, thumbs=True)
+        _add_regular(conn, "who2", 10, thumbs=True)
         opened = {a["source_ref"]: a for a in vi._open_asks(conn, NOW, TZ, cfg)}
-        assert sorted(opened) == ["car1", "car2"]
-        assert opened["car1"]["question"].endswith("Do you know whose vehicle this is?")
+        assert sorted(opened) == ["who1", "who2"]
         said_at = NOW + timedelta(days=5)   # answered late in the card's life
-        _hub_dismiss(conn, opened["car1"]["ask_id"], dont_know=True, at=said_at)
-        _hub_dismiss(conn, opened["car2"]["ask_id"], dont_know=False, at=said_at)
+        _hub_dismiss(conn, opened["who1"]["ask_id"], dont_know=True, at=said_at)
+        _hub_dismiss(conn, opened["who2"]["ask_id"], dont_know=False, at=said_at)
         vi._apply_answers(conn, said_at)
-        assert _labels(conn) == {"car1": (None, False), "car2": (None, False)}
+        assert _labels(conn) == {"who1": (None, False), "who2": (None, False)}
 
         def reopened(at):
             # Thumbs must still be young enough: move the sightings forward with the clock.
@@ -445,9 +444,19 @@ def test_i_dont_know_stores_no_name_and_asks_again_only_after_the_cooldown(pg) -
         assert reopened(said_at + timedelta(days=1)) == []
         # Cooldown counted from created_at would have reopened it here; from the answer it does not.
         assert reopened(NOW + timedelta(days=cfg.ask_cooldown_days + 1)) == []
-        assert reopened(said_at + timedelta(days=cfg.ask_cooldown_days + 1)) == ["car1"]
+        assert reopened(said_at + timedelta(days=cfg.ask_cooldown_days + 1)) == ["who1"]
         assert conn.execute(text(
-            "SELECT count(*) FROM orion_ask WHERE source_ref='car2' AND status='open'")).scalar() == 0
+            "SELECT count(*) FROM orion_ask WHERE source_ref='who2' AND status='open'")).scalar() == 0
+
+
+@needs_pg
+def test_an_unnamed_car_is_never_asked_about_and_does_not_block_the_next(pg) -> None:
+    """2026-12-30: Juniper cannot tell from these pictures whose car it is (40 of 45 cards dismissed)."""
+    cfg = vi.IndividualsConfig(ask_daily_cap=1, ask_face_min_faces=0)
+    with pg.begin() as conn:
+        _add_regular(conn, "car", 12, thumbs=True, kind="vehicle")   # would rank first
+        _add_regular(conn, "someone", 10, thumbs=True)
+        assert [a["source_ref"] for a in vi._open_asks(conn, NOW, TZ, cfg)] == ["someone"]
 
 
 @needs_pg
@@ -854,3 +863,27 @@ def test_label_copied_backfill(pg) -> None:
         tx.rollback()
     assert got == {"own": False, "pairset": True, "copied": True, "manual": False, "none": False}
     assert again is False
+
+
+@needs_pg
+def test_a_yes_on_a_walkway_story_card_makes_a_copied_name_hers_and_records_same_pictures(pg) -> None:
+    """Hub story card "Yes, that's <name>" (2026-11-24, services/orion-hub/scripts/motion_story_routes.py):
+    a vision_individual answer whose answer is the name shown, with one "same" picture per picture shown.
+    A name Orion copied over a same-person link becomes her typed label, so a later copy can't replace it."""
+    from sqlalchemy import text
+
+    with pg.begin() as conn:
+        conn.execute(text(
+            "INSERT INTO vision_individual (individual_id, stream_id, kind, centroid, first_seen_at, last_seen_at, "
+            "label, label_copied) VALUES ('cpy', 'walkway', 'person', '{1}', :t, :t, 'Sasha', true)"), {"t": NOW})
+        detail = {"story_id": "a" * 32, "action": "confirm", "via": "motion_story", "name": "Sasha",
+                  "pictures": [{"image_ref": "crop:c1", "index": 0, "verdict": "same", "crop_id": "c1",
+                                "name": "Sasha"}]}
+        _ask(conn, "story-yes", "vision_individual", "cpy", status="answered", answer="Sasha", detail=detail)
+        assert vi._apply_answers(conn, NOW) == 1
+        row = conn.execute(text("SELECT label, label_copied, label_ask_id FROM vision_individual "
+                                "WHERE individual_id='cpy'")).fetchone()
+        assert tuple(row) == ("Sasha", False, "story-yes")
+        pics = conn.execute(text("SELECT image_ref, verdict, name, crop_id FROM vision_ask_picture_verdict "
+                                 "WHERE ask_id='story-yes'")).fetchall()
+        assert [tuple(p) for p in pics] == [("crop:c1", "same", "Sasha", "c1")]

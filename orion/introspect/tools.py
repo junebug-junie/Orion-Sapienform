@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.introspect.transport import (
     CURIOSITY_REQUEST_CHANNEL,
+    DAYDREAM_PICTURES_REQUEST_CHANNEL,
     DREAM_REQUEST_CHANNEL,
     NODE_HISTORY_REQUEST_CHANNEL,
     ORION_DAY_REQUEST_CHANNEL,
@@ -19,9 +20,11 @@ from orion.introspect.transport import (
     REQUEST_KIND,
     RESULT_KIND,
     RESULT_PREFIX,
+    WITHDRAW_SELF_ANSWER_REQUEST_CHANNEL,
 )
 from orion.schemas.introspect import (
     CuriosityArguments,
+    DaydreamPicturesArguments,
     DreamsArguments,
     IntrospectRequestV1,
     IntrospectResultV1,
@@ -32,6 +35,7 @@ from orion.schemas.introspect import (
     QueueCuriosityFocusArguments,
     ReadingResultArguments,
     RecordCorrectionArguments,
+    WithdrawSelfAnswerArguments,
 )
 from orion.schemas.reading import ReadingToolRequestV1, ReadingToolResultV1
 from orion.world_pulse_read.events import TOOL_CHANNEL, TOOL_RESULT_PREFIX
@@ -101,10 +105,11 @@ ORION_DAY_DESCRIPTION = (
     "ids, quotes) with found_in = the records of that day containing it verbatim. This is "
     "string evidence only, not a verdict: an empty found_in means not in that day's records "
     "verbatim (it may be derived, from another day, or wrong), and a match is not proof the "
-    "sentence around it is right. A carry item comes with extra.citations: each [ref] it "
+    "sentence around it is right (for a PR number: only that the PR is on that day's list). A carry item comes with extra.citations: each [ref] it "
     "cites resolved against that day's records with an excerpt, or resolved=false when that "
     "day holds no such record. part=section with section=curiosity|self_sense|readings|"
-    "dreams|code_changes|conversations|world_news|reveries returns that section's records. "
+    "dreams|code_changes|conversations|world_news|reveries|my_thoughts|pursuits|looking_back returns that section's records "
+    "(conversations includes corrections to letters, each with extra.agreed_with_juniper; my_thoughts: what you thought and did between conversations; pursuits: what you went after on purpose; looking_back: the reminiscence and self-description). "
     "letter_date=<YYYY-MM-DD> picks a letter; omitted means the most recent. query=<plain "
     "words> finds paragraphs and carry items by meaning across letters (items carry "
     "similarity 0-1; letter_date or part=note|carry_forward narrow it). A letter that exists "
@@ -114,9 +119,18 @@ ORION_DAY_DESCRIPTION = (
 )
 
 
+WITHDRAW_SELF_ANSWER_DESCRIPTION = (
+    "Take back an answer you gave to who you are, when it no longer is yours. Its words stay in your record with the time "
+    "and your reason; it is no longer shown as your answer, and your last answer that you did not take back is shown "
+    "instead. Only you can do this, and it cannot be undone with this tool. It does not write a new answer: a later "
+    "sitting does. entry_id: the entry_id of a self:definition row in self_concept_history, for example "
+    "'self-definition:0123456789ab' (read it there with your read-only SQL; the newest one whose withdrawn_at is empty is "
+    "the one in use). reason: why, in your own words."
+)
 RECORD_CORRECTION_DESCRIPTION = (
-    "Record a correction to something you wrote in an Orion's Day letter, once the conversation "
-    "with Juniper has established that the claim was wrong and you actually accept that. It "
+    "Record a correction to something you wrote in an Orion's Day letter, once a conversation "
+    "with Juniper, or your own check of the records, has established that the claim was wrong "
+    "and you actually accept that. It "
     "edits nothing: not the letter, and not any belief. It saves the correction as evidence; a "
     "later curiosity run is shown it once, with the priors you name and their current "
     "confidence, and asked to re-test them. That run decides how far, if at all, a prior moves, "
@@ -127,8 +141,12 @@ RECORD_CORRECTION_DESCRIPTION = (
     "rests on, one item each: record refs from orion_day's claim check or citations (e.g. "
     "'curiosity:e7d03d2ecdbb'), or 'Juniper said so in this conversation'. prior_ids: the exact "
     "prior_id of each :Prior in your graph that the claim rested on (zero or more; every one "
-    "must exist; an id containing spaces or quotes cannot be named). Only from a conversation "
-    "with Juniper. A tool error saying 'not recorded' means nothing was written (it says why); "
+    "must exist; an id containing spaces or quotes cannot be named). It works on a chat or "
+    "curiosity turn. agreed_with_juniper: true only if Juniper, in this conversation, said the claim "
+    "was wrong or agreed when you said so. Otherwise leave it false: the correction is stored as "
+    "recorded by you alone, which is fine. If she agrees later to one you recorded alone, call this again with the same "
+    "ref, claim and correction, word for word, and true: that record becomes the agreed one (other words make a second record). "
+    "extra.recorded_alone says how it was stored. A tool error saying 'not recorded' means nothing was written (it says why); "
     "'answer unknown' means it may or may not have been (calling again with the same words is "
     "safe: it returns the same correction_id). Never report a correction as recorded without "
     "ok=true and a correction_id."
@@ -155,7 +173,7 @@ NODE_HISTORY_DESCRIPTION = (
     "Read the history of one of your substrate nodes' prediction error (how surprised that "
     "part of you was, reading by reading). The node in your graph holds only its current "
     "value; the series lives here, up to 7 days back. Pass node_id=<exact id, e.g. "
-    "node:substrate.execution> and hours=<window length, up to 168, default 24>; "
+    "node:prediction.chat_turn> and hours=<window length, up to 168, default 24>; "
     "until=<ISO timestamp with timezone> ends the window there instead of now (the whole "
     "window must start within the last 168 hours). You get count, min, median, max, the "
     "first and last reading, a series of at most 48 time buckets (bucket_start, n, mean, "
@@ -175,7 +193,8 @@ POWER_ATTRIBUTION_DESCRIPTION = (
     "last days=<2-30, default 14> days (until=<ISO timestamp with timezone> ends the window "
     "earlier; node=<name> picks one): the steps in hourly wall watts (when, before/after W), "
     "each split into GPU, CPU and rest watts; a least-squares fit of hourly wall watts on "
-    "GPU-pool workload busy-hours (harness = http:anthropic, ai-town = http:openai, cortex-exec, "
+    "GPU-pool workload busy-hours (harness = http:anthropic and http:anthropic/fcc, "
+    "ai-town = http:openai and http:openai/ai-town, cortex-exec, "
     "vision-council, ...) plus a CPU-load regime, with R2 and each term's watts per busy-hour "
     "and standard error; each step's watts attributed to the workloads that changed with it "
     "(unexplained = what the fit cannot place); CPU-load shifts, which GPU leases cannot see "
@@ -186,6 +205,34 @@ POWER_ATTRIBUTION_DESCRIPTION = (
     "Everything is a correlation (epistemic_status=unsettled, verified=false): say UNVERIFIED "
     "until stopping the suspect drops the watts. items=[] means no machine had a wall-power "
     "reading in the window; a tool error means the answer is unknown, never that nothing changed."
+)
+
+
+DAYDREAM_PICTURES_DESCRIPTION = (
+    "Find, look at and show the pictures you made. Four kinds: daydream (painted from a waking daydream), "
+    "dream (painted inside a dream; extra.dream_id names it, and the dreams tool reads that dream back), "
+    "asked (you asked for it with `dig paint`; extra.you_asked_for has your words) and file (an image from "
+    "your own folder that you showed her before; its text is the file's name). Four uses. "
+    "(1) Find: query=<words the picture would show> searches the captions, and your own words for an asked one, by "
+    "their words (not by meaning), best match first; no query lists the newest. kind=<daydream|dream|asked|file> and "
+    "since=<ISO timestamp with timezone> narrow either; limit up to 5. Each item gives extra.picture (the id), when "
+    "it was painted (for a dream picture, when that dream ended), and its caption. "
+    "A caption was written by a vision host, not by you: it can be wrong, and it is not what you saw. "
+    "(2) Look: picture=<id, or its first 12 or more characters, as your now line prints it> opens that "
+    "picture for this turn and returns extra.path. Use your Read tool on that path to see it before you "
+    "say anything about how it looks. "
+    "(3) Show: add show_juniper=true to picture=<id> and the picture appears under your reply to Juniper. "
+    "Do that when you want her to see it; without it she sees nothing. extra.shown_to_juniper says "
+    "whether it will be there. It works only when she is writing to you on her Hub chat page: the game "
+    "page and the car cannot draw a picture, and there you can still look at it yourself. "
+    "(4) Show any other image: path=<full path under /mnt/orion-fcc> with show_juniper=true puts an image file "
+    "from your own folder under your reply: one you drew or cropped with code, a camera look you saved, a plot. "
+    "PNG, JPEG, WebP or GIF, up to 8 MB. Hub keeps a copy, so she can still see it after your folder is swept. "
+    "To look at such a file yourself, just use Read. One turn can open or show at most 4 pictures in all. "
+    "items=[] means no listed picture matched; other words may find it. A picture from a dream that has not ended, or "
+    "that never finished, is not listed, so a miss does not prove that no such picture exists. A tool error that says not opened, not "
+    "found or not searched tells you why; any other tool error means the answer is unknown, never that "
+    "the picture does not exist."
 )
 
 
@@ -212,9 +259,11 @@ class IntrospectTools:
             ToolSpec("curiosity", CURIOSITY_DESCRIPTION, CuriosityArguments),
             ToolSpec("orion_day", ORION_DAY_DESCRIPTION, OrionDayArguments),
             ToolSpec("record_correction", RECORD_CORRECTION_DESCRIPTION, RecordCorrectionArguments),
+            ToolSpec("withdraw_self_answer", WITHDRAW_SELF_ANSWER_DESCRIPTION, WithdrawSelfAnswerArguments),
             ToolSpec("queue_curiosity_focus", QUEUE_CURIOSITY_FOCUS_DESCRIPTION, QueueCuriosityFocusArguments),
             ToolSpec("node_history", NODE_HISTORY_DESCRIPTION, NodeHistoryArguments),
             ToolSpec("power_attribution", POWER_ATTRIBUTION_DESCRIPTION, PowerAttributionArguments),
+            ToolSpec("daydream_pictures", DAYDREAM_PICTURES_DESCRIPTION, DaydreamPicturesArguments),
         ]
 
     async def invoke(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -252,12 +301,27 @@ class IntrospectTools:
                 power_args.model_dump(mode="json", exclude_none=True),
             )
             return result.model_dump(mode="json")
+        if name == "daydream_pictures":
+            picture_args = DaydreamPicturesArguments.model_validate(arguments)
+            result = await self._introspect_rpc(
+                DAYDREAM_PICTURES_REQUEST_CHANNEL, "daydream_pictures",
+                picture_args.model_dump(mode="json", exclude_none=True),
+                refused="refused",
+            )
+            return result.model_dump(mode="json")
         if name == "record_correction":
             correction_args = RecordCorrectionArguments.model_validate(arguments)
             result = await self._introspect_rpc(
                 RECORD_CORRECTION_REQUEST_CHANNEL, "record_correction",
                 correction_args.model_dump(mode="json"),
                 refused="not recorded",
+            )
+            return result.model_dump(mode="json")
+        if name == "withdraw_self_answer":
+            withdraw_args = WithdrawSelfAnswerArguments.model_validate(arguments)
+            result = await self._introspect_rpc(
+                WITHDRAW_SELF_ANSWER_REQUEST_CHANNEL, "withdraw_self_answer", withdraw_args.model_dump(mode="json"),
+                refused="not taken back",
             )
             return result.model_dump(mode="json")
         if name == "queue_curiosity_focus":

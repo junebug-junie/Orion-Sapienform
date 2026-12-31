@@ -32,12 +32,13 @@ from scripts.endogenous_outreach import (
     grounding_summary,
     has_talkable_content,
     summarize_outreach_lanes,
-    in_quiet_hours,
     is_pass_response,
     looks_like_error_text,
     outreach_block_reason,
 )
 from scripts.tension_outreach_trigger import TensionTriggerReason
+
+from orion.quiet_hours import in_quiet_hours
 
 
 # --------------------------------------------------------------------------
@@ -217,6 +218,23 @@ def _install_fake_engine(monkeypatch, rows):
 
     _install_fake_scripts_pg_engine(monkeypatch, engine=_Engine())
     return captured
+
+
+def test_the_camera_line_says_who_in_the_visit_rows_words(monkeypatch) -> None:
+    from orion.vision.room_visit import RoomVisit
+
+    visits = {"cam0": RoomVisit("cam0", None, "Juniper (from the face)", "face")}
+    for name, value in (("fetch_presence", lambda sid, *, engine=None: {"state": "present", "since_sec": 60.0}),
+                        ("fetch_room_visits", lambda *, engine=None: visits)):
+        monkeypatch.setitem(_fetch_embodied_presence.__globals__, name, value)
+    _install_fake_scripts_settings(monkeypatch, ENDOGENOUS_OUTREACH_PERCEPTION_STREAM_ID="cam0")
+    _install_fake_scripts_pg_engine(monkeypatch, engine=object())
+    assert _fetch_embodied_presence()["visit"].words == "Juniper (from the face)"
+    ctx = OutreachContext(curiosity_summaries=["why rivers bend"], recent_turns=[], presence=None,
+                          embodied_presence=_fetch_embodied_presence())
+    assert "In view now: Juniper (from the face). Someone has been in view for" in build_outreach_prompt(ctx)
+    visits = None   # the read failed: "Someone", as before
+    assert "visit" not in _fetch_embodied_presence()
 
 
 def test_fetch_embodied_presence_uses_configured_stream_id_and_shared_engine(monkeypatch) -> None:
@@ -1340,6 +1358,26 @@ def test_agent_lane_context_overflow_falls_back_to_chat_without_cancelling(monke
     cancel_mock.assert_not_awaited()
 
 
+def test_a_refuse_is_orions_answer_and_no_second_lane_is_asked(monkeypatch) -> None:
+    outreach = _outreach()
+    outreach._bus = object()
+    asked: list[str] = []
+
+    async def fake_execute(**kwargs):
+        asked.append(kwargs["correlation_id"])
+        return [{"type": "turn_deferred", "disposition": "refuse", "reason": "I do not want to send this.",
+                 "correlation_id": kwargs["correlation_id"]}]
+
+    _stub_unified_turn(monkeypatch, fake_execute)
+    _stub_context(monkeypatch)
+
+    result = asyncio.run(outreach.maybe_outreach())
+
+    assert len(asked) == 1
+    assert result["outreach"] is False and result["reason"] == "orion_declined"
+    assert result["generation"]["error"] == "turn_refused:I do not want to send this."
+
+
 def test_cancel_failure_does_not_break_the_fallback_delivery(monkeypatch) -> None:
     """SHOULD finding (2026-09-08 review): _cancel_abandoned_attempt's own
     try/except must actually be exercised, not just look correct by
@@ -1636,7 +1674,9 @@ def test_concurrent_ticks_cannot_both_send(monkeypatch) -> None:
 
     async def scenario():
         first = asyncio.create_task(outreach.maybe_outreach())
-        await asyncio.sleep(0)  # let `first` reach slow_generate
+        async with asyncio.timeout(5):
+            while not outreach._send_lock.locked():  # `first` awaits other reads before it takes the lock
+                await asyncio.sleep(0)
         second = await outreach.maybe_outreach(force=True)
         released.set()
         return await first, second
@@ -3323,9 +3363,34 @@ def test_real_generate_threads_retrieval_query_into_both_lane_attempts(monkeypat
     text, _debug = asyncio.run(outreach._generate("prompt", "sess", "corr-1", retrieval_query="the subject"))
     assert text.split("\n")[0] == "hello"  # _generate returns the raw reply; the tick strips Why Juniper
     assert [c["retrieval_query"] for c in calls] == ["the subject", "the subject"]
+    assert all("attachments" not in c["payload"] for c in calls)
 
 
-# --- 2026-10-09: stale "Chicago tonight" outreach composed across a restart ----------------------
+def test_generate_forwards_attachments_on_the_agent_attempt_and_the_fallback(monkeypatch) -> None:
+    """A daydream frame has to reach the lane that writes. The agent attempt used to drop it."""
+    outreach = _outreach(agent_lane_timeout_sec=5.0)
+    outreach._bus = object()
+    calls: list = []
+    ref = {"kind": "percept", "sha256": "ab" * 32, "origin": "daydream"}
+
+    async def fake_execute(**kwargs):
+        calls.append(kwargs)
+        return [] if len(calls) == 1 else [_final_frame("hello")]
+
+    _stub_unified_turn(monkeypatch, fake_execute)
+    text, _debug = asyncio.run(outreach._generate(
+        "prompt", "sess", "corr-1", payload_extras={"attachments": [ref]},
+    ))
+    assert text.split("\n")[0] == "hello"
+    assert len(calls) == 2
+    for call in calls:
+        assert call["payload"]["attachments"] == [ref]
+        assert len(call["payload"]["attachments"]) == 1
+        assert call["payload"]["no_write"] is True
+
+
+# --- 2026-10-09: stale "[trip city] tonight" outreach composed across a restart ----------------
+# The three memory lines are Orion's stored ones, private details in brackets. Juniper's line is restated.
 
 import scripts.endogenous_outreach as _eo_mod  # noqa: E402
 from datetime import datetime as _dt, timedelta as _td, timezone as _tz  # noqa: E402
@@ -3390,13 +3455,13 @@ def _situation(**juniper):
 def test_situation_lines_say_a_trip_has_ended():
     sit = _situation()
     sit["lapsed"] = [{"memory_id": "m", "slot": "whereabouts", "lapsed_at": (_NOW - _td(days=1, hours=11)).isoformat(),
-                      "gist": "Juniper told me she is staying in Chicago for another night and will fly back to home at 7:30am."}]
+                      "gist": "Juniper told me she is staying in [trip city] for another night and will fly back to home at [time]."}]
     lines = _eo_mod.situation_lines(sit, _NOW, _DENVER)
     assert lines[1] == "- Nothing on record says she is away from home right now."
-    assert lines[2].startswith("- No longer true (ended 35 hours ago): Juniper told me she is staying in Chicago")
+    assert lines[2].startswith("- No longer true (ended 35 hours ago): Juniper told me she is staying in [trip city]")
 
 
-def test_situation_lines_show_current_whereabouts_with_local_end():
+def test_situation_lines_show_current_whereabouts_with_local_end():  # example text
     sit = _situation(whereabouts={"gist": "Juniper is in Tucson visiting her aunt.",
                                   "valid_until": "2026-10-12T05:59:00+00:00"})
     lines = _eo_mod.situation_lines(sit, _NOW, _DENVER)
@@ -3413,32 +3478,32 @@ def test_old_ended_trips_and_other_slots_are_not_listed():
 
 def test_prompt_puts_the_situation_before_the_dated_history():
     ctx = OutreachContext(curiosity_summaries=["sustained prediction error on node:x"],
-                          recent_turns=[("Juniper", "(2 days ago) Nope, still in Chicago for another night.")],
+                          recent_turns=[("Juniper", "(2 days ago) Still in [trip city].")],
                           presence=None, situation=_situation())
     prompt = build_outreach_prompt(ctx, _DENVER)
     assert prompt.index("Where Juniper is right now") < prompt.index("The last thing the two of you said")
-    assert "Juniper: (2 days ago) Nope, still in Chicago" in prompt
+    assert "Juniper: (2 days ago) Still in [trip city]" in prompt
 
 
 
 def test_whereabouts_past_its_end_is_never_shown_as_current():
     """Review finding: the projection writes only on change; a stale key must not say she is
     still away once the end date passed."""
-    sit = _situation(whereabouts={"gist": "Juniper is in Chicago for a team meeting.",
+    sit = _situation(whereabouts={"gist": "Juniper is in [trip city] for [a reason].",
                                   "valid_until": (_NOW - _td(hours=5)).isoformat()})
     lines = _eo_mod.situation_lines(sit, _NOW, _DENVER)
     assert lines[1] == "- Nothing on record says she is away from home right now."
-    assert lines[2] == "- No longer true (ended 5 hours ago): Juniper is in Chicago for a team meeting."
+    assert lines[2] == "- No longer true (ended 5 hours ago): Juniper is in [trip city] for [a reason]."
 
 
 def test_what_she_said_recently_is_listed_with_its_age():
     sit = _situation(recent=[
-        {"gist": "Juniper told me she has a 4:30am CDT wakeup for a 7:30am flight home.", "voice": "juniper_said",
+        {"gist": "Juniper told me she has a [time] wakeup for a [time] flight home.", "voice": "juniper_said",
          "valid_from": (_NOW - _td(hours=22)).isoformat()},
         {"gist": "I noted that 12 PRs landed in quick succession.", "voice": "orion_thought",
          "valid_from": (_NOW - _td(hours=2)).isoformat()}])
     lines = _eo_mod.situation_lines(sit, _NOW, _DENVER)
-    assert "- She said 22 hours ago: Juniper told me she has a 4:30am CDT wakeup for a 7:30am flight home." in lines
+    assert "- She said 22 hours ago: Juniper told me she has a [time] wakeup for a [time] flight home." in lines
     assert not any("12 PRs" in line for line in lines)
 
 
@@ -3646,3 +3711,633 @@ def test_the_2026_11_09_triple_is_not_sent_three_times(monkeypatch) -> None:
     assert len(prompts) == 2
     assert all(relayed not in p for p in prompts)
     assert ledger == {_eo_daydream_id(shared), _eo_daydream_id(fresh)}
+
+
+# --- A daydream message carries its picture (design PR #4061, patch 1b) -------------------------
+
+_PAINTING = "A brass orrery turning slowly over a dark desk, one planet missing."
+_SHA = "ab" * 32
+_DAY = (600.0, _PAINTING, _SHA)
+_REF = {
+    "kind": "percept", "sha256": _SHA, "mime": "image/png", "bytes": 12,
+    "source_url": "http://store.example/percepts/" + _SHA, "origin": "daydream",
+}
+
+
+# What Juniper's chat draws: the permanent file by hash, whatever Orion could see.
+_SHOWN = {"origin": "daydream", "sha256": _SHA, "caption": _PAINTING}
+
+
+def _frame(state: str, *, ref: bool = True):
+    from scripts.daydream_frame import FrameResolve
+
+    return FrameResolve(
+        state=state, sha256=_SHA,
+        ref=dict(_REF) if ref and state in ("live", "reposted") else None,
+        reposted_at="2026-12-18T11:00:00+00:00" if state == "reposted" else None,
+    )
+
+
+def _install_daydream_tick(monkeypatch, replies, frame, *, choice=True, image=True, extra_topic=False,
+                           lookup_error=False, staged=None, generate_error=None):
+    """A tick whose only material is one daydream, with the frame resolver replaced."""
+    from scripts import endogenous_outreach_decisions as decisions
+    from scripts.outreach_choice import OutreachTopic
+
+    outreach = _outreach(
+        choice_enabled=choice, recent_chat_sec=0, daydream_image=image,
+        trigger_evaluator=lambda: None,
+    )
+    monkeypatch.setenv("HUB_ENDOGENOUS_OUTREACH_DECISION_LOG_ENABLED", "false")
+    monkeypatch.setattr(decisions, "fetch_recently_used_outreach_content_ids",
+                        lambda lookback_days=7: (set(), set(), set()))
+    monkeypatch.setattr(decisions, "fetch_said_outreach_subjects", lambda lookback_days=7: {})
+    monkeypatch.setattr(_eo_mod, "_seconds_since_juniper_spoke", lambda: None)
+    monkeypatch.setattr(_eo_mod, "_juniper_spoke_since", lambda epoch: False)
+    monkeypatch.setitem(_fetch_embodied_presence.__globals__, "_fetch_current_daydream", lambda: _DAY)
+
+    async def gather(self, session_id, daydream=None):
+        dream = daydream if daydream not in (None, _eo_mod._NOT_PEEKED) else _DAY
+        return OutreachContext(
+            curiosity_summaries=[], recent_turns=[], presence=None,
+            daydream=dream, daydream_id=_eo_daydream_id(dream[1]),
+        )
+
+    monkeypatch.setattr(EndogenousOutreach, "_gather_context", gather)
+    if extra_topic:
+        async def reading():
+            from datetime import datetime, timezone
+            return [OutreachTopic(
+                subject="reading:seed-1", kind="reading",
+                option_text="A read about the gate",
+                prompt_text="A read about the gate, waiting to be told.",
+                observed_at=datetime(2020, 1, 1, tzinfo=timezone.utc),
+            )]
+        outreach.topic_sources.append(reading)
+
+    looked: list = []
+
+    def lookup(self, sha, age, *, allow_repost):
+        looked.append({"sha": sha, "allow_repost": allow_repost})
+        if lookup_error:
+            raise RuntimeError("store down")
+        return frame
+
+    monkeypatch.setattr(EndogenousOutreach, "_look_up_daydream_frame", lookup)
+    generated: list = []
+
+    async def gen(self, prompt, session_id, correlation_id, **kw):
+        generated.append({"prompt": prompt, "extras": kw.get("payload_extras")})
+        debug = {"stub": True}
+        if staged is not None:
+            debug["staged_attachment_count"] = staged
+        if generate_error:
+            debug["error"] = generate_error
+        return replies[len(generated) - 1], debug
+
+    monkeypatch.setattr(EndogenousOutreach, "_generate", gen)
+    history: list = []
+
+    async def fake_history(self, **kwargs):
+        history.append(kwargs)
+
+    monkeypatch.setattr(EndogenousOutreach, "_publish_history", fake_history)
+    monkeypatch.setattr(EndogenousOutreach, "_publish_notification", lambda self, **kw: asyncio.sleep(0))
+    return outreach, looked, generated, history
+
+
+def _one_attachment(generated) -> None:
+    for call in generated:
+        extras = call["extras"] or {}
+        attachments = extras.get("attachments") or []
+        assert len(attachments) <= 1
+
+
+def test_the_daydream_read_keeps_the_hash_and_leaves_the_seed_text(monkeypatch) -> None:
+    import scripts.pg_engine as pg
+    from datetime import datetime, timezone
+
+    seen = {}
+
+    class _Result:
+        def mappings(self):
+            return self
+
+        def all(self):
+            return [
+                {"created_at": datetime(2026, 12, 17, 22, 0, tzinfo=timezone.utc),
+                 "description": "Too short.", "artifact_sha256": _SHA},
+                {"created_at": datetime(2026, 12, 17, 21, 0, tzinfo=timezone.utc),
+                 "description": _PAINTING, "artifact_sha256": _SHA.upper()},
+            ]
+
+    class _Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def execute(self, stmt, params):
+            seen["sql"] = str(stmt)
+            return _Result()
+
+    class _Engine:
+        def connect(self):
+            return _Conn()
+
+    monkeypatch.setattr(pg, "get_engine", lambda: _Engine())
+    age, caption, sha = _fetch_current_daydream()
+    assert caption == _PAINTING and sha == _SHA and age > 0
+    assert "artifact_sha256" in seen["sql"]
+    for private in ("context_text", "self_study_text", "memory_text", "prompt"):
+        assert private not in seen["sql"]
+
+
+def test_a_bad_hash_does_not_drop_the_caption(monkeypatch) -> None:
+    import scripts.pg_engine as pg
+    from datetime import datetime, timezone
+
+    class _Result:
+        def mappings(self):
+            return self
+
+        def all(self):
+            return [{
+                "created_at": datetime(2026, 12, 17, 22, 0, tzinfo=timezone.utc),
+                "description": _PAINTING, "artifact_sha256": "not-a-hash",
+            }]
+
+    class _Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def execute(self, stmt, params):
+            return _Result()
+
+    monkeypatch.setattr(pg, "get_engine", lambda: type("E", (), {"connect": lambda self: _Conn()})())
+    assert _fetch_current_daydream()[2] == ""
+
+
+def test_the_daydream_topic_carries_its_sha() -> None:
+    outreach = _outreach(choice_enabled=True)
+    ctx = OutreachContext(
+        curiosity_summaries=[], recent_turns=[], presence=None,
+        daydream=_DAY, daydream_id=_eo_daydream_id(_PAINTING),
+    )
+    topics = asyncio.run(outreach._choice_topics(ctx, {}))
+    assert len(topics) == 1
+    assert topics[0].kind == "daydream"
+    assert topics[0].artifact_sha256 == _SHA
+    assert topics[0].artifact_mime == "" and topics[0].artifact_bytes == 0
+
+
+def test_a_lone_daydream_send_carries_one_live_picture(monkeypatch) -> None:
+    from scripts.daydream_frame import SEEING_NOTE
+
+    outreach, looked, generated, history = _install_daydream_tick(
+        monkeypatch, ["The missing planet is brass.\nWhy Juniper: it is how the hour went."],
+        _frame("live"),
+    )
+    result = asyncio.run(outreach.maybe_outreach())
+    assert result["reason"] == "sent"
+    assert result["attach"]["sha256"] == _SHA and result["attach"]["state"] == "live"
+    assert "caption" not in result["attach"] and _PAINTING not in str(result["attach"])
+    assert looked == [{"sha": _SHA, "allow_repost": True}]
+    assert len(generated) == 1
+    assert generated[0]["extras"]["attachments"] == [_REF]
+    assert SEEING_NOTE in generated[0]["prompt"]
+    _one_attachment(generated)
+    assert history[0]["meta_extra"] == {"attach": {"sha256": _SHA, "state": "live"}, "attachments": [_SHOWN]}
+    assert history[0]["text"] == "The missing planet is brass."
+    assert result["picture_generate"] == "first"
+
+
+def test_a_frame_that_staged_stays_live(monkeypatch) -> None:
+    outreach, _looked, _generated, history = _install_daydream_tick(
+        monkeypatch, ["The missing planet is brass.\nWhy Juniper: it is how the hour went."],
+        _frame("live"), staged=1,
+    )
+    result = asyncio.run(outreach.maybe_outreach())
+    assert result["attach"]["state"] == "live"
+    assert result["picture_generate"] == "first"
+    assert history[0]["meta_extra"]["attach"]["state"] == "live"
+
+
+def test_an_unstamped_stage_count_is_not_recorded_live() -> None:
+    """The live debug always has the key. Null is the unstamped frame, not 'trust the lookup'."""
+    from orion.hub.turn_orchestrator import _with_staged_count
+
+    frames = _with_staged_count([{"type": "final", "llm_response": "x"}], [])
+    debug = {"staged_attachment_count": frames[0].get("staged_attachment_count")}
+    assert debug["staged_attachment_count"] == 0
+    assert _eo_mod._frame_if_unstaged(_frame("live"), debug).state == "missing"
+    assert _eo_mod._frame_if_unstaged(_frame("live"), {"staged_attachment_count": None}).state == "missing"
+    assert _eo_mod._frame_if_unstaged(_frame("live"), {"stub": True}).state == "live"
+    assert _eo_mod._frame_if_unstaged(_frame("live"), {"error": "no_final_frame"}).state == "missing"
+    assert _eo_mod._frame_if_unstaged(_frame("reposted"), {"error": "timeout"}).state == "missing"
+    assert _eo_mod._frame_if_unstaged(
+        _frame("live"), {"error": "timeout", "staged_attachment_count": 1},
+    ).state == "live"
+
+
+def test_the_cap_payload_is_the_row_the_repost_sql_reads() -> None:
+    from scripts.daydream_frame import _REPOSTED_SQL
+
+    attach = _frame("reposted").decision("corr-1")
+    payload = {
+        "outreach": False,
+        "reason": "daydream_repost_committed",
+        "attach": attach,
+    }
+    assert "result_json->'attach'->>'state'" in _REPOSTED_SQL
+    assert "result_json->'attach'->>'sha256'" in _REPOSTED_SQL
+    assert payload["attach"]["state"] == "reposted"
+    assert payload["attach"]["sha256"] == _SHA
+    assert "caption" not in payload["attach"]
+
+
+def test_a_frame_staging_dropped_is_recorded_missing(monkeypatch) -> None:
+    """The lookup said live. The turn staged nothing. The row must not say live."""
+    outreach, looked, generated, history = _install_daydream_tick(
+        monkeypatch, ["The missing planet is brass.\nWhy Juniper: it is how the hour went."],
+        _frame("live"), staged=0,
+    )
+    result = asyncio.run(outreach.maybe_outreach())
+    assert result["reason"] == "sent"
+    assert result["attach"]["state"] == "missing"
+    assert result["picture_generate"] == "unseen"
+    assert generated[0]["extras"]["attachments"] == [_REF]
+    assert history[0]["meta_extra"]["attach"] == {"sha256": _SHA, "state": "missing"}
+    assert looked == [{"sha": _SHA, "allow_repost": True}]
+
+
+def test_a_failed_generate_does_not_record_a_live_picture(monkeypatch) -> None:
+    """Both lanes can fail before any frame is staged. The outcome must not say live."""
+    outreach, _looked, _generated, history = _install_daydream_tick(
+        monkeypatch, [""], _frame("live"), generate_error="no_final_frame",
+    )
+    result = asyncio.run(outreach.maybe_outreach())
+    assert result["reason"] == "empty_generation"
+    assert result["attach"]["state"] == "missing"
+    assert result["attach"]["sha256"] == _SHA
+    assert history == []
+
+
+def test_a_missing_picture_still_sends_the_text(monkeypatch) -> None:
+    from scripts.daydream_frame import SEEING_NOTE
+
+    outreach, looked, generated, history = _install_daydream_tick(
+        monkeypatch, ["The missing planet is brass.\nWhy Juniper: it is how the hour went."],
+        _frame("missing", ref=False),
+    )
+    result = asyncio.run(outreach.maybe_outreach())
+    assert result["reason"] == "sent"
+    assert result["attach"] == {
+        "sha256": _SHA, "state": "missing", "by": "endogenous_outreach",
+        "correlation_id": result["correlation_id"],
+    }
+    assert generated[0]["extras"] is None
+    assert SEEING_NOTE not in generated[0]["prompt"]
+    assert history[0]["meta_extra"]["attach"]["state"] == "missing"
+    assert looked[0]["allow_repost"] is True
+
+
+def test_the_flag_off_sends_the_caption_with_no_picture(monkeypatch) -> None:
+    from scripts.daydream_frame import SEEING_NOTE
+
+    outreach, looked, generated, history = _install_daydream_tick(
+        monkeypatch, ["The missing planet is brass.\nWhy Juniper: it is how the hour went."],
+        _frame("live"), image=False,
+    )
+    result = asyncio.run(outreach.maybe_outreach())
+    assert result["reason"] == "sent"
+    assert "attach" not in result
+    assert looked == []
+    assert generated[0]["extras"] is None
+    assert SEEING_NOTE not in generated[0]["prompt"]
+    assert history[0]["meta_extra"] is None
+
+
+def test_a_repost_is_recorded_when_orion_then_passes(monkeypatch) -> None:
+    outreach, looked, generated, history = _install_daydream_tick(
+        monkeypatch, ["PASS"], _frame("reposted"),
+    )
+    result = asyncio.run(outreach.maybe_outreach())
+    assert result["outreach"] is False and result["reason"] == "orion_declined"
+    assert result["attach"]["state"] == "reposted" and result["attach"]["sha256"] == _SHA
+    assert result["attach"]["reposted_at"]
+    assert looked == [{"sha": _SHA, "allow_repost": True}]
+    assert len(generated) == 1 and len(generated[0]["extras"]["attachments"]) == 1
+    assert history == []
+
+
+def test_another_topic_does_not_take_the_picture(monkeypatch) -> None:
+    outreach, looked, generated, history = _install_daydream_tick(
+        monkeypatch,
+        ["Pick: 2\nThe article is the point.\nWhy Juniper: she was in it."],
+        _frame("live"), extra_topic=True,
+    )
+    result = asyncio.run(outreach.maybe_outreach())
+    assert result["reason"] == "sent"
+    assert "attach" not in result
+    assert looked == []
+    assert len(generated) == 1 and generated[0]["extras"] is None
+    assert history[0]["text"] == "The article is the point."
+
+
+def test_picking_the_daydream_among_others_looks_once_then_rewrites(monkeypatch) -> None:
+    from scripts.daydream_frame import SEEING_NOTE
+
+    outreach, looked, generated, history = _install_daydream_tick(
+        monkeypatch,
+        [
+            "Pick: 1\nI keep picturing it.\nWhy Juniper: it is mine.",
+            "The planet is missing and the desk is dark.\nWhy Juniper: I wanted her to see it.",
+        ],
+        _frame("reposted"), extra_topic=True,
+    )
+    result = asyncio.run(outreach.maybe_outreach())
+    assert result["reason"] == "sent"
+    assert result["attach"]["state"] == "reposted"
+    assert len(looked) == 1 and looked[0]["allow_repost"] is True
+    assert len(generated) == 2
+    assert generated[0]["extras"] is None
+    assert SEEING_NOTE not in generated[0]["prompt"]
+    assert generated[1]["extras"]["attachments"] == [_REF]
+    assert SEEING_NOTE in generated[1]["prompt"]
+    assert "already chose the daydream" in generated[1]["prompt"]
+    _one_attachment(generated)
+    assert history[0]["text"] == "The planet is missing and the desk is dark."
+    assert history[0]["meta_extra"]["attach"] == {"sha256": _SHA, "state": "reposted"}
+    assert result["picture_generate"] == "rewrite"
+
+
+def test_a_failed_rewrite_still_sends_the_first_text(monkeypatch) -> None:
+    outreach, looked, generated, history = _install_daydream_tick(
+        monkeypatch,
+        [
+            "Pick: 1\nI keep picturing it.\nWhy Juniper: it is mine.",
+            "no reason on this one",
+        ],
+        _frame("reposted"), extra_topic=True,
+    )
+    result = asyncio.run(outreach.maybe_outreach())
+    assert result["reason"] == "sent"
+    assert result["attach"]["state"] == "reposted"
+    assert result["picture_generate"] == "not_shown"
+    assert history[0]["text"] == "I keep picturing it."
+    assert history[0]["meta_extra"] == {"attachments": [_SHOWN]}  # no claim that Orion saw it
+    assert len(generated) == 2 and len(looked) == 1
+    _one_attachment(generated)
+
+
+def test_a_repost_is_committed_before_the_generate_waits(monkeypatch) -> None:
+    from scripts import endogenous_outreach_decisions as decisions
+
+    outreach, _looked, generated, history = _install_daydream_tick(
+        monkeypatch, ["PASS"], _frame("reposted"),
+    )
+    order = []
+
+    def commit(result):
+        order.append("commit")
+        assert result["reason"] == "daydream_repost_committed"
+        assert result["outreach"] is False
+        assert result["attach"]["state"] == "reposted" and result["attach"]["sha256"] == _SHA
+        assert "caption" not in result["attach"]
+        return True
+
+    async def gen(self, prompt, session_id, correlation_id, **kw):
+        order.append("generate")
+        generated.append({"prompt": prompt, "extras": kw.get("payload_extras")})
+        return "PASS", {"stub": True}
+
+    monkeypatch.setenv("HUB_ENDOGENOUS_OUTREACH_DECISION_LOG_ENABLED", "true")
+    monkeypatch.setattr(decisions, "record_decision", lambda *a, **k: None)
+    monkeypatch.setattr(decisions, "record_decision_now", commit)
+    monkeypatch.setattr(EndogenousOutreach, "_generate", gen)
+    result = asyncio.run(outreach.maybe_outreach())
+    assert order == ["commit", "generate"]
+    assert result["reason"] == "orion_declined" and result["attach"]["state"] == "reposted"
+    assert history == []
+
+
+def test_a_live_frame_does_not_write_the_repost_cap(monkeypatch) -> None:
+    from scripts import endogenous_outreach_decisions as decisions
+
+    commits = []
+    outreach, _looked, _generated, _history = _install_daydream_tick(
+        monkeypatch, ["The missing planet is brass.\nWhy Juniper: it is how the hour went."],
+        _frame("live"),
+    )
+    monkeypatch.setenv("HUB_ENDOGENOUS_OUTREACH_DECISION_LOG_ENABLED", "true")
+    monkeypatch.setattr(decisions, "record_decision", lambda *a, **k: None)
+    monkeypatch.setattr(decisions, "record_decision_now", lambda result: commits.append(result) or True)
+    result = asyncio.run(outreach.maybe_outreach())
+    assert result["reason"] == "sent" and result["attach"]["state"] == "live"
+    assert commits == []
+
+
+def test_a_repost_among_topics_is_committed_before_the_rewrite(monkeypatch) -> None:
+    from scripts import endogenous_outreach_decisions as decisions
+
+    replies = [
+        "Pick: 1\nI keep picturing it.\nWhy Juniper: it is mine.",
+        "The planet is missing and the desk is dark.\nWhy Juniper: I wanted her to see it.",
+    ]
+    outreach, _looked, generated, history = _install_daydream_tick(
+        monkeypatch, replies, _frame("reposted"), extra_topic=True,
+    )
+    order = []
+
+    def commit(result):
+        order.append("commit")
+        assert result["attach"]["state"] == "reposted"
+        return True
+
+    async def gen(self, prompt, session_id, correlation_id, **kw):
+        order.append("generate")
+        generated.append({"prompt": prompt, "extras": kw.get("payload_extras")})
+        return replies[order.count("generate") - 1], {"stub": True}
+
+    monkeypatch.setenv("HUB_ENDOGENOUS_OUTREACH_DECISION_LOG_ENABLED", "true")
+    monkeypatch.setattr(decisions, "record_decision", lambda *a, **k: None)
+    monkeypatch.setattr(decisions, "record_decision_now", commit)
+    monkeypatch.setattr(EndogenousOutreach, "_generate", gen)
+    result = asyncio.run(outreach.maybe_outreach())
+    assert order == ["generate", "commit", "generate"]
+    assert result["reason"] == "sent"
+    assert history[0]["text"] == "The planet is missing and the desk is dark."
+
+
+def test_a_later_quiet_hour_keeps_the_first_text(monkeypatch) -> None:
+    replies = [
+        "Pick: 1\nI keep picturing it.\nWhy Juniper: it is mine.",
+        "The planet is missing and the desk is dark.\nWhy Juniper: I wanted her to see it.",
+    ]
+    outreach, _looked, generated, history = _install_daydream_tick(
+        monkeypatch, replies, _frame("reposted"), extra_topic=True,
+    )
+    gens = {"n": 0}
+    original = _eo_mod.outreach_block_reason
+
+    async def gen(self, prompt, session_id, correlation_id, **kw):
+        gens["n"] += 1
+        generated.append({"prompt": prompt, "extras": kw.get("payload_extras")})
+        return replies[gens["n"] - 1], {"stub": True}
+
+    def block(inp, **kw):
+        if gens["n"] >= 2:
+            return "quiet_hours"
+        return original(inp, **kw)
+
+    monkeypatch.setattr(EndogenousOutreach, "_generate", gen)
+    monkeypatch.setattr(_eo_mod, "outreach_block_reason", block)
+    result = asyncio.run(outreach.maybe_outreach())
+    assert result["reason"] == "sent"
+    assert result["attach"]["state"] == "reposted"
+    assert result["picture_generate"] == "not_shown"
+    assert history[0]["text"] == "I keep picturing it."
+    assert history[0]["meta_extra"] == {"attachments": [_SHOWN]}  # no claim that Orion saw it
+    assert len(generated) == 2
+
+
+def test_her_speaking_during_the_rewrite_drops_the_send_and_keeps_the_repost(monkeypatch) -> None:
+    outreach, looked, generated, history = _install_daydream_tick(
+        monkeypatch,
+        [
+            "Pick: 1\nI keep picturing it.\nWhy Juniper: it is mine.",
+            "The planet is missing and the desk is dark.\nWhy Juniper: I wanted her to see it.",
+        ],
+        _frame("reposted"), extra_topic=True,
+    )
+    calls = {"n": 0}
+
+    def spoke(_epoch):
+        calls["n"] += 1
+        return calls["n"] >= 2
+
+    monkeypatch.setattr(_eo_mod, "_juniper_spoke_since", spoke)
+    result = asyncio.run(outreach.maybe_outreach())
+    assert result["outreach"] is False
+    assert result["reason"] == "juniper_spoke_after_generation"
+    assert result["attach"]["state"] == "reposted"
+    assert result["picture_generate"] == "not_shown"
+    assert history == []
+    assert len(generated) == 2 and len(looked) == 1
+
+
+def test_a_store_failure_does_not_block_the_message(monkeypatch) -> None:
+    outreach, looked, generated, history = _install_daydream_tick(
+        monkeypatch, ["The missing planet is brass.\nWhy Juniper: it is how the hour went."],
+        _frame("live"), lookup_error=True,
+    )
+    result = asyncio.run(outreach.maybe_outreach())
+    assert result["reason"] == "sent"
+    assert "attach" not in result
+    assert history[0]["meta_extra"] == {"attachments": [_SHOWN]}  # no claim that Orion saw it
+    assert len(looked) == 1
+
+
+def test_history_keeps_the_attach_sha_and_drops_nothing_into_the_caption_slot(monkeypatch) -> None:
+    outreach = _outreach()
+    outreach._bus = object()
+    seen: dict = {}
+
+    async def fake_publish(_bus, envs):
+        seen["meta"] = envs[0].payload.client_meta
+
+    import scripts.chat_history as chat_history
+    monkeypatch.setattr(chat_history, "publish_chat_history", fake_publish)
+    from uuid import uuid4
+
+    asyncio.run(outreach._publish_history(
+        text="hello", session_id="s", correlation_id=str(uuid4()), message_id=str(uuid4()),
+        meta_extra={"attach": {"sha256": _SHA, "state": "live"}},
+    ))
+    assert seen["meta"]["unsolicited"] is True
+    assert seen["meta"]["attach"] == {"sha256": _SHA, "state": "live"}
+    assert "caption" not in seen["meta"]["attach"]
+
+
+def _listen(outreach):
+    queue: asyncio.Queue = asyncio.Queue()
+    outreach._connections["pic"] = {"queue": queue, "session_id": "sess"}
+    return queue
+
+
+@pytest.mark.parametrize("state", ["live", "missing", "repost_refused"])
+def test_juniper_gets_the_picture_live_and_stored_whatever_orion_saw(monkeypatch, state) -> None:
+    outreach, _looked, _generated, history = _install_daydream_tick(
+        monkeypatch, ["The missing planet is brass.\nWhy Juniper: it is how the hour went."], _frame(state),
+    )
+    queue = _listen(outreach)
+    assert asyncio.run(outreach.maybe_outreach())["reason"] == "sent"
+    assert queue.get_nowait()["attachments"] == [_SHOWN]
+    assert history[0]["meta_extra"]["attachments"] == [_SHOWN]
+
+
+def test_juniper_and_orion_get_the_same_painting_when_the_hashes_differ() -> None:
+    """The topic's hash wins for both, and a caption for another painting is not put under it."""
+    from types import SimpleNamespace
+
+    ctx = OutreachContext(curiosity_summaries=[], recent_turns=[], presence=None, daydream=_DAY, daydream_id="d")
+    other = "cd" * 32
+    assert _eo_mod._daydream_painting(ctx, SimpleNamespace(artifact_sha256=other)) == (600.0, "", other)
+    assert _eo_mod._daydream_painting(ctx, SimpleNamespace(artifact_sha256=_SHA)) == _DAY
+    assert _eo_mod._daydream_painting(ctx, None) == _DAY
+
+
+@pytest.mark.parametrize("sole", [True, False])
+def test_the_look_and_the_view_follow_the_topic_not_a_newer_painting(monkeypatch, sole) -> None:
+    other = "cd" * 32
+    replies = (["The missing planet is brass.\nWhy Juniper: it is how the hour went."] if sole else
+               ["Pick: 1\nI keep picturing it.\nWhy Juniper: it is mine.", "no reason on this one"])
+    outreach, looked, _generated, history = _install_daydream_tick(
+        monkeypatch, replies, _frame("reposted"), extra_topic=not sole)
+    real = EndogenousOutreach._choice_topics
+
+    async def topics(self, ctx, said):
+        import dataclasses
+        return [dataclasses.replace(t, artifact_sha256=other) if t.kind == "daydream" else t
+                for t in await real(self, ctx, said)]
+
+    monkeypatch.setattr(EndogenousOutreach, "_choice_topics", topics)
+    assert asyncio.run(outreach.maybe_outreach())["reason"] == "sent"
+    assert [x["sha"] for x in looked] == [other]
+    assert [p["sha256"] for p in history[0]["meta_extra"]["attachments"]] == [other]
+
+
+def test_a_kept_first_text_still_shows_juniper_the_picture(monkeypatch) -> None:
+    """The live case of 2026-12-22 15:11Z: not_shown, so the row had no hash at all."""
+    outreach, _looked, _generated, history = _install_daydream_tick(
+        monkeypatch,
+        ["Pick: 1\nI keep picturing it.\nWhy Juniper: it is mine.", "no reason on this one"],
+        _frame("reposted"), extra_topic=True,
+    )
+    result = asyncio.run(outreach.maybe_outreach())
+    assert result["picture_generate"] == "not_shown"
+    assert "attach" not in history[0]["meta_extra"]
+    assert history[0]["meta_extra"]["attachments"] == [_SHOWN]
+
+
+def test_another_topic_or_the_flag_off_shows_no_picture(monkeypatch) -> None:
+    outreach, _looked, _generated, history = _install_daydream_tick(
+        monkeypatch, ["Pick: 2\nThe gate read stayed with me.\nWhy Juniper: she asked about it."],
+        _frame("live"), extra_topic=True,
+    )
+    queue = _listen(outreach)
+    assert asyncio.run(outreach.maybe_outreach())["reason"] == "sent"
+    assert "attachments" not in queue.get_nowait()
+    assert not (history[0]["meta_extra"] or {}).get("attachments")
+
+    outreach, _looked, _generated, history = _install_daydream_tick(
+        monkeypatch, ["The missing planet is brass.\nWhy Juniper: it is how the hour went."],
+        _frame("live"), image=False,
+    )
+    assert asyncio.run(outreach.maybe_outreach())["reason"] == "sent"
+    assert not (history[0]["meta_extra"] or {}).get("attachments")

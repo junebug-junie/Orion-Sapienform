@@ -1,4 +1,5 @@
-"""Read-only reader for ``substrate_node_prediction_error_history``.
+"""Read-only reader for ``substrate_node_prediction_error_history`` (and, for the three alarms,
+``substrate_node_signal_history`` since PE retire Patch 2).
 
 Written by orion-substrate-runtime (one row per real observed_at advance of a
 ``node:substrate.*`` node, manual_migration_node_prediction_error_history_v1.sql);
@@ -17,8 +18,13 @@ absent this poll", never "every signal is calm".
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import logging
+
+from orion.postgres.dsn import is_permission_denied, is_statement_timeout
 
 from .attention_self_model_reader import AttentionSelfModelReader
+
+logger = logging.getLogger("orion.equilibrium.pe_history_reader")
 
 
 class NodePeHistoryReadError(RuntimeError):
@@ -31,6 +37,8 @@ class NodePeHistoryReader(AttentionSelfModelReader):
     STATEMENT_TIMEOUT_MS = 20000
 
     def _connect(self):
+        if not (self._dsn or "").strip():
+            return None
         dsn = self._dsn
         if "connect_timeout" not in dsn:
             dsn = f"{dsn}{'&' if '?' in dsn else '?'}connect_timeout={self.CONNECT_TIMEOUT_SEC}"
@@ -52,11 +60,15 @@ class NodePeHistoryReader(AttentionSelfModelReader):
         if conn is None:
             raise NodePeHistoryReadError("postgres unavailable")
         try:
+            from orion.prediction.signal_history_sql import HISTORY_WITH_MOVED_SOURCE_SQL
+
             with conn.cursor() as cur:
+                # The alarms come from substrate_node_signal_history (PE retire
+                # Patch 2); the derived table has no bind parameters, so %s stays the only one.
                 cur.execute(
-                    """
+                    f"""
                     SELECT node_id, observed_at, value
-                    FROM substrate_node_prediction_error_history
+                    FROM {HISTORY_WITH_MOVED_SOURCE_SQL}
                     WHERE observed_at >= %s
                     ORDER BY observed_at
                     """,
@@ -64,10 +76,22 @@ class NodePeHistoryReader(AttentionSelfModelReader):
                 )
                 rows = cur.fetchall()
         except Exception as exc:
-            self._log_failure("node_pe_history_reader_query_failed")
+            if is_permission_denied(exc):
+                event = "node_pe_history_reader_permission_denied sqlstate=42501"
+            elif is_statement_timeout(exc):
+                event = "node_pe_history_reader_statement_timeout sqlstate=57014"
+            else:
+                event = "node_pe_history_reader_query_failed"
+            self._log_failure(event)
             self.close()
             raise NodePeHistoryReadError(type(exc).__name__) from exc
         self._consecutive_failures = 0
+        if not rows:
+            if not self._empty_logged:
+                logger.info("node_pe_history_reader_empty rows=0")
+                self._empty_logged = True
+            return []
+        self._empty_logged = False
         out: list[tuple[str, datetime, float]] = []
         for node_id, observed_at, value in rows:
             if observed_at is None or value is None:

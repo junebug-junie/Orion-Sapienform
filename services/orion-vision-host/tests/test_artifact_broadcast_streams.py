@@ -35,3 +35,29 @@ def test_dream_caption_without_stream_never_broadcasts():
     assert not artifact_broadcast_allowed(_art({"percept_sha256": "ab" * 32}), enabled=False, streams="walkway")
     assert not artifact_broadcast_allowed(_art({"stream_id": "walkway"}), enabled=False, streams="")
     assert not artifact_broadcast_allowed(None, enabled=False, streams="walkway")
+
+
+def test_what_the_body_car_saw_goes_to_the_caller_only(monkeypatch):
+    """Orion can forget a place the car saw. A broadcast copy lands in tables and logs that forgetting does not know."""
+    import asyncio
+
+    from app import main
+    from app.runner import _files_results
+    from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+
+    sent = []
+
+    class Bus:
+        async def publish(self, channel, _env):
+            sent.append(channel)
+
+    monkeypatch.setattr(main.settings, "VISION_ARTIFACT_BROADCAST_ENABLED", True)
+    service = main.VisionHostService()
+    service.bus = Bus()
+    env = BaseEnvelope(kind="t", source=ServiceRef(name="t"), payload={})
+    for task in ("embed_image", "identity_face"):
+        asyncio.run(service._maybe_broadcast(task, _art({"stream_id": "body_car"}), env))
+    assert sent == []
+    asyncio.run(service._maybe_broadcast("embed_image", _art({"stream_id": "cam0"}), env))
+    assert sent == [main.settings.CHANNEL_VISIONHOST_PUB]
+    assert not _files_results({"stream_id": "body_car"}) and _files_results({"stream_id": "cam0"}) and _files_results({})

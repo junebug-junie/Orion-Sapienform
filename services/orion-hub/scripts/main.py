@@ -2,6 +2,7 @@
 
 import functools
 import html
+import inspect
 import json
 import logging
 import os
@@ -22,10 +23,29 @@ from scripts.memory_routes import router as memory_router
 from scripts.crystallization_routes import router as crystallization_router
 from scripts.mind_routes import router as mind_router
 from scripts.ask_routes import router as ask_router
+from scripts.emergence_routes import router as emergence_router
 from scripts.consult_routes import router as consult_router
+from scripts.session_thread_routes import router as session_thread_router
+from scripts.review_keepup_routes import router as review_keepup_router
 from scripts.claude_tools_routes import router as claude_tools_router
 from scripts.motion_story_routes import router as motion_story_router
 from scripts.people_routes import router as people_router
+from scripts.sitting_routes import router as sitting_router
+from scripts.juniper_guess_routes import router as juniper_guess_router
+from scripts import gc_pause_log, taken_back, taken_back_routes
+from orion.memory.mesh_edge import marks_are_here
+from scripts.saved_pictures_routes import router as saved_pictures_router
+from scripts.memory_page_routes import router as memory_page_router
+from scripts.wiki_routes import router as wiki_router
+from scripts.wants_routes import router as wants_router
+from scripts.shown_desk import ShownDesk
+from scripts.shown_routes import router as shown_router
+from scripts.self_test_desk import SelfTestDesk
+from scripts.self_test_routes import router as self_test_router
+from scripts.wonder_routes import router as wonder_router
+from scripts.chore_routes import router as chore_router
+from scripts.projects_routes import router as projects_router
+from scripts.arcs_routes import router as arcs_router
 from scripts.walkway_rollup_routes import router as walkway_rollup_router
 from scripts.memory_graph_routes import router as memory_graph_router
 from scripts.memory_consolidation_draft_routes import router as memory_consolidation_draft_router
@@ -37,13 +57,30 @@ from scripts.graph_workbench_routes import router as graph_workbench_router
 from scripts.world_pulse_read_routes import page_router as reading_page_router, router as world_pulse_read_router
 from scripts.exo_exploration_routes import router as exo_exploration_router
 from scripts.self_brain_routes import router as self_brain_router
+from scripts.inner_sky_routes import router as inner_sky_router
+from scripts.body_voyage_routes import router as body_voyage_router
+from scripts.mind_atlas_routes import router as mind_atlas_router
+from scripts.mind_view_routes import router as mind_view_router
+from scripts.dev_universe_routes import router as dev_universe_router
 from scripts.chat_attachments import router as chat_attachments_router
 from scripts.hub_surface_routes import router as hub_surface_router, page_router as hub_surface_page_router
 from scripts.hub_surface_routes import _engine as hub_surface_engine
 from scripts.runtime_activity_routes import RuntimeActivityFeeds, router as runtime_activity_router
+from scripts.prime_agenda_routes import router as prime_agenda_router
+from scripts.prime_presence_routes import router as prime_presence_router
+from scripts.rest_mode_routes import router as rest_mode_router
+from scripts.embodiment_panel_routes import roam_panel_cache, router as embodiment_panel_router
+from scripts.body_map_routes import router as body_map_router
+from scripts.body_roam_routes import router as body_roam_router
+from scripts.pursuit_routes import router as pursuit_router
+from scripts.camera_switch_routes import router as camera_switch_router
 from scripts.gpu_pool_routes import feed as gpu_pool_feed, page_router as gpu_pool_page_router, router as gpu_pool_router
 from scripts.temporal_self_routes import page_router as temporal_self_page_router, router as temporal_self_router
+from scripts.host_reach_census_routes import page_router as host_reach_page_router, router as host_reach_router
 from scripts.body_economy_routes import router as body_economy_router
+from scripts.body_move_routes import router as body_move_router
+from scripts.paint_routes import make_paint_notice_loop, router as paint_router
+from scripts.unanswered_chat import UnansweredChatLoop
 from scripts.personality_routes import page_router as personality_page_router, router as personality_router
 from orion.hub.runtime_activity import get_runtime_activity
 import scripts.api_routes as api_routes_runtime
@@ -65,6 +102,7 @@ from orion.core.bus.bus_schemas import ServiceRef
 from scripts.curiosity_investigation import CuriosityInvestigation
 from scripts.curiosity_urgent import urgent_request_loop
 from scripts.curiosity_self_inquiry_request import self_inquiry_request_loop
+from scripts.session_review_claim_request import review_claim_request_loop
 from scripts.urgent_report import UrgentReporter, read_urgent_run_progress
 from orion.notify.client import NotifyClient
 from scripts.energy_stakes_gate import read_latest_energy_stakes
@@ -83,7 +121,9 @@ from scripts.curiosity_introspect_listener import CuriosityIntrospectListener
 from scripts.orion_day_introspect_listener import SEARCH_COLLECTION as ORION_DAY_SEARCH_COLLECTION, OrionDayIntrospectListener
 from scripts.node_history_introspect_listener import NodeHistoryIntrospectListener
 from scripts.power_attribution_introspect_listener import PowerAttributionIntrospectListener
+from scripts.daydream_pictures_introspect_listener import DaydreamPicturesIntrospectListener
 from scripts.orion_day_correction_listener import OrionDayCorrectionListener
+from scripts.self_answer_withdrawal_listener import SelfAnswerWithdrawalListener
 from scripts.curiosity_focus_listener import CuriosityFocusListener
 from scripts.curiosity_focus_refusal_listener import CuriosityFocusRefusalListener
 from scripts.reading_turn_listener import ReadingTurnListener
@@ -92,19 +132,35 @@ from scripts.world_pulse_read_stage2 import WorldPulseReadStage2Pipeline
 from scripts.reading_finding_outreach import ReadingFindingOutreach
 from scripts.office_reach_out import OfficeReachOut
 from scripts.reading_event_wants import ReadingEventWants
+from scripts.curiosity_event_wants import CuriosityEventWants
 from scripts.self_monitor_questions import SelfMonitorQuestionMinter
+from scripts.self_question_door import SelfQuestionDoor
+from scripts.curiosity_finding_register import judge_finding as _door_judge_finding
 from scripts.orion_day_mailer import OrionDayMailer
-from scripts.orion_day_order import DurableRunsClient, OrionDayOrderDesk, build_orion_day_order_router
+from scripts.orion_day_built import BuiltDayReader
+from scripts.orion_day_order import ORION_SELF_DIR, DurableRunsClient, OrionDayOrderDesk, build_orion_day_order_router
+from scripts.cortex_kickoff import CortexKickoff
 from scripts.intention_order import IntentionDesk, build_intention_router
+from scripts.prime_gate import PrimeGate
+from scripts.prime_gate_routes import build_prime_gate_router
+from scripts.letter_chore_desk import LetterChoreDesk
 from scripts.endogenous_outreach import EndogenousOutreach
 from orion.physiology.attention_pacing import JUNIPER_DAILY_CAP
 import scripts.tension_outreach_trigger as tension_outreach_trigger
 from scripts.room_claude_relay import RoomClaudeRelay
+from scripts.consult_tickets import ConsultTicketFiler, GitHubIssues
 from scripts.consult_loop import ConsultLoop, make_priors_reader, make_self_monitor_reader
+from scripts.session_pr_backfill import GitHubPrReader, PrBackfill
+from scripts.session_roundup_loop import GitHubCommenter, SessionRoundupLoop
+from scripts.arcs_roundup_loop import ArcsRoundupLoop
 from scripts.harness_step_relay import HarnessStepRelay
 from scripts.signals_inspect_cache import SignalsInspectCache
 from scripts.cognition_trace_cache import CognitionTraceCache
 from scripts.embodiment_outcome_cache import EmbodimentOutcomeCache
+from scripts.physical_body_presence import (
+    physical_body_presence,
+    router as physical_body_router,
+)
 
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_service_chassis import ChassisConfig, HeartbeatOnly
@@ -250,8 +306,8 @@ def render_hub_index_html(*, memory_pool_ok: bool | None = None) -> str:
         "apiBaseOverride": settings.HUB_API_BASE_OVERRIDE or "",
         "wsBaseOverride": settings.HUB_WS_BASE_OVERRIDE or "",
         "autoDefaultEnabled": bool(settings.HUB_AUTO_DEFAULT_ENABLED),
-        "agentClaudeEnabled": bool(getattr(settings, "HUB_AGENT_CLAUDE_ENABLED", False)),
         "aitownEnabled": bool(getattr(settings, "HUB_AITOWN_ENABLED", False)),
+        "devUniverseUrl": str(getattr(settings, "HUB_DEV_UNIVERSE_URL", "") or "").rstrip("/"),
         "worldPulseFixtureRunEnabled": bool(settings.WORLD_PULSE_UI_FIXTURE_RUN_ENABLED),
         "memoryGraphSuggestFetchTimeoutMs": hub_client_fetch_timeout_ms(
             settings, escalation_enabled=mg_escalation
@@ -368,7 +424,9 @@ curiosity_introspect_listener = None
 orion_day_introspect_listener = None
 node_history_introspect_listener = None
 power_attribution_introspect_listener = None
+daydream_pictures_introspect_listener = None
 orion_day_correction_listener = None
+self_answer_withdrawal_listener = None
 curiosity_focus_listener = None
 curiosity_focus_refusal_listener = None
 reading_turn_listener = None
@@ -376,11 +434,20 @@ world_pulse_read_pipeline: Optional[WorldPulseReadPipeline] = None
 world_pulse_read_stage2: Optional[WorldPulseReadStage2Pipeline] = None
 reading_finding_outreach: Optional[ReadingFindingOutreach] = None
 office_reach_out: Optional[OfficeReachOut] = None
+# Game company patch 3: Orion's lines while a person plays (scripts/retro_commentary.py). The websocket handler
+# reads it to yield a running line when a person speaks and to give game-page turns their frames.
+retro_commentary = None
 reading_event_wants: Optional[ReadingEventWants] = None
+curiosity_event_wants: Optional[CuriosityEventWants] = None
 self_monitor_question_minter: Optional[SelfMonitorQuestionMinter] = None
+self_question_door: Optional[SelfQuestionDoor] = None
 orion_day_mailer: Optional[OrionDayMailer] = None
+paint_notice_loop = None
+unanswered_chat_loop = None
 room_claude_relay: Optional[RoomClaudeRelay] = None
 consult_loop: Optional[ConsultLoop] = None
+session_roundup_loop: Optional[SessionRoundupLoop] = None
+arcs_roundup_loop: Optional[ArcsRoundupLoop] = None
 runtime_activity_feeds: Optional[RuntimeActivityFeeds] = None
 harness_step_relay: Optional[HarnessStepRelay] = None
 signals_inspect_cache: Optional[SignalsInspectCache] = None
@@ -484,7 +551,9 @@ async def startup_event():
     Initializes all shared services at application startup.
     OrionBus + Clients + UI template.
     """
-    global reading_turn_listener, reading_listener, retro_leisure_self_start, curiosity_introspect_listener, orion_day_introspect_listener, orion_day_correction_listener, curiosity_focus_listener, curiosity_focus_refusal_listener, node_history_introspect_listener, power_attribution_introspect_listener, bus, rpc_bus, cortex_client, tts_client, html_content, biometrics_cache, notification_cache, endogenous_outreach, collapse_mirror_chat_reply_handler, curiosity_investigation, world_pulse_read_pipeline, world_pulse_read_stage2, reading_finding_outreach, office_reach_out, reading_event_wants, self_monitor_question_minter, orion_day_mailer, room_claude_relay, consult_loop, harness_step_relay, signals_inspect_cache, cognition_trace_cache, embodiment_outcome_cache, presence_state, presence_context_store, substrate_autonomy_task, substrate_review_task, substrate_topic_foundry_scheduler_task, substrate_concept_seed_task, affect_ambient_loop_task, heartbeat_chassis, runtime_activity_feeds
+    global reading_turn_listener, reading_listener, retro_leisure_self_start, curiosity_introspect_listener, orion_day_introspect_listener, orion_day_correction_listener, self_answer_withdrawal_listener, curiosity_focus_listener, curiosity_focus_refusal_listener, node_history_introspect_listener, power_attribution_introspect_listener, daydream_pictures_introspect_listener, bus, rpc_bus, cortex_client, tts_client, html_content, biometrics_cache, notification_cache, endogenous_outreach, collapse_mirror_chat_reply_handler, curiosity_investigation, world_pulse_read_pipeline, world_pulse_read_stage2, reading_finding_outreach, office_reach_out, retro_commentary, reading_event_wants, curiosity_event_wants, self_monitor_question_minter, self_question_door, orion_day_mailer, paint_notice_loop, unanswered_chat_loop, room_claude_relay, consult_loop, session_roundup_loop, arcs_roundup_loop, harness_step_relay, signals_inspect_cache, cognition_trace_cache, embodiment_outcome_cache, presence_state, presence_context_store, substrate_autonomy_task, substrate_review_task, substrate_topic_foundry_scheduler_task, substrate_concept_seed_task, affect_ambient_loop_task, heartbeat_chassis, runtime_activity_feeds
+
+    gc_pause_log.install()
 
     # ------------------------------------------------------------
     # Bus-native SystemHealthV1 heartbeat (pilot-5 rollout, see
@@ -496,6 +565,16 @@ async def startup_event():
     from orion.substrate.reader_capability import advertise_at_startup
 
     advertise_at_startup()
+    try:
+        from orion.memory.mesh_edge import wiki_read_probe
+
+        probe = wiki_read_probe()
+        if "readable=0" in probe:
+            logger.warning("%s", probe)
+        else:
+            logger.info("%s", probe)
+    except Exception as exc:  # never block Hub boot; a send still holds if the folder is unreadable
+        logger.warning("mesh_edge_wiki_probe readable=0 err=%s", type(exc).__name__)
     try:
         heartbeat_chassis = build_heartbeat_chassis()
         await heartbeat_chassis.start_background()
@@ -624,6 +703,7 @@ async def startup_event():
                 # The choice point: Orion picks among the tick's topics, or says nothing.
                 choice_enabled=settings.HUB_ENDOGENOUS_OUTREACH_CHOICE_ENABLED,
                 choice_max_options=settings.HUB_ENDOGENOUS_OUTREACH_CHOICE_MAX_OPTIONS,
+                daydream_image=settings.ORION_OUTREACH_DAYDREAM_IMAGE,
                 daily_cap=JUNIPER_DAILY_CAP,
                 quiet_start_hour=settings.HUB_ENDOGENOUS_OUTREACH_QUIET_START_HOUR,
                 quiet_end_hour=settings.HUB_ENDOGENOUS_OUTREACH_QUIET_END_HOUR,
@@ -659,7 +739,19 @@ async def startup_event():
             # scripts/curiosity_investigation.py for why this is a Hub loop and
             # not a service (the harness RPC worker and several module bus
             # binds live in THIS event loop; a standalone process times out).
+            # What Orion set for the start of their own runs (`dig shown`). Off: every run is a usual one, and one
+            # that begins while Orion has something set says that it is not in force.
+            shown_desk = ShownDesk(pool_provider=lambda: getattr(app.state, "memory_pg_pool", None), on=settings.HUB_CURIOSITY_SHOWN_CHOICE_ENABLED)
+            if settings.HUB_CURIOSITY_SHOWN_CHOICE_ENABLED:
+                app.state.shown_desk = shown_desk
+                await app.state.shown_desk.start()
+            # Orion's tests on their own mind (`dig self-test`). Off: no desk, and no run is in a test.
+            if settings.HUB_SELF_TESTS_ENABLED:
+                app.state.self_test_desk = SelfTestDesk(pool_provider=lambda: getattr(app.state, "memory_pg_pool", None))
+                await app.state.self_test_desk.start()
             curiosity_investigation = CuriosityInvestigation(
+                shown_desk=shown_desk,
+                self_test_desk=getattr(app.state, "self_test_desk", None),
                 enabled=settings.HUB_CURIOSITY_INVESTIGATION_ENABLED,
                 tick_interval_sec=settings.HUB_CURIOSITY_INVESTIGATION_TICK_SEC,
                 min_cooldown_sec=settings.HUB_CURIOSITY_INVESTIGATION_MIN_COOLDOWN_SEC,
@@ -709,9 +801,8 @@ async def startup_event():
                 ),
                 # Orion's own graph. Hub reads it back read-only and asserts
                 # the FalkorDB ACL that lets Orion write it -- see
-                # orion/curiosity/acl.py for why that assert is required rather
-                # than belt-and-braces (aclfile is unset AND immutable here, so
-                # the grant does not survive a FalkorDB restart).
+                # orion/curiosity/acl.py for why that assert is still needed now
+                # that FalkorDB keeps its logins on disk.
                 graph_host=settings.HUB_CURIOSITY_GRAPH_HOST,
                 graph_port=settings.HUB_CURIOSITY_GRAPH_PORT,
                 graph_own=settings.HUB_CURIOSITY_GRAPH_OWN,
@@ -721,9 +812,18 @@ async def startup_event():
                 hub_url=settings.HUB_CURIOSITY_SANDBOX_HUB_URL,
                 prior_sample=settings.HUB_CURIOSITY_PRIOR_SAMPLE,
                 prior_coverage_slots=settings.HUB_CURIOSITY_PRIOR_COVERAGE_SLOTS,
+                reverie_focus_version=(
+                    "v1" if settings.HUB_CURIOSITY_FOCUS_ENABLED and settings.ORION_REVERIE_FOCUS_MAX_PER_DAY > 0
+                    else None
+                ),
                 stale_prior_tests=settings.HUB_CURIOSITY_STALE_PRIOR_TESTS,
                 spend_log_enabled=settings.HUB_CURIOSITY_SPEND_LOG_ENABLED,
                 self_inquiry_outcomes_enabled=settings.HUB_CURIOSITY_SELF_INQUIRY_OUTCOMES_ENABLED,
+                finding_register_enabled=settings.HUB_CURIOSITY_FINDING_REGISTER_ENABLED,
+                finding_register_embed_url=settings.HUB_CURIOSITY_SEARCH_EMBED_URL,
+                self_question_door_enabled=settings.CURIOSITY_SELF_QUESTION_DOOR_ENABLED,
+                llm_intake_channel=settings.CHANNEL_LLM_INTAKE,
+                llm_gateway_service=settings.LLM_GATEWAY_SERVICE_NAME,
                 value_order_enabled=settings.HUB_CURIOSITY_VALUE_ORDER_ENABLED,
                 value_order_propensity=settings.HUB_CURIOSITY_VALUE_ORDER_PROPENSITY,
                 replica_arm_enabled=settings.HUB_CURIOSITY_REPLICA_ARM_ENABLED,
@@ -767,14 +867,17 @@ async def startup_event():
                 dream_hypotheses_per_run=settings.HUB_CURIOSITY_DREAM_HYPOTHESES_PER_RUN,
                 orion_day_corrections_enabled=settings.HUB_CURIOSITY_ORION_DAY_CORRECTIONS_ENABLED,
                 focus_enabled=settings.HUB_CURIOSITY_FOCUS_ENABLED,
+                ask_juniper_enabled=settings.HUB_CURIOSITY_ASK_JUNIPER_ENABLED,
                 kickoff_via_cortex=settings.HUB_CURIOSITY_KICKOFF_VIA_CORTEX,
                 durable_admission_enabled=settings.HUB_CURIOSITY_DURABLE_ADMISSION_ENABLED,
+                chat_durable_enabled=settings.HUB_CHAT_DURABLE_ENABLED,
                 max_queued_investigations=settings.HUB_CURIOSITY_MAX_QUEUED_INVESTIGATIONS,
                 # Door-A's release-outreach call goes to the same orion-durable-runs the
                 # reading loop submits to (one service, one base URL).
                 durable_runs_url=settings.HUB_CURIOSITY_DURABLE_RUNS_URL,
                 temporal_self_fact_enabled=settings.HUB_CURIOSITY_TEMPORAL_SELF_FACT_ENABLED,
                 personality_cue_enabled=settings.HUB_PERSONALITY_CUE_ENABLED,
+                now_enabled=settings.HUB_CURIOSITY_NOW_ENABLED,
                 # The self-inquiry line: own budget, same loop. See the
                 # settings' own comment and orion/curiosity/self_inquiry.py.
                 self_inquiry_enabled=settings.HUB_CURIOSITY_SELF_INQUIRY_ENABLED,
@@ -782,8 +885,16 @@ async def startup_event():
                 self_inquiry_min_cooldown_sec=settings.HUB_CURIOSITY_SELF_INQUIRY_MIN_COOLDOWN_SEC,
                 self_lived_weight=settings.HUB_CURIOSITY_SELF_LIVED_WEIGHT,
                 self_pinned_floor_days=settings.HUB_CURIOSITY_SELF_PINNED_FLOOR_DAYS,
+                voice_mirror_enabled=settings.HUB_CURIOSITY_VOICE_MIRROR_ENABLED,
+                self_now_enabled=settings.HUB_CURIOSITY_SELF_NOW_ENABLED,
+                look_back_in_story=settings.LOOK_BACK_IN_STORY,
+                wonder_enabled=settings.HUB_CURIOSITY_WONDER_ENABLED,
+                wonder_daily_cap=settings.HUB_CURIOSITY_WONDER_DAILY_CAP,
+                wonder_min_cooldown_sec=settings.HUB_CURIOSITY_WONDER_MIN_COOLDOWN_SEC,
+                self_showing_enabled=settings.HUB_CURIOSITY_SELF_SHOWING_ENABLED,
                 self_naming_enabled=settings.HUB_CURIOSITY_SELF_NAMING_ENABLED,
                 self_naming_daily_cap=settings.HUB_CURIOSITY_SELF_NAMING_DAILY_CAP,
+                self_gist_enabled=settings.HUB_CURIOSITY_SELF_GIST_ENABLED,
                 sandbox_repo_root=settings.HUB_CURIOSITY_SANDBOX_REPO_ROOT,
                 # The self-sense eval line: own budget, same loop. See
                 # scripts/curiosity_investigation.py's own comment on
@@ -931,6 +1042,12 @@ async def startup_event():
                 source_ref=world_pulse_read_pipeline._source_ref,
             )
             await orion_day_correction_listener.start(bus)
+            # orion-introspect `withdraw_self_answer` tool: Orion takes back an answer to who they are.
+            self_answer_withdrawal_listener = SelfAnswerWithdrawalListener(
+                pool_provider=lambda: getattr(app.state, "memory_pg_pool", None),
+                source_ref=world_pulse_read_pipeline._source_ref,
+            )
+            await self_answer_withdrawal_listener.start(bus)
             # orion-introspect `queue_curiosity_focus` tool: one pending question for the next
             # regular investigate run (orion/curiosity/focus.py). Postgres only; never the graph.
             curiosity_focus_listener = CuriosityFocusListener(
@@ -938,6 +1055,7 @@ async def startup_event():
                 source_ref=world_pulse_read_pipeline._source_ref,
                 enabled=settings.HUB_CURIOSITY_FOCUS_ENABLED,
                 schedule_provider=read_curiosity_schedule,
+                reverie_daily_cap=settings.ORION_REVERIE_FOCUS_MAX_PER_DAY,
             )
             await curiosity_focus_listener.start(bus)
             # The curiosity replica's focus refusals (orion-mind; design 2026-11-04 section 9): refuse a
@@ -962,6 +1080,14 @@ async def startup_event():
                 source_ref=world_pulse_read_pipeline._source_ref,
             )
             await power_attribution_introspect_listener.start(bus)
+            # orion-introspect `daydream_pictures` tool: find an old daydream picture, open it for the
+            # turn that asks, and show it under that turn's reply (issue #5432).
+            daydream_pictures_introspect_listener = DaydreamPicturesIntrospectListener(
+                pool_provider=lambda: getattr(app.state, "memory_pg_pool", None),
+                source_ref=world_pulse_read_pipeline._source_ref,
+                image_dir=settings.REVERIE_VISUAL_STORAGE_DIR,
+            )
+            await daydream_pictures_introspect_listener.start(bus)
 
             world_pulse_read_stage2 = WorldPulseReadStage2Pipeline(
                 resonance={"graph_url": settings.FALKORDB_URI, "lane": settings.HUB_READING_RESONANCE_LANE,
@@ -991,6 +1117,7 @@ async def startup_event():
                 store_provider=concept_atlas_routes_runtime._get_substrate_store,
                 assertions_enabled=settings.HUB_WORLD_PULSE_READ_ASSERTIONS_ENABLED,
                 meaning_target_links=settings.HUB_WORLD_PULSE_READ_MEANING_TARGET_LINKS_ENABLED,
+                choice_enabled=settings.HUB_WORLD_PULSE_READ_CHOICE_ENABLED,
                 # Claim objects by meaning: reading search's Chroma + embedder, own
                 # collection (orion/world_pulse_read/concept_search.py). Empty URLs = off.
                 concept_search=SearchConfig(
@@ -1030,6 +1157,22 @@ async def startup_event():
             except Exception:  # noqa: BLE001 -- never blocks Hub boot
                 logger.exception("reading_finding_outreach_start_failed")
 
+            # People Juniper named, seen in a new way, and chat threads that went quiet after Orion's
+            # question: two more topic kinds at the tick's choice point (scripts/outreach_world_topics.py).
+            try:
+                if endogenous_outreach is not None and endogenous_outreach.choice_enabled:
+                    from scripts.outreach_world_topics import chat_thread_source, people_source
+
+                    _topic_pool = lambda: getattr(app.state, "memory_pg_pool", None)  # noqa: E731
+                    if settings.HUB_ENDOGENOUS_OUTREACH_PEOPLE_TOPICS_ENABLED:
+                        endogenous_outreach.topic_sources.append(
+                            people_source(_topic_pool, tz_name=settings.HUB_ENDOGENOUS_OUTREACH_TZ))
+                    if settings.HUB_ENDOGENOUS_OUTREACH_CHAT_THREAD_TOPICS_ENABLED:
+                        endogenous_outreach.topic_sources.append(
+                            chat_thread_source(_topic_pool, tz_name=settings.HUB_ENDOGENOUS_OUTREACH_TZ))
+            except Exception:  # noqa: BLE001 -- never blocks Hub boot
+                logger.exception("outreach_world_topics_start_failed")
+
             # Each finished read posts an event want into the body economy (attention as the want
             # competition, patch 2): salience = the links it made, as a percentile of 30 days of reads.
             try:
@@ -1042,6 +1185,19 @@ async def startup_event():
                 await reading_event_wants.start()
             except Exception:  # noqa: BLE001 -- never blocks Hub boot
                 logger.exception("reading_event_wants_start_failed")
+
+            # Each new philosophical curiosity finding in the top tenth by novelty posts an event want
+            # (curiosity event wants step 3): salience = novelty, as a percentile of 30 days of findings.
+            try:
+                curiosity_event_wants = CuriosityEventWants(
+                    enabled=settings.HUB_CURIOSITY_EVENT_WANTS_ENABLED,
+                    pool_provider=lambda: getattr(app.state, "memory_pg_pool", None),
+                    tick_interval_sec=settings.HUB_CURIOSITY_EVENT_WANTS_TICK_SEC,
+                    lookback_sec=settings.HUB_CURIOSITY_EVENT_WANTS_LOOKBACK_SEC,
+                )
+                await curiosity_event_wants.start()
+            except Exception:  # noqa: BLE001 -- never blocks Hub boot
+                logger.exception("curiosity_event_wants_start_failed")
 
             # Office camera design step C: each office visit with a story gets Orion's attention (a
             # perception.office event want) and ONE curious Hub chat message, through the same outreach path.
@@ -1061,6 +1217,21 @@ async def startup_event():
                 await office_reach_out.start()
             except Exception:  # noqa: BLE001 -- never blocks Hub boot
                 logger.exception("office_reach_out_start_failed")
+            # Game company patch 3 (docs/superpowers/specs/2026-11-16-game-company-watch-and-commentary-design.md
+            # sections 4-6, 8): a funded hub.retro_commentary bid runs a real unified turn through the outreach door,
+            # at the priority of a system GPU hold, and the line reaches the game page's strip.
+            try:
+                from scripts.retro_commentary import CommentaryService
+
+                retro_commentary = CommentaryService(
+                    settings,
+                    bus_provider=lambda: bus,
+                    pool_provider=lambda: getattr(app.state, "memory_pg_pool", None),
+                    outreach_provider=lambda: endogenous_outreach,
+                )
+                await retro_commentary.start()
+            except Exception:  # noqa: BLE001 -- never blocks Hub boot
+                logger.exception("retro_commentary_start_failed")
             # Self-monitor E2 (rung 6): a faculty newly held broken/unreliable mints ONE self-question
             # into curiosity_self_questions (minted_by='orion'), once per status episode.
             try:
@@ -1073,6 +1244,29 @@ async def startup_event():
                 await self_monitor_question_minter.start()
             except Exception:  # noqa: BLE001 -- never blocks Hub boot
                 logger.exception("self_monitor_questions_start_failed")
+            # The self-question door (spec 2026-11-25 self-reflection drift): Orion-written self-questions
+            # are held until the finding-register judge, on the curiosity lane's own route, labels them.
+            try:
+                _door_route = settings.HUB_CURIOSITY_INVESTIGATION_LLM_ROUTE or "agent"
+                _door_source = ServiceRef(name=settings.SERVICE_NAME, version=settings.SERVICE_VERSION,
+                                          node=settings.NODE_NAME)
+
+                async def _door_judge(question: str, answer: str):
+                    return await _door_judge_finding(
+                        bus, intake_channel=settings.CHANNEL_LLM_INTAKE,
+                        gateway_service=settings.LLM_GATEWAY_SERVICE_NAME, source_ref=_door_source,
+                        route=_door_route, question=question, answer=answer)
+
+                self_question_door = SelfQuestionDoor(
+                    enabled=settings.CURIOSITY_SELF_QUESTION_DOOR_ENABLED,
+                    pool_provider=lambda: getattr(app.state, "memory_pg_pool", None),
+                    judge=_door_judge,
+                    tick_interval_sec=settings.CURIOSITY_SELF_QUESTION_DOOR_TICK_SEC,
+                    max_attempts=settings.CURIOSITY_SELF_QUESTION_DOOR_MAX_ATTEMPTS,
+                )
+                await self_question_door.start()
+            except Exception:  # noqa: BLE001 -- never blocks Hub boot
+                logger.exception("self_question_door_start_failed")
 
 
             # Claude as a third room participant. Hub only publishes the
@@ -1117,6 +1311,8 @@ async def startup_event():
                     orion_timeout_sec=settings.HUB_CONSULT_ORION_TIMEOUT_SEC,
                     source_max_age_hours=settings.HUB_CONSULT_SOURCE_MAX_AGE_HOURS,
                     source_service=settings.SERVICE_NAME,
+                    # Her yes, or "Needs discussion", becomes an issue on the repo the round-up posts to.
+                    ticket_filer=ConsultTicketFiler(GitHubIssues(settings.HUB_SESSION_ROUNDUP_GITHUB_REPO)),
                 )
                 if consult_loop.enabled:
                     room_claude_relay.consult_handler = consult_loop.on_claude_utterance
@@ -1125,6 +1321,51 @@ async def startup_event():
                 await consult_loop.start(bus)
             except Exception:  # noqa: BLE001 -- never blocks Hub boot
                 logger.exception("consult_loop_start_failed")
+
+            # Session threads: coding sessions write to Orion; Orion asks questions once an hour
+            # (scripts/session_roundup_loop.py). The object is built even when the round-up is off,
+            # so intake still stores a message and its receipt says Orion will not read it yet.
+            try:
+                session_roundup_loop = SessionRoundupLoop(
+                    # Orion's round-up turn is a durable run served by curiosity's turn-request loop,
+                    # like a consult turn: without it no round-up turn is served.
+                    enabled=(settings.HUB_SESSION_ROUNDUP_ENABLED
+                             and settings.HUB_CURIOSITY_INVESTIGATION_ENABLED
+                             and settings.HUB_CURIOSITY_KICKOFF_VIA_CORTEX),
+                    pool_provider=lambda: getattr(app.state, "memory_pg_pool", None),
+                    durable_client=DurableRunsClient(settings.HUB_SESSION_ROUNDUP_DURABLE_URL),
+                    connections_provider=room_claude_relay.connections,
+                    commenter=GitHubCommenter(settings.HUB_SESSION_ROUNDUP_GITHUB_REPO),
+                    pr_comments=settings.HUB_SESSION_ROUNDUP_PR_COMMENTS,
+                    orion_pr_fix_enabled=settings.HUB_ORION_PR_FIX_ENABLED,
+                    interval_sec=settings.HUB_SESSION_ROUNDUP_INTERVAL_SEC,
+                    tick_sec=settings.HUB_SESSION_ROUNDUP_TICK_SEC,
+                    max_concurrent=settings.HUB_SESSION_ROUNDUP_MAX_CONCURRENT,
+                    orion_timeout_sec=settings.HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC,
+                    run_deadline_sec=settings.HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC,
+                    prompt_max_chars=settings.HUB_SESSION_ROUNDUP_PROMPT_MAX_CHARS,
+                    tz_name=settings.HUB_SESSION_ROUNDUP_TZ,
+                    review_brief_enabled=settings.BODY_CHANGE_REVIEW_BRIEF_ENABLED,
+                    # A PR thread's diff is refreshed to the PR's head at round time (issue #4021).
+                    diff_reader=GitHubPrReader(settings.HUB_SESSION_ROUNDUP_GITHUB_REPO),
+                    # Only for the prompt's "about N minutes of working time" line.
+                    finalize_reserve_sec=settings.HUB_CURIOSITY_HELD_TURN_FINALIZE_RESERVE_SEC,
+                    # A PR whose hook never reached Hub still gets a thread (issue #4062).
+                    backfill=PrBackfill(
+                        reader=GitHubPrReader(settings.HUB_SESSION_ROUNDUP_GITHUB_REPO),
+                        enabled=settings.HUB_SESSION_PR_BACKFILL_ENABLED,
+                        interval_sec=settings.HUB_SESSION_PR_BACKFILL_INTERVAL_SEC,
+                        max_per_run=settings.HUB_SESSION_PR_BACKFILL_MAX_PER_RUN,
+                        merged_hours=settings.HUB_SESSION_PR_BACKFILL_MERGED_HOURS,
+                        open_max_age_days=settings.HUB_SESSION_PR_BACKFILL_OPEN_MAX_AGE_DAYS,
+                    ),
+                )
+                await session_roundup_loop.start()
+                session_roundup_loop.review_claim_listener_task = asyncio.create_task(
+                    review_claim_request_loop(bus, session_roundup_loop)
+                )
+            except Exception:  # noqa: BLE001 -- never blocks Hub boot
+                logger.exception("session_roundup_loop_start_failed")
 
             harness_step_relay = HarnessStepRelay(
                 channel=settings.CHANNEL_HARNESS_RUN_STEP,
@@ -1222,6 +1463,56 @@ async def startup_event():
                     except Exception:
                         pass
                 embodiment_outcome_cache = None
+
+            # Physical body (Hermes car) state + drive outcomes; feeds
+            # GET /api/physical-body/state (issues #4569, #4606). Fail-open.
+            try:
+                await physical_body_presence.start(bus)
+            except Exception as exc:
+                logger.warning("physical_body_presence_start_failed error=%s", exc)
+
+            # Embodiment panel: newest roam status, planner decisions and the car's answers
+            # to her buttons (GET /api/embodiment/overview). Fail-open.
+            try:
+                await roam_panel_cache.start(bus)
+            except Exception as exc:
+                logger.warning("embodiment_panel_cache_start_failed error=%s", exc)
+
+            # A pursuit whose turn ended with no choice of what is next is paused, and its trail is marked when the turn read
+            # outside content. Both need the turn's end, which only Hub sees (scripts/pursuit_turn_end.py).
+            try:
+                from orion.hub import live_turns as _live_turns
+                from scripts.pursuit_turn_end import TurnEndReporter as _TurnEndReporter
+
+                _pursuit_ends = _TurnEndReporter(settings.HUB_CURIOSITY_DURABLE_RUNS_URL)
+                _live_turns.on_ended(_pursuit_ends)
+                _pursuit_ends.settle_lost(datetime.now(timezone.utc))
+            except Exception:
+                logger.warning("pursuit_turn_end_not_wired", exc_info=True)
+            # A chime the Hub before this one sent has no list left that its report could be matched to.
+            try:
+                from scripts.continuer import continuers as _continuers
+
+                _continuers.hub_started()
+            except Exception:
+                logger.warning("continuer_rows_not_closed", exc_info=True)
+            # Explore-talk bridge (spec 2026-12-11, issues #5034/#5035): wire
+            # the quiet clock's getters and runner. The switch itself stays
+            # off; wiring it here changes no behavior while off -- every entry
+            # point re-reads HUB_EXPLORE_TALK_ENABLED per call. Fail-open.
+            try:
+                from scripts import explore_talk as _explore_talk
+                from scripts.websocket_handler import car_turn_running as _car_turn_running, run_car_clock_line as _run_car_clock_line
+
+                _explore_talk.wire_clock_at_startup()
+                _explore_talk.clock.wire_runner(_run_car_clock_line, _car_turn_running)
+                # Review round 3 (Q2): a Hub crash loses the in-memory per-line
+                # map mid-reply, and the line vanished from the "heard to the
+                # end" denominator. Sweep durable dispatch rows with no verdict
+                # at boot; fail-open like everything else here.
+                _explore_talk.store.sweep_unresolved()
+            except Exception as exc:
+                logger.warning("explore_talk_clock_wire_failed error=%s", exc)
 
             if settings.HUB_GPU_POOL_ENABLED:
                 try:
@@ -1370,9 +1661,16 @@ async def startup_event():
         logger.info("substrate_review_scheduler_disabled reason=env_disabled")
 
     if settings.SUBSTRATE_TOPIC_FOUNDRY_SCHEDULER_ENABLED:
+        from scripts.topic_foundry_aitown_ledger import record_aitown_train_decision
+        from scripts.topic_foundry_client import (
+            TopicFoundryClientError as _TopicFoundryClientError,
+            list_active_runs as _tf_list_active_runs,
+        )
         from scripts.topic_foundry_scheduler_policy import (
+            AITOWN_CATCHUP_REASONS as _TF_AITOWN_CATCHUP_REASONS,
             next_wait_seconds as _tf_next_wait_seconds,
             should_retry_startup_tick as _tf_should_retry_startup_tick,
+            should_trigger_aitown_train as _tf_should_trigger_aitown_train,
             STARTUP_TICK_MAX_ATTEMPTS as _TF_STARTUP_TICK_MAX_ATTEMPTS,
         )
 
@@ -1419,6 +1717,13 @@ async def startup_event():
                 getattr(settings, "SUBSTRATE_TOPIC_FOUNDRY_SCHEDULER_RUN_AT_STARTUP", True)
             )
             startup_attempt = 0
+            # Set when AI Town train is deferred; shortens the next wait so AI
+            # Town can still train the same UTC day without depending on Hub
+            # recreates (PR #4420). Bounded by AITOWN_CATCHUP_MAX_ATTEMPTS.
+            aitown_catchup_pending = False
+            aitown_catchup_attempt = 0
+            # Ages ledger rows across Hub recreates that skip a write (Orion R1 on PR #4452).
+            aitown_scheduler_boot_ts = datetime.now(timezone.utc).isoformat()
             if not startup_pending:
                 logger.info("substrate_topic_foundry_scheduler_startup_tick_disabled")
             else:
@@ -1438,6 +1743,22 @@ async def startup_event():
                         "substrate_topic_foundry_scheduler_startup_tick_stores_not_ready stores=%s",
                         ",".join(not_ready),
                     )
+
+            def _aitown_ledger_redis():
+                # OrionBusAsync.redis is aioredis. record_aitown_train_decision
+                # returns a finisher when set() is async; the tick awaits it.
+                # A missing bus must not stop the scheduler.
+                try:
+                    if bus is None:
+                        return None
+                    return bus.redis
+                except Exception as exc:
+                    logger.warning(
+                        "substrate_topic_foundry_aitown_train_ledger_redis_unavailable error=%s",
+                        exc,
+                    )
+                    return None
+
             while True:
                 # Timing/retry policy is pure and lives in
                 # scripts/topic_foundry_scheduler_policy.py so it is testable
@@ -1447,8 +1768,15 @@ async def startup_event():
                         startup_pending=startup_pending,
                         interval_sec=topic_foundry_interval_sec,
                         attempt=startup_attempt,
+                        aitown_catchup_pending=aitown_catchup_pending,
+                        aitown_catchup_attempt=aitown_catchup_attempt,
                     )
                 )
+                # Snapshot the catch-up wait that just finished for the ledger,
+                # then consume the flag. Re-set below if we defer AI Town again.
+                ledger_catchup_pending = bool(aitown_catchup_pending)
+                ledger_catchup_attempt = int(aitown_catchup_attempt)
+                aitown_catchup_pending = False
                 is_startup_tick = startup_pending
                 if is_startup_tick:
                     logger.info(
@@ -1550,19 +1878,188 @@ async def startup_event():
                 # (source_table=aitown_chat_history_log) -- interpretability-
                 # only, never feeds Orion's own cognition.
                 if settings.SUBSTRATE_TOPIC_FOUNDRY_AITOWN_SCHEDULER_ENABLED:
-                    try:
-                        aitown_trigger_summary = await asyncio.to_thread(
-                            concept_atlas_routes_runtime.trigger_topic_foundry_aitown_training_run
-                        )
+                    # Live census at decision time (after Orion enrich/ingest),
+                    # not the ~minutes-old Orion trigger snapshot -- see
+                    # should_trigger_aitown_train() and Orion's PR #4420 review.
+                    active_runs: Optional[list] = None
+                    tf_base = str(getattr(settings, "TOPIC_FOUNDRY_BASE_URL", "") or "").strip()
+                    if tf_base:
+                        try:
+                            active_runs = await asyncio.to_thread(_tf_list_active_runs, tf_base)
+                        except _TopicFoundryClientError as exc:
+                            logger.warning(
+                                "substrate_topic_foundry_aitown_active_runs_census_failed error=%s",
+                                exc,
+                            )
+                            active_runs = None
+                    aitown_train_ok, aitown_train_skip_reason = _tf_should_trigger_aitown_train(
+                        orion_train_summary=trigger_summary,
+                        active_runs=active_runs,
+                    )
+                    busy = [
+                        {
+                            "run_id": r.get("run_id"),
+                            "status": r.get("status"),
+                            "stage": r.get("stage"),
+                        }
+                        for r in (active_runs or [])
+                    ]
+                    if not aitown_train_ok:
+                        if aitown_train_skip_reason in _TF_AITOWN_CATCHUP_REASONS:
+                            aitown_catchup_pending = True
+                            aitown_catchup_attempt += 1
+                        else:
+                            aitown_catchup_attempt = 0
                         logger.info(
-                            "substrate_topic_foundry_aitown_scheduler_trigger_tick triggered=%s run_id=%s status=%s reason=%s",
-                            aitown_trigger_summary.get("triggered"),
-                            aitown_trigger_summary.get("run_id"),
-                            aitown_trigger_summary.get("status"),
-                            aitown_trigger_summary.get("reason"),
+                            "substrate_topic_foundry_aitown_scheduler_trigger_tick triggered=False "
+                            "run_id=None status=None reason=%s orion_run_id=%s orion_status=%s "
+                            "active_runs=%s catchup_pending=%s catchup_attempt=%s",
+                            aitown_train_skip_reason,
+                            (trigger_summary or {}).get("run_id"),
+                            (trigger_summary or {}).get("status"),
+                            busy,
+                            aitown_catchup_pending,
+                            aitown_catchup_attempt,
                         )
-                    except Exception as exc:  # advisory runtime loop; never crash service startup
-                        logger.warning("substrate_topic_foundry_aitown_scheduler_trigger_error error=%s", exc)
+                        # Durable copy of this skip. Logs die when Hub is recreated.
+                        try:
+                            _ledger_pending = record_aitown_train_decision(
+                                _aitown_ledger_redis(),
+                                triggered=False,
+                                run_id=None,
+                                status=None,
+                                reason=aitown_train_skip_reason,
+                                reason_kind="gate",
+                                orion_run_id=(trigger_summary or {}).get("run_id"),
+                                orion_status=(trigger_summary or {}).get("status"),
+                                active_runs=busy,
+                                catchup_pending=ledger_catchup_pending,
+                                catchup_attempt=ledger_catchup_attempt,
+                                scheduler_boot_ts=aitown_scheduler_boot_ts,
+                            )
+                            if inspect.isawaitable(_ledger_pending):
+                                await _ledger_pending
+                        except Exception as exc:  # ledger must not stop the scheduler
+                            logger.warning(
+                                "substrate_topic_foundry_aitown_train_ledger_error error=%s",
+                                exc,
+                            )
+                    else:
+                        # Gate said go. Do not zero catch-up until the trigger
+                        # outcome is known: a mill-busy 409 must count toward
+                        # AITOWN_CATCHUP_MAX_ATTEMPTS the same way a census skip
+                        # does. Zeroing here then assigning 1 pinned every 409
+                        # at attempt 1 and never hit the 86400s fallback.
+                        aitown_trigger_summary = None
+                        aitown_trigger_error = None
+                        try:
+                            aitown_trigger_summary = await asyncio.to_thread(
+                                concept_atlas_routes_runtime.trigger_topic_foundry_aitown_training_run
+                            )
+                        except Exception as exc:  # advisory runtime loop; never crash service startup
+                            aitown_trigger_error = exc
+                            logger.warning(
+                                "substrate_topic_foundry_aitown_scheduler_trigger_error error=%s", exc
+                            )
+                        if aitown_trigger_error is not None:
+                            # Transport/raise path is not a catch-up reason.
+                            aitown_catchup_attempt = 0
+                            try:
+                                _ledger_pending = record_aitown_train_decision(
+                                    _aitown_ledger_redis(),
+                                    triggered=False,
+                                    run_id=None,
+                                    status=None,
+                                    reason="train_trigger_failed",
+                                    reason_kind="trigger_error",
+                                    orion_run_id=(trigger_summary or {}).get("run_id"),
+                                    orion_status=(trigger_summary or {}).get("status"),
+                                    active_runs=busy,
+                                    catchup_pending=ledger_catchup_pending,
+                                    catchup_attempt=ledger_catchup_attempt,
+                                    scheduler_boot_ts=aitown_scheduler_boot_ts,
+                                    error=str(aitown_trigger_error),
+                                )
+                                if inspect.isawaitable(_ledger_pending):
+                                    await _ledger_pending
+                            except Exception as exc:  # ledger must not stop the scheduler
+                                logger.warning(
+                                    "substrate_topic_foundry_aitown_train_ledger_error error=%s",
+                                    exc,
+                                )
+                        elif isinstance(aitown_trigger_summary, dict):
+                            logger.info(
+                                "substrate_topic_foundry_aitown_scheduler_trigger_tick triggered=%s run_id=%s status=%s reason=%s",
+                                aitown_trigger_summary.get("triggered"),
+                                aitown_trigger_summary.get("run_id"),
+                                aitown_trigger_summary.get("status"),
+                                aitown_trigger_summary.get("reason"),
+                            )
+                            # Mill mutex 409 (PR #4455): same increment as census gate.
+                            _trig_reason = str(aitown_trigger_summary.get("reason") or "")
+                            if aitown_trigger_summary.get("triggered"):
+                                aitown_catchup_attempt = 0
+                            elif _trig_reason in _TF_AITOWN_CATCHUP_REASONS:
+                                aitown_catchup_pending = True
+                                aitown_catchup_attempt += 1
+                            else:
+                                aitown_catchup_attempt = 0
+                            # vector_host_busy is mill semantics (same as census gate), not a
+                            # transport failure — stamp reason_kind=gate + holding_run_id.
+                            _ledger_reason_kind = (
+                                "gate" if _trig_reason == "vector_host_busy" else "trigger"
+                            )
+                            try:
+                                _ledger_pending = record_aitown_train_decision(
+                                    _aitown_ledger_redis(),
+                                    triggered=aitown_trigger_summary.get("triggered"),
+                                    run_id=aitown_trigger_summary.get("run_id"),
+                                    status=aitown_trigger_summary.get("status"),
+                                    reason=aitown_trigger_summary.get("reason"),
+                                    reason_kind=_ledger_reason_kind,
+                                    orion_run_id=(trigger_summary or {}).get("run_id"),
+                                    orion_status=(trigger_summary or {}).get("status"),
+                                    active_runs=busy,
+                                    catchup_pending=ledger_catchup_pending,
+                                    catchup_attempt=ledger_catchup_attempt,
+                                    scheduler_boot_ts=aitown_scheduler_boot_ts,
+                                    holding_run_id=aitown_trigger_summary.get("holding_run_id"),
+                                    error=aitown_trigger_summary.get("error"),
+                                )
+                                if inspect.isawaitable(_ledger_pending):
+                                    await _ledger_pending
+                            except Exception as exc:  # ledger must not stop the scheduler
+                                logger.warning(
+                                    "substrate_topic_foundry_aitown_train_ledger_error error=%s",
+                                    exc,
+                                )
+                        else:
+                            logger.warning(
+                                "substrate_topic_foundry_aitown_scheduler_trigger_bad_response type=%s",
+                                type(aitown_trigger_summary).__name__,
+                            )
+                            try:
+                                _ledger_pending = record_aitown_train_decision(
+                                    _aitown_ledger_redis(),
+                                    triggered=False,
+                                    run_id=None,
+                                    status=None,
+                                    reason="train_trigger_bad_response",
+                                    reason_kind="trigger_error",
+                                    orion_run_id=(trigger_summary or {}).get("run_id"),
+                                    orion_status=(trigger_summary or {}).get("status"),
+                                    active_runs=busy,
+                                    catchup_pending=ledger_catchup_pending,
+                                    catchup_attempt=ledger_catchup_attempt,
+                                    scheduler_boot_ts=aitown_scheduler_boot_ts,
+                                )
+                                if inspect.isawaitable(_ledger_pending):
+                                    await _ledger_pending
+                            except Exception as exc:  # ledger must not stop the scheduler
+                                logger.warning(
+                                    "substrate_topic_foundry_aitown_train_ledger_error error=%s",
+                                    exc,
+                                )
 
                     try:
                         aitown_enrich_summary = await asyncio.to_thread(
@@ -1704,6 +2201,22 @@ async def startup_event():
     dsn_configured = bool(dsn)
     html_content = render_hub_index_html(memory_pool_ok=pool_ok)
 
+    # Daily work-in-play page (scripts/arcs_roundup_loop.py). Clock job, no cortex.
+    # Start after memory_pg_pool exists so a missing pool is not treated as no rows.
+    try:
+        arcs_roundup_loop = ArcsRoundupLoop(
+            enabled=settings.HUB_ARCS_ROUNDUP_ENABLED,
+            pool_provider=lambda: getattr(app.state, "memory_pg_pool", None),
+            repo=settings.HUB_SESSION_ROUNDUP_GITHUB_REPO,
+            universe_url=settings.HUB_DEV_UNIVERSE_URL,
+            token=(os.environ.get("ORION_GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or ""),
+            tz_name=settings.HUB_ARCS_ROUNDUP_TZ,
+            hour=settings.HUB_ARCS_ROUNDUP_HOUR,
+        )
+        await arcs_roundup_loop.start()
+    except Exception:  # noqa: BLE001 -- never blocks Hub boot
+        logger.exception("arcs_roundup_loop_start_failed")
+
     # Orion's Day mailer: emails each persisted orion_day_letter row once. Hub no longer
     # decides when a letter is written (Prime orders it: scripts/orion_day_order.py, living
     # Prime Part 3). Terminal run states arrive through curiosity's existing
@@ -1732,6 +2245,45 @@ async def startup_event():
         await orion_day_mailer.start()
     except Exception:  # noqa: BLE001
         logger.exception("orion_day_mailer_start_failed")
+    # The gate's emails and ends. Same listener as above; its own sweep converges without it.
+    try:
+        if curiosity_investigation is not None:
+            curiosity_investigation.run_state_hooks.append(prime_gate.on_run_state)
+        await prime_gate.start()
+    except Exception:  # noqa: BLE001
+        logger.exception("prime_gate_start_failed")
+
+    # Pictures Orion asked for during a turn. Same pool as the day mailer. The loop
+    # only sends; durable-runs still owns the painter. Hub deploys last.
+    try:
+        pool = getattr(app.state, "memory_pg_pool", None)
+        if pool is not None:
+            paint_notice_loop = make_paint_notice_loop(
+                pool,
+                NotifyClient(
+                    settings.NOTIFY_BASE_URL,
+                    settings.NOTIFY_API_TOKEN or None,
+                    timeout=settings.HUB_ORION_DAY_NOTIFY_TIMEOUT_SEC,
+                ),
+            )
+            await paint_notice_loop.start()
+        else:
+            logger.info("paint_notice_loop_skipped reason=no_pool")
+    except Exception:  # noqa: BLE001
+        logger.exception("paint_notice_loop_start_failed")
+
+    # A chat message handed to a durable run that ended with no reply: Juniper is told (issue #5699).
+    try:
+        pool = getattr(app.state, "memory_pg_pool", None)
+        if pool is not None:
+            unanswered_chat_loop = UnansweredChatLoop(
+                pool, NotifyClient(settings.NOTIFY_BASE_URL, settings.NOTIFY_API_TOKEN or None),
+                bus=bus, runs=DurableRunsClient(settings.HUB_CURIOSITY_DURABLE_RUNS_URL))
+            await unanswered_chat_loop.start()
+        else:
+            logger.warning("unanswered_chat_loop_skipped reason=no_pool")
+    except Exception:  # noqa: BLE001
+        logger.exception("unanswered_chat_loop_start_failed")
 
     if pool_ok:
         logger.info("memory_store_banner=connected")
@@ -1745,7 +2297,7 @@ async def startup_event():
 
 @app.on_event("shutdown")
 async def shutdown_event() -> None:
-    global reading_turn_listener, reading_listener, retro_leisure_self_start, curiosity_introspect_listener, orion_day_introspect_listener, orion_day_correction_listener, curiosity_focus_listener, curiosity_focus_refusal_listener, node_history_introspect_listener, power_attribution_introspect_listener, bus, rpc_bus, biometrics_cache, notification_cache, endogenous_outreach, collapse_mirror_chat_reply_handler, curiosity_investigation, world_pulse_read_pipeline, world_pulse_read_stage2, reading_finding_outreach, office_reach_out, reading_event_wants, self_monitor_question_minter, orion_day_mailer, room_claude_relay, consult_loop, harness_step_relay, signals_inspect_cache, cognition_trace_cache, embodiment_outcome_cache, substrate_autonomy_task, substrate_review_task, substrate_topic_foundry_scheduler_task, substrate_concept_seed_task, affect_ambient_loop_task, heartbeat_chassis, runtime_activity_feeds
+    global reading_turn_listener, reading_listener, retro_leisure_self_start, curiosity_introspect_listener, orion_day_introspect_listener, orion_day_correction_listener, self_answer_withdrawal_listener, curiosity_focus_listener, curiosity_focus_refusal_listener, node_history_introspect_listener, power_attribution_introspect_listener, daydream_pictures_introspect_listener, bus, rpc_bus, biometrics_cache, notification_cache, endogenous_outreach, collapse_mirror_chat_reply_handler, curiosity_investigation, world_pulse_read_pipeline, world_pulse_read_stage2, reading_finding_outreach, office_reach_out, retro_commentary, reading_event_wants, curiosity_event_wants, self_monitor_question_minter, self_question_door, orion_day_mailer, paint_notice_loop, unanswered_chat_loop, room_claude_relay, consult_loop, session_roundup_loop, arcs_roundup_loop, harness_step_relay, signals_inspect_cache, cognition_trace_cache, embodiment_outcome_cache, substrate_autonomy_task, substrate_review_task, substrate_topic_foundry_scheduler_task, substrate_concept_seed_task, affect_ambient_loop_task, heartbeat_chassis, runtime_activity_feeds
     if heartbeat_chassis is not None:
         try:
             await heartbeat_chassis.stop()
@@ -1815,6 +2367,12 @@ async def shutdown_event() -> None:
         except Exception:  # noqa: BLE001
             logger.warning("curiosity_investigation_stop_failed", exc_info=True)
         curiosity_investigation = None
+    if getattr(app.state, "shown_desk", None) is not None:
+        await app.state.shown_desk.stop()
+        app.state.shown_desk = None
+    if getattr(app.state, "self_test_desk", None) is not None:
+        await app.state.self_test_desk.stop()
+        app.state.self_test_desk = None
     if reading_listener is not None:
         await reading_listener.stop()
         reading_listener = None
@@ -1833,9 +2391,15 @@ async def shutdown_event() -> None:
     if power_attribution_introspect_listener is not None:
         await power_attribution_introspect_listener.stop()
         power_attribution_introspect_listener = None
+    if daydream_pictures_introspect_listener is not None:
+        await daydream_pictures_introspect_listener.stop()
+        daydream_pictures_introspect_listener = None
     if orion_day_correction_listener is not None:
         await orion_day_correction_listener.stop()
         orion_day_correction_listener = None
+    if self_answer_withdrawal_listener is not None:
+        await self_answer_withdrawal_listener.stop()
+        self_answer_withdrawal_listener = None
     if curiosity_focus_listener is not None:
         await curiosity_focus_listener.stop()
         curiosity_focus_listener = None
@@ -1863,6 +2427,12 @@ async def shutdown_event() -> None:
         except Exception:  # noqa: BLE001
             logger.warning("reading_finding_outreach_stop_failed", exc_info=True)
         reading_finding_outreach = None
+    if retro_commentary is not None:
+        try:
+            await retro_commentary.stop()
+        except Exception:  # noqa: BLE001
+            logger.warning("retro_commentary_stop_failed", exc_info=True)
+        retro_commentary = None
     if office_reach_out is not None:
         try:
             await office_reach_out.stop()
@@ -1875,18 +2445,40 @@ async def shutdown_event() -> None:
         except Exception:  # noqa: BLE001
             logger.warning("reading_event_wants_stop_failed", exc_info=True)
         reading_event_wants = None
+    if curiosity_event_wants is not None:
+        try:
+            await curiosity_event_wants.stop()
+        except Exception:  # noqa: BLE001
+            logger.warning("curiosity_event_wants_stop_failed", exc_info=True)
+        curiosity_event_wants = None
     if self_monitor_question_minter is not None:
         try:
             await self_monitor_question_minter.stop()
         except Exception:  # noqa: BLE001
             logger.warning("self_monitor_questions_stop_failed", exc_info=True)
         self_monitor_question_minter = None
+    if self_question_door is not None:
+        try:
+            await self_question_door.stop()
+        except Exception:  # noqa: BLE001
+            logger.warning("self_question_door_stop_failed", exc_info=True)
+        self_question_door = None
+    await prime_gate.stop_loop()
     if orion_day_mailer is not None:
         try:
             await orion_day_mailer.stop()
         except Exception:  # noqa: BLE001
             logger.warning("orion_day_mailer_stop_failed", exc_info=True)
         orion_day_mailer = None
+    if paint_notice_loop is not None:
+        try:
+            await paint_notice_loop.stop()
+        except Exception:  # noqa: BLE001
+            logger.warning("paint_notice_loop_stop_failed", exc_info=True)
+        paint_notice_loop = None
+    if unanswered_chat_loop is not None:
+        await unanswered_chat_loop.stop()
+        unanswered_chat_loop = None
     if collapse_mirror_chat_reply_handler is not None:
         try:
             await collapse_mirror_chat_reply_handler.stop()
@@ -1905,6 +2497,27 @@ async def shutdown_event() -> None:
         except Exception:  # noqa: BLE001
             logger.warning("consult_loop_stop_failed", exc_info=True)
         consult_loop = None
+    if session_roundup_loop is not None:
+        review_claim_task = getattr(session_roundup_loop, "review_claim_listener_task", None)
+        if review_claim_task is not None:
+            review_claim_task.cancel()
+            try:
+                await review_claim_task
+            except asyncio.CancelledError:
+                pass
+            except Exception:  # noqa: BLE001
+                logger.warning("review_claim_listener_stop_failed", exc_info=True)
+        try:
+            await session_roundup_loop.stop()
+        except Exception:  # noqa: BLE001
+            logger.warning("session_roundup_loop_stop_failed", exc_info=True)
+        session_roundup_loop = None
+    if arcs_roundup_loop is not None:
+        try:
+            await arcs_roundup_loop.stop()
+        except Exception:  # noqa: BLE001
+            logger.warning("arcs_roundup_loop_stop_failed", exc_info=True)
+        arcs_roundup_loop = None
     if room_claude_relay is not None:
         try:
             await room_claude_relay.stop()
@@ -1931,6 +2544,14 @@ async def shutdown_event() -> None:
             await embodiment_outcome_cache.stop()
         except Exception:
             pass
+    try:
+        await physical_body_presence.stop()
+    except Exception:
+        pass
+    try:
+        await roam_panel_cache.stop()
+    except Exception:
+        pass
     try:
         await gpu_pool_feed.stop()
     except Exception:
@@ -1962,7 +2583,10 @@ app.include_router(memory_router)
 app.include_router(crystallization_router)
 app.include_router(mind_router)
 app.include_router(ask_router)
+app.include_router(emergence_router)
 app.include_router(consult_router)
+app.include_router(session_thread_router)
+app.include_router(review_keepup_router)
 app.include_router(claude_tools_router)
 # Orion's Day: Prime's letter orders (GET letter status, POST letter-run). The only path that
 # submits an orion_day.letter run; gated by HUB_ORION_DAY_ENABLED inside the desk.
@@ -1971,20 +2595,70 @@ orion_day_order_desk = OrionDayOrderDesk(
     pool_provider=lambda: getattr(app.state, "memory_pg_pool", None),
     durable=DurableRunsClient(settings.HUB_ORION_DAY_DURABLE_URL),
     temporal_day_enabled=settings.TEMPORAL_SELF_DAY_BLOCK_ENABLED,
+    organ_roundup_enabled=settings.ORION_DAY_ORGAN_ROUNDUP_ENABLED,
+    body_change_reviews_enabled=settings.ORION_DAY_BODY_CHANGE_REVIEWS,
     prior_reader_provider=build_curiosity_reader,
+    redis_provider=lambda: bus.redis if bus is not None else None,
+    built_reader=BuiltDayReader(GitHubPrReader(settings.HUB_SESSION_ROUNDUP_GITHUB_REPO)),
+    self_dir=ORION_SELF_DIR,
 )
 app.include_router(build_orion_day_order_router(lambda: orion_day_order_desk))
 # Intentions Prime takes on (choice-as-EFE Step -1): Prime's carry orders and their delivery into the chat thread
 # (scripts/intention_order.py). The only path that submits an intention.carry run; Prime's
 # PRIME_INTENTION_TAKE_ON_ENABLED is the kill switch (no order is ever sent while it is off).
+letter_chore_desk = app.state.letter_chore_desk = LetterChoreDesk(
+    pool_provider=lambda: getattr(app.state, "memory_pg_pool", None),
+    redis_provider=lambda: bus.redis if bus is not None and getattr(bus, "enabled", False) else None,
+    durable_runs_url=settings.HUB_CURIOSITY_DURABLE_RUNS_URL,
+    outreach_provider=lambda: endogenous_outreach,  # the chat hears it when a check it was told about ends with no answer
+)
+# The gate every act of Prime's passes: one record and one email each (scripts/prime_gate.py).
+prime_gate = PrimeGate(
+    enabled=settings.HUB_PRIME_GATE_ENABLED,
+    email_enabled=settings.HUB_PRIME_GATE_EMAIL_ENABLED,
+    pool_provider=lambda: getattr(app.state, "memory_pg_pool", None),
+    durable=DurableRunsClient(settings.HUB_CURIOSITY_DURABLE_RUNS_URL),
+    notify=NotifyClient(settings.NOTIFY_BASE_URL, settings.NOTIFY_API_TOKEN or None, timeout=settings.HUB_ORION_DAY_NOTIFY_TIMEOUT_SEC),
+    outreach_provider=lambda: endogenous_outreach,
+    curiosity_provider=lambda: curiosity_investigation,
+    public_base=settings.HUB_CHAT_ATTACHMENT_PUBLIC_BASE,
+)
+app.include_router(build_prime_gate_router(lambda: prime_gate))
 intention_desk = IntentionDesk(
+    gate_provider=lambda: prime_gate,
     pool_provider=lambda: getattr(app.state, "memory_pg_pool", None),
     durable=DurableRunsClient(settings.HUB_CURIOSITY_DURABLE_RUNS_URL),
     outreach_provider=lambda: endogenous_outreach,
+    durable_runs_url=settings.HUB_CURIOSITY_DURABLE_RUNS_URL,
+    # Read at call time: startup assigns the module global later.
+    chore_redis_provider=lambda: bus.redis if bus is not None and getattr(bus, "enabled", False) else None,
+    notify_provider=lambda: NotifyClient(settings.NOTIFY_BASE_URL, settings.NOTIFY_API_TOKEN or None),
+    letter_desk=letter_chore_desk,
+    cortex_kickoff=CortexKickoff(
+        bus_provider=lambda: bus,
+        source=ServiceRef(name=settings.SERVICE_NAME, version=settings.SERVICE_VERSION, node=settings.NODE_NAME),
+        request_channel=settings.CORTEX_ORCH_REQUEST_CHANNEL,
+        result_prefix=settings.CORTEX_ORCH_RESULT_PREFIX,
+        session_id="orion_intention",  # orion/schemas/intention.py INTENTION_SESSION_ID
+    ),
 )
 app.include_router(build_intention_router(lambda: intention_desk))
 app.include_router(motion_story_router)
 app.include_router(people_router)
+app.include_router(sitting_router)
+app.include_router(juniper_guess_router)
+app.include_router(taken_back_routes.router)
+marks_are_here(taken_back.HERE)   # Hub's own privacy filter asks in place, not over HTTP
+app.include_router(saved_pictures_router)
+app.include_router(memory_page_router)
+app.include_router(wiki_router)
+app.include_router(wants_router)
+app.include_router(shown_router)
+app.include_router(self_test_router)
+app.include_router(wonder_router)
+app.include_router(chore_router)
+app.include_router(projects_router)
+app.include_router(arcs_router)
 app.include_router(walkway_rollup_router)
 app.include_router(memory_graph_router)
 app.include_router(memory_consolidation_draft_router)
@@ -1995,15 +2669,33 @@ app.include_router(world_pulse_read_router)
 app.include_router(reading_page_router)
 app.include_router(exo_exploration_router)
 app.include_router(self_brain_router)
+app.include_router(inner_sky_router)
+app.include_router(body_voyage_router)
+app.include_router(mind_atlas_router)
+app.include_router(mind_view_router)
+app.include_router(dev_universe_router)
 app.include_router(chat_attachments_router)
 app.include_router(hub_surface_router)
 app.include_router(hub_surface_page_router)
 app.include_router(runtime_activity_router)
 app.include_router(gpu_pool_router)
+app.include_router(rest_mode_router)
+app.include_router(embodiment_panel_router)
+app.include_router(body_map_router)
+app.include_router(camera_switch_router)
+app.include_router(prime_presence_router)
+app.include_router(prime_agenda_router)
 app.include_router(gpu_pool_page_router)
 app.include_router(temporal_self_router)
 app.include_router(temporal_self_page_router)
+app.include_router(host_reach_router)
+app.include_router(host_reach_page_router)
 app.include_router(body_economy_router)
+app.include_router(body_move_router)
+app.include_router(body_roam_router)
+app.include_router(pursuit_router)
+app.include_router(paint_router)
+app.include_router(physical_body_router)
 app.include_router(personality_router)
 app.include_router(personality_page_router)
 

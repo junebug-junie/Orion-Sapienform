@@ -13,7 +13,10 @@ The shared part of the options (they are all curiosity priors, or all outreach t
 what is left points from what Orion turned down toward what Orion took. A ``declined_all`` choice
 uses the lane's decline phrase ("no move", "say nothing", "none") as the chosen side, so it reads as
 a decline of every option. Nodes ("tendencies") are clusters of directions: a choice joins the node
-whose centroid is nearest when the cosine is at least ``match_threshold``, else it founds a node.
+whose centroid is nearest when the cosine is at least ``match_threshold``, else it founds a node. A
+``declined_all`` choice matches only nodes whose choices all came from its own lane (the decline phrases
+embed alike across lanes), and its label is the lane's ``DECLINE_LABEL`` ("Prime waits instead of acting").
+Only matching is lane-bound: opposition, other choices, and Orion's own MERGE verdict still ignore lanes.
 
 **Weight (revealed preference, Samuelson 1938).** A choice reveals a preference only to the extent
 it departs from the order it was offered in::
@@ -72,6 +75,18 @@ VALID_LANES = frozenset(get_args(PersonalityLane))
 # The chosen side of a ``declined_all`` choice: the "none" option as each lane shows it.
 DECLINE_TEXT = {"prime": "no move", "outreach": "say nothing"}
 DECLINE_TEXT_DEFAULT = "none of these"
+# The label of a ``declined_all`` choice: what the decline was, said with its lane, because "no move" or
+# "none of these" alone has no place (live 2026-11-16: "no move, 7 of 7", "none of these, 3 of 3"). The
+# decline phrase above stays the chosen side of the direction; only the label changes.
+DECLINE_LABEL = {
+    "prime": "Prime waits instead of acting",
+    "outreach": "Says nothing to Juniper",
+    "reading": "Turns down every link in a reading",
+    "curiosity": "Passes on every question offered",
+    "chat": "Brings up no open thread",
+    "wonder": "Passes on every wonder offered",
+}
+DECLINE_LABEL_DEFAULT = "Declines every option"
 # Words kept from an option's text in a label. Six reads as a phrase; seven read as a sentence cut
 # off mid-thought, two of them side by side (live 2026-11-13: "turn start context is stale snapshot
 # over camera layer mediation not closeness (+13 more), 21 of 21").
@@ -102,6 +117,25 @@ _DANGLING = frozenset({
     "within", "without", "about", "between", "after", "before", "under", "per", "when", "while",
 })
 _WS = re.compile(r"\s+")
+# Category phrases an option's text can LEAD with (live 2026-11-14): Prime's day-letter threads and promises,
+# outreach's reads and daydreams. A label made of them says where an option came from, not what it was about
+# ("a thread from my letter over a promise I made and a thread from my letter, 2 of 2"). ``subject_text`` takes
+# one off the front, deterministically. Prime's records lead with the subject since 2026-11-15
+# (orion/prime/choice.py ``option_text``); this covers older records and lanes that still lead with a category.
+_CATEGORY_LEADS = (
+    re.compile(r"^a thread from my letter(?: for \d{4}-\d{2}-\d{2})?\s*:?\s*", re.I),
+    # Only the real category shape: "a promise I made in a <where> (<n> promise, <ref>)[: ...]", or the bare
+    # phrase alone (a cut gist). "A promise I made to fix the cache" is a subject and is left alone.
+    re.compile(r"^a (?:promise I made|thread I opened)(?: in an? (?:chat with Juniper|curiosity run|consult with "
+               r"Claude|day letter|carry turn for something I took on|chat|consult))?"
+               r"\s*(?:\([^)]*\)?\s*:?\s*|:\s*|$)", re.I),
+    re.compile(r"^a read\s*[,:]\s*", re.I),
+    re.compile(r"^a daydream\s*[,:]\s*", re.I),
+)
+_LABEL_MARKUP = re.compile(r"\*\*|__|`")
+_LABEL_REF = re.compile(r"\s*\[[a-z_]+:[0-9A-Za-z_-]{6,}[^\]]*\]|\s*\b[a-z_]+_trace:\S+")
+_LEAD_QUOTED = re.compile(r'^["“](?P<q>[^"”]+)["”]')
+_QUOTE_CHARS = str.maketrans("", "", '"“”')
 
 
 @dataclass(frozen=True)
@@ -290,15 +324,80 @@ def decline_text(lane: str) -> str:
     return DECLINE_TEXT.get(lane, DECLINE_TEXT_DEFAULT)
 
 
+def decline_label(lane: str) -> str:
+    return DECLINE_LABEL.get(lane, DECLINE_LABEL_DEFAULT)
+
+
+def choice_excerpt(lane: str, declined_all: bool, chosen_text: str, declined_texts: Sequence[str]) -> str:
+    """A choice's label text: the lane's ``decline_label`` for a decline of every option, else ``pair_label``."""
+    return decline_label(lane) if declined_all else pair_label(chosen_text, declined_texts)
+
+
+def _is_decline(ev: "Evidence") -> bool:
+    return bool(isinstance(ev.meta, Mapping) and ev.meta.get("declined_all"))
+
+
+def _single_lane(node: "Node", lane: str) -> bool:
+    """Every choice folded into the node came from ``lane``."""
+    lanes = {k for k, v in (node.lane_counts or {}).items() if v}
+    return lanes <= {lane}
+
+
+def _before_dash(text: str) -> str:
+    """The text before its first " — " that is outside double quotes (a dash inside a quoted line is prose)."""
+    i = 0
+    while True:
+        j = text.find(" — ", i)
+        if j < 0:
+            return text
+        if text.count('"', 0, j) % 2 == 0 and (text.count("“", 0, j) == text.count("”", 0, j)):
+            return text[:j]
+        i = j + 3
+
+
+def category_led(text: Any) -> bool:
+    """Does the text (or any " over " side of a label base) lead with a category phrase?"""
+    sides = (text if isinstance(text, str) else "").split(" over ")
+    return any(rx.match(side.strip()) for side in sides for rx in _CATEGORY_LEADS)
+
+
+def subject_text(text: Any) -> str:
+    """An option's text with its leading category phrase, markdown and trace refs taken out; a leading quoted
+    title stands alone ('A read, "The Guide": Link made: ...' -> 'The Guide'). "" when only the category is
+    left ("a promise I made in a curiosity run (1 promise, <ref>)")."""
+    s = _WS.sub(" ", _LABEL_REF.sub("", _LABEL_MARKUP.sub("", text if isinstance(text, str) else ""))).strip()
+    stripped = True
+    while stripped and s:  # one lead behind another ("A read, A daydream: ...") strips to a fixed point
+        stripped = False
+        for rx in _CATEGORY_LEADS:
+            m = rx.match(s)
+            if m:
+                s, stripped = s[m.end():].strip(), True
+                break
+    # "<subject> — <about>" (orion/prime/choice.py ``option_text``): the subject is the part before the dash.
+    head = _before_dash(s)
+    if len(head.split()) >= 2:
+        s = head
+    q = _LEAD_QUOTED.match(s)
+    if q:
+        s = q["q"].strip()
+    return s.translate(_QUOTE_CHARS).strip()
+
+
 def gist(text: Any, words: int = GIST_WORDS) -> str:
-    """A few words of an option's plain text (what Orion saw): the first ``words`` words,
-    whitespace collapsed, with dangling function words trimmed off the end of a cut. No ellipsis."""
-    parts = [p for p in _WS.sub(" ", text if isinstance(text, str) else "").strip().split(" ") if p]
+    """A few words of what an option was about: the first ``words`` words of its ``subject_text`` (its
+    plain text when nothing is left after the category), whitespace collapsed, with dangling function words
+    trimmed off the end of a cut. No ellipsis."""
+    raw = text if isinstance(text, str) else ""
+    subject = subject_text(raw) or raw
+    parts = [p for p in _WS.sub(" ", subject).strip().split(" ") if p]
     out = parts[:words]
     if len(parts) > len(out):
         while len(out) > 1 and out[-1].lower().strip(".,;:") in _DANGLING:
             out.pop()
-    return " ".join(out).rstrip(".,;:-")
+    while len(out) > 1 and out[-1] in ("—", "–", "-"):
+        out.pop()
+    return " ".join(out).rstrip(".,;:-—– ")
 
 
 def pair_label(chosen_text: str, declined_texts: Sequence[str]) -> str:
@@ -312,6 +411,13 @@ def pair_label(chosen_text: str, declined_texts: Sequence[str]) -> str:
     return f"{chosen} over {' and '.join(gist(t) for t in rest)}"[:DISPOSITION_LABEL_MAX_CHARS]
 
 
+def _tidy_side(side: str) -> str:
+    """One " over " side of a category-led base; its " and "-joined declined gists one by one."""
+    parts = side.split(" and ")
+    side = " and ".join(gist(p) if category_led(p) and subject_text(p) else p for p in parts)
+    return side.translate(_QUOTE_CHARS).strip()
+
+
 def tidy_label(base: str) -> str:
     """A stored label base in the pre-2026-11-13 shape, made readable: "<a 7-word gist…> over <a
     7-word gist…> (+k more)" -> "<5-word gist>". Bases in the current shape pass through unchanged,
@@ -320,7 +426,11 @@ def tidy_label(base: str) -> str:
     many = bool(_MORE_SUFFIX.search(s))
     s = _MORE_SUFFIX.sub("", s)
     if not many and "…" not in s:
-        return s
+        if not category_led(s):
+            return s
+        # A side that still names its subject after the category loses the category ('A read, "The Guide' ->
+        # 'The Guide'); a side that is only a category stays until a choice brings a new base (``reinforce``).
+        return " over ".join(_tidy_side(side) for side in s.split(" over "))
     sides = s.split(" over ")
     if many and len(sides) > 1:
         # "(+k more)" meant 2+ declined: keep the chosen side. A gist was at most 7 words (+ "…"),
@@ -460,8 +570,14 @@ class _Tick:
         self.unit_centroids[id(node)] = new_c
         node.centroid_n += 1
         base = label_base(node.label)
-        if hit and sim > node.label_similarity and ev.excerpt.strip():
-            base, node.label_similarity = ev.excerpt, sim
+        # A base that is still only a category ("a thread from my letter over a promise I made") gives way to
+        # the next choice that names a subject, however similar: its words say nothing a closer match could.
+        # A category-only excerpt never displaces a base that names a subject (no flapping), and a stale swap
+        # keeps the similarity bar where it was, so a weak match does not lower it for later choices.
+        stale = category_led(base) and not category_led(ev.excerpt)
+        demotes = category_led(ev.excerpt) and not category_led(base)
+        if hit and ev.excerpt.strip() and not demotes and (sim > node.label_similarity or stale):
+            base, node.label_similarity = ev.excerpt, max(sim, node.label_similarity)
         node.label = choice_label(base, node.evidence_count, node.evidence_count + node.opposed_count)
         return gain
 
@@ -602,12 +718,21 @@ def _ingest(tick: _Tick, evidence: Sequence[Evidence], *, now: datetime, params:
     valid.sort(key=lambda t: (t[0].occurred_at, t[0].evidence_id))
     for ev, emb, lane, w in valid:
         sims = tick.sims(emb)
+        # A decline's chosen side is its lane's "none" phrase ("no move", "none of these"), and those phrases
+        # embed close together, so declines from different lanes would fold into one tendency. A decline
+        # joins only a live tendency whose choices all came from its own lane. A tendency Juniper said No to
+        # still absorbs a decline from any lane it holds (her No covers every lane in it). Opposition below
+        # keeps every node: a decline still counts against a tendency in another lane.
+        match = sims
+        if _is_decline(ev):
+            match = [(n, x) for n, x in sims if _single_lane(n, lane)
+                     or (id(n) in tick.vetoed and (n.lane_counts or {}).get(lane))]
         # A live tendency that matches takes the choice; only a choice no live node matches goes to the
         # nearest tendency Juniper said No to (``absorb``) instead of founding a new one.
-        live_sims = [(n, x) for n, x in sims if id(n) not in tick.vetoed]
+        live_sims = [(n, x) for n, x in match if id(n) not in tick.vetoed]
         best, best_sim = max(live_sims, key=lambda t: t[1], default=(None, -2.0))
         if best is None or best_sim < params.match_threshold:
-            vetoed_best = max(((n, x) for n, x in sims if id(n) in tick.vetoed), key=lambda t: t[1],
+            vetoed_best = max(((n, x) for n, x in match if id(n) in tick.vetoed), key=lambda t: t[1],
                               default=(None, -2.0))
             if vetoed_best[0] is not None and vetoed_best[1] >= params.match_threshold:
                 best, best_sim = vetoed_best

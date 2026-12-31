@@ -69,16 +69,6 @@ class Settings(BaseSettings):
     biometrics_offline_frozen_hint_guard: bool = Field(
         True, alias="BIOMETRICS_OFFLINE_FROZEN_HINT_GUARD"
     )
-    # Kill switch: leave nodes that stopped reporting (hecate in BMC-only standby)
-    # out of node:substrate.biometrics' prediction-error mean. "Stopped" = last
-    # report older than BIOMETRICS_SILENT_NODE_CADENCE_MULTIPLE x the node's own
-    # learned report interval (orion/substrate/biometrics_loop/report_cadence.py).
-    biometrics_silent_node_exclusion: bool = Field(
-        True, alias="BIOMETRICS_SILENT_NODE_EXCLUSION"
-    )
-    biometrics_silent_node_cadence_multiple: float = Field(
-        6.0, alias="BIOMETRICS_SILENT_NODE_CADENCE_MULTIPLE"
-    )
     node_catalog_path: str = Field(
         "config/biometrics/node_catalog.yaml",
         alias="NODE_CATALOG_PATH",
@@ -89,6 +79,20 @@ class Settings(BaseSettings):
     # nothing decays at all.
     enable_dynamics_tick: bool = Field(True, alias="SUBSTRATE_DYNAMICS_TICK_ENABLED")
     dynamics_tick_interval_sec: float = Field(30.0, alias="SUBSTRATE_DYNAMICS_TICK_INTERVAL_SEC")
+    # The loop stops waiting for a tick after this long and starts the next one
+    # (issue #5004). The longest gap between completed ticks was 746 s (2026-12-14),
+    # so that tick took at most ~716 s after the 30 s wait.
+    dynamics_tick_timeout_sec: float = Field(
+        1800.0, gt=0, alias="SUBSTRATE_DYNAMICS_TICK_TIMEOUT_SEC"
+    )
+    # Limits on one FalkorDB read/connect by the shared graph store. The slowest
+    # logged query took under 1 s on 2026-12-15.
+    falkor_socket_timeout_sec: float = Field(
+        30.0, gt=0, alias="SUBSTRATE_FALKOR_SOCKET_TIMEOUT_SEC"
+    )
+    falkor_connect_timeout_sec: float = Field(
+        5.0, gt=0, alias="SUBSTRATE_FALKOR_CONNECT_TIMEOUT_SEC"
+    )
     # since_last: decay stored activation only by the time since its last decay
     # (metadata activation_decayed_at). legacy: pre-2026-10-06 compounding decay
     # by full age every tick -- rollback only. Validated in
@@ -183,6 +187,30 @@ class Settings(BaseSettings):
     prediction_turn_surprise_channel: str = Field(
         "orion:prediction:turn_surprise", alias="SUBSTRATE_PREDICTION_TURN_SURPRISE_CHANNEL"
     )
+    # Family A joint surprise -> node:prediction.body_joint / node:prediction.room_joint (successor of
+    # node:substrate.biometrics, #3575): the last 30 min of scored family A joint-group outcomes
+    # (orion/substrate/prediction_joint_surprise.py). Subscribes to orion:prediction:joint_surprise.
+    # Needs SUBSTRATE_WRITE_PREDICTION_ERROR_NODES. false = kill switch (no listener, no writes; both
+    # nodes age to stale). Producer side: PREDICTION_JOINT_SURPRISE_EVENTS_ENABLED.
+    prediction_joint_surprise_nodes_enabled: bool = Field(
+        True, alias="SUBSTRATE_PREDICTION_JOINT_SURPRISE_NODES_ENABLED"
+    )
+    prediction_joint_surprise_channel: str = Field(
+        "orion:prediction:joint_surprise", alias="SUBSTRATE_PREDICTION_JOINT_SURPRISE_CHANNEL"
+    )
+    # Street rhythm surprise -> node:prediction.street_rhythm (PE retire design rev 4, item 5): how
+    # surprised the walkway rhythm forecast was by who did or didn't appear, over the last 30 min of
+    # scored outcomes (orion/substrate/prediction_street_rhythm.py). Subscribes to
+    # orion:prediction:street_rhythm_surprise; writes on outcomes only. World node, SHADOW until its
+    # 7-day calm check passes (orion/schemas/attention_candidate.py STREET_RHYTHM_SHADOW): written and
+    # recorded, fenced from attention and curiosity. false = kill switch (no listener, no writes).
+    # Producer side: PREDICTION_STREET_RHYTHM_EVENTS_ENABLED.
+    prediction_street_rhythm_node_enabled: bool = Field(
+        True, alias="SUBSTRATE_PREDICTION_STREET_RHYTHM_NODE_ENABLED"
+    )
+    prediction_street_rhythm_channel: str = Field(
+        "orion:prediction:street_rhythm_surprise", alias="SUBSTRATE_PREDICTION_STREET_RHYTHM_CHANNEL"
+    )
     street_events_channel: str = Field(
         "orion:vision:street:events", alias="SUBSTRATE_STREET_EVENTS_CHANNEL"
     )
@@ -208,12 +236,37 @@ class Settings(BaseSettings):
     street_camera_up_max_age_sec: float = Field(
         600.0, gt=0.0, alias="SUBSTRATE_STREET_CAMERA_UP_MAX_AGE_SEC"
     )
+    # Room arrival events -> node:substrate.room_arrival (issue #4537).
+    room_attention_enabled: bool = Field(True, alias="SUBSTRATE_ROOM_ATTENTION_ENABLED")
+    room_events_channel: str = Field(
+        "orion:vision:room:events", alias="SUBSTRATE_ROOM_EVENTS_CHANNEL"
+    )
+    room_attention_tick_interval_sec: float = Field(
+        30.0, gt=0.0, alias="SUBSTRATE_ROOM_ATTENTION_TICK_INTERVAL_SEC"
+    )
+    room_camera_up_max_age_sec: float = Field(
+        180.0, gt=0.0, alias="SUBSTRATE_ROOM_CAMERA_UP_MAX_AGE_SEC"
+    )
+    room_attention_stream_ids: str = Field("cam0", alias="SUBSTRATE_ROOM_ATTENTION_STREAMS")
+    room_arrival_look_enabled: bool = Field(True, alias="SUBSTRATE_ROOM_ARRIVAL_LOOK_ENABLED")
+    room_look_request_channel: str = Field(
+        "orion:vision:room:look:request", alias="SUBSTRATE_ROOM_LOOK_REQUEST_CHANNEL"
+    )
+    attention_world_hub_enabled: bool = Field(True, alias="SUBSTRATE_ATTENTION_WORLD_HUB_ENABLED")
     # Strain news -> the workspace competition (docs/superpowers/specs/2026-10-20-strain-loop-design.md
     # Part 2; orion/regulation/strain_news.py). Reads orion:regulation:latest every tick and writes
     # node:substrate.strain's prediction_error = 1.0 on a strain news event (onset / escalation /
     # reminder; <= 8 per local day, >= 30 min apart), held for attention's 300 s orienting window,
     # else a calm 0.0. An unknown or stale regulation reading writes nothing. ON (ship flags on).
     enable_strain_attention: bool = Field(True, alias="SUBSTRATE_STRAIN_ATTENTION_ENABLED")
+    # Feeling Patch 2: read Redis orion:feeling:news and write node:substrate.feeling. Ship on.
+    feeling_attention_enabled: bool = Field(True, alias="FEELING_ATTENTION_ENABLED")
+    feeling_attention_tick_interval_sec: float = Field(
+        30.0, ge=5.0, alias="FEELING_ATTENTION_TICK_INTERVAL_SEC"
+    )
+    # A feeling that wins a stored contest keeps its transition id in the row and goes to Redis orion:feeling:won
+    # (design 2026-12-30-noticing-a-feeling). One switch, also in orion-durable-runs and orion-harness-governor.
+    feeling_noticed_enabled: bool = Field(True, alias="FEELING_NOTICED_ENABLED")
     strain_attention_tick_interval_sec: float = Field(
         30.0, ge=5.0, alias="SUBSTRATE_STRAIN_ATTENTION_TICK_INTERVAL_SEC"
     )
@@ -231,6 +284,11 @@ class Settings(BaseSettings):
     attention_broadcast_interval_sec: float = Field(
         30.0, alias="ORION_ATTENTION_BROADCAST_INTERVAL_SEC"
     )
+    # Same limit for the attention contest. The longest normal gap between rows
+    # was 436 s over the week to 2026-12-15.
+    attention_broadcast_tick_timeout_sec: float = Field(
+        900.0, gt=0, alias="ORION_ATTENTION_BROADCAST_TICK_TIMEOUT_SEC"
+    )
     attention_broadcast_min_salience: float = Field(
         0.05, alias="ORION_ATTENTION_BROADCAST_MIN_SALIENCE"
     )
@@ -241,6 +299,14 @@ class Settings(BaseSettings):
     attention_broadcast_log_retention_hours: float = Field(
         168.0, alias="ORION_ATTENTION_BROADCAST_LOG_RETENTION_HOURS"
     )
+    # Car session hold on the attention broadcast. On: the written row carries
+    # held_open_loop_id, held_node_ids, and held_since, including null when the
+    # hold is clear. Off: those keys are omitted. Ships on (Juniper 2026-12-12)
+    # so a later pull request is not required to enable it. Rebuild Hub from
+    # this commit with substrate-runtime. The message Hub sends to thought
+    # drops the three keys, so an older thought does not fail the turn.
+    # The stamp ceiling lives on sql-writer (ATTENTION_WORLD_BODY_STAMP_MAX_AGE_SEC).
+    attention_world_body_enabled: bool = Field(True, alias="ATTENTION_WORLD_BODY_ENABLED")
     # Prediction-error magnitude history (docs/superpowers/specs/2026-10-02-
     # reverie-prediction-error-magnitude-proposal.md, step 1). When on, the
     # attention-broadcast tick records each node:substrate.* node's
@@ -256,6 +322,10 @@ class Settings(BaseSettings):
     pe_history_retention_hours: float = Field(
         168.0, ge=25.0, alias="SUBSTRATE_PE_HISTORY_RETENTION_HOURS"
     )
+    # Signal history (substrate_node_signal_history) has no flag since PE retire Patch 3
+    # (2026-11-24): all five signal nodes (cabinet/strain/street alarms, room/walkway camera scene
+    # change) live ONLY in that table, so it is always written and pruned at this retention.
+    # SUBSTRATE_SIGNAL_HISTORY_ENABLED (Patch 1's dual-write flag) is gone.
     # Minimum |median_1h - median_prior_24h| before trend reads rising/settling
     # (the effective threshold is max(this, 0.5 * (p90_7d - p50_7d))). A knob,
     # not a finding.
@@ -271,6 +341,20 @@ class Settings(BaseSettings):
     # Accepted world-pulse reading links are one bounded external candidate in
     # the world-first contest. Chat always yields reading on the same tick.
     attention_world_reading_enabled: bool = Field(True, alias="ATTENTION_WORLD_READING_ENABLED")
+    # world:play (game company patch 4, orion.attention.world_first.play_candidate): someone plays on the Retro
+    # service. Competes only while Orion watches the open sitting; chat always wins over it.
+    attention_world_play_enabled: bool = Field(True, alias="ATTENTION_WORLD_PLAY_ENABLED")
+    # world:play hunger (2026-11-25): while Orion watches, play competes on how long attention has gone
+    # without it in this sitting (orion.attention.world_first.play_hunger, tau PLAY_HUNGER_TAU_SEC), not on the
+    # top tenth of its own week; a win resets it. false = the band rule exactly. Ships on (Juniper's rule).
+    attention_world_play_hunger_enabled: bool = Field(True, alias="ATTENTION_WORLD_PLAY_HUNGER_ENABLED")
+    # Mind design step 5 (orion/attention/reactions.py): what an organ or replicant made of a thought that won attention
+    # competes as one candidate, thought:reaction, and names the thought it answers. OFF until Juniper says yes, and
+    # never on during an attention winner test: it adds a source to the contest. Needs the 2026-12-24 read grant. false = not read.
+    attention_reactions_enabled: bool = Field(False, alias="ATTENTION_REACTIONS_ENABLED")
+    # Mind design step 6 (orion/feeling/shift.py): while Orion has been strained or engaged for longer than is usual for
+    # them, a source that is only "high" for itself does not get in. OFF for the same reason. false = not read.
+    arousal_spell_attention_enabled: bool = Field(False, alias="AROUSAL_SPELL_ATTENTION_ENABLED")
     # Event-written body nodes (glossary semantics: one reading per event,
     # carried forward) compete only for 300 s after the event that wrote
     # them, fading in rank (orion.attention.world_first.
@@ -567,11 +651,6 @@ class Settings(BaseSettings):
     drives_state_channel: str = Field(
         "orion:memory:drives:state", alias="EMBODIMENT_DRIVES_STATE_CHANNEL"
     )
-    # Consumed for the brain-frame honesty_metrics/field_anomaly dimensions.
-    # Producer: orion-field-digester's mood-arc reconstruction-error scorer.
-    field_channel_anomaly_score_channel: str = Field(
-        "orion:field_channel:anomaly_score", alias="FIELD_CHANNEL_ANOMALY_SCORE_CHANNEL"
-    )
     # Cabinet ambient spike cognition consumer (v2 step 2): subscribe to
     # orion:cabinet:ambient:spike, publish a grammar trace, bump
     # cabinet_ambient_audio_activity on the node for field digester.
@@ -683,12 +762,13 @@ class Settings(BaseSettings):
     # baseline row) but feeding no node: neither the room node nor the
     # walkway node (2026-10-17, the Ring doorbell -- event bursts would
     # overwrite the walkway node's score and warm-up count). Checked before
-    # the walkway list. compose's ${...:-doorbell} turns an empty value back
-    # into "doorbell"; set a name no camera uses (e.g. "none") to disable.
+    # the walkway list. compose's ${...:-doorbell,body_car} turns an empty
+    # value back into the default; set a name no camera uses (e.g. "none") to
+    # disable. body_car (2026-12-25): the roaming car's own view. Its scene
+    # changes because Orion drives, so it must not read as a change in the room.
     perception_log_only_stream_ids: str = Field(
-        "doorbell", alias="SUBSTRATE_PERCEPTION_LOG_ONLY_STREAM_IDS"
+        "doorbell,body_car", alias="SUBSTRATE_PERCEPTION_LOG_ONLY_STREAM_IDS"
     )
-
     # Health monitor -> orion-notify attention alerts. Edge-triggered (fires only
     # on healthy->unhealthy transitions), not polled-and-spammed.
     health_check_interval_sec: float = Field(

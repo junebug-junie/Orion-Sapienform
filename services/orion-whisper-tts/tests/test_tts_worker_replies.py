@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import sys
+import time
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -92,3 +94,48 @@ async def test_legacy_reply_includes_metadata_and_mime_type() -> None:
     assert payload["mime_type"] == "audio/wav"
     assert payload["metadata"]["backend"] == "coqui"
     assert payload["trace_id"] == "legacy-1"
+
+
+@pytest.mark.asyncio
+async def test_waiting_behind_another_clip_does_not_use_up_the_time_limit(monkeypatch) -> None:
+    """Two open pages each ask for a clip. Together they take longer than the limit; each alone does not."""
+    from app import tts_worker
+
+    monkeypatch.setattr(tts_worker, "_synth_slot", asyncio.Lock())
+
+    def clip(name: str):
+        def _run():
+            time.sleep(0.3)
+            return name
+
+        return _run
+
+    done = await asyncio.gather(*(tts_worker._synthesize_in_turn(clip(n), timeout=0.45) for n in "ab"))
+    assert done == ["a", "b"]
+
+
+@pytest.mark.asyncio
+async def test_a_clip_past_its_limit_keeps_its_place_until_it_is_really_done(monkeypatch) -> None:
+    """A timeout cannot stop the thread, so the next clip must not start its clock yet."""
+    from app import tts_worker
+
+    monkeypatch.setattr(tts_worker, "_synth_slot", asyncio.Lock())
+    with pytest.raises(asyncio.TimeoutError):
+        await tts_worker._synthesize_in_turn(lambda: time.sleep(0.5), timeout=0.2)
+    assert tts_worker._synth_slot.locked()
+    assert await tts_worker._synthesize_in_turn(lambda: "next", timeout=0.45) == "next"
+    assert not tts_worker._synth_slot.locked()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_clip_frees_its_place(monkeypatch) -> None:
+    from app import tts_worker
+
+    monkeypatch.setattr(tts_worker, "_synth_slot", asyncio.Lock())
+
+    def _broken():
+        raise RuntimeError("no voice")
+
+    with pytest.raises(RuntimeError, match="no voice"):
+        await tts_worker._synthesize_in_turn(_broken, timeout=1)
+    assert await tts_worker._synthesize_in_turn(lambda: "next", timeout=1) == "next"

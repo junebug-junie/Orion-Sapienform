@@ -32,12 +32,10 @@ from orion.orion_day.store import fetch_letter
 from orion.schemas.notify import NotificationAccepted
 from orion.schemas.orion_day import ORION_DAY_TIMEZONE, ORION_DAY_WORKFLOW
 
-from scripts.orion_day_email import build_notification, load_inline_images
+from scripts.orion_day_email import GMAIL_CLIP_BYTES, build_notification, load_inline_images
 
 logger = logging.getLogger("orion-hub.orion_day_mailer")
 
-# Gmail clips an HTML body past ~102 KB behind "View entire message" (content is kept).
-GMAIL_CLIP_BYTES = 102_000
 # Un-emailed letters older than this many days (local letter dates before today - N) are left alone.
 EMAIL_LOOKBACK_DAYS = 3
 

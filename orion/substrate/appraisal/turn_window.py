@@ -38,7 +38,21 @@ def build_turn_window(
         if not content:
             continue
         at = _parse_ts(item.get("ts")) if keep_timestamps else None
-        out.append(TurnWindowMessageV1(role=role, content=content, at=at))  # type: ignore[arg-type]
+        # Cross-chat blend mark: copied on every path, not just the harness
+        # one. The pre-turn appraisal reads this same window and its output
+        # sets expectations for the turn; another chat's words arriving there
+        # unmarked would read as this tab's own thread. With the blend flag off
+        # no message carries the key, so the appraisal payload stays
+        # byte-identical either way (the serializer omits it when false).
+        other_chat = True if item.get("other_chat") else None
+        # Turns that run at once (Hub scripts/turn_lanes.py). Harness path only: the appraisal's
+        # consumer validates with extra="forbid" and must not meet a new key.
+        still_answering = True if keep_timestamps and item.get("still_answering") else None
+        answers = (str(item.get("answers") or "").strip() or None) if keep_timestamps else None
+        out.append(
+            TurnWindowMessageV1(role=role, content=content, at=at, other_chat=other_chat,
+                                still_answering=still_answering, answers=answers)
+        )  # type: ignore[arg-type]
     if len(out) > cap:
         out = out[-cap:]
     return out

@@ -1,32 +1,36 @@
 import asyncio
+import contextvars
+import json
 import time
 import uuid
 from typing import Optional
 
 from contextlib import asynccontextmanager
+from dataclasses import replace
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 from loguru import logger
 
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.resilience import run_subscription
 from orion.core.bus.bus_service_chassis import ChassisConfig, HeartbeatOnly
-from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef, ChatRequestPayload, LLMMessage
+from orion.cognition.cortex_payload_extract import (
+    cortex_exec_failure_detail,
+    cortex_payload_truncated,
+    gateway_chat_fields_from_cortex_payload,
+)
+from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef, LLMMessage
+from orion.schemas.cortex.contracts import CortexClientContext, CortexClientRequest, RecallDirective
+from orion.schemas.prime_look import LOOK_PATH, PrimeLookAskV1, PrimeLookResultV1
 from orion.schemas.vision import (
     VisionWindowPayload,
     VisionEventPayload,
     VisionCouncilRequestPayload,
     VisionCouncilResultPayload,
     VisionSceneInterpretationV1,
+    RoomArrivalLookRequestV1,
 )
-
-# Check if CortexChatRequest is available, otherwise assume dict for now to avoid cross-service import issues if not in schemas yet
-try:
-    from orion.schemas.cortex.contracts import CortexChatRequest, CortexChatResult
-except ImportError:
-    CortexChatRequest = None
-    logger.warning("Cortex schemas not found, using dicts")
 
 from .evidence_grounding import (
     build_person_presence_fallback,
@@ -49,6 +53,7 @@ from .foveal_probe import (
 )
 from .interpretation import (
     InterpretationParseOutcome,
+    apply_detector_confidence,
     build_interpretation_llm_options,
     build_interpretation_prompt,
     parse_llm_content,
@@ -59,6 +64,7 @@ from .caption_policy import (
     parse_caption_streams,
     window_for_council,
 )
+from orion.vision.stream_ids import BODY_CAR_STREAM_ID
 from .llm_reply import (
     completion_finish_reason,
     extract_chat_result_text as _extract_chat_result_text,
@@ -67,6 +73,51 @@ from orion.gpu_pool.shed_backoff import ShedBackoff, gateway_error_reason as _ga
 from .unresolved import UnresolvedRateLimiter, build_unresolved
 
 _MAX_DEBUG_INTERPRETATIONS = 20
+# The model the gateway says served the last LLM call made in this task
+# (ChatResultPayload.model_used). A ContextVar, not an attribute: each window
+# is processed in its own task, so one stream's reply can never be read as
+# another's. The council names a route, never a model: the route decides what answers.
+_SERVED_MODEL: contextvars.ContextVar[str | None] = contextvars.ContextVar("council_served_model", default=None)
+
+# Each layer outlives the one below it, so the council hears the named failure
+# (gateway budget, exec timeout) instead of its own blank timeout. The gateway stops
+# the decode itself at COUNCIL_LLM_TIMEOUT_SEC; nothing sends it a cancel. In between
+# sits exec's step timeout: timeout_ms in orion/cognition/verbs/vision_council_interpret.yaml.
+ORCH_WAIT_MARGIN_SEC = 8.0
+COUNCIL_WAIT_MARGIN_SEC = 10.0
+
+
+def _model_used_from_reply(payload) -> str | None:
+    if hasattr(payload, "model_dump"):
+        payload = payload.model_dump(mode="json")
+    if not isinstance(payload, dict):
+        return None
+    value = payload.get("model_used")
+    if not (isinstance(value, str) and value.strip()):
+        raw = payload.get("raw")
+        value = raw.get("model") if isinstance(raw, dict) else None
+    return value.strip() if isinstance(value, str) and value.strip() else None
+from .prime_look import PrimeLooker
+
+
+def _model_used_from_gateway_block(body: dict) -> str | None:
+    steps = body.get("steps") or body.get("step_results") or []
+    if not isinstance(steps, list):
+        return None
+    for step in reversed(steps):
+        if not isinstance(step, dict):
+            continue
+        result = step.get("result")
+        if not isinstance(result, dict):
+            continue
+        block = result.get("LLMGatewayService")
+        if isinstance(block, dict):
+            found = _model_used_from_reply(block)
+            if found:
+                return found
+    return None
+
+
 from .settings import Settings
 
 settings = Settings()
@@ -85,6 +136,13 @@ class CouncilService:
         self._evidence_transition = EvidenceTransitionTracker()
         self._evidence_transition_lock = asyncio.Lock()
         self._unresolved_limiter = UnresolvedRateLimiter(settings.COUNCIL_UNRESOLVED_MIN_INTERVAL_SEC)
+        self._look_task: Optional[asyncio.Task] = None
+        from orion.vision.room_arrival_look import LookRateLimiter
+
+        self._look_rate_limiter = LookRateLimiter(
+            max_per_day=int(settings.look_cam0_max_per_day),
+            cooldown_sec=float(settings.look_cam0_cooldown_sec),
+        )
         # While the GPU pool sheds this route (shed:cabinet_hot), skip the LLM call per window
         # instead of asking again every ~6 s; one log line per episode (orion/gpu_pool/shed_backoff.py).
         self._shed_backoff = ShedBackoff(name="vision-council", log=logger.warning)
@@ -112,12 +170,13 @@ class CouncilService:
         self._rpc_bus = await fork_rpc_client(self.bus)
         self._consumer_task = asyncio.create_task(self._consume())
         self._rpc_task = asyncio.create_task(self._consume_rpc())
+        self._look_task = asyncio.create_task(self._consume_room_look())
         logger.info(f"[COUNCIL] Started. Listening on {settings.CHANNEL_COUNCIL_INTAKE} and {settings.CHANNEL_COUNCIL_REQUEST}")
         logger.info(f"[COUNCIL] caption_streams={','.join(sorted(CAPTION_STREAMS)) or '(none)'}")
 
     async def stop(self):
         self._shutdown_event.set()
-        for t in [self._consumer_task, self._rpc_task]:
+        for t in [self._consumer_task, self._rpc_task, self._look_task]:
             if t:
                 try:
                     t.cancel()
@@ -154,6 +213,43 @@ class CouncilService:
             name="vision-council.consume_rpc",
         )
 
+    async def _consume_room_look(self):
+        await run_subscription(
+            self.bus,
+            settings.room_look_request_channel,
+            self._on_room_look,
+            stop_event=self._shutdown_event,
+            name="vision-council.consume_room_look",
+        )
+
+    def _on_room_look(self, msg):
+        decoded = self.bus.codec.decode(msg.get("data"))
+        if not decoded.ok:
+            return
+        asyncio.create_task(self._handle_room_look(decoded.envelope))
+
+    async def _handle_room_look(self, env: BaseEnvelope) -> None:
+        from .look_executor import run_room_arrival_look
+
+        try:
+            req = RoomArrivalLookRequestV1.model_validate(env.payload or {})
+        except Exception as exc:  # noqa: BLE001
+            logger.error("[COUNCIL] room look invalid payload: %s", exc)
+            return
+        if self._rpc_bus is None:
+            logger.warning("[COUNCIL] room look skipped: rpc bus not ready")
+            return
+        try:
+            outcome = await run_room_arrival_look(
+                self._rpc_bus,
+                settings,
+                req,
+                rate_limiter=self._look_rate_limiter,
+            )
+            logger.info("[COUNCIL] room_arrival_look outcome=%s", outcome)
+        except Exception:
+            logger.exception("[COUNCIL] room_arrival_look_failed")
+
     def _on_rpc(self, msg):
         decoded = self.bus.codec.decode(msg.get("data"))
         if not decoded.ok:
@@ -181,7 +277,9 @@ class CouncilService:
             self._record_interpretation(interpretation, parse_outcome)
 
         event_payload = (
-            self._project_interpretation_to_events(interpretation, window)
+            self._project_interpretation_to_events(
+                interpretation, window, model_used=parse_outcome.model_used
+            )
             if interpretation is not None
             else None
         )
@@ -219,6 +317,12 @@ class CouncilService:
             logger.error(f"[COUNCIL] Invalid payload: {e}")
             return
 
+        # The body car's own view: orion-body-roam already reads it, and what is
+        # in it changes because Orion drives. No model call, no event, no percept.
+        if stream_key_from_window(payload) == BODY_CAR_STREAM_ID:
+            logger.debug(f"[COUNCIL] body_car_window skip window_id={payload.window_id}")
+            return
+
         # Captions leave the council's input for streams not in
         # COUNCIL_CAPTION_STREAMS (app/caption_policy.py). The unresolved
         # percept keeps the full window: it names the caption as "caption
@@ -248,13 +352,15 @@ class CouncilService:
         interpretation, parse_outcome = self._finalize_interpretation(
             interpretation, parse_outcome, council_window
         )
-        await self._maybe_publish_unresolved(payload, interpretation, env)
+        await self._maybe_publish_unresolved(payload, interpretation, env, model_used=parse_outcome.model_used)
 
         if interpretation is not None:
             self._record_interpretation(interpretation, parse_outcome)
 
         event_payload = (
-            self._project_interpretation_to_events(interpretation, council_window)
+            self._project_interpretation_to_events(
+                interpretation, council_window, model_used=parse_outcome.model_used
+            )
             if interpretation is not None
             else None
         )
@@ -276,6 +382,7 @@ class CouncilService:
         interpretation: VisionSceneInterpretationV1 | None,
         source_env: BaseEnvelope,
         *,
+        model_used: str | None = None,
         now: float | None = None,
     ) -> bool:
         """Publish a VisionUnresolvedV1 if this window left something unnamed.
@@ -289,7 +396,7 @@ class CouncilService:
             item = build_unresolved(
                 window,
                 interpretation,
-                council_model=settings.COUNCIL_MODEL,
+                council_model=model_used,
                 council_route=settings.COUNCIL_LLM_ROUTE,
             )
             if item is None:
@@ -324,6 +431,8 @@ class CouncilService:
         window: VisionWindowPayload,
     ) -> tuple[VisionSceneInterpretationV1 | None, InterpretationParseOutcome]:
         if interpretation is not None:
+            # First, so the grounding caps below act on the measured number.
+            interpretation = apply_detector_confidence(interpretation, window)
             interpretation, grounding_notes = enforce_evidence_grounding(interpretation, window)
             for note in grounding_notes:
                 logger.info(f"[COUNCIL] grounding {note}")
@@ -334,6 +443,7 @@ class CouncilService:
                 interpretation = build_person_presence_fallback(window)
                 warnings = list(parse_outcome.salvage_warnings)
                 warnings.append("host_fallback_after_grounding")
+                # model_used is left None: no model wrote the fallback row.
                 parse_outcome = InterpretationParseOutcome(
                     interpretation=interpretation,
                     parse_mode=parse_outcome.parse_mode,
@@ -395,11 +505,13 @@ class CouncilService:
 
         try:
             prompt = build_interpretation_prompt(window)
+            _SERVED_MODEL.set(None)
             content = await self._call_llm_raw(prompt, source_env)
             if not content:
                 return None, InterpretationParseOutcome(interpretation=None, parse_mode="parse_failed")
 
             outcome = parse_llm_content(content, window)
+            outcome = replace(outcome, model_used=_SERVED_MODEL.get())
             if gate_ctx is not None:
                 stream_key, snapshot, _ = gate_ctx
                 async with self._evidence_transition_lock:
@@ -422,38 +534,70 @@ class CouncilService:
         self,
         interpretation: VisionSceneInterpretationV1,
         window: VisionWindowPayload,
+        *,
+        model_used: str | None = None,
     ) -> VisionEventPayload | None:
-        payload = project_interpretation_to_events(interpretation, window)
+        payload = project_interpretation_to_events(interpretation, window, model_used=model_used)
         if not payload.events:
             return None
         return payload
 
     async def _call_llm_raw(self, prompt: str, source_env: BaseEnvelope) -> str | None:
         req_id = str(uuid.uuid4())
-        reply_to = f"{settings.CHANNEL_LLM_REPLY_PREFIX}:{req_id}"
+        reply_to = f"{settings.CHANNEL_CORTEX_RESULT_PREFIX}:{req_id}"
+        timeout_sec = float(settings.COUNCIL_LLM_TIMEOUT_SEC)
+        rpc_timeout = timeout_sec + COUNCIL_WAIT_MARGIN_SEC
 
-        chat_request = ChatRequestPayload(
-            model=settings.COUNCIL_MODEL,
-            route=settings.COUNCIL_LLM_ROUTE,
-            messages=[
-                LLMMessage(role="system", content="You are a visual analysis AI. Output strict JSON."),
-                LLMMessage(role="user", content=prompt)
-            ],
-            options=build_interpretation_llm_options(
-                structured_output_method=settings.COUNCIL_STRUCTURED_OUTPUT_METHOD,
-                max_tokens=settings.COUNCIL_LLM_MAX_TOKENS,
+        options = build_interpretation_llm_options(
+            structured_output_method=settings.COUNCIL_STRUCTURED_OUTPUT_METHOD,
+            max_tokens=settings.COUNCIL_LLM_MAX_TOKENS,
+        )
+        options.update(
+            {
+                "llm_route": settings.COUNCIL_LLM_ROUTE,
+                "execution_lane": "background",  # which exec container runs it
+                # Named, because exec would derive "background", and the gateway sends every
+                # call on that lane to metacog_background, which the heat reflex sheds. The
+                # chat lane keeps the caller's own route; it does not mean the chat GPU.
+                "llm_lane": "chat",
+                "allow_chat_fallback": False,
+                "caller_messages_verbatim": True,
+                "skip_brain_reply_context": True,
+                "skip_unified_beliefs": True,
+                "skip_autonomy_context": True,
+                "skip_chat_stance_inputs": True,
+                "no_write": True,
+                "purpose": "vision_council_interpret",
+                "skip_spark_candidate_publish": True,
+                "gateway_read_timeout_sec": timeout_sec,
+                "timeout_sec": timeout_sec + ORCH_WAIT_MARGIN_SEC,  # orch -> exec wait; orch's default is 900 s
+            }
+        )
+        payload = CortexClientRequest(
+            mode="brain",
+            route_intent="none",
+            verb="vision_council_interpret",
+            packs=[],
+            options=options,
+            recall=RecallDirective(enabled=False),
+            context=CortexClientContext(
+                messages=[
+                    LLMMessage(role="system", content="You are a visual analysis AI. Output strict JSON."),
+                    LLMMessage(role="user", content=prompt),
+                ],
+                trace_id=req_id,
+                metadata={"purpose": "vision_council_interpret"},
             ),
         )
-
         envelope = source_env.derive_child(
-            kind="llm.chat.request",
+            kind="cortex.orch.request",
             source=ServiceRef(name=settings.SERVICE_NAME, version=settings.SERVICE_VERSION),
-            payload=chat_request,
-            reply_to=reply_to
+            payload=payload.model_dump(mode="json"),
+            reply_to=reply_to,
         )
 
         if self._rpc_bus is None:
-            logger.error("[COUNCIL] RPC bus not initialized; cannot call LLM gateway")
+            logger.error("[COUNCIL] RPC bus not initialized; cannot call cortex")
             return None
 
         shed_key = str(settings.COUNCIL_LLM_ROUTE or "llm")
@@ -466,10 +610,10 @@ class CouncilService:
         try:
             async with self._llm_semaphore:
                 reply = await self._rpc_bus.rpc_request(
-                    settings.CHANNEL_LLM_REQUEST,
+                    settings.CHANNEL_CORTEX_REQUEST,
                     envelope,
                     reply_channel=reply_to,
-                    timeout_sec=settings.COUNCIL_LLM_TIMEOUT_SEC,
+                    timeout_sec=rpc_timeout,
                 )
 
             decoded = self._rpc_bus.codec.decode(reply.get("data"))
@@ -478,22 +622,45 @@ class CouncilService:
                 logger.error(f"[COUNCIL] LLM decode error: {decoded.error}")
                 return None
 
-            res_env = decoded.envelope
-            shed = gateway_shed_refusal(res_env.payload)
+            body = decoded.envelope.payload
+            if isinstance(body, str):
+                body = json.loads(body)
+            if not isinstance(body, dict):
+                self._shed_backoff.abandon(shed_key, token=probe)
+                logger.error("[COUNCIL] cortex reply was not an object")
+                return None
+            fields = gateway_chat_fields_from_cortex_payload(body)
+            if not fields["content"] and not fields["raw"]:
+                # Orch or exec failed before any gateway answer (a timeout, a refused plan).
+                # That says nothing about the pool, so a probe is released and the shed
+                # episode stays open; resolve(None) here would read as "the pool granted".
+                self._shed_backoff.abandon(shed_key, token=probe)
+                logger.warning(
+                    f"[COUNCIL] cortex hop failed correlation_id={envelope.correlation_id} "
+                    f"detail={(cortex_exec_failure_detail(body) or 'no gateway answer')[:240]}"
+                )
+                return None
+            gateway_payload = {"content": fields["content"], "raw": fields["raw"]}
+            shed = gateway_shed_refusal(gateway_payload)
             if shed is not None:
                 self._shed_backoff.resolve(shed_key, shed[0], token=probe, hint_sec=shed[1])
                 return None
-            self._shed_backoff.resolve(shed_key, _gateway_error_reason(res_env.payload), token=probe)
-            if completion_finish_reason(res_env.payload) == "length":
+            self._shed_backoff.resolve(shed_key, _gateway_error_reason(gateway_payload), token=probe)
+            if completion_finish_reason(gateway_payload) == "length" or cortex_payload_truncated(body):
                 logger.warning(
                     f"[COUNCIL] LLM incomplete correlation_id={envelope.correlation_id} "
                     f"finish_reason=length max_tokens={settings.COUNCIL_LLM_MAX_TOKENS}"
                 )
                 return None
-            content = _extract_chat_result_text(res_env.payload)
+            content = _extract_chat_result_text(gateway_payload)
+            served = _model_used_from_gateway_block(body) or _model_used_from_reply(gateway_payload)
+            _SERVED_MODEL.set(served)
 
             if not content:
-                logger.warning(f"[COUNCIL] Empty LLM response: {res_env.payload}")
+                logger.warning(
+                    f"[COUNCIL] Empty LLM response correlation_id={envelope.correlation_id} "
+                    f"detail={(cortex_exec_failure_detail(body) or 'empty content')[:240]}"
+                )
                 return None
             if content.startswith("[Error:"):
                 logger.error(f"[COUNCIL] LLM gateway error response: {content[:240]}")
@@ -503,7 +670,11 @@ class CouncilService:
 
         except TimeoutError:
             self._shed_backoff.abandon(shed_key, token=probe)
-            logger.error("[COUNCIL] LLM timeout")
+            # No reply at all: orch is down, or something in front of exec's wait hung.
+            logger.warning(
+                f"[COUNCIL] cortex hop failed correlation_id={envelope.correlation_id} "
+                f"detail=no reply in {rpc_timeout:.0f}s"
+            )
             return None
         except Exception as e:
             self._shed_backoff.abandon(shed_key, token=probe)
@@ -515,6 +686,7 @@ class CouncilService:
 
 
 service = CouncilService()
+prime_looker = PrimeLooker(settings)
 heartbeat_chassis: HeartbeatOnly | None = None
 
 
@@ -578,6 +750,18 @@ async def debug_recent_interpretations(limit: int = 10):
     return {"interpretations": service._recent_interpretations[-limit:]}
 
 
+def _looks_are_on() -> None:
+    if not settings.PRIME_LOOK_ENABLED:
+        raise HTTPException(404, "PRIME_LOOK_ENABLED is false in orion-vision-council")
+
+
+@app.post(LOOK_PATH, response_model=PrimeLookResultV1, dependencies=[Depends(_looks_are_on)])
+async def prime_look(ask: PrimeLookAskV1) -> PrimeLookResultV1:
+    """One question Prime asked a camera (app/prime_look.py). Asked by the cortex verb skills.perception.prime_look.v1 only, which checks
+    that Prime's own thought sent it. Always 200 with what became of it: a look that failed is an answer too. 404 while PRIME_LOOK_ENABLED is false."""
+    return await prime_looker.answer(service._rpc_bus, ask)
+
+
 @app.post("/debug/foveal-probe")
 async def debug_foveal_probe(question: Optional[str] = None):
     """Manual trigger for the Foveal tier (docs/superpowers/specs/2026-08-12-
@@ -591,11 +775,9 @@ async def debug_foveal_probe(question: Optional[str] = None):
         return JSONResponse({"ok": False, "error": "rpc bus not initialized"}, status_code=503)
     try:
         # Shares the same semaphore _call_llm_raw uses to serialize this
-        # process's outbound calls to orion-llm-gateway -- without it, a
-        # probe fired while the always-on metacog interpretation loop has an
-        # in-flight gateway call would send two concurrent requests on
-        # CHANNEL_LLM_REQUEST, exactly the concurrency the semaphore exists
-        # to prevent for every other caller.
+        # process's outbound model calls. Main interpretation now goes
+        # through cortex; the foveal probe still calls the gateway. The
+        # semaphore still keeps those two from overlapping on the GPU.
         async with service._llm_semaphore:
             result = await run_foveal_probe(service._rpc_bus, settings, question=question)
     except FovealNotConfiguredError as exc:

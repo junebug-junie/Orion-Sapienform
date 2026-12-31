@@ -19,3 +19,6 @@ pyspellchecker==0.9.0
 # per CLAUDE.md section 10. Pinned loose to match the per-service convention
 # (services/*/requirements.txt use psycopg2-binary==2.9.*/2.9.9/2.9.10).
 psycopg2-binary>=2.9,<3.0
+# scripts/github_app_bot.py (the gh shim's bot token, scripts/gh_shim.sh) signs its GitHub App JWT
+# with PyJWT RS256, which needs the crypto extra. Host script, imported lazily.
+PyJWT[crypto]>=2.8,<3

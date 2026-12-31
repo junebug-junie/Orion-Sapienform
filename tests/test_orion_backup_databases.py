@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import datetime as dt
 import fcntl
 import io
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -12,11 +14,19 @@ import pytest
 from scripts.backup.orion_backup_databases import (
     DEFAULT_SUBPROCESS_TIMEOUT_SEC,
     POSTGRES_DUMP_TIMEOUT_SEC,
+    RunOutcome,
     Target,
     _terminate_stale_pg_dump_backends,
+    ORION_FILES_OPTIONAL,
+    ORION_FILES_REQUIRED,
+    capture_falkordb,
+    capture_orion_files,
+    capture_orion_memory,
     capture_postgres,
     capture_stopped_container_tree,
     container_mount_source,
+    default_targets,
+    main as databases_main,
     run_backup,
     run_target_backup,
     send_backup_notification,
@@ -182,7 +192,9 @@ def test_capture_postgres_compresses_inside_the_container_not_as_one_shell_pipe(
     # Exact argv for both halves, not `"sh" not in cmd and "-c" not in cmd`:
     # the token check would pass on `bash -lc 'pg_dumpall | zstd'`, which is
     # exactly the exit-code-collapsing shell pipe this test exists to forbid.
-    assert popen_cmds[0] == ["docker", "exec", "orion-athena-sql-db", "pg_dumpall", "-U", "postgres"]
+    assert popen_cmds[0] == [
+        "docker", "exec", "-u", "postgres", "orion-athena-sql-db", "pg_dumpall", "-U", "postgres",
+    ]
     assert popen_cmds[1] == ["docker", "exec", "-i", "orion-athena-sql-db", "zstd", "-3", "-q", "-T0"]
 
 
@@ -268,7 +280,7 @@ def test_capture_postgres_clears_stale_backend_before_dumping(
     # check must come first so a missing compressor fails before pg_dumpall
     # opens a cluster-wide read.
     assert calls[0][:5] == ["docker", "exec", "orion-athena-sql-db", "zstd", "--version"]
-    assert calls[1][:4] == ["docker", "exec", "orion-athena-sql-db", "psql"]
+    assert calls[1][:6] == ["docker", "exec", "-u", "postgres", "orion-athena-sql-db", "psql"]
     cleanup_sql = " ".join(calls[1])
     assert "pg_terminate_backend" in cleanup_sql
     # Pinned deliberately: pg_dumpall's actual per-database lock-holding
@@ -277,7 +289,7 @@ def test_capture_postgres_clears_stale_backend_before_dumping(
     # would regress straight back to the incident this test guards against.
     assert "application_name IN ('pg_dump', 'pg_dumpall')" in cleanup_sql
     assert "pid <> pg_backend_pid()" in cleanup_sql
-    assert calls[2][:4] == ["docker", "exec", "orion-athena-sql-db", "pg_dumpall"]
+    assert calls[2][:6] == ["docker", "exec", "-u", "postgres", "orion-athena-sql-db", "pg_dumpall"]
 
 
 def test_capture_postgres_terminates_orphaned_backend_on_timeout(
@@ -290,7 +302,7 @@ def test_capture_postgres_terminates_orphaned_backend_on_timeout(
     # With the pipeline, a hung dump surfaces as the compressor still waiting on stdin.
     calls, procs = _patch_dump_pipeline(monkeypatch, comp_timeout=True)
     dest = tmp_path / "postgres_snapshot"
-    with pytest.raises(subprocess.TimeoutExpired):
+    with pytest.raises(RuntimeError, match="7200 s limit after writing .* compressed bytes"):
         capture_postgres(dest, container="orion-athena-sql-db", pg_user="postgres", log=[])
 
     terminate_calls = [c for c in calls if "pg_terminate_backend" in " ".join(c)]
@@ -440,6 +452,29 @@ def test_run_backup_lock_prevents_concurrent_runs(tmp_path: Path) -> None:
             )
     finally:
         handle.close()
+
+
+@pytest.mark.parametrize("fault", [None, "missing", "hangs"])
+def test_capture_falkordb_takes_the_logins_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None) -> None:
+    has_logins = fault is None
+
+    def fake_run(cmd: list[str], capture_output: bool, timeout: int) -> subprocess.CompletedProcess:
+        if cmd[1] == "cp":
+            if cmd[2].endswith("users.acl") and fault == "hangs":
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            if cmd[2].endswith("users.acl") and fault == "missing":
+                return subprocess.CompletedProcess(cmd, 1, b"", b"no such file")
+            Path(cmd[3]).write_bytes(b"x")
+            Path(cmd[3]).chmod(0o644)
+        return subprocess.CompletedProcess(cmd, 0, b"rdb_bgsave_in_progress:0\r\nrdb_last_bgsave_status:ok\r\n".replace(b"\r", b""), b"")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    log: list[str] = []
+    capture_falkordb(tmp_path / "snap", container="c", data_dir_in_container="/d", log=log)
+    assert (tmp_path / "snap" / "dump.rdb").exists()
+    if has_logins:
+        assert (tmp_path / "snap" / "users.acl").stat().st_mode & 0o777 == 0o600
+    assert any(line.startswith("WARNING") for line in log) is not has_logins
 
 
 def test_capture_stopped_container_tree_copies_and_restarts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -601,7 +636,12 @@ def test_capture_stopped_container_tree_raises_if_host_path_missing(monkeypatch:
         )
 
 
-def test_retention_runs_even_when_the_capture_fails(tmp_path: Path) -> None:
+def test_retention_runs_on_a_full_disk_even_when_the_capture_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts.backup import orion_backup_databases as mod
+
+    monkeypatch.setattr(mod, "_disk_is_tight", lambda _path: True)
     # The 2026-08-30..09-02 postgres outage: retention was gated on the
     # success path, so four consecutive failed runs released no space at all
     # while /mnt/storage-warm sat at 0 bytes free -- the one condition under
@@ -847,3 +887,287 @@ def test_container_mount_source_raises_when_mount_missing(monkeypatch: pytest.Mo
     )
     with pytest.raises(RuntimeError, match="no mount"):
         container_mount_source("c", "/chroma/chroma", log=[])
+
+
+def test_orion_files_backup_restores_with_modes_and_skips_worktrees(tmp_path: Path) -> None:
+    root = tmp_path / "orion-fcc"
+    (root / "projects" / "p1").mkdir(parents=True)
+    script = root / "projects" / "p1" / "play.py"
+    script.write_text("print('hi')")
+    script.chmod(0o755)
+    (root / "state").mkdir()
+    (root / "state" / "organ.jsonl").write_text("{}")
+    (root / "wt" / "clone").mkdir(parents=True)
+    log: list[str] = []
+
+    capture_orion_files(tmp_path / "snap", root=root, required=("projects", "state"), require_mount=False, log=log)
+
+    out = tmp_path / "restored"
+    out.mkdir()
+    subprocess.run(["tar", "-C", str(out), "-xzpf", str(tmp_path / "snap" / "orion-files.tar.gz")], check=True)
+    assert (out / "projects" / "p1" / "play.py").read_text() == "print('hi')"
+    assert (out / "projects" / "p1" / "play.py").stat().st_mode & 0o777 == 0o755
+    assert (out / "state" / "organ.jsonl").exists()
+    assert not (out / "wt").exists()
+    assert any("body" in line and "skipped" in line for line in log)
+
+
+def test_orion_files_backup_fails_when_projects_is_missing(tmp_path: Path) -> None:
+    # An unmounted disk leaves an empty mount point; that must not be a "good" backup.
+    with pytest.raises(RuntimeError, match="projects"):
+        capture_orion_files(tmp_path / "snap", root=tmp_path, require_mount=False, log=[])
+    assert not (tmp_path / "snap").exists()
+
+
+def test_orion_files_backup_fails_when_the_disk_is_not_mounted(tmp_path: Path) -> None:
+    # projects/ recreated on the root disk under an empty mount point must not count.
+    (tmp_path / "projects").mkdir()
+    with pytest.raises(RuntimeError, match="not mounted"):
+        capture_orion_files(tmp_path / "snap", root=tmp_path, log=[])
+
+
+@pytest.mark.parametrize(("rc", "fails"), [(1, False), (2, True)])
+def test_orion_files_backup_keeps_a_copy_taken_while_files_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rc: int, fails: bool
+) -> None:
+    (tmp_path / "projects").mkdir()
+    monkeypatch.setattr(
+        "scripts.backup.orion_backup_databases.subprocess.run",
+        lambda cmd, **kw: subprocess.CompletedProcess(cmd, rc, b"", b"file changed as we read it"),
+    )
+    log: list[str] = []
+    if fails:
+        with pytest.raises(RuntimeError, match="tar failed"):
+            capture_orion_files(tmp_path / "snap", root=tmp_path, required=("projects",), require_mount=False, log=log)
+    else:
+        capture_orion_files(tmp_path / "snap", root=tmp_path, required=("projects",), require_mount=False, log=log)
+        assert any("changed" in line for line in log)
+
+
+def test_orion_files_is_in_the_nightly_run() -> None:
+    assert [t.name for t in default_targets()] == [
+        "postgres", "falkordb", "chroma", "orion-files", "orion-memory",
+    ]
+
+
+def test_failure_alert_says_what_failed_and_the_newest_good_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: list[RunOutcome] = []
+    root = tmp_path / "backups" / "n" / "db" / "postgres"
+    good = root / "snapshots" / "2026-12-11T12-00-01Z-2406291"
+    good.mkdir(parents=True)
+    real_send = send_backup_notification
+    monkeypatch.setattr(
+        "scripts.backup.orion_backup_databases.send_backup_notification",
+        lambda outcome, **kw: sent.append(outcome) or {"ok": True},
+    )
+    run_backup(
+        storage_warm=tmp_path, node_name="n", require_mount=False,
+        targets=[Target("postgres", _failing_capture), Target("chroma", _ok_capture)],
+    )
+    captured: dict[str, bytes] = {}
+
+    def fake_urlopen(request, timeout):
+        captured["data"] = request.data
+        raise TimeoutError
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    real_send(sent[0], notify_url="http://example/attention/request", notify_token=None)
+    lines = json.loads(captured["data"])["message"].splitlines()
+
+    assert lines[0] == "Nightly backup on n: postgres FAILED."
+    assert lines[1] == "Backed up fine: chroma."
+    assert lines[2] == "Newest good postgres copy: 2026-12-11T12:00:01Z."
+    assert lines[3] == "Error from postgres: boom"
+
+
+def test_a_run_that_dies_before_any_target_still_alerts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[dict] = []
+
+    def fake_urlopen(request, timeout):
+        sent.append(json.loads(request.data))
+        raise TimeoutError
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    with pytest.raises(RuntimeError, match="mount point"):
+        databases_main(["--storage-warm", str(tmp_path), "--node-name", "n", "--notify-url", "http://example/x"])
+    assert [p["severity"] for p in sent] == ["critical"]
+    assert sent[0]["message"].startswith("Nightly database backup on n FAILED.")
+
+
+def test_a_vanished_orion_folder_fails_the_backup(tmp_path: Path) -> None:
+    # Orion's review of PR #5149: dig/ or self/ vanishing must not read as success.
+    for name in ORION_FILES_REQUIRED:
+        (tmp_path / name).mkdir()
+    (tmp_path / "dig").rmdir()
+    with pytest.raises(RuntimeError, match="dig"):
+        capture_orion_files(tmp_path / "snap", root=tmp_path, require_mount=False, log=[])
+
+
+def test_orion_memory_takes_the_notes_and_leaves_transcripts_and_logins(tmp_path: Path) -> None:
+    home = tmp_path / "claude"
+    notes = home / "projects" / "-mnt-orion-fcc-repo" / "memory"
+    notes.mkdir(parents=True)
+    (notes / "MEMORY.md").write_text("index")
+    (home / "projects" / "empty" / "memory").mkdir(parents=True)
+    (home / "projects" / "-mnt-orion-fcc-repo" / "session.jsonl").write_text("transcript")
+    (home / ".credentials.json").write_text("secret")
+
+    capture_orion_memory(tmp_path / "snap", claude_home=home, log=[])
+
+    names = subprocess.run(
+        ["tar", "-tzf", str(tmp_path / "snap" / "orion-memory.tar.gz")], capture_output=True, text=True, check=True
+    ).stdout.split()
+    assert "projects/-mnt-orion-fcc-repo/memory/MEMORY.md" in names
+    assert not [n for n in names if "jsonl" in n or "credentials" in n or "empty" in n]
+
+
+def test_orion_memory_fails_when_there_are_no_notes(tmp_path: Path) -> None:
+    with pytest.raises(RuntimeError, match="no memory notes"):
+        capture_orion_memory(tmp_path / "snap", claude_home=tmp_path, log=[])
+
+
+def test_a_warning_reaches_the_status_and_the_message(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def torn(dest: Path, log: list[str]) -> None:
+        dest.mkdir(parents=True)
+        log.append("WARNING: files changed while being copied: x")
+
+    sent: list[str] = []
+
+    def fake_urlopen(request, timeout):
+        sent.append(json.loads(request.data)["message"])
+        raise TimeoutError
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    outcome = run_backup(
+        storage_warm=tmp_path, node_name="n", targets=[Target("orion-files", torn)],
+        notify_url="http://example/x", require_mount=False,
+    )
+    assert outcome.status == "success"
+    assert outcome.targets[0]["warnings"] == ["WARNING: files changed while being copied: x"]
+    assert "files changed" in sent[0]
+
+
+def _dated_snapshots(tmp_path: Path, ages: range) -> Path:
+    snapshots = tmp_path / "backups" / "n" / "db" / "t" / "snapshots"
+    now = dt.datetime.now(dt.timezone.utc)
+    for age in ages:
+        (snapshots / f"{(now - dt.timedelta(days=age)).strftime('%Y-%m-%dT%H-%M-%SZ')}-1").mkdir(parents=True)
+    return snapshots
+
+
+@pytest.mark.parametrize(("tight", "left"), [(False, 12), (True, 7)])
+def test_a_failed_night_deletes_old_copies_only_on_a_tight_disk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tight: bool, left: int
+) -> None:
+    # 2026-12-12..15: four postgres copies were deleted on nights that wrote none.
+    from scripts.backup import orion_backup_databases as mod
+
+    snapshots = _dated_snapshots(tmp_path, range(10, 22))
+    monkeypatch.setattr(mod, "_disk_is_tight", lambda _path: tight)
+
+    def fail(dest: Path, log: list[str]) -> None:
+        raise RuntimeError("login refused")
+
+    run_target_backup(Target("t", fail), storage_warm=tmp_path, node_name="n", run_id="r")
+    assert len(list(snapshots.iterdir())) == left
+
+
+def test_an_emptied_folder_warns_and_asks_for_a_look(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "orion"
+    (root / "look").mkdir(parents=True)
+    for i in range(5):
+        (root / "look" / f"{i}.txt").write_text("x")
+
+    sent: list[dict] = []
+
+    def fake_urlopen(request, timeout):
+        sent.append(json.loads(request.data))
+        raise TimeoutError
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    target = Target("orion-files", lambda dest, log: capture_orion_files(
+        dest, root=root, required=("look",), optional=(), require_mount=False, log=log))
+
+    def night() -> dict:
+        run_backup(storage_warm=tmp_path, node_name="n", targets=[target],
+                   notify_url="http://example/x", require_mount=False)
+        return sent[-1]
+
+    first = night()
+    assert (first["severity"], first["require_ack"]) == ("info", False)
+    for i in range(4):
+        (root / "look" / f"{i}.txt").unlink()
+    # Same second, same pid would be the same run id; move the first copy back a day.
+    folder = tmp_path / "backups" / "n" / "db" / "orion-files" / "snapshots"
+    only = next(folder.iterdir())
+    only.rename(folder / "2026-01-01T12-00-00Z-1")
+    second = night()
+    assert (second["severity"], second["require_ack"]) == ("warning", True)
+    assert "look/ has 1 files; a recent copy had 5" in second["message"]
+
+
+@pytest.mark.parametrize("torn", ["", '{"look": 5', "[]", '{"look": "x"}'])
+def test_a_torn_count_file_never_costs_the_copy(tmp_path: Path, torn: str) -> None:
+    # Orion's third review of PR #5149: this check runs after the archive is written.
+    root = tmp_path / "orion"
+    (root / "look").mkdir(parents=True)
+    (root / "look" / "a.txt").write_text("x")
+    snaps = tmp_path / "snapshots"
+    (snaps / "2026-01-01T12-00-00Z-1").mkdir(parents=True)
+    (snaps / "2026-01-01T12-00-00Z-1" / "file-counts.json").write_text('{"look": 9}')
+    (snaps / "2026-01-02T12-00-00Z-1").mkdir()
+    (snaps / "2026-01-02T12-00-00Z-1" / "file-counts.json").write_text(torn)
+    log: list[str] = []
+    capture_orion_files(snaps / ".incomplete-r", root=root, required=("look",), optional=(),
+                        require_mount=False, log=log)
+    assert (snaps / ".incomplete-r" / "orion-files.tar.gz").stat().st_size > 0
+    assert any("could not read the file counts" in line for line in log)
+    # The older good count is still used.
+    assert any("look/ has 1 files; a recent copy had 9" in line for line in log)
+
+
+def test_wiki_is_optional_and_required_list_does_not_include_it() -> None:
+    assert "wiki" in ORION_FILES_OPTIONAL
+    assert "wiki" not in ORION_FILES_REQUIRED
+
+
+def test_orion_files_backup_copies_wiki_and_opens_log(tmp_path: Path) -> None:
+    root = tmp_path / "orion-fcc"
+    (root / "projects").mkdir(parents=True)
+    (root / "wiki").mkdir()
+    (root / "wiki" / "cats.md").write_text("wiki:cats v1\nCats\nThe office cat sat.\n")
+    (root / "wiki" / ".opens.jsonl").write_text('{"slug":"cats"}\n')
+    log: list[str] = []
+    capture_orion_files(
+        tmp_path / "snap", root=root, required=("projects",), optional=("wiki",),
+        require_mount=False, log=log,
+    )
+    assert any("copied:" in line and "wiki" in line for line in log)
+    out = tmp_path / "restored"
+    out.mkdir()
+    subprocess.run(["tar", "-C", str(out), "-xzpf", str(tmp_path / "snap" / "orion-files.tar.gz")], check=True)
+    assert (out / "wiki" / "cats.md").exists()
+    assert (out / "wiki" / ".opens.jsonl").read_text() == '{"slug":"cats"}\n'
+
+
+def test_orion_files_backup_skips_missing_optional_wiki(tmp_path: Path) -> None:
+    root = tmp_path / "orion-fcc"
+    (root / "projects").mkdir(parents=True)
+    log: list[str] = []
+    capture_orion_files(
+        tmp_path / "snap", root=root, required=("projects",), optional=("wiki",),
+        require_mount=False, log=log,
+    )
+    assert any("wiki" in line and "not present, skipped" in line for line in log)
+
+
+def test_orion_files_backup_fails_when_required_wiki_is_gone(tmp_path: Path) -> None:
+    root = tmp_path / "orion-fcc"
+    (root / "projects").mkdir(parents=True)
+    with pytest.raises(RuntimeError, match="wiki"):
+        capture_orion_files(
+            tmp_path / "snap", root=root, required=("projects", "wiki"), optional=(),
+            require_mount=False, log=[],
+        )

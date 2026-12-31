@@ -331,7 +331,15 @@ async def observe_shadow_episode(
     except Exception:
         logger.exception("memory_episode_shadow_observe_failed corr=%s", turn.correlation_id)
         return None
-    pending: list[MemoryEpisodeClosedV1] = [event] if event is not None else []
+    await publish_closed_episodes(bus, episode_store, [event] if event is not None else [])
+    return event
+
+
+async def publish_closed_episodes(
+    bus: OrionBusAsync, episode_store: Any, closed: list[MemoryEpisodeClosedV1]
+) -> None:
+    """Publish these closed episodes, plus a few whose event never went out."""
+    pending = list(closed)
     try:
         for backlog in await episode_store.unpublished_closed(limit=5):
             if not any(p.episode_id == backlog.episode_id for p in pending):
@@ -352,7 +360,6 @@ async def observe_shadow_episode(
             )
         except Exception:
             logger.exception("memory_episode_closed_publish_failed episode=%s", ev.episode_id)
-    return event
 
 
 async def handle_memory_turn_persisted(
@@ -377,6 +384,11 @@ async def handle_memory_turn_persisted(
         # only to the episode tracker. After 3 h of silence it closes the stale episode and opens
         # the next one, which Juniper's reply then joins (episode_shadow.episode_boundary), so
         # Orion's own messages are remembered together with the replies they got.
+        await observe_shadow_episode(bus, episode_store, turn=turn, scores={}, legacy_close_reason=None)
+        return
+    if turn.initiated_by == "someone_else":
+        # The legacy windows and their scores describe Juniper's conversation. This turn is not hers.
+        logger.info("memory_turn_someone_else corr=%s episode_tracker_only", turn.correlation_id)
         await observe_shadow_episode(bus, episode_store, turn=turn, scores={}, legacy_close_reason=None)
         return
     # Boundary Fix 2: classify each turn once. sql-writer publishes this event

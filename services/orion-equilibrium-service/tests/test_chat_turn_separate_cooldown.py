@@ -45,14 +45,14 @@ async def test_chat_turn_second_fire_within_its_own_cooldown_is_dropped(monkeypa
 @pytest.mark.asyncio
 async def test_chat_turn_fire_does_not_block_other_trigger_kinds(monkeypatch):
     """The bug this fix closes: a shared cooldown timestamp would let a
-    chat_turn fire silently starve telemetry_anomaly/relational's own fires
+    chat_turn fire silently starve pulse/relational's own fires
     moments later. Separate lanes means both fire independently."""
     monkeypatch.setattr(settings, "metacog_chat_turn_cooldown_sec", 30.0)
     monkeypatch.setattr(settings, "metacog_cooldown_sec", 30.0)
     svc = _service()
 
     await svc._publish_metacog_trigger(_trigger("chat_turn"))
-    await svc._publish_metacog_trigger(_trigger("telemetry_anomaly"))
+    await svc._publish_metacog_trigger(_trigger("pulse"))
 
     assert svc.bus.publish.call_count == 2
 
@@ -71,14 +71,14 @@ async def test_other_trigger_kind_fire_does_not_block_chat_turn(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_two_non_chat_turn_kinds_still_share_the_global_cooldown(monkeypatch):
-    """Unchanged pre-existing behavior: baseline/manual/pulse/relational/
-    telemetry_anomaly still share one cooldown lane with each other."""
+    """Unchanged pre-existing behavior: baseline/manual/pulse/relational
+    still share one cooldown lane with each other."""
     monkeypatch.setattr(settings, "metacog_chat_turn_cooldown_sec", 30.0)
     monkeypatch.setattr(settings, "metacog_cooldown_sec", 30.0)
     svc = _service()
 
     await svc._publish_metacog_trigger(_trigger("relational"))
-    await svc._publish_metacog_trigger(_trigger("telemetry_anomaly"))
+    await svc._publish_metacog_trigger(_trigger("pulse"))
 
     assert svc.bus.publish.call_count == 1
 

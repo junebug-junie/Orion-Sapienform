@@ -1,15 +1,14 @@
 from __future__ import annotations
 
+import asyncio
 import logging
-import random
+from collections import OrderedDict
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
-from uuid import uuid4
+from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi import APIRouter, FastAPI, HTTPException
+from pydantic import BaseModel, Field
 
 from orion.core.bus.bus_service_chassis import ChassisConfig, Hunter
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
@@ -26,8 +25,8 @@ from orion.schemas.chat_gpt_log import ChatGptMessageV1
 from orion.schemas.social_chat import SocialRoomTurnStoredV1
 from orion.schemas.vector.schemas import EmbeddingGenerateV1, EmbeddingResultV1, VectorUpsertV1
 
-from .conn_manager import manager as tissue_ws_manager
 from .embedder import Embedder
+from .reranker import MAX_PAIRS as MAX_RERANK_PAIRS, Reranker
 from .settings import settings
 from .tissue_feed import feed_tissue, get_phi_stats
 
@@ -38,6 +37,7 @@ logging.basicConfig(
 logger = logging.getLogger(settings.SERVICE_NAME)
 
 embedder: Optional[Embedder] = None
+reranker: Optional[Reranker] = None
 hunter: Optional[Hunter] = None
 SOCIAL_ROOM_STORED_KIND = "social.turn.stored.v1"
 SOCIAL_ROOM_STORED_CHANNEL = "orion:chat:social:stored"
@@ -156,13 +156,28 @@ async def _publish_semantic_upsert(
     # a tissue-feed error must never break the real embedding/upsert
     # pipeline it rides on.
     try:
-        await feed_tissue(
-            embedding,
-            doc_id=doc_id,
-            correlation_id=str(env.correlation_id or doc_id),
-        )
+        await feed_tissue(embedding)
     except Exception as exc:
         logger.warning("OrionTissue feed failed doc_id=%s error=%s", doc_id, exc)
+
+
+# Hub sends a chat row again while it is missing from the chat table (orion/hub/chat_turn_path.py replies_to_save).
+# The tissue takes each text of a message once. A restart forgets this.
+_FED_MAX = 2000
+_fed: "OrderedDict[tuple[str, str], None]" = OrderedDict()
+
+
+def _already_fed(doc_id: str, text: str) -> bool:
+    if (doc_id, text) in _fed:
+        logger.info("chat_repeat_not_fed doc_id=%s", doc_id)
+        return True
+    return False
+
+
+def _mark_fed(doc_id: str, text: str) -> None:
+    _fed[(doc_id, text)] = None
+    while len(_fed) > _FED_MAX:
+        _fed.popitem(last=False)
 
 
 async def _handle_chat_history(env: BaseEnvelope) -> None:
@@ -205,6 +220,8 @@ async def _handle_chat_history(env: BaseEnvelope) -> None:
 
     doc_id = message.message_id or str(env.correlation_id)
 
+    if _already_fed(doc_id, text):
+        return
     try:
         embedding, _embedding_model, _embedding_dim = await embedder.embed(text)
     except Exception as exc:
@@ -212,11 +229,8 @@ async def _handle_chat_history(env: BaseEnvelope) -> None:
         return
 
     try:
-        await feed_tissue(
-            embedding,
-            doc_id=doc_id,
-            correlation_id=str(env.correlation_id or doc_id),
-        )
+        await feed_tissue(embedding)
+        _mark_fed(doc_id, text)
     except Exception as exc:
         logger.warning("OrionTissue feed failed doc_id=%s error=%s", doc_id, exc)
 
@@ -310,6 +324,8 @@ async def _handle_chat_turn(env: BaseEnvelope) -> None:
     if not (turn.prompt or turn.response):
         return
 
+    if _already_fed(doc_id, text):
+        return
     try:
         embedding, _embedding_model, _embedding_dim = await embedder.embed(text)
     except Exception as exc:
@@ -317,11 +333,8 @@ async def _handle_chat_turn(env: BaseEnvelope) -> None:
         return
 
     try:
-        await feed_tissue(
-            embedding,
-            doc_id=doc_id,
-            correlation_id=str(env.correlation_id or doc_id),
-        )
+        await feed_tissue(embedding)
+        _mark_fed(doc_id, text)
     except Exception as exc:
         logger.warning("OrionTissue feed failed doc_id=%s error=%s", doc_id, exc)
 
@@ -626,8 +639,18 @@ async def handle_envelope(env: BaseEnvelope) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global hunter, embedder
+    global hunter, embedder, reranker
     embedder = Embedder(settings)
+    if settings.VECTOR_HOST_RERANK_MODEL.strip():
+        try:
+            # Off the event loop: a first download of the weights must not stall startup work.
+            reranker = await asyncio.to_thread(
+                Reranker, settings.VECTOR_HOST_RERANK_MODEL.strip(), settings.VECTOR_HOST_RERANK_DEVICE
+            )
+            logger.info("Reranker loaded model=%s device=%s", reranker.model_name, reranker.device)
+        except Exception as exc:  # the embedder must still serve; /rerank answers 503
+            reranker = None
+            logger.error("Reranker failed to load model=%s error=%s", settings.VECTOR_HOST_RERANK_MODEL, exc)
     cfg = _cfg()
     patterns = [
         settings.VECTOR_HOST_CHAT_HISTORY_CHANNEL,
@@ -656,6 +679,8 @@ async def lifespan(app: FastAPI):
         await hunter.stop()
     if embedder:
         await embedder.close()
+    if reranker:
+        reranker.close()
 
 
 app = FastAPI(
@@ -664,31 +689,21 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# --- OrionTissue read model / EKG UI ---------------------------------------
-# New home for the "Cognitive EKG" surface (2026-07-28, spark-introspector
-# retirement). Routes are UNPREFIXED here on purpose: the operator's
-# Tailscale Serve mount (`/spark -> http://127.0.0.1:8320`) strips the
-# `/spark` prefix before forwarding -- confirmed live via
-# `/spark/spark/ui` returning 200 and `/spark/health` (an existing
-# unprefixed route) already working. Mounting this router under its own
-# `/spark` prefix double-counted that segment and 404'd every request.
-# The frontend (tissue_viz.js, index.html) is unaffected -- it derives
-# WS/fetch URLs from the browser's visible `window.location.pathname`,
-# which still shows the full `/spark/...` path regardless of how the
-# proxy forwards internally.
+# --- OrionTissue read model ---------------------------------------------------
+# Routes are UNPREFIXED on purpose: the operator's Tailscale Serve mount
+# (`/spark -> http://127.0.0.1:8320`) strips the `/spark` prefix before
+# forwarding. The old `/spark/ui` synthwave page, its `/ws/tissue` socket and
+# the `/api/test-pulse` WS smoke were retired 2026-11-25: the Hub's Cognitive
+# EKG drawer is now the Inner Sky (services/orion-hub/static/inner-sky.html),
+# which draws stored rows instead of three dials.
 spark_router = APIRouter()
-
-
-@spark_router.get("/ui")
-async def spark_ui() -> FileResponse:
-    return FileResponse("app/static/index.html")
 
 
 @spark_router.get("/api/tissue/state")
 async def spark_tissue_state() -> Dict[str, Any]:
-    """Lightweight HTTP read model, equivalent to the WS broadcast's `stats`
-    -- all four fields come straight from OrionTissue.phi() (real tensor
-    state), never injected from self-state or any other source."""
+    """Lightweight HTTP read model of OrionTissue -- all four fields come
+    straight from OrionTissue.phi() (real tensor state), never injected from
+    self-state or any other source."""
     phi_stats = get_phi_stats()
     return {
         "embedding_similarity": phi_stats.get("embedding_similarity", 0.0),
@@ -699,44 +714,7 @@ async def spark_tissue_state() -> Dict[str, Any]:
     }
 
 
-@spark_router.websocket("/ws/tissue")
-async def spark_tissue_ws(websocket: WebSocket) -> None:
-    await tissue_ws_manager.connect(websocket)
-    try:
-        while True:
-            await websocket.receive_text()
-    except WebSocketDisconnect:
-        tissue_ws_manager.disconnect(websocket)
-    except Exception as exc:
-        logger.warning("tissue websocket error: %s", exc)
-        tissue_ws_manager.disconnect(websocket)
-
-
-@spark_router.post("/api/test-pulse")
-async def spark_test_pulse() -> Dict[str, Any]:
-    """Manual WS-pipe smoke check -- broadcasts a random tissue.update frame
-    without touching real TISSUE state. Ported as-is from the old service's
-    debug endpoint (app/main.py's trigger_test_pulse); useful for verifying
-    the UI/WS wiring survived the move independent of real chat traffic."""
-    payload = {
-        "type": "tissue.update",
-        "telemetry_id": str(uuid4()),
-        "correlation_id": f"TEST-{str(uuid4())[:8]}",
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-        "stats": {
-            "embedding_similarity": random.random(),
-            "novelty_zscore": random.random(),
-            "polarity_diff": random.random(),
-            "mean_abs_activation": random.random(),
-        },
-        "metadata": {"source": "manual_test_pulse"},
-    }
-    await tissue_ws_manager.broadcast(payload)
-    return {"status": "broadcast_sent", "payload": payload}
-
-
 app.include_router(spark_router)
-app.mount("/static", StaticFiles(directory="app/static"), name="spark_static")
 
 
 @app.get("/health")
@@ -747,6 +725,33 @@ def health() -> Dict[str, Any]:
         "service": settings.SERVICE_NAME,
         "bus_connected": bus_connected,
     }
+
+
+class RerankRequest(BaseModel):
+    query: str
+    documents: List[str] = Field(default_factory=list)
+
+
+class RerankResult(BaseModel):
+    model: str
+    # Raw cross-encoder logits, one per document, in request order. Higher = better fit.
+    scores: List[float]
+
+
+@app.post("/rerank", response_model=RerankResult)
+async def rerank_endpoint(request: RerankRequest) -> RerankResult:
+    """Score (query, document) pairs with the local cross-encoder (app/reranker.py)."""
+    if reranker is None:
+        raise HTTPException(status_code=503, detail="Reranker unavailable")
+    if not request.query.strip():
+        raise HTTPException(status_code=400, detail="Missing query")
+    if len(request.documents) > MAX_RERANK_PAIRS:
+        raise HTTPException(status_code=400, detail=f"At most {MAX_RERANK_PAIRS} documents")
+    if reranker.busy:
+        # Callers time out in seconds; queueing behind abandoned work only makes every turn late.
+        raise HTTPException(status_code=503, detail="Reranker busy")
+    scores = await reranker.score(request.query, request.documents)
+    return RerankResult(model=reranker.model_name, scores=scores)
 
 
 @app.post("/embedding", response_model=EmbeddingResultV1)

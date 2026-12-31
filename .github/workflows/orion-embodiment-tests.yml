@@ -4,6 +4,8 @@ name: orion-embodiment tests (AI Town sessions + the session timer)
 on:
   pull_request:
     paths:
+      - 'orion/grammar/output_used_families.py'   # act-open helper (#3953 Patch 1b)
+      - 'config/grammar/**'
       - 'services/orion-embodiment/**'
       - 'orion/embodiment/town_sessions.py'
       - 'orion/embodiment/tests/test_town_sessions.py'
@@ -12,19 +14,35 @@ on:
       - 'orion/self_monitor/view.py'
       - 'orion/self_monitor/adapters.py'
       - 'orion/grammar/acts.py'
+      - 'orion/physiology/run_cap_override.py'
+      - 'orion/schemas/physiology_run_cap.py'
+      - 'config/physiology/run_cap_overrides.yaml'
       - '.github/workflows/orion-embodiment-tests.yml'
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   embodiment:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
-          python-version: '3.12'
+          python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: services/orion-embodiment/requirements.txt
       - run: pip install -r services/orion-embodiment/requirements.txt pytest pytest-asyncio
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: services/orion-embodiment/requirements.txt
       - name: Service tests (session controller, timer, /health)
         working-directory: services/orion-embodiment
         env:

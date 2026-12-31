@@ -30,7 +30,7 @@
 -- SELECT only.
 --
 -- Apply (from the host):
---   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney \
+--   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney \
 --     < scripts/sql/2026-10-02_grant_orion_readonly_gpu_pool.sql
 
 BEGIN;

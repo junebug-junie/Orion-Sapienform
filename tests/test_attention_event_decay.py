@@ -29,11 +29,31 @@ from orion.attention.world_first import (
 from orion.schemas.attention_frame import PredictionErrorMagnitudeV1
 from orion.substrate.prediction_error_magnitude import compute_prediction_error_magnitude
 
+
+# node:substrate.execution was retired 2026-11-24 (#3576). Its role here (a live event-written level
+# body node) is played by the test-only EVENT_BODY probe from tests/fixtures/self_readings_history.py.
+import importlib.util as _probe_ilu  # noqa: E402
+from pathlib import Path as _ProbePath  # noqa: E402
+
+_probe_spec = _probe_ilu.spec_from_file_location(
+    "self_readings_history_probe_test_attention_event_decay",
+    _ProbePath(__file__).resolve().parents[1] / "tests" / "fixtures" / "self_readings_history.py",
+)
+_probe_fx = _probe_ilu.module_from_spec(_probe_spec)
+_probe_spec.loader.exec_module(_probe_fx)
+EVENT_BODY = _probe_fx.EVENT_BODY
+
+
+@pytest.fixture(autouse=True)
+def _install_probe_glossary(monkeypatch):
+    _probe_fx.install_probe_glossary(monkeypatch)
+
+
 NOW = datetime(2026, 10, 10, 5, 51, 3, tzinfo=timezone.utc)
-# The live case was node:substrate.codebase (retired 2026-11-13); execution is the
+# The live case was node:substrate.codebase (retired 2026-11-13), then execution (retired 2026-11-24); the probe is the
 # same event-written level shape ("only written when a batch carried ...").
-CODEBASE = "node:substrate.execution"
-BIOMETRICS = "node:substrate.biometrics"
+CODEBASE = EVENT_BODY
+BIOMETRICS = "node:prediction.body_joint"  # per-tick body rival (biometrics retired 2026-11-18, #3575)
 
 # A codebase-shaped week: written every 15 min, 91% exact zeros.
 _WEEK = [NOW - timedelta(minutes=15 * i) for i in range(1, 672)]
@@ -63,27 +83,40 @@ def _level(node_id: str, pct: float, *, age: float = 20.0, value: float = 0.3):
 
 def test_event_written_set_comes_from_glossary_semantics() -> None:
     expected = {
-        "node:substrate.execution": True,   # designed_sparse, "only written when a batch carried..."
+        # Test-only probes (installed by the autouse fixture): node:substrate.execution's shape
+        # (retired 2026-11-24, #3576) and biometrics' per-tick shape (retired 2026-11-18, #3575).
+        EVENT_BODY: True,   # designed_sparse, "only written when a batch carried..."
+        _probe_fx.CONTINUOUS_BODY: False,  # per_tick, carried forward between samples
         # event_gated: one write per settled chat turn (2026-11-13; replaced node:substrate.chat).
         "node:prediction.chat_turn": True,
         # designed_sparse, "only written as 1.0 at a strain news event, then carried unwritten"
         # for the orienting window: the 1.0's age is the event's age.
         "node:substrate.strain": True,
+        "node:substrate.feeling": True,  # same shape: 1.0 at a feeling news event, then carried
         "node:substrate.cabinet": False,    # designed_sparse but rewritten every 30 s tick
-        "node:substrate.perception": False,  # "written as 0.0 every tick"
-        "node:substrate.perception_walkway": False,  # walkway camera, same "written as 0.0 every tick"
+        "node:substrate.perception": False,  # scene change, "per-tick writer" (PE retire Patch 3)
+        "node:substrate.perception_walkway": False,  # walkway camera, same per-tick writer
         "node:substrate.street": False,  # designed_sparse, "written every tick while measurable"
-        "node:substrate.biometrics": False,  # per_tick
+        "node:substrate.room_arrival": False,  # same shape: fades itself while held, 0.0 every tick after
         # per_tick, "written once per gated forecast outcome": a 30-min state, not an event, so no
         # orienting-window fade (its ~5 min write gap would otherwise read as past the window).
         "node:prediction.room": False,
         "node:prediction.body": False,
+        # Family A joint surprise (#3575, successor of node:substrate.biometrics): same, per scored bucket.
+        "node:prediction.body_joint": False,
+        "node:prediction.room_joint": False,
+        # Walkway rhythm forecast surprise (PE retire Patch 4): written once per scoring pass.
+        "node:prediction.street_rhythm": True,
     }
     from orion.field.channel_glossary import load_glossary
 
+    from orion.prediction.signal_history_sql import HISTORY_GLOSSARY_CHANNELS
+
+    # Each node is described under its own channel: prediction_error, alarm (PE retire Patch 2)
+    # or scene_change (Patch 3).
     pe_nodes = {
         e.node for e in load_glossary()["entries"]
-        if e.channel == "prediction_error" and e.node
+        if e.channel in HISTORY_GLOSSARY_CHANNELS and e.node
     }
     # Every node-qualified PE entry is classified on purpose here.
     assert pe_nodes == set(expected)
@@ -173,11 +206,11 @@ def test_a_fresh_event_is_not_penalised_against_a_per_tick_rival() -> None:
     m = PredictionErrorMagnitudeV1(
         value=1.0, age_sec=30, percentile_now=0.965, n_readings_7d=1000, band="high", trend="flat"
     )
-    ex = node_candidate(node_id="node:substrate.execution", label="x", magnitude=m, observed_at=NOW, now=NOW,
+    ex = node_candidate(node_id=EVENT_BODY, label="x", magnitude=m, observed_at=NOW, now=NOW,
                         history_values=[0.0] * 900 + [0.5] * 65 + [1.0] * 35)
     rival = _level(BIOMETRICS, 0.975)   # a live per-tick level (bus_synaptic retired 2026-11, #3201)
     assert judge_candidate(rival).eligible   # the rival really competes
-    assert rank_candidates([rival, ex]).winner.candidate.source_id == "node:substrate.execution"
+    assert rank_candidates([rival, ex]).winner.candidate.source_id == EVENT_BODY
 
 
 def test_a_fading_event_yields_to_a_fresh_body_alarm() -> None:
@@ -210,7 +243,7 @@ def test_a_storm_that_keeps_writing_stays_eligible() -> None:
         for probe in (5, 70, 134):
             now = t + timedelta(seconds=probe)
             m = compute_prediction_error_magnitude(value=1.0, observed_at=t, history=hist, now=now)
-            c = node_candidate(node_id="node:substrate.execution", label="e", magnitude=m,
+            c = node_candidate(node_id=EVENT_BODY, label="e", magnitude=m,
                                observed_at=t, now=now, history_values=[v for _, v in hist])
             assert judge_candidate(c).eligible, (k, probe)
         t += timedelta(seconds=135)
@@ -231,7 +264,7 @@ def test_a_storm_still_wins_against_a_per_tick_rival_after_every_write() -> None
         for probe in range(5, 135, 10):
             now = t + timedelta(seconds=probe)
             m = compute_prediction_error_magnitude(value=1.0, observed_at=t, history=hist, now=now)
-            c = node_candidate(node_id="node:substrate.execution", label="e", magnitude=m,
+            c = node_candidate(node_id=EVENT_BODY, label="e", magnitude=m,
                                observed_at=t, now=now, history_values=[v for _, v in hist])
             r = rank_candidates([c, rival])
             assert any(v.candidate is c for v in r.eligible)

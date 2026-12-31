@@ -8,7 +8,7 @@ at most an hour, and for each window:
    ``generated_at`` in ``[lo, hi)`` and every event whose available time is in ``[lo, hi)``;
 2. probes ``[lo - late_probe, lo)`` for rows that were not there when that window was read
    (absent from ``temporal_self_event``): late rows. They go into the same ``fold`` call, where the
-   reducer counts them (``skipped_at_or_before_watermark``) and never folds them, and they are
+   reducer counts them (``skipped_at_or_before_watermark``) and never folds them (a pursuit's late ending still closes its arc), and they are
    stored with ``late_unfolded = true`` so each is counted exactly once;
 3. ONE ``fold`` with ticks and events together, ``advance_clock(hi)``, ``build_frame(hi)``,
    ``drain_closed_days`` (the reducer's documented contract);
@@ -24,6 +24,7 @@ No LLM, no bus publish, no consumer (patch 4 adds the stance cue and the metacog
 from __future__ import annotations
 
 import asyncio
+import bisect
 import logging
 import time
 from dataclasses import dataclass, field
@@ -35,21 +36,42 @@ from orion.temporal_self import ReducerConfig, advance_clock, build_frame, drain
 from orion.temporal_self.body import NO_BODY_KINDS, body_window, summarize_body
 from orion.temporal_self.day import day_id_for, day_window
 
+from orion.temporal_self.now import SOURCE_HISTORY, magnitude, salience_of
+
 from app.temporal_self_sources import available_at
-from app.temporal_self_store import StaleWriterError, WindowWrite, pack_state
+from app.temporal_self_store import StaleWriterError, WindowWrite, pack_state, stored_shape
 
 logger = logging.getLogger("orion-durable-runs.temporal_self_chronicle")
 
 MAX_WINDOW_SEC = 3600.0       # one window reads at most an hour of rows
 MAX_WINDOWS_PER_STEP = 48     # first-boot backfill (~1.5 days) finishes in one step
 LATE_PROBE_SEC = 1800.0       # rows written up to 30 min after their window was read are counted
+# Kinds whose stored event may be revised in place when its source row changes (issue #4788): a re-read with a moved
+# available time is not folded again, but it still goes to the store, whose INSERT_EVENT_SQL revision branch decides
+# whether the words changed. Every other kind keeps the moved-row guard (dropped, counted in moved_total).
+# choice_sitting (issue #5348): a pick stored after its sitting was, so the sitting is whole now.
+# name_correction, who_told: Juniper took back what she said, and the stored words must not go on saying it.
+# autopilot_turn: a reply that was saved after its turn was marked dead.
+REVISABLE_KINDS = frozenset({"embodied_action", "choice_sitting", "name_correction", "who_told", "autopilot_turn"})
 LATE_PROBE_OVERRIDES = {
-    # episode_memory rows land a median 13 h (max 48 h) after occurred_at (live 10-10).
-    "memory_episode": 3 * 86400.0,
+    # episode_memory needs none: it is read by its write time and folds when it lands (#3400).
     # A visual attempt reads `active` until it finishes; `abandoned` lands a median 5,398 s
     # (max 5,408 s, 31 of 31 live) after started_at, its time column. Review finding: with a
     # 30-min probe these vanished uncounted.
     "visual_deferral": 3 * 3600.0,
+    # The daily census row is written by the measure pass, which runs at boot and then every 24 h from boot, not
+    # at a fixed hour. Its row is keyed on the 07:00Z window end, so it can land up to ~24 h after that time
+    # (live 2026-12-09: boot at 09:56Z, row ~3 h late, outside the 30-min probe, never read). 26 h covers a
+    # full interval plus the pass's own run time.
+    "rhythm_measure": 26 * 3600.0,
+    # A lost ending would leave a pursuit's arc open for good (orion/temporal_self/arcs.py _close_late_pursuit).
+    "pursuit_moment": 26 * 3600.0,
+    # After an outage Hub closes a turn's lines late, and dates them by the saved reply or the turn's own row, not by the clock.
+    "autopilot_turn": 26 * 3600.0,
+    # A way whose turn is not judged yet is held for up to 24 h (orion/ways/moments.py HOLD_FOR), then read here.
+    "way_moment": 26 * 3600.0,
+    # Juniper told Orion who somebody was. No later row says it again, so an outage or a missing right must not cost the moment.
+    "who_told": 14 * 86400.0,
 }
 # Stop starting new windows after this much wall time in one step (first-boot backfill then
 # spans several steps instead of holding the regulate thread).
@@ -104,13 +126,85 @@ def _log_street(prev: TemporalSelfStateV1, arcs: list[TemporalSelfArcV1], events
                     ",".join(e.source_ref for e in capped[:10]))
 
 
+class SalienceBook:
+    """Salience at insert (Orion's now, integration patch 1): each kind with a declared magnitude
+    (``config/integration/organs.yaml``) keeps its last 30 days of magnitudes in memory, loaded once per
+    kind from ``temporal_self_event`` (``load(kind, since)`` -> stored-shape rows) and extended only after
+    a window commits. A new event is scored against the same kind's events strictly before it, including
+    earlier events of the same window. Use counts never enter: salience is the source's own magnitude.
+
+    The scoring itself runs off the event loop (``asyncio.to_thread``; gpu_wait holds ~30k events in 30
+    days) over a time-sorted history cut by ``bisect``. A failed history read leaves the kind unloaded (it
+    is retried next window) and the caller stores NULL salience: salience never stalls the chronicle."""
+
+    def __init__(self, rules: dict[str, str], load: Callable[[str, datetime], Any]) -> None:
+        self._rules = dict(rules)
+        self._load = load
+        self._hist: dict[str, dict[str, tuple[datetime, float]]] = {}
+
+    async def score(self, events: list[TemporalSelfEventV1], now: datetime
+                    ) -> tuple[dict[str, Optional[float]], dict[str, dict[str, tuple[datetime, float]]]]:
+        """Saliences for ``events`` and the pending history additions (``commit`` them after the write)."""
+        for kind in sorted({e.source_kind for e in events if e.source_kind in self._rules} - set(self._hist)):
+            rows = await self._load(kind, now - SOURCE_HISTORY - timedelta(days=1))
+            rule = self._rules[kind]
+
+            def build(rows=rows, rule=rule) -> dict[str, tuple[datetime, float]]:
+                book: dict[str, tuple[datetime, float]] = {}
+                for r in rows:
+                    m = magnitude(rule, r)
+                    if m is not None:
+                        book[str(r["event_id"])] = (r["occurred_at"], m)
+                return book
+
+            self._hist[kind] = await asyncio.to_thread(build)
+        return await asyncio.to_thread(self._score, events)
+
+    def _score(self, events: list[TemporalSelfEventV1]
+               ) -> tuple[dict[str, Optional[float]], dict[str, dict[str, tuple[datetime, float]]]]:
+        out: dict[str, Optional[float]] = {}
+        pending: dict[str, dict[str, tuple[datetime, float]]] = {}
+        series: dict[str, list[tuple[datetime, float]]] = {}
+        for e in sorted(events, key=lambda x: (x.occurred_at, x.event_id)):
+            rule = self._rules.get(e.source_kind)
+            if rule is None:
+                continue
+            book = self._hist[e.source_kind]
+            if e.event_id in book:  # already stored (a re-read): its stored row keeps its salience
+                continue
+            hist = series.get(e.source_kind)
+            if hist is None:
+                hist = series[e.source_kind] = sorted(book.values(), key=lambda v: v[0])
+            m = magnitude(rule, stored_shape(e))
+            lo = bisect.bisect_left(hist, e.occurred_at - SOURCE_HISTORY, key=lambda v: v[0])
+            hi = bisect.bisect_left(hist, e.occurred_at, key=lambda v: v[0])
+            out[e.event_id] = salience_of(m, e.occurred_at, hist[lo:hi])
+            new = pending.setdefault(e.source_kind, {})
+            if m is not None and e.event_id not in new:
+                new[e.event_id] = (e.occurred_at, m)
+                bisect.insort(hist, (e.occurred_at, m), key=lambda v: v[0])
+        return out, pending
+
+    def commit(self, pending: dict[str, dict[str, tuple[datetime, float]]], now: datetime) -> None:
+        cut = now - SOURCE_HISTORY - timedelta(days=1)
+        for kind, rows in pending.items():
+            book = self._hist.setdefault(kind, {})
+            book.update(rows)
+            for k in [k for k, (t, _) in book.items() if t < cut]:
+                del book[k]
+
+
 def _needs_body(a: TemporalSelfArcV1) -> bool:
     return a.status == "closed" and a.body is None and a.kind not in NO_BODY_KINDS
 
 
 class Chronicler:
-    def __init__(self, *, store: Any, reader: Any, cfg: ChronicleConfig, now: Callable[[], datetime]) -> None:
+    def __init__(self, *, store: Any, reader: Any, cfg: ChronicleConfig, now: Callable[[], datetime],
+                 salience: Optional[SalienceBook] = None,
+                 committed: Optional[Callable[[list[TemporalSelfEventV1], datetime], None]] = None) -> None:
         self._store = store
+        self._committed = committed  # told what a window stored, after its commit (app/prime_presence.py)
+        self._salience = salience
         self._reader = reader
         self._cfg = cfg
         self._now = now
@@ -125,6 +219,7 @@ class Chronicler:
         self.windows = 0
         self.late_total = 0
         self.moved_total = 0
+        self.revision_candidates_total = 0   # moved REVISABLE_KINDS rows sent to the store's revision branch
         self.days_closed: list[str] = []
         self.reset_reason: Optional[str] = None
         self.last_error: Optional[str] = None
@@ -188,7 +283,9 @@ class Chronicler:
         self.steps += 1
         return self.summary(now, windows=n)
 
-    async def _late(self, lo: datetime) -> list[TemporalSelfEventV1]:
+    async def _late(self, lo: datetime) -> tuple[list[TemporalSelfEventV1], list[TemporalSelfEventV1]]:
+        """Rows that became visible after their window was read: (never stored -> fold late, stored
+        revisable rows whose available time moved -> store-only revisions)."""
         assert self._origin is not None
         found: dict[str, TemporalSelfEventV1] = {}
         plo = max(lo - timedelta(seconds=self._cfg.late_probe_sec), self._origin)
@@ -201,34 +298,46 @@ class Chronicler:
                 _, cands = await self._reader.read(klo, plo, ticks=False, kinds=[kind])
                 found.update((e.event_id, e) for e in cands)
         if not found:
-            return []
+            return [], []
         stored = await self._store.stored_available(found)
-        return [found[i] for i in sorted(set(found) - set(stored))]
+        revisions = [found[i] for i in sorted(stored) if found[i].source_kind in REVISABLE_KINDS
+                     and stored[i] != available_at(found[i])]
+        return [found[i] for i in sorted(set(found) - set(stored))], revisions
 
-    async def _drop_moved(self, events: list[TemporalSelfEventV1]) -> list[TemporalSelfEventV1]:
+    async def _drop_moved(self, events: list[TemporalSelfEventV1]
+                          ) -> tuple[list[TemporalSelfEventV1], list[TemporalSelfEventV1]]:
         """An in-window event that is already stored had its available time moved later after it
         was folded (e.g. an upsert that rewrites ``completed_at``): folding it again would count
         it twice under a new order key. A re-fold after a reset reads the same rows at the SAME
-        available time, so those still fold."""
+        available time, so those still fold.
+
+        Returns (events to fold, store-only revisions). A moved REVISABLE_KINDS row (a drive whose
+        witness or late ack landed after it was stored) is never folded again, but it is written so
+        the store's revision branch can update the stored words (issue #4788, PR #4797 review)."""
         if not events:
-            return events
+            return events, []
         stored = await self._store.stored_available(e.event_id for e in events)
-        moved = [e for e in events if e.event_id in stored and stored[e.event_id] != available_at(e)]
+        moved_all = [e for e in events if e.event_id in stored and stored[e.event_id] != available_at(e)]
+        revisions = [e for e in moved_all if e.source_kind in REVISABLE_KINDS]
+        moved = [e for e in moved_all if e.source_kind not in REVISABLE_KINDS]
+        if moved_all:
+            ids = {e.event_id for e in moved_all}
+            events = [e for e in events if e.event_id not in ids]
         if moved:
             self.moved_total += len(moved)
             logger.warning("temporal_self_moved_rows count=%d ids=%s", len(moved),
                            ",".join(e.event_id for e in moved[:5]))
-            ids = {e.event_id for e in moved}
-            events = [e for e in events if e.event_id not in ids]
-        return events
+        return events, revisions
 
     async def _window(self, lo: datetime, hi: datetime, now: datetime) -> None:
         cfg = self._cfg.reducer
         prev = self._state
         assert prev is not None
         ticks, events = await self._reader.read(lo, hi)
-        events = await self._drop_moved(events)
-        late = await self._late(lo)
+        events, revisions = await self._drop_moved(await self._store.allowed(events))
+        late, late_revisions = await self._late(lo)
+        late = await self._store.allowed(late)
+        revisions = list({e.event_id: e for e in revisions + late_revisions}.values())
 
         def reduce():
             # Pure and CPU-bound (deep copies of a state up to ~1.2 MB, p95 0.23 s per window
@@ -244,13 +353,27 @@ class Chronicler:
             arcs.update((a.arc_id, a) for a in d.arcs)
         await self._attach_bodies([a for a in arcs.values() if _needs_body(a)], events + late)
         state_gz = await asyncio.to_thread(pack_state, s)
+        salience: dict[str, Optional[float]] = {}
+        pending: dict = {}
+        if self._salience is not None:
+            try:
+                salience, pending = await self._salience.score(events + late, now)
+            except Exception:  # noqa: BLE001 - salience is never worth a stalled chronicle: NULL this window
+                logger.warning("temporal_self_salience_failed window_lo=%s: stored NULL", lo.isoformat(), exc_info=True)
+                salience, pending = {}, {}
         await self._store.commit_window(WindowWrite(
             state=s, watermark=hi, frame=frame, events=events, late_events=late, arcs=list(arcs.values()),
-            days=days, now=now, origin=self._origin, expected_prev=self._stored_watermark, state_gz=state_gz))
+            days=days, now=now, origin=self._origin, expected_prev=self._stored_watermark, state_gz=state_gz,
+            salience=salience, revisions=revisions))
+        if self._committed is not None:
+            self._committed(events + late, now)
+        if self._salience is not None:
+            self._salience.commit(pending, now)
         self._state, self._watermark, self._stored_watermark = s, hi, hi
         self.frame = frame
         self.windows += 1
         self.late_total += len(late)
+        self.revision_candidates_total += len(revisions)
         for d in days:
             self.days_closed.append(d.day_id)
             logger.info("temporal_self_day_closed day=%s arcs=%d", d.day_id, len(d.arcs))
@@ -258,6 +381,11 @@ class Chronicler:
         if late:
             logger.info("temporal_self_late_rows window_lo=%s count=%d kinds=%s", lo.isoformat(), len(late),
                         ",".join(sorted({e.source_kind for e in late})))
+        if revisions:
+            # A durable trace of the revision path (issue #4788): revision_candidates_total resets on restart.
+            # A candidate is sent to the store; the store's _REVISED test decides whether the words change.
+            logger.info("temporal_self_revision_rows window_lo=%s count=%d ids=%s", lo.isoformat(), len(revisions),
+                        ",".join(e.event_id for e in revisions[:5]))
 
     async def _attach_bodies(self, arcs: list[TemporalSelfArcV1], window_events: list[TemporalSelfEventV1]) -> None:
         """One read per group of nearby arcs; ``body`` is set in place (on the state's arc or the
@@ -316,5 +444,8 @@ class Chronicler:
     def health(self) -> dict:
         now = self._now().astimezone(timezone.utc)
         return dict(self.summary(now, windows=self.windows), steps=self.steps, windows_total=self.windows,
-                    late_total=self.late_total, moved_total=self.moved_total, days_closed=self.days_closed[-7:], reset_reason=self.reset_reason,
-                    origin=self._origin.isoformat() if self._origin else None, last_retention=self.last_retention)
+                    late_total=self.late_total, moved_total=self.moved_total, events_refused=dict(list(self._store.refused.items())[-5:]),
+                    events_refused_total=len(self._store.refused),
+                    revision_candidates_total=self.revision_candidates_total, days_closed=self.days_closed[-7:], reset_reason=self.reset_reason,
+                    origin=self._origin.isoformat() if self._origin else None, last_retention=self.last_retention,
+                    ways=getattr(self._reader, "ways_receipt", None))

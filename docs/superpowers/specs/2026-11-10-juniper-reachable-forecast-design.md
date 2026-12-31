@@ -117,11 +117,200 @@ the log covered < 90 % is left out of training, and an uncovered origin serves t
    Claude typing: provenance `orion/dev_economics/claude_code_ingest.py` (human typed turns only, compact
    summaries and tool echoes excluded); live: 1,559 non-empty windows since 08-14, writing every ~15 min.
 
-## Next: Hub attention sensor (separate PR, Juniper's idea 2026-11-10)
+## Hub attention joins the model (2026-11-25, #3578)
 
-A minute is recorded when the Hub page is visible, focused, and had input in the last 2 min. No
-history exists, so it records first; it joins the model after ~2 weeks of live data pass the metric
-gate.
+The sensor (orion-hub #3179) records a minute when the Hub page is visible, focused, and had input in
+the last 2 min (`services/orion-hub/static/js/hub-attention-tracker.js`, written by
+`services/orion-hub/scripts/hub_attention_routes.py` into `hub_attention_minute`). First row
+2026-11-11 03:22Z.
+
+Inputs (`app/reachable.py`, `features`):
+
+- `hub_lt15m`: an attended minute in `[h - 15 min, h)`. A minute row is stamped at its start, so the
+  minute is wholly before the origin. Prior +1.0, strength 1 (Juniper: looking at the Hub means reachable).
+- `hub_15_60m`: an attended minute in `[h - 60 min, h - 15 min)` and none in the last 15. Prior +0.5,
+  strength 1.
+- `hub_unknown`: the hour's 60 min window starts before the sensor's first minute. Both hub inputs are
+  0 there. Prior 0.0, strength 1. These hours are NOT dropped from training (unlike the typing log's
+  coverage mask): that would drop ~3 months of every other rule's data.
+- Any client counts (desktop 1,445 minutes, mobile 6). A Hub that is down reads as "not looking",
+  which is honest: she cannot look at a Hub that is down.
+- Stored per forecast in `prediction_reachable_forecast.features` (jsonb; no migration).
+
+Metric gate:
+
+1. Provenance: the tracker above; one beat per minute at second :30, one row per (minute, client).
+2. Independence: separate sensor from chat_message (the outcome) and the Claude typing log. Not
+   independent of the outcome in spirit (she messages Orion from the Hub), which is why the window is
+   strictly before the origin and the test is "next hour", not "this minute".
+3. Theory: Juniper's rule, and the plain mechanism: she messages Orion through the Hub, so a Hub in
+   view is the strongest available "she is at the keyboard and near Orion" signal.
+4. Live sanity (Juniper's check, 2026-11-25): 1,448 minutes over 15 days, ~1 beat/minute (no double
+   count), 0 minutes 03:00-10:00 Denver: it rests at 0 when she is asleep.
+5. Existing mechanism: none in this forecast; `hub_attention_minute` had no reader in prediction.
+6. Reversibility: three columns of the design matrix and two store reads; delete them.
+
+Evidence before the build (Juniper's stacked check, 2026-11-25): hub features stacked on the LIVE served p
+of 334 settled forecasts, trained on earlier days only:
+
+| | all hours | cold hours |
+|---|---|---|
+| message rate, hub < 15 min vs not | 52 % vs 9 % | 27 % vs 7 % |
+| message rate, hub 15-60 min vs not | 31 % vs 14 % | 30 % vs 5 % |
+| held-out log loss, with hub vs served | 0.3156 vs 0.3500 | 0.2345 vs 0.2620 |
+| gap/day (se), P(helps) | -0.034 (0.016), 0.97 | -0.039 (0.018), 0.97 |
+
+Full fit: hub < 15 min +1.35, hub 15-60 min +0.79 log-odds.
+
+Replay after the build (`evals/run_reachable_replay_eval.py`, 07-31..11-25, 2,814 hours, 115 with a
+message; `--no-hub` for before):
+
+| | before (no hub) | after (hub) |
+|---|---|---|
+| all: log loss model / state / base | 0.1124 / 0.1156 / 0.1623 | 0.1096 / 0.1156 / 0.1623 |
+| all: vs base gap/day (se), P | -0.050 (0.019), 0.99 | -0.052 (0.021), 0.99 |
+| all: vs state gap/day (se), P | -0.003 (0.005), 0.74 | -0.006 (0.006), 0.84 |
+| cold: log loss model / state / base | 0.0708 / 0.0733 / 0.0709 | 0.0700 / 0.0733 / 0.0709 |
+| cold: vs base gap/day (se), P | -0.0001 (0.004), 0.52 | -0.0017 (0.004), 0.65 |
+
+Over ~117 days, ~103 have no sensor, so the whole-history numbers barely move. The fair comparison is
+the same origins with and without hub, over the sensor's full days (`hub_paired` in the replay output; each origin refit from scratch, data
+before it only):
+
+| `hub_paired`, 11-11 00:00 .. 11-25 00:00 Denver (14 full days) | hours / msgs | loss with hub vs without | gap/day (se), P(hub better) |
+|---|---|---|---|
+| all | 336 / 56 | 0.3220 vs 0.3500 | -0.028 (0.021), 0.90 |
+| cold | 235 / 18 | 0.2587 vs 0.2679 | -0.013 (0.011), 0.87 |
+
+Last 7 of those days alone (scratch split of the same rows): all -0.054 (se 0.023, P 0.97), cold -0.027
+(se 0.013, P 0.95).
+
+The first week is about level (the hub coefficients sit at the prior with little sensor data behind
+them); the second week is where it pays. `hub_paired` starts at the first full Denver day, so a 2-hour
+stub day cannot swing a day mean. Coefficients at 2026-11-25 06:00Z: hub < 15 min
++1.29, hub 15-60 min +0.68, hub_unknown -0.34. Juniper's direction holds; the data put the 15-60 min
+rule a bit above her +0.5.
+
+## Caveats raised by Orion on #3927 (2026-11-25)
+
+Checked against live data on 2026-11-25:
+
+- **Hub downtime does not explain the lift.** orion-hub restarted 5 times in the 14 sensor days, 93 s in total. Of 108 messages since 11-11, 107 had an attended Hub minute in the 60 min before them: she messages through the Hub.
+- **Composing spill.** In warm hours with Hub attention, 8 of 29 message hours have their first message in the first 5 min of the hour. Typing that starts before the hour can count as "looking". Cold hours with Hub attention: 0 of 3, so the cold lift is not spill, but n = 3. Tracked in #3945.
+- **The "last 7 days" split was post hoc.** It was chosen after the 14-day means were seen. The live test of the Hub inputs, with its bar stated in advance, is #3945.
+- **hub_unknown is an era marker.** It is 1 for every pre-11-11 hour and 0 for every live origin, so it acts as an era intercept: it absorbs the base-rate gap between the summer and November. The other coefficients are still pooled across both eras; the 60-day half-life limits how much the summer counts.
+- **The sensor measures "the Hub is in focus and touched in the last 2 min".** It does not measure reading. A Hub on a second monitor, or reading without input, reads as "not looking".
+- **The table holds one row per (minute, client).** The primary key is (minute, client). On 11-25: 1,489 rows = 1,489 distinct minutes (desktop 1,483, mobile 6, no minute on both); 5 rows had 2 beats (two tabs). The service reads DISTINCT minute.
+- **Outreach feedback loop.** A reply to Orion's outreach is a positive label. Before outreach timing consumes this forecast, the loop must be broken: #3944. Built 2026-12-22 (PR #4539): each row also stores `p_no_outreach`, the same model refit without the past hours Orion's unsolicited messages touched. **Outreach timing reads `orion/prediction/outreach_timing.py: outreach_timing_p` and never `p`.** About a quarter of her known replies arrive too late for the mask and still train it. `tests/test_reachable_forecast_readers.py` fails on any new unexplained reader of this forecast. Spec: `2026-12-06-reachable-outreach-confound-design.md`.
+- **What the live Hub test decides (#3945).** It decides nothing about the forecast: the Hub inputs are Juniper's rule and stay in. It decides whether the Hub inputs may be cited as helping, by Orion, by outreach, or by any reader of the number. A reader who acts on p should treat the Hub part as unproven until #3945 reads.
+- **How big an effect the live test can see.** At 14 live days the daily gap SE is about 0.02 nats/day (replay: 0.021 all hours, 0.011 cold). A true gain of about 0.03 nats/day (the replay's all-hours size) reads P(better) of about 0.9. To read P(better) above 0.97, the gain must be about 2 SE, i.e. 0.04. A gain under 0.015 cannot be told from zero at 14 days. Stopping rule: read at 14 and at 28 live days after #3945 deploys; the 28-day read is final. P below 0.5 means that on average the Hub inputs made the forecast worse.
+- **Composing spill, measured both ways (342 hours, 11-11..11-25).** (a) End the Hub window 5 min before the origin ([h-20m, h-5m)): 6 of 62 Hub hours flip off, 2 of them with a message; the message rate with the Hub on stays 49% vs 9% off. (b) Drop hours whose first message lands in the first 5 min: 9 hours removed. #3945 uses (a), because it changes the input rather than discarding outcomes, and re-runs the 14-day paired comparison for its own number.
+- **How much the live era counts.** With the 60-day half-life, the 14 live days carry about 20% of the training weight (310 of 1,540 weighted hours); the ~103 pre-sensor days carry 80%. The live era becomes the majority after about 46 live days (around 2026-12-27).
+- **What it adds where outreach aims: in hours with no recent Hub attention, it adds almost nothing.** Those hours have a 9% message rate (7% in cold hours), and the forecast cannot yet tell which of them she will break. What it can say there is "low" and "lower at night, weekend mornings and Mondays", Juniper's rules.
+- **Orion's read access.** orion_readonly had no grant on hub_attention_minute or prediction_reachable_forecast, so Orion could not check any of these numbers. The grant file is scripts/sql/2026-11-25_grant_orion_readonly_reachable_tables.sql, applied by hand.
+- **When family B item 1 counts as done.** It is done when the forecast is live and graded (true since 11-10), the Hub inputs are live (true since 11-25), and #3945's 28-day read is recorded, whatever it says. A number is required only of a consumer: outreach timing must state its own bar on cold prob_better before it reads the forecast, and the number it reads is `p_no_outreach` (see the outreach feedback loop above), not p.
+
+## Re-read at 22 live days (2026-12-01)
+
+Live grade from `GET :8132/reachable`, read 2026-12-01 10:53Z: 482 settled hours over 22 local days,
+82 hours with a message.
+
+- **All hours.** Log loss 0.357 vs base rate 0.549. Gap -0.237 nats/day, SE 0.055, P(better) 0.9998.
+  Against the state-only model: gap -0.057, SE 0.025, P 0.98. The rules add something beyond "how long
+  since her last message".
+- **Cold hours** (no message in the prior 3 h; 327 hours, 26 with a message). Log loss 0.260 vs 0.288.
+  Gap -0.039, SE 0.027, P(better) 0.92. Against state: P 0.95. This is the first live cold-hour skill.
+  It is small: about 0.04 nats per day.
+- **Calibration.** The top bin is right (said 0.56, saw 0.55, n 56). The middle is timid: said 0.035,
+  saw 0.114 (n 79); said 0.085, saw 0.123 (n 155); said 0.31, saw 0.54 (n 39). The bottom bin said
+  0.004 and saw 0.013 (2 of 153). The model under-states her chance of messaging in the middle of its
+  range. Not refit on the replay; the decision waits for more live rows (see "Next").
+
+## The live Hub arm (#3945, 2026-12-01)
+
+- Every hourly row stores `p_no_hub`: the same model, refit at the same origin from the same rows,
+  without the three Hub columns (`manual_migration_prediction_reachable_forecast_v2.sql`, nullable).
+  When the served model falls back to the state model, `p_no_hub` falls back with it, so those hours
+  grade as a true tie. When only the no-Hub fit fails, `p_no_hub` is NULL and the hour is left out.
+- The arm drops only the two looking inputs. `hub_unknown` stays in both: it is an era flag (1 before
+  the sensor, 0 at every live origin), and dropping it would credit any change in her message rate
+  since the summer to the Hub. Review caught this; with it dropped, the replay gap below was about twice
+  as large.
+- `verdict()["hub_vs_no_hub"]`: all, cold and hub_on (hours with a looking input on), mean log loss,
+  daily gap (hub - no hub, nats), SE, P(hub better), first_origin, hub-on hour count, tie count. Only
+  rows that carry `p_no_hub` count, so the clock starts at deploy. Only full local days count (>= 20
+  graded hours); stub days (deploy day, outages) are dropped and counted, so a 2-hour day cannot weigh
+  as much as a full one.
+- Gap and P are shown only when the subset has its own >= 14 full days and a message hour, and the
+  graded days hold >= 20 hub-on hours. Below that, counts only. Reason: if the Hub sensor goes silent,
+  both arms converge and P drifts to 0.5 for a reason that is not predictive value (#3926 tracks
+  detecting that). The 20 is a sanity floor (the Hub ran at all), not a power estimate.
+- Ties: `n_tied` counts hours where the arms are equal by construction; `gap_untied` is the same read
+  without them, so their dilution shows.
+- `no_outreach`: the same read without outreach-exposed hours. An hour is exposed when an unsolicited
+  Orion message (`chat_message` role assistant, `metadata.client_meta.unsolicited = true`) landed in
+  [h-65m, h+1h): far enough back that a notification could have opened the Hub
+  inside the looking windows, and through the hour, where it could have drawn her reply. The predicate
+  is exposure, not "her message was a reply", so dropping these hours does not select on the outcome.
+  Until PR #4539 the SQL also required a session outside `orion_*`, which missed outreach sent with no
+  browser open (stored under `orion_outreach`; issue #4582). Reads taken before that deploy undercount
+  exposure: the live grade on 2026-12-22 showed 206 of 480 hours exposed under the old filter, and the
+  41-day replay with the filter gone shows 449 of 960. The numbers quoted below are from before.
+- Each row stores `fit` (jsonb): Hub window version (`v2`; rows before #3945 are v1 and never pooled,
+  since they have no `p_no_hub`), arm (rules / state_fallback / prior; the last two are ties by
+  construction), typing_log_covered, and both arms' fitted coefficients. The replay's
+  `fit_last_hour` (`--until 2026-12-01T17:00:00+00:00`, origin 16Z) reads: bias -3.94 with Hub vs -3.18 without; hub_unknown -0.19 vs -0.98. Without the looking columns,
+  the era flag and intercept absorb the Hub's average lift. That is where a gap outside hub-on hours
+  comes from.
+- Spill fix (a) is live in the same patch: both Hub windows end 5 min before the origin,
+  [h-20m, h-5m) and [h-65m, h-20m).
+- Replay with the spill fix, `evals/run_reachable_replay_eval.py --days 25 --until
+  2026-12-01T17:00:00+00:00`. Its `hub_paired` is the live grade (`hub_vs_no_hub`) on the sensor's
+  full days, 2026-11-11 07:00Z on (20 full days, 480 hours; the 12-01 stub dropped):
+  all: gap -0.015, SE 0.008, P 0.96 (untied: -0.015, P 0.96);
+  cold (327 h): gap -0.015, SE 0.009, P 0.95;
+  hub-on (161 h): gap -0.031, SE 0.018, P 0.95;
+  no outreach exposure (345 h): gap -0.012, SE 0.008, P 0.92.
+  135 of 480 hours were outreach-exposed, and 72 of the 161 hub-on hours. These are in-sample for a
+  rule Juniper chose after seeing Hub data, so they are not the test. The test is the live read.
+- Earlier quotes of this replay (-0.024 / -0.019 all, "P 0.97") used a separate pairing in the eval
+  that kept the partial current day. At a fixed clock the code at fe0ece419 and at e564f0555 gave
+  identical numbers; the move came from 6 more hours on the 12-01 stub, which weighed as a full day.
+  The eval now calls the grade itself, so this cannot happen again.
+- Read schedule (unchanged, pre-registered 2026-11-25): 14 and 28 live days after deploy; the 28-day
+  read is final. P(hub better) below 0.5 on all hours means the Hub inputs may not be cited as helping.
+  They stay in either way. Only `all` carries this bar. cold, hub_on and no_outreach are descriptive:
+  no verdict, positive or negative, is taken from them. hub_on is underpowered (replay SE 0.018 at 161
+  hours, about the same order at 28 live days), so a P of 0.6-0.8 there does not mean "the Hub does
+  not help".
+- If a read shows counts and no P (fewer than 20 hub-on hours, or fewer than 14 full days), the spec
+  records "no read: <counts>" with the date. That is a missing measurement, not P = 0.5 and not "no
+  effect". At day 28 it means the test did not run; it is not a pass or a fail.
+- Power, stated before the read: the replay's cold gap is about -0.02 nats/day. At 14 live days the
+  SE is about 0.02, so a cold P anywhere from about 0.5 to 0.9 is expected even if that gain is real.
+  A cold P near 0.5 at day 14 does not mean "the Hub does not help in cold hours".
+- Outreach during the read: Orion's outreach is live (20 of 112 of her messages in the 14 days to
+  12-01 were replies to outreach). A notification can make her open the Hub and then reply, so part of
+  the Hub arm's edge can be Orion's own act causing her message. The clock does not restart. Each read
+  records `all` (the bar) and `no_outreach` side by side. If `all` clears the bar and `no_outreach`
+  does not, the Hub inputs may be cited only with that caveat (#3944).
+- **14-day read, taken late, on 2026-12-22** (it was due about 12-16; nobody recorded it). The stored
+  rows of the first 14 full Denver days, origins 2026-12-02 07:00Z to 2026-12-16 07:00Z, 336 hours,
+  graded with `hub_vs_no_hub`. Later hours were not used. Gap is Hub minus no Hub per day; negative
+  means the Hub inputs help.
+
+  | Hours | n | with a message | gap/day | SE | P(Hub better) |
+  |---|---|---|---|---|---|
+  | all (the bar) | 336 | 67 | -0.018 | 0.019 | 0.82 |
+  | no_outreach | 207 | 42 | -0.020 | 0.016 | 0.89 |
+  | cold (descriptive) | 207 | 20 | -0.059 | 0.029 | 0.97 |
+  | hub_on (descriptive) | 158 | 56 | -0.027 | 0.035 | 0.78 |
+
+  P on all hours is above 0.5, so the bar is not failed. It is not the final read. `no_outreach` uses the
+  session filter live at the time, which missed messages stored under `orion_outreach` (issue #4582): it
+  counts 129 exposed hours. With those messages counted, 158 are exposed and `no_outreach` reads 178 h,
+  gap -0.021, SE 0.018, P 0.87. PR #4539 removes that filter, so the exposure counts in the 28-day read
+  (about 2026-12-30) will differ from this one. `all` does not use them.
 
 ## Files
 
@@ -131,6 +320,14 @@ gate.
 - `services/orion-prediction/.env_example`, `docker-compose.yml`: `PREDICTION_REACHABLE_ENABLED=true`
   (compose also gains the two turn-self-bet keys it was missing; review catch)
 - `services/orion-prediction/tests/test_reachable.py`, `evals/run_reachable_replay_eval.py`
+- Hub attention (#3578): `app/reachable.py` (`hub_*` inputs), `app/store.py` (`juniper_hub_minutes`,
+  `juniper_hub_since`), replay `--no-hub`
+- Live Hub arm (#3945): `p_no_hub` column (`manual_migration_prediction_reachable_forecast_v2.sql`),
+  `reachable.hub_vs_no_hub`, `reachable.mark_outreach`, `store.orion_outreach_times`, `HUB_GAP` spill
+  fix; the replay's `hub_paired` is the same grade (`--until` fixes the clock)
+- Outreach arm (#3944): `p_no_outreach` column (`manual_migration_prediction_reachable_forecast_v3.sql`),
+  `reachable._exposed`, `orion/prediction/outreach_timing.py`, `reachable.outreach_vs_served`,
+  `tests/test_reachable_forecast_readers.py`; spec `2026-12-06-reachable-outreach-confound-design.md`
 
 ## Non-goals
 
@@ -139,5 +336,7 @@ No consumer, no bus event, no outreach change, no household-arrival or turn-lane
 ## Acceptance checks
 
 - Live: one row per hour in `prediction_reachable_forecast`, settled ~70 min after its origin.
-- `GET :8132/reachable` returns the current p and verdict.
-- Re-read the grade at 20 live days (~2026-12-01): cold `prob_better`, calibration.
+- `GET :8132/reachable` returns the current p and the grade (gap, SE, prob_better; no pass/fail bar).
+- Re-read the grade at 20 live days (~2026-12-01): cold `prob_better`, calibration. Done 12-01, above.
+- After #3945 deploys: every new row has `p_no_hub`; `/reachable` grade shows `hub_vs_no_hub`.
+  Read it at 14 and 28 live days; record the 28-day read here.

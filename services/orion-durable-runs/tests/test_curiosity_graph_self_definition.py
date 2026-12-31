@@ -58,17 +58,17 @@ class _World:
         return Deps(run_turn=run_turn, read_turn_result=read_turn_result, publish_attention_row=publish_attention_row, publish_journal=publish_journal)
 
 
-def _request(line: str) -> DurableRunRequestV1:
+def _request(line: str, question: str | None = None) -> DurableRunRequestV1:
     return DurableRunRequestV1(
         run_id="abc123def456", workflow="curiosity.investigate", correlation_id="7dcc3944-29bb-5d8f-915f-90f4e6968d47",
         brief=CuriosityRunBriefV1(prompt="What am I?", session_id="orion_curiosity", timeout_sec=3500.0, graph_configured=True,
-                                  source_tag="curiosity_self_inquiry", line=line),
+                                  source_tag="curiosity_self_inquiry", line=line, self_question_id=question),
     )
 
 
-def _run(world: _World, line: str) -> dict:
+def _run(world: _World, line: str, question: str | None = None) -> dict:
     graph = build_curiosity_graph(world.deps(), InMemorySaver())
-    req = _request(line)
+    req = _request(line, question)
     state = {"run_id": req.run_id, "correlation_id": req.correlation_id, "brief": req.brief.model_dump(mode="json"), "attempt": 0}
 
     async def go():
@@ -152,4 +152,44 @@ def test_investigation_run_still_reports_its_line_and_journal() -> None:
 def test_brief_defaults_keep_old_runs_valid() -> None:
     brief = CuriosityRunBriefV1(prompt="p", session_id="s", timeout_sec=1.0)
     assert brief.line == "investigate"
+    assert "rendered_prior_run_id" not in brief.model_dump(mode="json")
+    old = {"prompt": "p", "session_id": "s", "timeout_sec": 1.0}
+    assert CuriosityRunBriefV1.model_validate(old).rendered_prior_run_id is None
+
+
+def test_finish_detail_carries_the_rendered_prior_only_when_the_prompt_showed_one() -> None:
+    shown = finish_detail({"brief": {"line": "self_inquiry", "rendered_prior_run_id": "priorrun0001"}, "self_definition": {}})
+    assert shown["rendered_prior_run_id"] == "priorrun0001"
+    hidden = finish_detail({"brief": {"line": "self_inquiry"}, "self_definition": {}})
+    assert "rendered_prior_run_id" not in hidden
     assert CURIOSITY_NODES == ("harness_turn", "read_turn_result", "publish_attention_row", "journal", "finish") or len(CURIOSITY_NODES) == 5
+
+
+def test_brief_and_finish_detail_carry_self_now_fields_only_when_set() -> None:
+    plain = CuriosityRunBriefV1(prompt="p", session_id="s", timeout_sec=1.0)
+    dumped_plain = plain.model_dump(mode="json")
+    assert "self_question_id" not in dumped_plain
+
+    now_brief = CuriosityRunBriefV1(
+        prompt="p",
+        session_id="s",
+        timeout_sec=1.0,
+        line="self_inquiry",
+        self_question_id="self.now",
+    )
+    dumped = now_brief.model_dump(mode="json")
+    assert dumped["self_question_id"] == "self.now"
+
+    detail = finish_detail({"brief": dumped, "self_definition": {}})
+    assert detail["self_question_id"] == "self.now"
+
+
+def test_a_who_am_i_now_sitting_is_not_journaled() -> None:
+    """Its answer is on self_now_sitting, and a draft is not Orion's answer yet. Another question still is."""
+    sitting, other = _World(definition=None), _World(definition=None)
+    values = _run(sitting, "self_inquiry", "self.now")
+    assert sitting.journal_entries == [] and values.get("journal_entry_id") is None
+    assert finish_detail(values)["finding_text"] == ""  # Hub's status line is nothing Orion found
+    assert finish_detail(_run(_World(definition=None), "self_inquiry", "anatomy.made_of"))["finding_text"] == "I looked."
+    _run(other, "self_inquiry", "anatomy.made_of")
+    assert len(other.journal_entries) == 1

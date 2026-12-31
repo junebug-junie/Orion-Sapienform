@@ -20,6 +20,10 @@ orion/hub/turn_orchestrator.py):
   at least one real planner decision within PLAY_HORIZON_SEC; closed by
   scripts/retro_memory_export.py at session end (1, or 0 for an empty or unexportable session),
   expired at 0 by the writer if neither arrives.
+- Retro look -> ``look`` (actor ``hub.retro_watch``, game company patch 2, 2026-11-18). Orion looks at a
+  person's game screen. Opened by scripts/retro_watch.py only after the market funded the look; closed by the
+  same module when the look ends (1: a stored note; 0: no seat, a failed call, or an empty, unclear or copied
+  note). Key and correlation id: the want id, which the look's GPU hold and model call carry too.
 - Retro co-play handoff -> ``play`` (actor ``hub.retro_coplay``, 2026-10-23). Juniper hands her
   controller to Orion's goal motor from the Retro page. Opened by scripts/retro_routes.py
   watch_coplay when it first sees a Zelda cognition policy on the grant (key: the session row key
@@ -48,7 +52,9 @@ logger = logging.getLogger("orion-hub.act_emit")
 # turn STARTED, see orion/grammar/act_ledger.py _JUNIPER_REPLY_SQL): median 36554 s,
 # P(<= 36000 s) = 0.49 on both clocks, so the horizon stands. The same "horizon at the median" rule as chat replies, so the
 # binary outcome is not saturated. Known confound: at this horizon the outcome
-# is dominated by Juniper's daily rhythm, not the message (recorded in the PR).
+# is dominated by Juniper's daily rhythm, not the message (recorded in the PR). Since #3392 the
+# sql-writer stamps the act's predicted with her base rate for that time of day
+# (orion/grammar/reply_base_rate.py), so error = outcome - predicted reads against her rhythm.
 OUTREACH_REPLY_HORIZON_SEC = 36000.0
 OUTREACH_REPLY_BASIS = (
     "juniper_replied by 36000s: median time from an outreach message to Juniper's next chat turn "
@@ -117,19 +123,50 @@ async def publish_outreach_act(
         return False
 
 
-def _read_act(seed: Any):
+READ_ACTOR = "hub.world_pulse_read"
+
+
+def _read_act(seed: Any, *, parent_act_id: str | None = None):
     from orion.grammar.acts import build_act
+    from orion.grammar.output_used_families import act_signal_for
 
     return build_act(
-        actor="hub.world_pulse_read",
+        actor=READ_ACTOR,
         verb="look",
         key=str(getattr(seed, "seed_id", "")),
-        signal_id="artifact_produced",
-        horizon_sec=READ_HORIZON_SEC,
-        basis=READ_BASIS,
+        **act_signal_for("look", READ_ACTOR, horizon_sec=READ_HORIZON_SEC, basis=READ_BASIS),
         object_ref=str(getattr(seed, "url", "") or "")[:500] or None,
         test_before=f"read_seed:{getattr(seed, 'seed_id', '')}",
+        parent_act_id=parent_act_id,
     )
+
+
+async def read_parent_act_id(conn: Any, seed: Any) -> str | None:
+    """The act that asked for this read (issue #5590), or None. Two cases, each checked against the ledger:
+
+    * a read that an earlier read led to (``parent_request_id``): that read's own act;
+    * a read Orion asked for inside a curiosity run: the run's act. The seed holds the run id but not the run's line,
+      so both lines' ids are looked up, and at most one is in the ledger. An urgent or in-process run opened no act.
+
+    A read from a chat, the World Pulse or Juniper has no act named here."""
+    from orion.grammar.acts import stable_act_id
+    from orion.grammar.durable_run_acts import durable_run_act_id
+
+    request = getattr(seed, "request", None)
+    if request is None:
+        return None
+    if request.parent_request_id:
+        parent_seed = await conn.fetchval(
+            "SELECT seed_id FROM world_pulse_read_seed WHERE request_id = $1 AND duplicate_of IS NULL",
+            request.parent_request_id)
+        candidates = [stable_act_id(READ_ACTOR, "look", str(parent_seed))] if parent_seed else []
+    elif request.invocation_context == "curiosity" and request.parent_run_id:
+        candidates = [durable_run_act_id(f, request.parent_run_id) for f in ("curiosity_investigate", "self_inquiry")]
+    else:
+        candidates = []
+    if not candidates:
+        return None
+    return await conn.fetchval("SELECT act_id FROM grammar_acts WHERE act_id = ANY($1::text[])", candidates)
 
 
 def _seed_correlation(seed: Any) -> str | None:
@@ -138,9 +175,10 @@ def _seed_correlation(seed: Any) -> str | None:
     return str(rid) if rid else None
 
 
-async def publish_read_opened(bus: Any, seed: Any, *, at: Any = None) -> bool:
+async def publish_read_opened(bus: Any, seed: Any, *, at: Any = None, parent_act_id: str | None = None) -> bool:
     """Open the seed's `look` act. ``at`` is when the read's work started (the
-    writer sets opened_at and the horizon from it); None means now."""
+    writer sets opened_at and the horizon from it); None means now. The open alone
+    carries ``parent_act_id``: the writer keeps it when the close arrives."""
     if bus is None or not _enabled():
         return False
     try:
@@ -148,8 +186,8 @@ async def publish_read_opened(bus: Any, seed: Any, *, at: Any = None) -> bool:
         from orion.grammar.publish import publish_grammar_event
 
         event = act_opened_event(
-            _read_act(seed), source_service="orion-hub", source_component="world_pulse_read.act",
-            correlation_id=_seed_correlation(seed), at=at,
+            _read_act(seed, parent_act_id=parent_act_id), source_service="orion-hub",
+            source_component="world_pulse_read.act", correlation_id=_seed_correlation(seed), at=at,
         )
         await publish_grammar_event(bus, event, source_name="orion-hub")
         return True
@@ -205,14 +243,13 @@ COPLAY_ACTOR = "hub.retro_coplay"
 
 def _coplay_act(key: str, retro_session_id: str | None):
     from orion.grammar.acts import build_act
+    from orion.grammar.output_used_families import act_signal_for
 
     return build_act(
         actor=COPLAY_ACTOR,
         verb="play",
         key=str(key),
-        signal_id="artifact_produced",
-        horizon_sec=COPLAY_HORIZON_SEC,
-        basis=COPLAY_BASIS,
+        **act_signal_for("play", COPLAY_ACTOR, horizon_sec=COPLAY_HORIZON_SEC, basis=COPLAY_BASIS),
         object_ref=(f"retro_session:{retro_session_id}" if retro_session_id else None),
         test_before=f"retro_play_sessions:{key}",
     )
@@ -283,14 +320,13 @@ def play_object_ref(act_id: str) -> str:
 def _play_act(dispatch_id: str, session_id: str | None):
     """``dispatch_id`` is the play act's id (a self-start id since 2026-11-05; the name is historic)."""
     from orion.grammar.acts import build_act
+    from orion.grammar.output_used_families import act_signal_for
 
     return build_act(
         actor="hub.retro_leisure",
         verb="play",
         key=str(dispatch_id),
-        signal_id="artifact_produced",
-        horizon_sec=PLAY_HORIZON_SEC,
-        basis=PLAY_BASIS,
+        **act_signal_for("play", "hub.retro_leisure", horizon_sec=PLAY_HORIZON_SEC, basis=PLAY_BASIS),
         object_ref=(f"retro_session:{session_id}" if session_id else None),
         test_before=play_object_ref(str(dispatch_id)),
     )
@@ -332,4 +368,138 @@ async def publish_play_closed(bus: Any, *, dispatch_id: str, session_id: str | N
         return True
     except Exception as exc:  # noqa: BLE001
         logger.warning("play_act_close_failed dispatch_id=%s error=%s", dispatch_id, exc)
+        return False
+
+
+# Look: Orion's look at a person's game screen (game company patch 2, 2026-11-18, spec section 3). Actor
+# hub.retro_watch, verb look, object retro_sitting:<id>. Opened only after the market FUNDED the look (a refused
+# bid opens no act); closed by scripts/retro_watch.py the moment the look ends: 1 when a note and its frame hashes
+# were stored, 0 when the seat or the lane failed or the note was empty, "unclear" or a copy. The act's id and its
+# correlation id are the want id, which the look's GPU hold and its model call also carry, so the ledger charges
+# the act its own lease (fill_close_cost). 120 s: the hold waits at most 30 s for a seat and the call is bounded
+# at 60 s (step 0: 5.6 s median on an idle lane), so a look that has not closed by then died with its process.
+LOOK_HORIZON_SEC = 120.0
+LOOK_BASIS = (
+    "artifact_produced (a stored note with its frame hashes) by 120s after the funded bid: <= 30s seat wait + "
+    "<= 60s model call (step 0 median 5.6s, 11 looks, idle lane, 2026-11-17); empty/unclear/copied notes are 0"
+)
+LOOK_ACTOR = "hub.retro_watch"
+
+
+def _look_act(want_id: str, sitting_id: str):
+    from orion.grammar.acts import build_act
+    from orion.grammar.output_used_families import act_signal_for
+
+    return build_act(
+        actor=LOOK_ACTOR, verb="look", key=str(want_id),
+        **act_signal_for("look", LOOK_ACTOR, horizon_sec=LOOK_HORIZON_SEC, basis=LOOK_BASIS),
+        object_ref=f"retro_sitting:{sitting_id}", test_before=f"retro_watch_look:{want_id}",
+    )
+
+
+async def publish_look_opened(bus: Any, *, want_id: str, sitting_id: str) -> bool:
+    """Open one look's act, now (its bid was just funded)."""
+    if bus is None or not _enabled():
+        return False
+    try:
+        from orion.grammar.acts import act_opened_event
+        from orion.grammar.publish import publish_grammar_event
+
+        event = act_opened_event(_look_act(want_id, sitting_id), source_service="orion-hub",
+                                 source_component="retro_watch.act", correlation_id=str(want_id))
+        await publish_grammar_event(bus, event, source_name="orion-hub", correlation_id=UUID(str(want_id)))
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("look_act_open_failed want_id=%s error=%s", want_id, exc)
+        return False
+
+
+async def publish_look_closed(bus: Any, *, want_id: str, sitting_id: str, produced: bool, note: str = "",
+                              ran: bool | None = None) -> bool:
+    if bus is None or not _enabled():
+        return False
+    try:
+        from orion.grammar.acts import act_closed_event
+        from orion.grammar.publish import publish_grammar_event
+
+        event = act_closed_event(_look_act(want_id, sitting_id), produced=produced, note=note[:500], ran=ran,
+                                 source_service="orion-hub", source_component="retro_watch.act",
+                                 correlation_id=str(want_id))
+        await publish_grammar_event(bus, event, source_name="orion-hub", correlation_id=UUID(str(want_id)))
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("look_act_close_failed want_id=%s error=%s", want_id, exc)
+        return False
+
+
+# Line: Orion speaks to a person who plays (game company patch 3, 2026-11-18, spec section 4). Actor
+# hub.retro_commentary, verb say, object retro_sitting:<id>. Published only on DELIVERY (a pass, a yield, no frames or
+# a failed turn opens no act). The act's id and correlation id are the line id, which the line's GPU hold and want
+# also carry.
+#
+# Patch 4 (2026-11-24): what JUNIPER made of the line is the family weight's engagement term (the "same record" as
+# outreach: a juniper_replied act closed by the horizon resolver, orion/physiology/weights.py source (b)). So a line
+# said while the page was told "Juniper" opens with signal juniper_replied and horizon LINE_ENGAGE_HORIZON_SEC, and
+# the resolver grades it from her thumb or her reply within 2 min (orion/grammar/line_engagement.py). A line said to
+# a guest, or with nobody stated, keeps patch 3's act: opened and closed in one step, produced 1 (it is no record of
+# Juniper's engagement, so a guest's thumb never reaches the weight).
+LINE_ACTOR = "hub.retro_commentary"
+LINE_HORIZON_SEC = 60.0
+LINE_BASIS = "artifact_produced (the line pushed to the game page and written to chat history) at delivery"
+LINE_ENGAGE_BASIS = (
+    "juniper_replied by 300s: Juniper's thumb on the line (up 1, down 0) or her reply within 120 s; graded by the "
+    "horizon resolver (orion/grammar/line_engagement.py), spec 2026-11-16 section 4"
+)
+
+
+def _line_act(line_id: str, sitting_id: str, *, juniper: bool = False):
+    from orion.grammar.acts import build_act
+    from orion.grammar.output_used_families import act_signal_for
+    from orion.grammar.line_engagement import LINE_ENGAGE_HORIZON_SEC
+
+    # A line said to Juniper bets on her (juniper_replied); otherwise the act-open helper decides. This actor is
+    # never listed in config/grammar/output_used_families.yaml: its guest / Juniper split in orion/self_monitor
+    # is keyed on signal (SIGNAL_FACULTY_NAMES, RECEIPT_SPLITS).
+    expect = (
+        {"signal_id": "juniper_replied", "horizon_sec": LINE_ENGAGE_HORIZON_SEC, "basis": LINE_ENGAGE_BASIS}
+        if juniper else act_signal_for("say", LINE_ACTOR, horizon_sec=LINE_HORIZON_SEC, basis=LINE_BASIS)
+    )
+    return build_act(
+        actor=LINE_ACTOR, verb="say", key=str(line_id), **expect,
+        object_ref=f"retro_sitting:{sitting_id}", test_before=f"retro_line:{line_id}",
+    )
+
+
+def line_act_id(line_id: str) -> str:
+    """The ``say`` act a delivered line opens (``_line_act``), for the line's cites (#5591)."""
+    from orion.grammar.acts import stable_act_id
+
+    return stable_act_id(LINE_ACTOR, "say", str(line_id))
+
+
+async def publish_line_said(bus: Any, *, line_id: str, sitting_id: str, text: str = "",
+                            player_stated: str | None = None) -> bool:
+    """One delivered line's act. Juniper stated: opened only (the resolver grades her engagement at the horizon).
+    Otherwise opened and closed in one step (produced 1). Best-effort: False when not published."""
+    if bus is None or not _enabled():
+        return False
+    juniper = str(player_stated or "") == "juniper"
+    try:
+        from orion.grammar.acts import act_closed_event, act_opened_event
+        from orion.grammar.publish import publish_grammar_event
+
+        act = _line_act(line_id, sitting_id, juniper=juniper)
+        corr = UUID(str(line_id))
+        opened = act_opened_event(act, source_service="orion-hub", source_component="retro_commentary.act",
+                                  correlation_id=str(line_id))
+        await publish_grammar_event(bus, opened, source_name="orion-hub", correlation_id=corr)
+        if juniper:
+            return True
+        closed = act_closed_event(act, produced=True, note=f"line delivered: {' '.join(str(text).split())}"[:500],
+                                  source_service="orion-hub", source_component="retro_commentary.act",
+                                  correlation_id=str(line_id))
+        await publish_grammar_event(bus, closed, source_name="orion-hub", correlation_id=corr)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("line_act_failed line_id=%s error=%s", line_id, exc)
         return False

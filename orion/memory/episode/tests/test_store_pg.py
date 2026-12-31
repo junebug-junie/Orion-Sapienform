@@ -46,17 +46,17 @@ async def _with_db(fn):
             await admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
 
 
-def _result():
+def _result():  # example text
     d = EpisodeDistillationV1.model_validate({
         "memories": [
             _mem(),
-            _mem(voice="juniper_said", statement="Juniper hopes the trip to Austin goes smoothly for her.",
+            _mem(voice="juniper_said", statement="Juniper hopes the trip to Dayton goes smoothly for her.",
                  evidence=[{"turn": "t2", "field": "response", "quote": "I hope the trip goes smoothly"}]),
             _mem(statement="Juniper is flying to Denver tomorrow morning.",
                  evidence=[{"turn": "t2", "field": "prompt", "quote": "flying to Denver"}]),
         ],
         "questions": [{"text": "Is being away from home hard for Juniper?",
-                       "evidence": [{"turn": "t1", "field": "prompt", "quote": "days with work travel"}]}],
+                       "evidence": [{"turn": "t1", "field": "prompt", "quote": "week with a choir tour"}]}],
     })
     return validate_distillation(d, TURNS, episode_id="ep-pg")
 
@@ -78,7 +78,8 @@ def test_persist_is_complete_and_replay_safe():
                   usage={"prompt_tokens": 900, "completion_tokens": 120}, llm_latency_ms=4200, hold_wait_ms=1000,
                   coverage=0.667)
         counts = await persist_episode(pool, **kw)
-        assert counts == {"memories": 2, "rejections": 1, "questions": 1, "downgrades": 1}
+        assert counts == {"memories": 2, "rejections": 1, "questions": 1, "downgrades": 1,
+                          "superseded": 0}
         first = await _counts(pool)
         assert first["episode_memory"] == 2 and first["memory_tension_shadow"] == 1 and first["episode_distill_run"] == 1
         await persist_episode(pool, **kw)                       # crash-and-resume replay
@@ -89,10 +90,10 @@ def test_persist_is_complete_and_replay_safe():
             ops = sorted(r["op"] for r in await (await conn.execute("SELECT op FROM episode_memory_event")).fetchall())
             rejected = await (await conn.execute(
                 "SELECT memory_id, reason FROM episode_memory_event WHERE op = 'rejected_invalid'")).fetchall()
-        assert voices == ["juniper_said", "orion_thought"]      # the downgrade was stored, not the claim
+        assert voices == ["orion_thought", "juniper_said"]      # the downgrade was stored, not the claim
         assert ops.count("created") == 2 and "downgraded_voice" in ops
         assert [(r["memory_id"], r["reason"]) for r in rejected] == [(None, "no_verified_quote")]
-        assert await candidate_referent_keys(pool) == ["event:austin-ai-ml-offsite-2026-09"]
+        assert await candidate_referent_keys(pool) == ["event:dayton-choir-festival-2026-09"]
 
     asyncio.run(_with_db(body))
 
@@ -113,7 +114,7 @@ def test_load_turns_sql_reads_full_text_in_time_order():
         long_prompt = "y" * 500 + " end"
         async with pool.connection() as conn:
             await conn.execute("CREATE TABLE chat_history_log (correlation_id varchar, prompt text, response text, "
-                               "created_at timestamp)")
+                               "created_at timestamp, speaker text, speaker_basis text, door text)")
             await conn.execute("INSERT INTO chat_history_log VALUES ('b', 'second', 'Workflow: X', '2026-09-28 09:44'),"
                                " ('a', %s, 'ok', '2026-09-28 09:06'), ('z', 'other', 'no', '2026-09-28 09:00')",
                                (long_prompt,))

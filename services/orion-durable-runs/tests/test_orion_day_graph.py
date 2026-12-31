@@ -25,7 +25,7 @@ sys.path[:0] = [str(ROOT), str(Path(__file__).resolve().parents[1])]
 from app.admitted_graph import GRANTED, WAITING, AdmissionDeps, HoldLost
 from app.harness_step import harness_step_correlation_id
 from app.orion_day_graph import (
-    LETTER_STEP_KEY, MIN_NOTE_CHARS, OrionDayDeps, build_orion_day_graph, finish_detail, slim_brief,
+    LETTER_STEP_KEY, MIN_NOTE_CHARS, OrionDayDeps, build_orion_day_graph, check_note, finish_detail, slim_brief,
 )
 from orion.orion_day.letter_turn import MAX_THREADS, NO_THREADS_MD, THREADS_HEADING
 from orion.schemas.durable_run import CuriosityTurnRequestV1, CuriosityTurnResultV1
@@ -37,7 +37,7 @@ from orion.schemas.orion_day import (
 REF = {"lease_id": "hold-od", "generation": 1, "role": "agent", "holder": "durable-runs:orion-day-2026-09-29-1"}
 RUN = "orion-day-2026-09-29-1"
 CFG = {"configurable": {"thread_id": RUN}}
-NOTE = ("Yesterday I spent most of my attention on the hop written_at prior. " * 20).strip()
+NOTE = ("Yesterday I spent most of my attention on the hop written_at prior. " * 60).strip()
 THREAD = "[curiosity:ab61e4ccd47b] Test whether written_at is ever populated on hop nodes."
 CARRY = f"- {THREAD}"
 LETTER = f"{NOTE}\n\n{THREADS_HEADING}\n\n{CARRY}\n"
@@ -81,6 +81,12 @@ class World:
         self.journals = []
         self.journal_fail = 0
         self.max_attempts = max_attempts
+        self.inputs: list[dict] = []
+        self.inputs_fail = False
+        self.input_reads: list = []
+        self.marked: list[str] | None = None
+        self.pursuit_marks: list = []
+        self.pursuit_mark_fail = False
 
     # --- deps -------------------------------------------------------------------------------
     async def run_turn(self, req: CuriosityTurnRequestV1) -> CuriosityTurnResultV1:
@@ -88,17 +94,31 @@ class World:
         reply = self.replies.pop(0) if self.replies else LETTER
         if isinstance(reply, BaseException):
             raise reply
-        if isinstance(reply, tuple):
+        if isinstance(reply, tuple) and reply[0] == "fail":
             return CuriosityTurnResultV1(run_id=req.run_id, correlation_id=req.correlation_id, ok=False, error=reply[1])
-        return CuriosityTurnResultV1(run_id=req.run_id, correlation_id=req.correlation_id, text=reply,
-                                     ok=bool(reply), debug={"harness_step_count": 3, "elapsed_sec": 400.0})
+        reply, debug = reply if isinstance(reply, tuple) else (reply, {})    # (text, debug fields)
+        return CuriosityTurnResultV1(run_id=req.run_id, correlation_id=req.correlation_id, text=reply, ok=bool(reply),
+                                     debug={"harness_step_count": 3, "elapsed_sec": 400.0, **debug})
 
-    async def persist_letter(self, row):
+    async def read_letter_inputs(self, window_end):
+        self.input_reads.append(window_end)
+        if self.inputs_fail:
+            raise RuntimeError("no table")
+        return list(self.inputs)
+
+    async def mark_pursuits_shown(self, turn_id, ids):
+        if self.pursuit_mark_fail:
+            raise RuntimeError("no table")
+        self.pursuit_marks.append((turn_id, ids, len(self.turns)))
+
+    async def persist_letter(self, row, input_ids=()):
         self.hold_at_persist = self.granted
         if self.persist_fail:
             self.persist_fail -= 1
             raise RuntimeError("db down")
         existing = self.rows.setdefault(row["letter_date"], row)
+        if existing is row:
+            self.marked = list(input_ids)
         return {k: existing[k] for k in ("run_id", "note_md", "created_at")}
 
     async def publish_journal(self, entry):
@@ -140,7 +160,8 @@ class World:
     def graph(self, saver):
         return build_orion_day_graph(
             OrionDayDeps(run_turn=self.run_turn, persist_letter=self.persist_letter,
-                         publish_journal=self.publish_journal, load_brief=self.load_brief),
+                         publish_journal=self.publish_journal, load_brief=self.load_brief,
+                         read_letter_inputs=self.read_letter_inputs, mark_pursuits_shown=self.mark_pursuits_shown),
             AdmissionDeps(self.register, self.lease, self.execute, self.release, self.event,
                           now=lambda: self.now, max_attempts=self.max_attempts,
                           retry_base_seconds=30.0, retry_max_seconds=300.0),
@@ -152,6 +173,29 @@ def initial():
     return {"run_id": RUN, "correlation_id": RUN, "attempt": 0, "workflow": "orion_day.letter",
             "admission": {"resource": "llm.route.agent"},
             "brief": slim_brief(make_brief().model_dump(mode="json"))}
+
+
+def brief_with_pursuits():
+    from orion.schemas.orion_day import PursuitDayItemV1, PursuitDayV1
+
+    brief = make_brief()
+    ids = {"pursuit_aaaaaaaaaaaa": True, "pursuit_bbbbbbbbbbbb": False, "pursuit_cccccccccccc": True}   # c: marked, left out to fit
+    day = PursuitDayV1(items=[PursuitDayItemV1(pursuit_id=i, occurred_at=brief.window_start, marked=m, text="x") for i, m in ids.items()])
+    view = brief.llm_view.model_copy(update={"included_refs": ["pursuit:pursuit_aaaaaaaaaaaa", "pursuit:pursuit_bbbbbbbbbbbb"]})
+    return brief.model_copy(update={"material": brief.material.model_copy(update={"pursuits": day}), "llm_view": view})
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_letter_turn_carries_the_mark_of_the_pursuits_it_was_shown_and_a_failed_mark_costs_no_letter(fails):
+    async def go():
+        w = World()
+        w.brief, w.pursuit_mark_fail = brief_with_pursuits(), fails
+        await drive(w.graph(InMemorySaver()), w)
+        assert len(w.rows) == 1
+        # kept before the turn starts, for that turn, and only for what was marked and shown
+        assert w.pursuit_marks == ([] if fails else [(w.turns[0].correlation_id, ["pursuit_aaaaaaaaaaaa"], 0)])
+
+    asyncio.run(go())
 
 
 async def drive(graph, world, first=True, grant_after=0):
@@ -219,6 +263,82 @@ def test_the_turn_request_is_the_letter_turn():
     asyncio.run(scenario())
 
 
+INPUT = {"correlation_id": "c-1", "source": "attention_win", "ref": "intention:aaaaaaaaaaaaaaaa",
+         "reply_text": "I looked at the humidity miss.", "stored_at": datetime(2026, 9, 29, 20, tzinfo=timezone.utc)}
+
+
+def test_the_letter_is_shown_what_orion_took_on_and_marks_exactly_what_it_was_shown():
+    async def scenario():
+        world, saver = World(), InMemorySaver()
+        world.inputs = [INPUT]
+        real, calls = world.persist_letter, []
+
+        async def late_input_then_down(row, input_ids):
+            calls.append(list(input_ids))
+            world.inputs = [INPUT, {**INPUT, "correlation_id": "c-late"}]   # stored after the turn read its inputs
+            if len(calls) == 1:
+                raise RuntimeError("db down")
+            return await real(row, input_ids)
+
+        world.persist_letter = late_input_then_down
+        snap = await drive(world.graph(saver), world)
+        (turn,) = world.turns
+        assert "I looked at the humidity miss." in turn.prompt and "[intention:aaaaaaaaaaaaaaaa]" in turn.prompt
+        assert world.input_reads == [world.brief.window_end]
+        assert calls == [["c-1"], ["c-1"]] and world.marked == ["c-1"]
+        detail = finish_detail(snap.values)
+        assert detail["letter_inputs"] == 1 and detail["letter_inputs_unread"] is False
+        assert detail["letter_inputs_cited"] == 0   # this letter names no [intention:<id>]
+        assert detail["letter_inputs_mark_error"] is None
+    asyncio.run(scenario())
+
+
+def test_a_refused_mark_is_reported_and_a_journal_retry_does_not_forget_it():
+    async def scenario():
+        world, saver = World(), InMemorySaver()
+        world.inputs = [INPUT]
+        world.journal_fail = 1   # persist runs twice: the second pass finds the row and learns nothing about the mark
+        real, calls = world.persist_letter, []
+
+        async def mark_refused(row, input_ids):
+            calls.append(list(input_ids))
+            stored = await real(row, input_ids)
+            return {**stored, "inputs_mark_error": "InsufficientPrivilege: permission denied"} if len(calls) == 1 else stored
+
+        world.persist_letter = mark_refused
+        snap = await drive(world.graph(saver), world)
+        assert calls == [["c-1"], ["c-1"]] and snap.values["status"] == "completed"
+        detail = finish_detail(snap.values)
+        assert detail["persist_outcome"] == "written" and detail["journal_published"] is True
+        assert detail["letter_inputs_mark_error"] == "InsufficientPrivilege: permission denied"
+
+        # A later pass that made the mark after all clears the reason.
+        world, calls = World(), []
+        world.inputs, world.journal_fail = [INPUT], 1
+        real = world.persist_letter
+
+        async def refused_then_repaired(row, input_ids):
+            calls.append(list(input_ids))
+            stored = await real(row, input_ids)
+            return {**stored, "inputs_mark_error": "InsufficientPrivilege: permission denied" if len(calls) == 1 else None}
+
+        world.persist_letter = refused_then_repaired
+        snap = await drive(world.graph(InMemorySaver()), world)
+        assert len(calls) == 2 and finish_detail(snap.values)["letter_inputs_mark_error"] is None
+    asyncio.run(scenario())
+
+
+def test_an_unreadable_input_table_never_costs_the_day_its_letter():
+    async def scenario():
+        world, saver = World(), InMemorySaver()
+        world.inputs_fail = True
+        snap = await drive(world.graph(saver), world)
+        assert snap.values["status"] == "completed" and world.marked == []
+        assert finish_detail(snap.values)["letter_inputs_unread"] is True
+        assert snap.values["steps"][LETTER_STEP_KEY]["attempts"] == 1
+    asyncio.run(scenario())
+
+
 def test_journal_carries_the_letter_only():
     async def scenario():
         world, saver = World(), InMemorySaver()
@@ -248,7 +368,7 @@ def test_checkpoint_holds_only_the_slim_brief_and_the_full_letter_step():
 def test_a_letter_with_no_threads_keeps_its_letter_and_hands_prime_none():
     async def scenario():
         world, saver = World(), InMemorySaver()
-        world.replies = [NOTE]
+        world.replies = [f"{NOTE}\n\n{THREADS_HEADING}\n"]
         snap = await drive(world.graph(saver), world)
         assert snap.values["status"] == "completed" and len(world.turns) == 1
         assert snap.values["carry_forward_md"] == NO_THREADS_MD and snap.values["threads"] == []
@@ -273,7 +393,7 @@ def test_restart_after_the_letter_checkpoint_never_reruns_the_turn():
     async def scenario():
         world, saver = World(), InMemorySaver()
 
-        async def crash_on_persist(row):
+        async def crash_on_persist(row, input_ids):
             raise Crash()
 
         real = world.persist_letter
@@ -409,9 +529,54 @@ def test_a_too_short_letter_is_a_retried_attempt_never_a_success():
         snap = await drive(world.graph(saver), world)
         assert snap.values["status"] == "completed" and len(world.turns) == 2
         assert snap.values["steps"][LETTER_STEP_KEY]["attempts"] == 2
+        assert [f.split(":")[0] for f in finish_detail(snap.values)["letter_failures"]] == ["LetterTooShort"]
         assert len(snap.values["note_md"]) >= MIN_NOTE_CHARS
         assert world.turns[0].correlation_id != world.turns[1].correlation_id   # a fresh turn, not a cached one
         assert world.turns[1].attempt == 2
+    asyncio.run(scenario())
+
+
+def test_a_letter_that_opens_mid_sentence_is_a_retried_attempt_never_stored():
+    """2026-12-21: only the second half of the letter arrived, and it was stored."""
+    async def scenario():
+        world, saver = World(max_attempts=3), InMemorySaver()
+        half = "corridors and missed timeouts, but the closed day has no dream row for it. " * 60
+        world.replies = [f"{half}\n\n{THREADS_HEADING}\n{CARRY}", LETTER]
+        snap = await drive(world.graph(saver), world)
+        assert snap.values["status"] == "completed" and len(world.turns) == 2
+        assert [r["note_md"] for r in world.rows.values()] == [NOTE]
+    asyncio.run(scenario())
+
+
+def test_only_the_end_of_a_letter_is_a_retried_attempt_never_stored():
+    """Replay of 2026-12-24 on the letter model: the letter was drafted in thinking, the output cap hit, and the reply was
+    its last three bullets (754 characters). Long enough or not, a letter never opens with a bullet or its threads list, and always has its
+    closing section (the last case has none: its end is missing)."""
+    bullet = "- The follow-up lane has no word for done: 163 rows, all past due [curiosity:22791927db33].\n"
+
+    async def scenario(end):
+        world, saver = World(max_attempts=3), InMemorySaver()
+        world.replies = [end, LETTER]
+        snap = await drive(world.graph(saver), world)
+        assert snap.values["status"] == "completed" and len(world.turns) == 2
+        assert [r["note_md"] for r in world.rows.values()] == [NOTE]
+    whole = f"# Threads I followed on Wednesday\n\n{NOTE}"   # a title of its own is not the closing section
+    assert check_note(whole, make_brief())["note_md"] == whole
+    for end in (bullet * 3, bullet * 60, f"{THREADS_HEADING}\n\n{bullet * 60}", "It was a day of measuring. " * 28, NOTE):
+        asyncio.run(scenario(end))
+
+
+def test_a_turn_that_was_cut_short_is_a_retried_attempt_never_stored():
+    """Its text lists what the turn had seen, long enough to pass for a letter; the day's row is written once."""
+    from orion.harness.cut_short import CUT_SHORT_MARKER
+
+    async def scenario():
+        world, saver = World(max_attempts=3), InMemorySaver()
+        dump = "The turn stopped because its time budget ran out. It had read the day's arcs. " * 60
+        world.replies = [f"{CUT_SHORT_MARKER} {dump}", (dump, {"harness_grounding_status": "fcc_timeout"}), LETTER]
+        snap = await drive(world.graph(saver), world)
+        assert snap.values["status"] == "completed" and len(world.turns) == 3
+        assert [r["note_md"] for r in world.rows.values()] == [NOTE]
     asyncio.run(scenario())
 
 
@@ -442,6 +607,32 @@ def test_refusals_and_empty_replies_fail_the_run_past_the_budget_with_no_letter(
         assert not snap.values.get("note_md") and LETTER_STEP_KEY not in (snap.values.get("steps") or {})
         # The failed turn's identity stays on the state for the failed-run detail and cancel.
         assert snap.values["harness_turn_meta"]["turn_correlation_id"] == world.turns[-1].correlation_id
+        # Every try's reason, in order, on the event of the day that got no letter.
+        from app.admission_runtime import AdmissionRuntime
+        why = AdmissionRuntime._terminal_detail_for("orion_day.letter", "failed", snap.values)["letter_failures"]
+        assert len(why) == 3 and "refused" in why[0] and "empty_generation" in why[1] and "rpc timeout" in why[2]
+    asyncio.run(scenario())
+
+
+def test_a_wait_that_spends_no_attempt_is_not_a_failed_try(monkeypatch):
+    async def scenario():
+        import app.orion_day_graph as graph_module
+        world, saver, real = World(), InMemorySaver(), graph_module.failed_attempt
+        waits = []
+
+        async def one_wait_first(admission, state, exc, *, waiting, extra=None, **kw):
+            if waits:
+                return await real(admission, state, exc, waiting=waiting, extra=extra, **kw)
+            waits.append(1)   # what listener_wait returns: the same update with no "attempt"
+            released = await admission.release(state, "listener_absent")
+            return {**released, **waiting, "retry_at": world.now.isoformat(), **(extra or {})}
+
+        monkeypatch.setattr(graph_module, "failed_attempt", one_wait_first)
+        world.replies = [("fail", "rpc:RpcNoListener"), f"it opens in the middle {LETTER}", LETTER]
+        snap = await drive(world.graph(saver), world)
+        assert snap.values["status"] == "completed" and len(world.turns) == 3
+        # The reason only: never the letter's own words.
+        assert finish_detail(snap.values)["letter_failures"] == ["LetterCutOff: orion_day_letter: the letter opens in its middle"]
     asyncio.run(scenario())
 
 
@@ -459,4 +650,52 @@ def test_a_release_error_after_the_letter_keeps_the_letter():
         world.release = flaky_release
         snap = await drive(world.graph(saver), world)
         assert snap.values["status"] == "completed" and len(world.turns) == 1
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("bad, shorter", [
+    (("fail", "API Error: Claude's response exceeded the 16384 output token maximum. To configure this"), True),
+    (("fail", "the output cap cut the answer, and its first half did not come back after a compaction"), True),
+    (f"it opens in the middle {LETTER}", True),
+    (("half a letter", {"harness_grounding_status": "fcc_context_ceiling_exceeded"}), True),
+    (("half a letter", {"harness_grounding_status": "fcc_timeout"}), True),
+    (("half a letter", {"harness_grounding_status": "fcc_stream_stalled"}), False),
+    (RuntimeError("rpc timeout"), False),
+    (("fail", "refused"), False),
+])
+def test_only_a_cut_letter_is_asked_for_shorter_the_next_time(bad, shorter):
+    from orion.orion_day.letter_turn import FULL_LENGTH, SHORTER_LENGTH
+
+    async def scenario():
+        world, saver = World(max_attempts=3), InMemorySaver()
+        world.replies = [bad, LETTER]
+        snap = await drive(world.graph(saver), world)
+        assert snap.values["status"] == "completed" and len(world.turns) == 2
+        first, second = (t.prompt for t in world.turns)
+        assert FULL_LENGTH in first and SHORTER_LENGTH not in first
+        assert (SHORTER_LENGTH in second) is shorter and (FULL_LENGTH in second) is not shorter
+    asyncio.run(scenario())
+
+
+def test_the_finish_event_counts_the_reviews_the_letter_cites():
+    from app.orion_day_graph import reviews_cited
+    from orion.schemas.orion_day import BodyChangeReviewLetterV1
+
+    brief = make_brief()
+    when = brief.window_start + timedelta(hours=1)
+    reviews = [BodyChangeReviewLetterV1(brief_id=f"rb:{n}:aaaaaaaaaa", pr_number=n, written_at=when, impact="x") for n in (1, 2, 3, 4)]
+    brief = brief.model_copy(update={
+        "material": brief.material.model_copy(update={"body_change_reviews": reviews}),
+        "llm_view": brief.llm_view.model_copy(update={"included_refs": [r.brief_id for r in reviews[:3]]})})
+    assert reviews_cited("I read [pr:1] twice [rb:1:aaaaaaaaaa], then [rb:2:aaaaaaaaaa] and [pr:4].", brief) == {"shown": 3, "cited": 2}
+    assert reviews_cited("Two small ones [pr:2, pr:3]; not [pr:11].", brief) == {"shown": 3, "cited": 2}
+
+    assert reviews_cited("**#1**, PR #3 and #4; not #11.", brief) == {"shown": 3, "cited": 2}
+
+    async def scenario():
+        world, saver = World(), InMemorySaver()
+        world.brief, world.replies = brief, [LETTER.replace(NOTE, f"{NOTE} I read [pr:1] and [pr:3].")]
+        snap = await drive(world.graph(saver), world)
+        assert snap.values["status"] == "completed"
+        assert finish_detail(snap.values)["note_reviews"] == {"shown": 3, "cited": 2}
     asyncio.run(scenario())

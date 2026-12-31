@@ -468,3 +468,54 @@ async def test_without_a_seat_wait_the_old_single_budget_rule_holds(fake_pool, m
     asyncio.get_running_loop().call_later(0.6, free)
     await gateway._dispatch_chat(_body("prime", gateway_read_timeout_sec=1), correlation_id="c")
     assert seen["read"] < 0.5
+
+
+def test_deep_route_gets_long_budget_without_changing_circe(monkeypatch):
+    from app.llm_backend import resolve_caller_budget_sec, _resolve_http_read_timeout_sec
+    monkeypatch.setattr(settings, "read_timeout_sec", 60)
+    assert resolve_caller_budget_sec(_body("deep.thinker.v1")) == 1800
+    assert _resolve_http_read_timeout_sec(_body("deep.thinker.v1")) == 1800
+    assert resolve_caller_budget_sec(_body("deep.thinker.v1", gateway_read_timeout_sec=8)) == 8
+    assert resolve_caller_budget_sec(_body("deep.thinker.v1", gateway_read_timeout_sec=9999)) == 1800
+    assert resolve_caller_budget_sec(_body("quick")) == 60
+    assert resolve_caller_budget_sec(_body("quick", gateway_read_timeout_sec=9999)) == 900
+
+
+def test_deep_grant_refuses_rollback_or_incomplete_hardware():
+    from types import SimpleNamespace
+    good = dict(model_file="deep.thinker.v1", profile_name="deep.thinker.v1", ctx_per_slot=262144,
+                cards=["hecate-gpu0", "hecate-gpu1"])
+    assert pool_placement.deep_grant_ready(SimpleNamespace(**good))
+    for field, value in (("model_file", "qwen3-4b-instruct"), ("ctx_per_slot", 131072),
+                         ("profile_name", "other"), ("cards", ["hecate-gpu0"])):
+        assert not pool_placement.deep_grant_ready(SimpleNamespace(**{**good, field: value}))
+    # The Lapilli challenger on the same two cards: named deep thinker calls must not reach it.
+    assert not pool_placement.deep_grant_ready(SimpleNamespace(**{
+        **good, "model_file": "Tinfield-1-Q4_K_XL.basalt",
+        "profile_name": "tinfield-1-q4kxl-lapilli-2xv100-hecate-eval"}))
+    # The same model approved for the lane (serves_role) takes them, with the same window and cards.
+    swapped = {**good, "model_file": "Tinfield-1-Q4_K_XL.basalt", "profile_name": "tinfield-1-q4kxl-lapilli-2xv100-hecate"}
+    assert pool_placement.deep_grant_ready(SimpleNamespace(**swapped))
+    for field, value in (("model_file", "other.basalt"), ("ctx_per_slot", 131072), ("cards", ["hecate-gpu0"])):
+        assert not pool_placement.deep_grant_ready(SimpleNamespace(**{**swapped, field: value}))
+
+
+# ── a caller's own lease turn id (issue #4740) ────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_caller_lease_turn_id_is_stamped_on_the_lease_not_the_envelope_id(fake_pool, monkeypatch):
+    # Live 2026-12-08: topic_foundry.run (62 acts) and hub.retro_leisure (43) were charged no energy in
+    # 30 days: each LLM call leased under its own envelope id, never the act's. The option names the act.
+    monkeypatch.setattr(gateway, "run_llm_chat", _ok)
+    act = "retro_self_start:0f8fad5b-d9cb-469f-a165-70867728950e"
+    await gateway._dispatch_chat(_body("metacog", gateway_lease_turn_id=act), correlation_id="env-1", holder="h")
+    await gateway._dispatch_chat(_body("metacog"), correlation_id="env-2", holder="h")
+    assert [c["turn_correlation_id"] for c in fake_pool.calls] == [act, "env-2"]
+
+
+@pytest.mark.parametrize("raw", [None, "", "   ", 42, ["a"], "x" * 129])
+def test_unusable_lease_turn_ids_fall_back_to_the_envelope_id(raw):
+    assert pool_placement.caller_lease_turn_id({"gateway_lease_turn_id": raw}) is None
+    assert pool_placement.caller_lease_turn_id(None) is None
+    assert pool_placement.caller_lease_turn_id({"gateway_lease_turn_id": " run-1 "}) == "run-1"

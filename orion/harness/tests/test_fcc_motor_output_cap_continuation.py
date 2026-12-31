@@ -22,6 +22,7 @@ import pytest
 from orion.core.llm_json import parse_json_object
 from orion.fcc.output_cap_continuation import OutputCapStitcher, is_output_cap_resume_event
 from orion.harness import fcc_motor as motor
+from orion.harness.tests.test_fcc_motor_cancel import _FakeProc, _patch_spawn
 from orion.harness.tests.test_fcc_motor_write_stamp import _Proc, _Stream, _patch_motor
 
 RESUME = ("Output token limit hit. Resume directly — no apology, no recap of what you were doing. "
@@ -59,9 +60,9 @@ CUT_STREAM = [
 ]
 
 
-def _replay(events: list[dict]) -> tuple[str, OutputCapStitcher]:
+def _replay(events: list[dict], *, long_answer: bool = False) -> tuple[str, OutputCapStitcher]:
     """The motor's own per-event draft update, without the subprocess."""
-    st = OutputCapStitcher()
+    st = OutputCapStitcher(long_answer=long_answer)
     acc = ""
     for ev in events:
         st.observe(ev)
@@ -286,3 +287,166 @@ def test_a_reopened_fence_in_a_middle_piece_is_dropped_too() -> None:
     assert st.continuations == 2
     assert draft.count("```") == 2
     assert parse_json_object(draft) == {"summary": "the page states the counts, not the ratio", "weight": 0.047}
+
+
+COMPACTED = _user_text("This session is being continued from a previous conversation that ran out of context. Summary: ...")
+
+
+def _cut_then_compacted(head: str, tail: str, *, long_answer: bool = True) -> tuple[str, OutputCapStitcher]:
+    """2026-12-21's day letter (session 26004ae9): cut, compaction, tool calls to find the place, the rest."""
+    return _replay(_cut_then_compacted_events(head, tail), long_answer=long_answer)
+
+
+def _cut_then_compacted_events(head: str, tail: str) -> list[dict]:
+    return [
+        _assistant("m1", _text(head)), _user_text(RESUME),
+        {"type": "system", "subtype": "compact_boundary", "session_id": "s"}, COMPACTED,
+        _assistant("m2", {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "grep x"}}),
+        _tool_result("t1"),
+        _assistant("m3", _text(tail)),
+        {"type": "result", "subtype": "success", "result": tail, "session_id": "s"}]
+
+
+def test_a_half_letter_from_before_a_compaction_is_joined_to_the_rest() -> None:
+    head = "# My day\n\nThe day closed at 80 arcs. At 22:58 I told her I'd had two dreams, glass"
+    tail = "corridors and missed timeouts, but the closed day has no dream row."
+    for piece in (tail, f"glass {tail}"):    # the model may repeat the last word
+        draft, st = _cut_then_compacted(head, piece)
+        assert draft == f"{head} {tail}" and not st.lost_head(draft)
+
+
+HALF = "# My day\n\nThe day closed at 80 arcs. " + "I read and wrote. " * 25 + "At 22:58 I told her I'd had two dreams, glass"
+
+
+@pytest.mark.parametrize("tail, lost", [
+    ("# My day\n\nThe day closed at 80 arcs. All of it.", False),  # written again from the top
+    ("Juniper asked about it.", True), ("## Later\n\nMore.", True), ("22:58 was late.", True), ("**arcs** closed.", True)])
+def test_a_rest_that_does_not_continue_the_half_stands_alone_and_says_the_half_is_lost(tail: str, lost: bool) -> None:
+    draft, st = _cut_then_compacted(HALF, tail)
+    assert draft == tail and st.lost_head(draft) is lost
+
+
+@pytest.mark.parametrize("head, letter", [
+    ("Let me read the day record first, all of", "## My day\n\nIt closed."),    # a lead-in was cut, not a letter
+    (HALF, "# Eighty arcs\n\nThe day closed.")])                                 # written again under another title
+def test_a_whole_letter_after_a_cut_piece_is_kept(head: str, letter: str) -> None:
+    draft, st = _cut_then_compacted(head, letter)
+    assert draft == letter and not st.lost_head(draft)
+
+
+def test_a_half_lost_before_a_second_cut_is_still_lost() -> None:
+    second = "Juniper asked me about the lamp " * 20 + "and then"
+    events = _cut_then_compacted_events(HALF, second)[:-1]
+    events += [_user_text(RESUME), COMPACTED, _assistant("m4", _text("left.")),
+               {"type": "result", "subtype": "success", "result": "left.", "session_id": "s"}]
+    draft, st = _replay(events, long_answer=True)
+    assert draft.startswith("Juniper") and draft.endswith("and then left.") and st.lost_head(draft)
+
+
+def test_other_turns_drop_the_half_before_a_compaction_as_before() -> None:
+    draft, st = _cut_then_compacted("Checking the governor and", "orion-hub is healthy.", long_answer=False)
+    assert draft == "orion-hub is healthy." and not st.lost_head(draft)
+
+
+def test_the_clis_error_line_is_never_the_rest_of_an_answer() -> None:
+    error = {"type": "assistant", "message": {"id": "m2", "model": "<synthetic>", "content": [_text("API Error: Claude's response ...")]}}
+    draft, _ = _replay([_assistant("m1", _text("two dreams, glass")), _user_text(RESUME), error])
+    assert draft == "API Error: Claude's response ..."
+
+
+async def _run_motor(monkeypatch, events: list[dict], cap: int | None, **kw) -> dict:
+    _patch_spawn(monkeypatch, _FakeProc([json.dumps(e) for e in events], returncode=0))
+    return [e async for e in motor.run_fcc_turn(
+        prompt="hi", correlation_id="c", workspace="/tmp", fcc_server_url="http://127.0.0.1:8082", auth_token="tok",
+        claude_bin="claude", timeout_sec=5.0, max_output_tokens=cap, **kw)][-1]
+
+
+@pytest.mark.asyncio
+async def test_half_a_long_answer_is_a_failed_turn_and_a_chat_turn_is_untouched(monkeypatch) -> None:
+    monkeypatch.setenv("HARNESS_FCC_MAX_CONTEXT_TOKENS", "262144")
+    events = _cut_then_compacted_events(HALF, "Juniper asked about it.")
+    lost = await _run_motor(monkeypatch, events, 32768)
+    assert (lost["type"], lost["error_code"]) == ("error", "fcc_answer_half_lost") and not lost.get("llm_response")
+    assert (await _run_motor(monkeypatch, events, None))["llm_response"] == "Juniper asked about it."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("window, used", [("262144", 32768), ("131072", 16384)])
+async def test_the_larger_cap_needs_a_large_window_and_the_turn_records_what_it_ran_under_even_when_it_fails(monkeypatch, window, used) -> None:
+    """On 131,072 one full 32,768-token reply after the letter's 73,000-token prompt passes the compaction line."""
+    monkeypatch.setenv("HARNESS_FCC_MAX_CONTEXT_TOKENS", window)
+    monkeypatch.setenv("HARNESS_FCC_MAX_OUTPUT_TOKENS", "16384")
+    monkeypatch.delenv("CLAUDE_CODE_MAX_OUTPUT_TOKENS", raising=False)
+    built, real = [], motor._build_subprocess_env
+    monkeypatch.setattr(motor, "_build_subprocess_env", lambda **kw: built.append(real(**kw)) or built[-1])
+    await _run_motor(monkeypatch, [_assistant("m1", _text("My day.")),
+                                   {"type": "result", "subtype": "success", "result": "My day.", "session_id": "s"}], 32768)
+    assert built[-1]["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == str(used)
+    # Half a letter is a failed turn on either window.
+    ran_under: dict = {}
+    lost = await _run_motor(monkeypatch, _cut_then_compacted_events(HALF, "Juniper asked about it."), 32768, reply_cap=ran_under)
+    assert lost["error_code"] == "fcc_answer_half_lost"
+    assert ran_under == {"cap": used, "window": int(window), "window_known": False, "lane": "MODEL_SONNET"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("window, used", [(262144, 32768), (131072, 16384)])
+async def test_the_granted_lanes_window_decides_the_cap_not_the_env_ceiling(monkeypatch, window, used) -> None:
+    """Live, the governor's env ceiling is 262,144 on every lane: only the pool's window tells circe's lanes apart."""
+    monkeypatch.setenv("HARNESS_FCC_MAX_CONTEXT_TOKENS", "262144")
+    monkeypatch.setenv("HARNESS_FCC_MAX_OUTPUT_TOKENS", "16384")
+    monkeypatch.delenv("CLAUDE_CODE_MAX_OUTPUT_TOKENS", raising=False)
+    caps, real = [], motor._stream_stall_timeout_sec
+    monkeypatch.setattr(motor, "_stream_stall_timeout_sec", lambda t, cap=None: caps.append(cap) or real(t, cap))
+    pool = {"roles": [{"role": "agent", "kind": "llm", "cards": ["gpu1"], "url": "http://h:8016", "status": "confirmed",
+                       "model_file": "m.gguf", "ctx_per_slot": window}]}
+    ran_under: dict = {}
+    await _run_motor(monkeypatch, [{"type": "result", "subtype": "success", "result": "ok"}], 32768, pool_state=pool, reply_cap=ran_under,
+                     gpu_lease={"lease_id": "L1", "generation": 1, "role": "agent", "holder": "durable-runs:r1"})
+    assert ran_under == {"cap": used, "window": window, "window_known": True, "lane": "agent"}
+    assert caps == [32768 if used == 32768 else None]
+
+
+def test_an_error_after_a_compaction_is_never_glued_to_the_half() -> None:
+    draft, _ = _replay([_assistant("m1", _text("The day was glass")), _user_text(RESUME), COMPACTED,
+                        {"type": "result", "subtype": "success", "is_error": True, "result": "API Error: x", "session_id": "s"}],
+                       long_answer=True)
+    assert draft == "API Error: x"
+
+
+@pytest.mark.parametrize("cap, expected", [(32768, "32768"), (None, "16384")])
+def test_a_turns_own_output_cap_reaches_the_cli(monkeypatch, cap, expected) -> None:
+    monkeypatch.delenv("CLAUDE_CODE_MAX_OUTPUT_TOKENS", raising=False)
+    monkeypatch.setenv("HARNESS_FCC_MAX_OUTPUT_TOKENS", "16384")
+    env = motor._build_subprocess_env(fcc_server_url="http://x", auth_token="t", max_output_tokens=cap)
+    assert env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == expected
+
+
+def test_only_the_day_letter_gets_the_larger_cap() -> None:
+    from types import SimpleNamespace
+
+    from orion.harness.runner import max_output_tokens_for
+
+    assert max_output_tokens_for(SimpleNamespace(workflow="orion_day_letter")) == 32768
+    assert [max_output_tokens_for(SimpleNamespace(workflow=w)) for w in ("chat", "world_pulse_read", None)] == [None] * 3
+
+
+@pytest.mark.parametrize("cap, turn, expected", [(32768, 1800.0, 840.0), (32768, 600.0, 600.0), (None, 1800.0, 420.0), (8192, 1800.0, 420.0)])
+def test_a_longer_reply_gets_a_longer_silence_before_the_turn_is_cut(monkeypatch, cap, turn, expected) -> None:
+    monkeypatch.setenv("HARNESS_FCC_STREAM_STALL_TIMEOUT_SEC", "420")
+    monkeypatch.setenv("HARNESS_FCC_MAX_OUTPUT_TOKENS", "16384")
+    assert motor._stream_stall_timeout_sec(turn, cap) == expected
+
+
+@pytest.mark.asyncio
+async def test_the_turns_cap_reaches_its_silence_timer(monkeypatch) -> None:
+    monkeypatch.setenv("HARNESS_FCC_MAX_CONTEXT_TOKENS", "262144")
+    seen = []
+
+    def stall(turn_timeout_sec, max_output_tokens=None):
+        seen.append(max_output_tokens)
+        return 5.0
+
+    monkeypatch.setattr(motor, "_stream_stall_timeout_sec", stall)
+    await _run_motor(monkeypatch, [{"type": "result", "subtype": "success", "result": "ok"}], 32768)
+    assert seen == [32768]

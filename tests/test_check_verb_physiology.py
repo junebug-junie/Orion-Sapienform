@@ -180,7 +180,6 @@ def test_families_match_act_ledger_actors() -> None:
     # Actor names are read from the producers, so renaming one without the verb fails here.
     _, parsed = gate.check(gate.DEFAULT_VERBS_DIR, gate.DEFAULT_POOL)
     expected = {
-        "daily_metacog_v1": _const("services/orion-actions/app/act_emit.py", "DAILY_METACOG_ACTOR"),
         "journal.compose": _const("services/orion-actions/app/act_emit.py", "JOURNAL_ACTOR"),
         "dream_cycle": _const("services/orion-dream/app/act_emit.py", "ACTOR"),
         # The painting verb's actor: orion-thought's painting trigger since 2026-11-05 (ladder retirement

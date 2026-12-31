@@ -23,8 +23,8 @@ prices its next bid):
   horizon. Opened when the runtime first sees the concern; ``artifact_produced`` = settled: a TREATED
   question citing the concern (``goal_ref prime_concern:<id>``) settled produced (its run wrote
   something) within ``CONCERN_HORIZON_SEC`` of the act opening. A control-arm question was never sent,
-  so it cannot settle a concern. 0 when Prime drops the concern unresolved, lets it fade (not kept for
-  a day), or holds it past the horizon unsettled ("lapsed"). Settling or lapsing closes the act but
+  so it cannot settle a concern. 0 when Prime drops the concern unresolved, lets it fade (nothing renewed
+  it for a day: a sent question or a take-on renews it, a bare keep does not -- orion/prime/state.py), or holds it past the horizon unsettled ("lapsed"). Settling or lapsing closes the act but
   does not remove the concern: Prime decides whether to keep holding it. If orion-mind is down past
   the horizon, the ledger closes the act first as ``expired`` (outcome_source expired, not graded in
   orion/physiology/appetite.py) and Prime's later "lapsed" close is ignored; run_prime_report.py counts
@@ -58,8 +58,7 @@ How a nomination closes (both arms on the same rule, so the arms are comparable)
   docs/superpowers/specs/2026-11-04-curiosity-replica-design.md section 9) closes 0 with the note
   ``refused by curiosity.replica: <reason>``, read from the replica's published replies view
   (``organ_refusal``). It stays in the treated arm (intention to treat): Prime's comparison then measures
-  Prime's effect including the organ's right to say no. A held-back refusal is never in the view, so that
-  question is shown to its run and graded as usual.
+  Prime's effect including the organ's right to say no.
 """
 
 from __future__ import annotations
@@ -67,7 +66,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Iterable, Optional
+from typing import Any, Collection, Iterable, Optional
 
 from orion.curiosity.focus import FOCUS_TTL, ORIGIN_SELF, focus_id_for
 from orion.curiosity.run_story import (
@@ -79,8 +78,16 @@ from orion.curiosity.run_story import (
     OUTCOME_SENT,
 )
 from orion.grammar.acts import build_act
+from orion.grammar.output_used_families import act_signal_for
 from orion.physiology import prime_charge as pc
-from orion.prime.state import Arm, PrimeRegulationOpenV1, PrimeStateV1, close_concern, note_change
+from orion.prime.state import (
+    CONCERN_OUTCOME_SETTLED_PREFIX,
+    Arm,
+    PrimeRegulationOpenV1,
+    PrimeStateV1,
+    close_concern,
+    note_change,
+)
 from orion.schemas.curiosity_replica import REPLICA_ACTOR, CuriosityReplicaRepliesViewV1, CuriosityReplicaReplyV1
 from orion.schemas.grammar import ActV1
 
@@ -111,7 +118,7 @@ CONCERN_BASIS = (
     "settled produced (its investigate run wrote something), or a unified turn whose prompt cited "
     "prime_concern:<id> completed with a reply (turn hand-back, orion/prime/handback.py), within the horizon; "
     "0 when dropped unresolved, "
-    "faded (not kept for 24h; 72h for a promise concern) or lapsed. horizon = 2 x the question horizon "
+    "faded (nothing renewed it for 24h; 72h for a promise concern) or lapsed. horizon = 2 x the question horizon "
     "(one question open at a time: "
     "another concern's question may be open first), 2 x 259200s"
 )
@@ -137,8 +144,8 @@ INVESTIGATE_LINE = "investigate"
 
 def thought_act(thought_id: str, *, llm_timeout_sec: float) -> ActV1:
     return build_act(
-        actor=ACTOR, verb="infer", key=thought_id, signal_id="artifact_produced",
-        horizon_sec=float(llm_timeout_sec) + THOUGHT_MARGIN_SEC, basis=THOUGHT_BASIS,
+        actor=ACTOR, verb="infer", key=thought_id,
+        **act_signal_for("infer", ACTOR, horizon_sec=float(llm_timeout_sec) + THOUGHT_MARGIN_SEC, basis=THOUGHT_BASIS),
         object_ref=f"prime_thought:{thought_id}",
     )
 
@@ -164,8 +171,8 @@ def nomination_act(
     *, focus_id: str, arm: Arm, thought_act_id: str, concern_id: Optional[str],
 ) -> ActV1:
     return build_act(
-        actor=ACTOR, verb="ask", key=f"{focus_id}", signal_id="artifact_produced",
-        horizon_sec=NOMINATION_HORIZON_SEC, basis=NOMINATION_BASIS,
+        actor=ACTOR, verb="ask", key=f"{focus_id}",
+        **act_signal_for("ask", ACTOR, horizon_sec=NOMINATION_HORIZON_SEC, basis=NOMINATION_BASIS),
         object_ref=f"curiosity_focus:{focus_id}", test_before=f"holdback:{arm}",
         parent_act_id=thought_act_id, goal_ref=f"prime_concern:{concern_id}" if concern_id else None,
     )
@@ -174,8 +181,8 @@ def nomination_act(
 def regulate_act(signal_id: str, *, family: str, arm: Arm, hours: float, thought_act_id: Optional[str]) -> ActV1:
     """Stable per signal (keyed on signal_id), so a restart closes the same act."""
     return build_act(
-        actor=ACTOR, verb="regulate", key=signal_id, signal_id="artifact_produced",
-        horizon_sec=float(hours) * 3600.0 + pc.GRACE_SEC, basis=REGULATE_BASIS,
+        actor=ACTOR, verb="regulate", key=signal_id,
+        **act_signal_for("regulate", ACTOR, horizon_sec=float(hours) * 3600.0 + pc.GRACE_SEC, basis=REGULATE_BASIS),
         object_ref=f"physiology_family:{family}", test_before=f"holdback:{arm}", parent_act_id=thought_act_id,
     )
 
@@ -234,22 +241,24 @@ def settle_regulation(reg: PrimeRegulationOpenV1, effects: list[pc.PrimeChargeEf
 def concern_act(concern_id: str) -> ActV1:
     """Stable per concern (stable_act_id keyed on concern_id): a restart re-opens or re-closes the same act."""
     return build_act(
-        actor=ACTOR, verb="predict", key=concern_id, signal_id="artifact_produced",
-        horizon_sec=CONCERN_HORIZON_SEC, basis=CONCERN_BASIS, object_ref=f"prime_concern:{concern_id}",
+        actor=ACTOR, verb="predict", key=concern_id,
+        **act_signal_for("predict", ACTOR, horizon_sec=CONCERN_HORIZON_SEC, basis=CONCERN_BASIS),
+        object_ref=f"prime_concern:{concern_id}",
     )
 
 
-def lapse_concerns(state: PrimeStateV1, now: datetime) -> PrimeStateV1:
-    """Concerns held past their act's horizon with no settling question: the act closes 0 ("lapsed").
+def lapse_concerns(state: PrimeStateV1, now: datetime, *, keep: Collection[str] = ()) -> PrimeStateV1:
+    """Not those in ``keep``. Concerns held past their act's horizon with no settling question: the act closes 0 ("lapsed").
     The concern itself stays; Prime decides whether to keep holding it."""
     concerns = []
     for c in state.concerns:
-        if (c.graded is None and c.act_opened_at is not None
+        if (c.graded is None and c.act_opened_at is not None and c.concern_id not in keep
                 and (now - c.act_opened_at).total_seconds() > CONCERN_HORIZON_SEC):
             state = close_concern(state, c, end="lapsed", now=now,
                                   note=f"lapsed: no question about it settled within {CONCERN_HORIZON_SEC / 3600:.0f} h")
             state = note_change(state, f"concern lapsed (held {CONCERN_HORIZON_SEC / 3600:.0f} h, no question "
-                                       f"about it settled): {c.text[:120]!r}")
+                                       f"about it settled): {c.text[:120]!r}",
+                                code="concern_lapsed", ref=f"prime_concern:{c.concern_id}", at=now)
             c = c.model_copy(update={"graded": "lapsed"})
         concerns.append(c)
     return state.model_copy(update={"concerns": concerns})
@@ -264,7 +273,9 @@ def settle_concern(state: PrimeStateV1, concern_id: Optional[str], *, arm: Arm, 
     concern = next((c for c in state.concerns if c.concern_id == concern_id), None)
     if concern is None or concern.graded is not None:
         return state, None
-    state = close_concern(state, concern, end="settled", now=now, note=f"settled: {note}")
+    state = close_concern(
+        state, concern, end="settled", now=now, note=f"{CONCERN_OUTCOME_SETTLED_PREFIX} {note}"
+    )
     concerns = [c.model_copy(update={"graded": "settled"}) if c.concern_id == concern_id else c for c in state.concerns]
     return state.model_copy(update={"concerns": concerns}), f"concern settled: {concern.text[:120]!r}"
 
@@ -316,6 +327,12 @@ def treated_focus_gone(focus_id: str, curiosity: Optional[dict[str, Any]]) -> Op
     if ((pending.get("focus") or {}).get("focus_id")) == focus_id:
         return False
     return not any((r.get("focus") or {}).get("focus_id") == focus_id for r in curiosity["runs"])
+
+
+def run_taking(focus_id: str, runs: Iterable[dict[str, Any]]) -> Optional[str]:
+    """The curiosity run that took this question, finished or not."""
+    return next((str(r["run_id"]) for r in runs if isinstance(r, dict) and r.get("run_id") and r.get("line") == INVESTIGATE_LINE
+                 and (r.get("focus") or {}).get("focus_id") == focus_id), None)
 
 
 def organ_replies(prime_act_id: str, view: Optional[CuriosityReplicaRepliesViewV1]) -> list[CuriosityReplicaReplyV1]:

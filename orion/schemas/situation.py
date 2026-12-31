@@ -355,7 +355,8 @@ class RuntimeContextV1(BaseModel):
 class SurfaceContextV1(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    surface: Literal["hub_desktop", "hub_mobile", "voice", "social_room", "operator_review", "scheduled", "unknown"] = "unknown"
+    # hub_embodiment: the Embodiment panel in the Hub page (its own text box and hold-to-talk button).
+    surface: Literal["hub_desktop", "hub_embodiment", "hub_mobile", "voice", "social_room", "operator_review", "scheduled", "unknown"] = "unknown"
     input_modality: Literal["typed", "spoken", "external_room", "scheduled", "unknown"] = "unknown"
     output_constraints: list[Literal["prefer_short", "hands_free", "high_interruptibility"]] = Field(default_factory=list)
 
@@ -431,6 +432,9 @@ class CameraSenseV1(BaseModel):
     people_today_low: Optional[int] = None
     people_today_high: Optional[int] = None
     people_today_through: Optional[str] = None
+    # Set only when this camera was turned off with Hub's button and it has not sent a frame since
+    # (orion/vision/camera_switch.py): local "HH:MM", with the date when it was not today.
+    turned_off_at: Optional[str] = None
 
 
 class PerceptionContextV1(BaseModel):
@@ -457,6 +461,13 @@ class PerceptionContextV1(BaseModel):
     schema already exposed for camera presence duration before identity
     entered the picture at all. Everything else in the excluded list above
     remains excluded.
+
+    **2026-12-23, Juniper's direct ask**: `scene_summary` may say who is there in the visit
+    row's words, "Juniper (from the face)" or "Juniper (probably)". Still only the one person the
+    camera's prior names; anyone else is "someone else" (`orion/vision/room_visit.py`).
+
+    **2026-12-24, Juniper's yes to the "recognize anyone" design**: `face_names` may name anybody she has labelled, but
+    only from a camera and a clue that passed her own checks.
 
     `available=False` is a real state, not an error state: it is how "I have not
     seen anything recently" is represented, and it must render as exactly that
@@ -556,6 +567,11 @@ class PerceptionContextV1(BaseModel):
     # extra="forbid" does not make this a consumer-first migration.
     street_summary: Optional[str] = None
     street_stream_id: Optional[str] = None
+
+    # Who a camera knew by their face, and names Orion was told that Juniper says were wrong (orion/situational/face_names.py).
+    # The one place another person's name may cross, by Juniper's yes to the design of 2026-12-24: only from a camera
+    # that passed her own checks (orion/vision/belief_gate.py). None when there is nothing to say. Same dict-crossing note.
+    face_names: Optional[str] = None
 
     # Every configured camera (room and street) as Orion's own sense, read
     # live each brief (orion.situational.camera_eyes). Rendered as one
@@ -701,31 +717,15 @@ class ReverieSnippetV1(BaseModel):
 
 
 class ReverieContextV1(BaseModel):
-    """Orion's most recent dream/reverie interpretations, for the situation
-    brief.
+    """The newest questions Orion's quiet-stretch reveries left (reveries that ask, 2026-11-24), for the
+    situation brief. Each snippet's ``text`` is one accepted question (``reverie_question``, not refused,
+    not none) and ``observed_at`` when it was asked; ``salience`` is always None (a question has none).
 
-    Source: a plain SQL read of `substrate_reverie_thought` (Postgres) via
-    `orion/situational/reverie_reader.py` -- the same table Hub's reverie
-    cockpit (`services/orion-hub/scripts/reverie_routes.py`'s
-    `/api/reverie/text/recent` route) already renders for Juniper. This is a
-    second, narrower reader of that same table rather than an import of the
-    route handler's own fetch function -- `orion/` is shared code services
-    import FROM, so a route script in `services/orion-hub/` must not be
-    imported the other way round.
+    Source: a plain SQL read via `orion/situational/reverie_reader.py`. Until 2026-11-24 this carried the
+    retired narration's interpretations (substrate_reverie_thought); the shape is unchanged.
 
-    Deliberately NOT wired to the `orion:reverie:thought`/`orion:reverie:
-    chain` bus channels: those have zero real subscribers today, and a plain
-    SQL read of a table an established UI already trusts is a much thinner
-    seam than standing up a new bus consumer for one small feature.
-
-    Only the model's own short interpretation text, its age, and its
-    salience score cross into the prompt -- never raw generated image bytes/
-    paths, chain linkage, or diffusion-prompt internals
-    `reverie_visual_chain` carries.
-
-    `available=False` is a real state (disabled / no DSN configured / no
-    rows yet / read failure), not an error swallowed into silence -- same
-    honesty contract as `PerceptionContextV1.available`.
+    `available=False` is a real state (disabled / no DSN configured / no rows yet / read failure), not an
+    error swallowed into silence -- same honesty contract as `PerceptionContextV1.available`.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -737,6 +737,20 @@ class ReverieContextV1(BaseModel):
     source: str = "unavailable"
 
 
+class FaceNameToldV1(BaseModel):
+    """One name of the face-names line, with the camera's belief behind it (vision_visit_belief)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    belief_id: str
+    visit_id: str
+    visit_kind: Literal["story", "room"]
+    person_label: str
+    stream_id: str
+    top_clue: Optional[str] = None
+    last_seen_at: datetime
+
+
 class SituationDiagnosticsV1(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -744,6 +758,9 @@ class SituationDiagnosticsV1(BaseModel):
     provider_errors: dict[str, str] = Field(default_factory=dict)
     relevance_reasons: list[str] = Field(default_factory=list)
     generated_with_partial_context: bool = False
+    # The names that are in this brief's own text; empty when a full brief cut their line. It rides to cockpit_turn_sighting (stage
+    # situation, raw.diagnostics), where the temporal_self source name_told reads which names a turn carried.
+    face_names_told: list[FaceNameToldV1] = Field(default_factory=list)
 
 
 class SituationBriefV1(BaseModel):

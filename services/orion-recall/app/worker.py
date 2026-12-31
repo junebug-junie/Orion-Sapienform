@@ -6,7 +6,7 @@ import logging
 import re
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 from uuid import uuid4
 
 try:
@@ -19,6 +19,7 @@ from orion.core.schemas.substrate_mutation import MutationPressureEvidenceV1
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.core.contracts.recall import (
     MemoryBundleV1,
+    MemoryItemV1,
     RecallDecisionV1,
     RecallQueryV1,
 )
@@ -26,8 +27,7 @@ from orion.memory.crystallization.repository import count_eligible_active
 
 try:
     from .fusion import fuse_candidates, pcr_fuse_belief_candidates, render_continuity_bundle
-    from .pcr_collectors import apply_collector_plan, collectors_for_intent
-    from .collectors.active_packet import fetch_active_packet_fragments
+    from .pcr_collectors import apply_chat_memory_exclusions, apply_collector_plan, collectors_for_intent
     from .collectors.concept_region import fetch_concept_region_fragment_and_reinforce
     from .substrate_store import get_substrate_store
     from .profiles import get_profile
@@ -50,6 +50,7 @@ try:
     from .sql_timeline import fetch_recent_fragments, fetch_related_by_entities, fetch_exact_fragments
     from .sql_chat import fetch_chat_history_pairs, fetch_chat_messages, fetch_chat_turn_timestamps, fetch_chat_turns_by_id, _to_epoch
     from .chat_source_tagging import chat_source_tags, render_quoted_chat_text
+    from .continuity_authorship import author_tags, no_thread_stamp, reply_author_tags, reply_tags, row_line_author, stamp_block_holds
     from .cards_adapter import fetch_card_fragments_guarded
     try:
         from .storage.graph_compression_adapter import fetch_graph_compression_fragments
@@ -61,8 +62,7 @@ except ImportError as _e:  # pragma: no cover - fallback for runtime pathing
     try:
         # Container/package-safe absolute imports
         from app.fusion import fuse_candidates, pcr_fuse_belief_candidates, render_continuity_bundle  # type: ignore
-        from app.pcr_collectors import apply_collector_plan, collectors_for_intent  # type: ignore
-        from app.collectors.active_packet import fetch_active_packet_fragments  # type: ignore
+        from app.pcr_collectors import apply_chat_memory_exclusions, apply_collector_plan, collectors_for_intent  # type: ignore
         from app.collectors.concept_region import fetch_concept_region_fragment_and_reinforce  # type: ignore
         from app.substrate_store import get_substrate_store  # type: ignore
         from app.profiles import get_profile  # type: ignore
@@ -84,6 +84,7 @@ except ImportError as _e:  # pragma: no cover - fallback for runtime pathing
         from app.sql_timeline import fetch_recent_fragments, fetch_related_by_entities, fetch_exact_fragments  # type: ignore
         from app.sql_chat import fetch_chat_history_pairs, fetch_chat_messages, fetch_chat_turn_timestamps, fetch_chat_turns_by_id, _to_epoch  # type: ignore
         from app.chat_source_tagging import chat_source_tags, render_quoted_chat_text  # type: ignore
+        from app.continuity_authorship import author_tags, no_thread_stamp, reply_author_tags, reply_tags, row_line_author, stamp_block_holds  # type: ignore
         from app.cards_adapter import fetch_card_fragments_guarded  # type: ignore
         try:
             from app.storage.graph_compression_adapter import fetch_graph_compression_fragments  # type: ignore
@@ -103,9 +104,240 @@ except Exception:  # pragma: no cover
 _recall_pg_pool: Any = None
 
 
+def _recall_selected_ids(bundle: Any) -> Tuple[List[str], str]:
+    """(selected_ids, source). Fusion's picks, in fusion's order, then any item added after
+    fusion (lived memory).
+
+    selected_ids keeps its pre-bound meaning (Orion r2 q4, r3 q4 on PR #4679). The continuity
+    bound runs only inside fusion._bound_continuity_self_echo, which always stamps
+    fusion_selected_ids (captured before the bound). So:
+    - stamp with the list -> "fusion_pre_bound";
+    - stamp with an empty list -> fusion selected no chat line (a no-thread stamp, issue #4792;
+      the block is lived memories or nothing) -> "fusion_empty";
+    - no stamp -> no bound ran, bundle.items are fusion's picks -> "fusion_unbounded";
+    - stamp without the list (should not happen) -> "post_bound_fallback", visible in
+      recall_debug.selected_ids_source so the series boundary stays readable."""
+    items = [i.id for i in (getattr(bundle, "items", None) or [])]
+    stats = getattr(bundle, "stats", None)
+    stamp = ((getattr(stats, "diagnostic", None) or {}) if stats is not None else {}).get("continuity_authorship")
+    if not isinstance(stamp, dict):
+        return items, "fusion_unbounded"
+    fused = stamp.get("fusion_selected_ids")
+    if not isinstance(fused, list):
+        logger.warning("continuity stamp without fusion_selected_ids; selected_ids are post-bound")
+        return items, "post_bound_fallback"
+    seen = set(fused)
+    return list(fused) + [i for i in items if i not in seen], ("fusion_pre_bound" if fused else "fusion_empty")
+
+
+def _stamp_continuity_block(
+    bundle: Any, *, lived_rendered: bool, lived_lines: int, thread_text: str = "", lived_chars: int = 0,
+    self_ledger_lines: int = 0,
+) -> Dict[str, Any] | None:
+    """Make sure the continuity render carries the continuity_authorship stamp and name what the
+    block holds (issue #4792). Fusion's bound stamps the chat thread; with no chat line selected
+    it stamps nothing, so this adds the no-thread stamp (chat counts 0, orion_share None).
+    thread_text is the block before the lived memories: when it holds text and fusion left no
+    stamp, the block says not_measured instead of "held nothing" (Orion r1 q2 on PR #4810)."""
+    stats = getattr(bundle, "stats", None)
+    if stats is None:
+        return None
+    diag = dict(stats.diagnostic or {})
+    stamp = diag.get("continuity_authorship")
+    not_measured = False
+    if not isinstance(stamp, dict):
+        not_measured = bool(str(thread_text or "").strip())
+        stamp = no_thread_stamp(
+            max_share=settings.RECALL_CONTINUITY_MAX_ORION_SHARE,
+            floor_chars=settings.RECALL_CONTINUITY_ORION_FLOOR_CHARS,
+            bound_enabled=settings.RECALL_CONTINUITY_SELF_ECHO_BOUND_ENABLED,
+        )
+    stamp_block_holds(stamp, lived_rendered=lived_rendered, lived_lines=lived_lines, not_measured=not_measured,
+                      lived_chars=lived_chars, self_ledger_lines=self_ledger_lines)
+    diag["continuity_authorship"] = stamp
+    stats.diagnostic = diag
+    return stamp
+
+
 def set_recall_pg_pool(pool: Any) -> None:
     global _recall_pg_pool
     _recall_pg_pool = pool
+
+
+# Lived-memory reader (app/lived_memory.py, issue #3533). Set by main.py's lifespan when
+# RECALL_LIVED_MEMORY_ENABLED and the Postgres pool are up; None = no lived memories.
+_lived_memory: Any = None
+
+
+def set_lived_memory(reader: Any) -> None:
+    global _lived_memory
+    _lived_memory = reader
+
+
+LIVED_TIMEOUT_GRACE_SEC = 0.5
+# Below this the reader cannot do anything but the exact-word fallback anyway.
+LIVED_MIN_BUDGET_SEC = 0.5
+# Render-side reserve: the continuity bundle still has to be fused after lived recall returns.
+LIVED_RENDER_RESERVE_SEC = 0.3
+
+
+def _start_lived_recall(
+    query_text: str,
+    *,
+    session_id: str | None = None,
+    exclude_ids: Sequence[str] = (),
+    budget_s: float | None = None,
+) -> "asyncio.Task | None":
+    """Start lived-memory recall in the background (issue #3533) so its rewrite + embed + rerank
+    overlap the rest of the recall fetch instead of adding to it.
+
+    The reader gets an explicit budget: RECALL_LIVED_MEMORY_TIMEOUT_SEC, or less when the
+    caller's own deadline is tighter (``budget_s``). Inside it, the reader degrades to exact words
+    before it runs out (#3573). The outer wait here is only a backstop, LIVED_TIMEOUT_GRACE_SEC
+    later; ``_add_lived_memories`` falls back to exact words if even that fires."""
+    reader = _lived_memory
+    if reader is None:
+        return None
+    budget = float(settings.RECALL_LIVED_MEMORY_TIMEOUT_SEC)
+    if budget_s is not None:
+        budget = max(LIVED_MIN_BUDGET_SEC, min(budget, budget_s))
+    return asyncio.ensure_future(
+        asyncio.wait_for(
+            reader.recall(query_text, session_id=session_id, exclude_ids=list(exclude_ids or []),
+                          timeout_sec=budget),
+            timeout=budget + LIVED_TIMEOUT_GRACE_SEC,
+        )
+    )
+
+
+async def _add_lived_memories(
+    bundle: MemoryBundleV1,
+    *,
+    lived_task: "asyncio.Future | None",
+    remaining_s: float | None,
+    corr_id: str,
+    query_text: str = "",
+) -> Tuple[Dict[str, Any], int, bool]:
+    """Append the lived memories that fit this turn to the continuity bundle.
+
+    Returns (debug, injected_count, timed_out). The debug carries ids, fits, timings and the
+    rewritten searches (Orion's own query text: the recall trace the Recall rev 2 spec asks for),
+    never memory text. If the reader failed or ran out of time, its exact-word fallback runs
+    (#3573) and the block says it ran degraded. Every injected id also lands in bundle.items, so recall_telemetry's
+    selected_ids is the read log (step 3 of issue #3533's arc reads it).
+    """
+    if lived_task is None:
+        return {"skipped": "disabled"}, 0, False
+    budget = float(settings.RECALL_LIVED_MEMORY_TIMEOUT_SEC) + LIVED_TIMEOUT_GRACE_SEC
+    if remaining_s is not None:
+        budget = min(budget, max(0.0, remaining_s))
+    try:
+        if budget <= 0 and not lived_task.done():
+            raise asyncio.TimeoutError
+        lived = await asyncio.wait_for(asyncio.shield(lived_task), timeout=max(budget, 0.001))
+    except asyncio.TimeoutError:
+        lived_task.cancel()
+        logger.warning("lived_memory_timeout corr_id=%s budget_s=%.2f", corr_id, budget)
+        # Never skip (#3573): exact words from the in-memory snapshot, labelled degraded.
+        lived = await _lived_fallback(query_text, reason="timeout", corr_id=corr_id)
+        if lived is None:
+            return {"skipped": "timeout"}, 0, True
+        timed_out = True
+        outer = "timeout"
+    except Exception as exc:  # noqa: BLE001 -- never fail the chat recall over it
+        logger.warning("lived_memory_failed corr_id=%s error=%s", corr_id, type(exc).__name__)
+        lived = await _lived_fallback(query_text, reason=f"error:{type(exc).__name__}", corr_id=corr_id)
+        if lived is None:
+            return {"skipped": f"error:{type(exc).__name__}"}, 0, False
+        timed_out = False
+        outer = f"error:{type(exc).__name__}"
+    else:
+        timed_out = False
+        outer = ""
+    debug = dict(lived.debug)
+    if outer:
+        debug["outer"] = outer  # the full recall failed; what follows is its fallback
+    # Chars of the lived lines recall put in the block (each line incl. its "(kind · id · date)"
+    # prefix; counts only, never text). The continuity stamp's lived_chars (issue #4792).
+    debug["line_chars"] = sum(len(str(line)) for line in (lived.lines or []))
+    debug["injected"] = [
+        {"id": c.rec.doc_id, "fit": round(c.fit, 4), "score": round(c.score, 4), "link": c.link}
+        for c in lived.chosen
+    ]
+    rendered = lived.rendered  # a degraded search that found nothing still says so (#3573)
+    if rendered:
+        bundle.rendered = (bundle.rendered + "\n\n" + rendered).strip() if bundle.rendered else rendered
+    from .lived_memory import rewrite_label
+
+    if lived.lines:
+        from .lived_memory import items_for
+
+        bundle.items = list(bundle.items) + [MemoryItemV1(**kw) for kw in items_for(lived.chosen)]
+    logger.info(
+        "lived_memory_injected corr_id=%s count=%s backend=%s rewrite=%s ids=%s fits=%s total_ms=%s",
+        corr_id,
+        len(lived.lines),
+        lived.backend or "none",
+        rewrite_label(lived.debug.get("rewrite")),
+        [c.rec.doc_id for c in lived.chosen],
+        [round(c.fit, 3) for c in lived.chosen],
+        (lived.debug.get("timings_ms") or {}).get("total"),
+    )
+    return debug, len(lived.lines), timed_out
+
+
+async def _lived_fallback(query_text: str, *, reason: str, corr_id: str) -> Any:
+    """The reader's exact-word fallback after the full lived recall failed or ran out of time."""
+    reader = _lived_memory
+    if reader is None or not hasattr(reader, "degraded_now") or not str(query_text or "").strip():
+        return None
+    try:
+        return await reader.degraded_now(query_text, reason=reason)
+    except Exception as exc:  # noqa: BLE001 -- the fallback must never fail the recall either
+        logger.warning("lived_memory_fallback_failed corr_id=%s error=%s", corr_id, type(exc).__name__)
+        return None
+
+
+async def _add_self_ledger_cites(
+    bundle: MemoryBundleV1, *, query_text: str, corr_id: str, remaining_s: float | None = None
+) -> Dict[str, Any]:
+    """Append query-matched self-ledger cites (issue #4546). Never writes a ledger. Debug holds
+    ids and counts, never the line text. The file read runs in a thread so a half-second load
+    does not hold recall's event loop, and stops waiting at the query's deadline."""
+    if remaining_s is not None and remaining_s <= 0:
+        return {"skipped": "deadline"}
+    try:
+        # Inside the try: this file is bind-mounted and the ledger models are image-baked, so an
+        # import can fail on an old image, and that must not cost the turn its recall.
+        from .self_ledger import SOURCE, items_for, recall_cites
+
+        found = await asyncio.wait_for(
+            asyncio.to_thread(
+                recall_cites,
+                query_text,
+                self_dir=settings.RECALL_SELF_LEDGER_DIR,
+                max_lines=int(settings.RECALL_SELF_LEDGER_MAX_LINES),
+            ),
+            timeout=remaining_s,
+        )
+    except Exception as exc:  # noqa: BLE001 -- never fail chat recall over a ledger read
+        logger.warning("self_ledger_failed corr_id=%s error=%s", corr_id, type(exc).__name__)
+        return {"skipped": f"error:{type(exc).__name__}"}
+    debug = dict(found.debug)
+    debug.pop("query_tokens", None)
+    skipped_lines = debug.get("skipped_lines") or {}
+    if any(int(v or 0) > 0 for v in skipped_lines.values()):
+        logger.warning("self_ledger_skipped_lines corr_id=%s skipped=%s", corr_id, skipped_lines)
+    if found.rendered:
+        bundle.rendered = (bundle.rendered + "\n\n" + found.rendered).strip() if bundle.rendered else found.rendered
+    if found.chosen:
+        bundle.items = list(bundle.items) + [MemoryItemV1(**kw) for kw in items_for(found.chosen)]
+        bundle.stats.backend_counts[SOURCE] = len(found.chosen)
+    logger.info(
+        "self_ledger_injected corr_id=%s count=%s ids=%s skipped=%s",
+        corr_id, len(found.chosen), [c.record_id for c in found.chosen], debug.get("skipped"),
+    )
+    return debug
 
 
 RECALL_REQUEST_KIND = "recall.query.v1"
@@ -962,9 +1194,13 @@ async def _compute_entity_relatedness_boost_map(
                         "ts": _to_epoch(ts_by_turn.get(turn_id)),
                         "tags": chat_source_tags(
                             client_meta, ["falkor", "chat", "chatturn", "entity_relatedness_injected"]
-                        ),
+                        )
+                        + author_tags(*row_line_author(prompt, response, client_meta))
+                        # Who wrote the reply half (belief lane renders both, issue #4743).
+                        + reply_author_tags(client_meta),
                         "score": 0.50,
-                        "meta": {},
+                        # Prompt/reply boundary for the word window (issue #4743).
+                        "meta": {"pair_user_chars": len(f'ExactUserText: "{prompt}"')},
                     }
                 )
 
@@ -1584,7 +1820,7 @@ def _backend_units(
         # Swap, not additive: this replaces the RDF chatturn fetch below,
         # not a merge -- running both would double up the same turns in
         # fusion's candidate list (see settings.py's RECALL_FALKOR_IN_CHAT
-        # comment for why this differs from RECALL_GRAPHITI_IN_CHAT's
+        # comment for why this differs from the retired RECALL_GRAPHITI_IN_CHAT's
         # additive pattern). Recency-only (no query filter), so a feed.
 
         async def _falkor_chat():
@@ -1659,6 +1895,7 @@ def _backend_units(
                     since_minutes=int(profile.get("sql_since_minutes", settings.RECALL_SQL_SINCE_MINUTES)),
                     exclude_text=exclusion.get("active_turn_text"),
                     exclude_ids=exclusion.get("active_turn_ids"),
+                    include_aitown=bool(profile.get("sql_chat_include_aitown", True)),
                 )
                 counts["sql_chat_pairs"] = len(chat_pairs)
                 for item in chat_pairs:
@@ -1669,7 +1906,10 @@ def _backend_units(
                             "source_ref": item.source_ref,
                             "text": item.text,
                             "ts": item.ts,
-                            "tags": ["sql", "chat", "pairs"],
+                            "tags": ["sql", "chat", "pairs"]
+                            + (author_tags(item.author, item.author_name) if item.author else [])
+                            # Who wrote the reply half (belief lane renders both, issue #4743).
+                            + (reply_tags(item.reply_author, item.reply_author_name) if item.reply_author else []),
                             "score": 0.75,
                         }
                     )
@@ -1689,7 +1929,8 @@ def _backend_units(
                             "source_ref": item.source_ref,
                             "text": item.text,
                             "ts": item.ts,
-                            "tags": ["sql", "chat", "messages"],
+                            "tags": ["sql", "chat", "messages"]
+                            + (author_tags(item.author, item.author_name) if item.author else []),
                             "score": 0.75,
                         }
                     )
@@ -1843,6 +2084,13 @@ _TELEMETRY_BOUNDED_RETRIEVAL_COLUMNS = (
     "candidates_kept integer",
     "deadline_hit boolean",
     "timings_ms jsonb",
+    # Lived-memory recall status + trace (#3628). Also in
+    # services/orion-sql-db/manual_migration_recall_telemetry_lived_status_v1.sql.
+    "lived_status text",
+    "lived_trace jsonb",
+    # Belief-lane authorship stamp (issue #4743). Also in
+    # services/orion-sql-db/manual_migration_recall_telemetry_belief_authorship_v1.sql.
+    "belief_authorship jsonb",
 )
 
 
@@ -1865,23 +2113,31 @@ def _ensure_telemetry_schema(cur: Any) -> None:
     try:
         cur.execute("SET lock_timeout = '2s'")
         cur.execute("SET statement_timeout = '5s'")
-        cur.execute(
-            """
-            CREATE TABLE IF NOT EXISTS recall_telemetry (
-                id uuid primary key,
-                corr_id text,
-                session_id text,
-                node_id text,
-                verb text,
-                profile text,
-                query text,
-                selected_ids jsonb,
-                backend_counts jsonb,
-                latency_ms integer,
-                created_at timestamptz default now()
+        # CREATE TABLE IF NOT EXISTS still needs CREATE on the schema when the
+        # table already exists. orion_recall does not have it. ALTER below
+        # still runs only for columns that are missing.
+        cur.execute("SELECT to_regclass('public.recall_telemetry')")
+        relation = cur.fetchone()
+        if relation is not None and relation[0] is not None:
+            logger.info("boot_ddl_skipped store=recall_telemetry reason=table_present")
+        else:
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS recall_telemetry (
+                    id uuid primary key,
+                    corr_id text,
+                    session_id text,
+                    node_id text,
+                    verb text,
+                    profile text,
+                    query text,
+                    selected_ids jsonb,
+                    backend_counts jsonb,
+                    latency_ms integer,
+                    created_at timestamptz default now()
+                )
+                """
             )
-            """
-        )
         cur.execute(
             "SELECT column_name FROM information_schema.columns "
             "WHERE table_schema = current_schema() AND table_name = 'recall_telemetry'"
@@ -1905,6 +2161,26 @@ def _ensure_telemetry_schema(cur: Any) -> None:
         )
     # The timeouts stay set for this (per-call) connection, so the insert
     # that follows is bounded the same way.
+
+
+def _lived_columns(decision: RecallDecisionV1, json_wrap: Any) -> Dict[str, Any]:
+    """recall_telemetry.lived_status / lived_trace (#3628) from the decision's lived-memory debug.
+    Both NULL when lived recall did not run on this call (not a chat-turn continuity call)."""
+    lived = (decision.recall_debug or {}).get("lived_memory")
+    if not isinstance(lived, dict) or not lived:
+        return {"lived_status": None, "lived_trace": None}
+    from .lived_memory import status_of, trace_of
+
+    served = int((decision.backend_counts or {}).get("lived_memory") or 0)
+    status = str(lived.get("status") or status_of(lived, served))
+    return {"lived_status": status, "lived_trace": json_wrap(trace_of(lived))}
+
+
+def _belief_authorship_column(decision: RecallDecisionV1, json_wrap: Any) -> Any:
+    """recall_telemetry.belief_authorship (issue #4743): the belief stamp, NULL when the call was not
+    a purposeful (belief) recall or its digest held no chat line."""
+    stamp = ((decision.recall_debug or {}).get("pcr") or {}).get("belief_authorship")
+    return json_wrap(stamp) if isinstance(stamp, dict) else None
 
 
 def _persist_decision(decision: RecallDecisionV1) -> None:
@@ -1946,6 +2222,8 @@ def _persist_decision(decision: RecallDecisionV1) -> None:
                 "candidates_kept": decision.candidates_kept,
                 "deadline_hit": decision.deadline_hit,
                 "timings_ms": Json(dict(decision.timings_ms or {})),
+                **_lived_columns(decision, Json),
+                "belief_authorship": _belief_authorship_column(decision, Json),
             }
             base_cols = [
                 "id", "corr_id", "session_id", "node_id", "verb", "profile", "query",
@@ -2075,7 +2353,7 @@ async def _run_pcr_collectors(
     """Run the purposeful-recall PCR collectors under the recall deadline.
 
     Returns (candidates, backend_counts, elapsed_ms_per_collector,
-    deadline_hit). Both collectors run concurrently and share whatever is left
+    deadline_hit). The collectors run concurrently and share whatever is left
     of the overall recall deadline (``remaining_s``; None = no deadline). A
     collector still running at the deadline is cancelled and its result
     dropped; the recall never fails because of it. concept_region's work runs
@@ -2097,13 +2375,6 @@ async def _run_pcr_collectors(
     # reinforced as if they had been surfaced.
     cr_abandoned = threading.Event()
     on_cancel: Dict[str, threading.Event] = {"concept_region": cr_abandoned}
-    if pcr_backend_plan.get("active_packet") and settings.RECALL_ACTIVE_PACKET_ENABLED:
-        units.append(
-            (
-                "active_packet",
-                lambda: fetch_active_packet_fragments(q, pool=_recall_pg_pool, settings=settings),
-            )
-        )
     if pcr_backend_plan.get("concept_region") and settings.RECALL_CONCEPT_REGION_ENABLED:
         # fetch_concept_region_fragment_and_reinforce's Falkor reads/write
         # are blocking network calls (bounded by the socket timeouts in
@@ -2236,6 +2507,10 @@ async def process_recall(
         pcr_backend_plan = collectors_for_intent(retrieval_intent)
         profile = apply_collector_plan(profile, pcr_backend_plan)
         profile_name = str(profile.get("profile") or profile_name)
+    if settings.RECALL_PCR_ENABLED and recall_phase in {"continuity", "purposeful"}:
+        # Both PCR phases build the Juniper chat prompt's DURABLE MEMORY
+        # (issue #3461): bus anomalies and AI Town chatter never reach it.
+        profile = apply_chat_memory_exclusions(profile)
     intake = _intake_query(q, profile_name=profile_name)
     query_targeting = intake["query_targeting"]
     query_fragment = str(intake["search_text"] or "")
@@ -2270,6 +2545,24 @@ async def process_recall(
             entities=bounded_entities,
         )
     timings_ms["intake"] = int((time.perf_counter() - recall_started) * 1000)
+    lived_task = None
+    if (
+        settings.RECALL_PCR_ENABLED
+        and recall_phase == "continuity"
+        and bool(settings.RECALL_LIVED_MEMORY_ENABLED)
+        and not context_only
+    ):
+        lived_budget_ms = _recall_deadline_budget_ms(q)
+        lived_task = _start_lived_recall(
+            str(q.fragment or query_fragment or ""),
+            session_id=q.session_id,
+            exclude_ids=list(_parse_exclusion(q).get("active_turn_ids") or []),
+            budget_s=(
+                lived_budget_ms / 1000.0 - (time.perf_counter() - recall_started) - LIVED_RENDER_RESERVE_SEC
+                if lived_budget_ms > 0
+                else None
+            ),
+        )
     ignored_session_id = q.session_id
     effective_session_id: str | None = None
     exclusion = _parse_exclusion(q)
@@ -2338,6 +2631,14 @@ async def process_recall(
             diagnostic=diagnostic,
             browse_mode=True,
         )
+        # Off live (RECALL_BROWSE_SHORTCUT_ENABLED=false). When switched on in the continuity phase,
+        # this block has text no bound measured: stamp it not_measured, so the governor still warns
+        # and the measure script counts it as unstamped (Orion r2 q3 on PR #4810).
+        browse_stamp = (
+            _stamp_continuity_block(bundle, lived_rendered=False, lived_lines=0, thread_text=bundle.rendered or "")
+            if settings.RECALL_PCR_ENABLED and recall_phase == "continuity"
+            else None
+        )
         _log_debug_dump(
             corr_id=corr_id,
             profile=profile,
@@ -2393,6 +2694,10 @@ async def process_recall(
         if pressure_events:
             merged_debug = dict(decision.recall_debug or {})
             merged_debug["pressure_events"] = pressure_events
+            decision = decision.model_copy(update={"recall_debug": merged_debug})
+        if isinstance(browse_stamp, dict):
+            merged_debug = dict(decision.recall_debug or {})
+            merged_debug["pcr"] = {**dict(merged_debug.get("pcr") or {}), "continuity_authorship": browse_stamp}
             decision = decision.model_copy(update={"recall_debug": merged_debug})
         _log_debug_dump(
             corr_id=decision.corr_id,
@@ -2623,6 +2928,8 @@ async def process_recall(
             suppressed,
         )
 
+    lived_debug: Dict[str, Any] = {}
+    self_ledger_debug: Dict[str, Any] = {}
     pcr_started = time.perf_counter()
     if settings.RECALL_PCR_ENABLED and recall_phase == "purposeful":
         pcr_cands, pcr_counts, pcr_elapsed, pcr_deadline_hit = await _run_pcr_collectors(
@@ -2647,6 +2954,9 @@ async def process_recall(
     if settings.RECALL_PCR_ENABLED and recall_phase == "continuity":
         profile["sql_since_minutes"] = settings.RECALL_CONTINUITY_SQL_MINUTES
         profile["render_budget_tokens"] = settings.RECALL_CONTINUITY_RENDER_BUDGET
+        profile["continuity_self_echo_bound_enabled"] = settings.RECALL_CONTINUITY_SELF_ECHO_BOUND_ENABLED
+        profile["continuity_max_orion_share"] = settings.RECALL_CONTINUITY_MAX_ORION_SHARE
+        profile["continuity_orion_floor_chars"] = settings.RECALL_CONTINUITY_ORION_FLOOR_CHARS
         bundle, ranking_debug = render_continuity_bundle(
             candidates=candidates,
             profile=profile,
@@ -2654,9 +2964,65 @@ async def process_recall(
             latency_ms=latency_ms,
             session_id=effective_session_id,
         )
+        rendered_before_lived = bundle.rendered or ""
+        lived_count = 0
+        if lived_task is not None:
+            # Started at intake (overlaps the fetch); once per chat turn: the continuity phase
+            # runs on every turn the skip gate lets through, and phase 3 merges this digest.
+            lived_started = time.perf_counter()
+            lived_debug, lived_count, lived_timed_out = await _add_lived_memories(
+                bundle,
+                lived_task=lived_task,
+                remaining_s=_remaining_s(),
+                corr_id=corr_id,
+                query_text=str(q.fragment or query_fragment or ""),
+            )
+            timings_ms["lived_memory_wait"] = int((time.perf_counter() - lived_started) * 1000)
+            backend_counts_total["lived_memory"] = lived_count
+            # Persisted columns (recall_telemetry.backend_counts / timings_ms): which backend
+            # served the lived lines (#3573) and what the rewrite cost (#3534).
+            if lived_debug.get("backend") == "degraded":
+                backend_counts_total["lived_memory_degraded"] = 1
+            lived_timings = lived_debug.get("timings_ms") or {}
+            for key in ("rewrite", "rerank", "total"):
+                if key in lived_timings:
+                    timings_ms[f"lived_memory_{key}"] = int(lived_timings[key])
+            if lived_timed_out:
+                lived_debug["timed_out"] = True
+            # Why it injected what it did (#3628); persisted as recall_telemetry.lived_status.
+            from .lived_memory import status_of
+
+            lived_debug["status"] = status_of(lived_debug, lived_count)
+        # Issue #4792: every continuity render carries the stamp. Fusion stamps only a chat
+        # thread; a block of lived memories alone (consult turns, PR round-ups: no chat rows in
+        # the window) got none, and the harness-governor logged continuity_authorship_missing.
+        lived_rendered = (bundle.rendered or "") != rendered_before_lived
+        # Self-ledger cites land after lived memories and before the stamp, so the
+        # continuity stamp sees the block the turn will actually carry (issue #4546).
+        if not context_only:
+            self_ledger_started = time.perf_counter()
+            self_ledger_debug = await _add_self_ledger_cites(
+                bundle, query_text=str(q.fragment or query_fragment or ""), corr_id=corr_id,
+                remaining_s=_remaining_s(),
+            )
+            timings_ms["self_ledger"] = int((time.perf_counter() - self_ledger_started) * 1000)
+            if self_ledger_debug.get("injected"):
+                backend_counts_total["self_ledger"] = int(self_ledger_debug["injected"])
+        _stamp_continuity_block(
+            bundle,
+            lived_rendered=lived_rendered,
+            lived_lines=lived_count,
+            thread_text=rendered_before_lived,
+            lived_chars=int(lived_debug.get("line_chars") or 0) if lived_task is not None else 0,
+            self_ledger_lines=int(self_ledger_debug.get("injected") or 0),
+        )
     elif settings.RECALL_PCR_ENABLED and recall_phase == "purposeful":
         belief_budget = q.belief_digest_max_tokens or settings.RECALL_BELIEF_RENDER_BUDGET
         profile["render_budget_tokens"] = belief_budget
+        # Belief self-echo bound (issue #4743), wired from settings like the continuity bound.
+        profile["belief_self_echo_bound_enabled"] = settings.RECALL_BELIEF_SELF_ECHO_BOUND_ENABLED
+        profile["belief_max_orion_share"] = settings.RECALL_BELIEF_MAX_ORION_SHARE
+        profile["belief_orion_floor_chars"] = settings.RECALL_BELIEF_ORION_FLOOR_CHARS
         # 2026-10-14 (corr 21c8a610): "Tell Pip and I a story..." got only
         # unrelated active_packet lines because this branch never ran the
         # entity injection the default branch below runs -- falkor_chat's
@@ -2735,6 +3101,18 @@ async def process_recall(
     timing_breakdown_ms["fusion"] = int((time.time() - fuse_started) * 1000)
     timings_ms["fusion"] = timing_breakdown_ms["fusion"]
     timing_breakdown_ms["total"] = latency_ms
+    # Once per chat turn, like lived memories: a turn runs a continuity query and then a purposeful
+    # one on the same words, and cortex-exec joins both digests, so citing in both would put the
+    # same block in the prompt twice.
+    if recall_phase not in {"continuity", "purposeful"} and not context_only:
+        self_ledger_started = time.perf_counter()
+        self_ledger_debug = await _add_self_ledger_cites(
+            bundle, query_text=str(q.fragment or query_fragment or ""), corr_id=corr_id,
+            remaining_s=_remaining_s(),
+        )
+        timings_ms["self_ledger"] = int((time.perf_counter() - self_ledger_started) * 1000)
+        if self_ledger_debug.get("injected"):
+            backend_counts_total["self_ledger"] = int(self_ledger_debug["injected"])
     eligible_belief_count = 0
     eligible_started = time.perf_counter()
     if settings.RECALL_PCR_ENABLED and recall_phase in {"continuity", "purposeful"} and _recall_pg_pool is not None:
@@ -2758,7 +3136,6 @@ async def process_recall(
     if settings.RECALL_PCR_ENABLED and recall_phase in {"continuity", "purposeful"}:
         continuity_count = sum(1 for i in bundle.items if recall_phase == "continuity")
         belief_count = sum(1 for i in bundle.items if recall_phase == "purposeful")
-        active_refs = [i.id for i in bundle.items if str(i.source) == "active_packet"]
         pcr_debug = {
             "enabled": settings.RECALL_PCR_ENABLED,
             "phase": recall_phase,
@@ -2767,8 +3144,20 @@ async def process_recall(
             "skip_reasons": list((q.task_hints or {}).get("skip_reasons") or []) if isinstance(q.task_hints, dict) else [],
             "backend_plan": list(pcr_backend_plan.keys()) if pcr_backend_plan else [],
             "continuity_item_count": continuity_count if recall_phase == "continuity" else 0,
+            # Epic 4: who wrote the continuity thread and whether the self-echo bound fired.
+            **(
+                {"continuity_authorship": (bundle.stats.diagnostic or {}).get("continuity_authorship")}
+                if recall_phase == "continuity" and (bundle.stats.diagnostic or {}).get("continuity_authorship")
+                else {}
+            ),
+            # Issue #4743: who wrote the belief digest's chat lines and whether the bound fired.
+            # Persisted as recall_telemetry.belief_authorship.
+            **(
+                {"belief_authorship": (bundle.stats.diagnostic or {}).get("belief_authorship")}
+                if recall_phase == "purposeful" and bundle.stats and (bundle.stats.diagnostic or {}).get("belief_authorship")
+                else {}
+            ),
             "belief_item_count": belief_count if recall_phase == "purposeful" else len(bundle.items),
-            "active_packet_refs": active_refs,
             "render_budget": {
                 "continuity": settings.RECALL_CONTINUITY_RENDER_BUDGET if recall_phase == "continuity" else 0,
                 "belief": (
@@ -2779,6 +3168,7 @@ async def process_recall(
                 ),
             },
         }
+    selected_ids, selected_ids_source = _recall_selected_ids(bundle)
     decision = RecallDecisionV1(
         corr_id=corr_id or str(uuid4()),
         session_id=ignored_session_id,
@@ -2786,7 +3176,7 @@ async def process_recall(
         verb=q.verb,
         profile=str(profile.get("profile") or q.profile),
         query=query_fragment,
-        selected_ids=[i.id for i in bundle.items],
+        selected_ids=selected_ids,
         backend_counts=backend_counts_total or bundle.stats.backend_counts,
         latency_ms=latency_ms,
         query_chars=len(query_fragment),
@@ -2801,6 +3191,7 @@ async def process_recall(
         recall_debug=(
             {
                 "latency_breakdown_ms": timing_breakdown_ms,
+                "selected_ids_source": selected_ids_source,
                 "profile_selected": str(profile.get("profile") or q.profile),
                 "profile_requested": q.profile,
                 **({"recall_intent": intent_payload} if intent_payload else {}),
@@ -2821,11 +3212,18 @@ async def process_recall(
                 "selected_summary": _bounded_selected_summary(list(bundle.items)),
                 **({"eligible_belief_count": eligible_belief_count} if settings.RECALL_PCR_ENABLED and recall_phase in {"continuity", "purposeful"} else {}),
                 **({"pcr": pcr_debug} if pcr_debug else {}),
+                **({"lived_memory": lived_debug} if lived_debug else {}),
+                **({"self_ledger": self_ledger_debug} if self_ledger_debug else {}),
             }
             if diagnostic
             else (
                 {
                     "latency_breakdown_ms": timing_breakdown_ms,
+                    "selected_ids_source": selected_ids_source,
+                    # Small; rides the stamp-only bus reply so live turns show which backends ran.
+                    "source_gating": source_gating,
+                    **({"lived_memory": lived_debug} if lived_debug else {}),
+                    **({"self_ledger": self_ledger_debug} if self_ledger_debug else {}),
                     **({"eligible_belief_count": eligible_belief_count} if settings.RECALL_PCR_ENABLED and recall_phase in {"continuity", "purposeful"} else {}),
                     **({"pcr": pcr_debug} if pcr_debug else {}),
                 }
@@ -2840,11 +3238,17 @@ async def process_recall(
     # there, so that branch never fired; fixing the regex must not start
     # running this inline diagnostic (extra Postgres + RDF round trips before
     # the reply) on every anchor-bearing query (code review, PR #2416).
+    # Lived memories are matched by meaning, not keywords: the keyword-based pressure heuristics
+    # and the empty-bundle shadow trigger judge only what the other backends returned. Self-ledger
+    # cites are left out too: one shared word there must not hide a miss.
+    core_bundle = bundle.model_copy(
+        update={"items": [i for i in bundle.items if str(i.source or "") not in {"lived_memory", "self_ledger"}]}
+    )
     should_shadow_compare = bool(
         not context_only
         and (
-            not bundle.items
-            or any(str(item.source or "") == "vector" for item in bundle.items[:2])
+            not core_bundle.items
+            or any(str(item.source or "") == "vector" for item in core_bundle.items[:2])
         )
     )
     shadow_started = time.perf_counter()
@@ -2876,7 +3280,7 @@ async def process_recall(
     pressure_events = _build_recall_pressure_events(
         q=q,
         decision=decision,
-        bundle=bundle,
+        bundle=core_bundle,
         compare_summary=compare_summary,
         anchor_plan=anchor_plan_summary,
         selected_evidence_cards=selected_cards,
@@ -2918,6 +3322,8 @@ async def process_recall(
         backend_counts=decision.backend_counts or {},
         items=list(bundle.items),
     )
+    if lived_task is not None and not lived_task.done():
+        lived_task.cancel()  # a path that never rendered continuity must not leave it running
     return bundle, decision
 
 
@@ -3017,4 +3423,23 @@ async def handle_recall(env: BaseEnvelope, *, bus) -> BaseEnvelope:
                 "recall_debug": decision.recall_debug,
             }
         }
+    else:
+        # Epic 4: the continuity stamp rides on every reply, diagnostic or not. Without it the
+        # live chat path (which never asks for diagnostics) carried no stamp: 0 of ~103 Hub turns
+        # after the PR #4679 deploy. Same path the full payload uses, so cortex-exec's hoist
+        # (executor.py, recall_dbg["pcr"]["continuity_authorship"]) reads it unchanged. Only
+        # the stamp: the full decision stays diagnostic-only.
+        stamp = ((decision.recall_debug or {}).get("pcr") or {}).get("continuity_authorship")
+        if isinstance(stamp, dict):
+            stamp_debug: Dict[str, Any] = {"pcr": {"continuity_authorship": stamp}}
+            gating = (decision.recall_debug or {}).get("source_gating")
+            if isinstance(gating, dict):
+                stamp_debug["source_gating"] = gating
+            debug_payload = {
+                "decision": {
+                    "corr_id": decision.corr_id,
+                    "profile": decision.profile,
+                    "recall_debug": stamp_debug,
+                }
+            }
     return build_reply_envelope(bundle, env, debug=debug_payload)

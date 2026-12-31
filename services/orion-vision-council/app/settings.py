@@ -33,15 +33,20 @@ class Settings(BaseSettings):
 
     CHANNEL_LLM_REQUEST: str = "orion:exec:request:LLMGatewayService"
     CHANNEL_LLM_REPLY_PREFIX: str = "orion:council:reply"
+    # Main interpretation (_call_llm_raw) goes through cortex. Foveal probe still
+    # uses CHANNEL_LLM_REQUEST: it sends a camera-frame percept attachment.
+    CHANNEL_CORTEX_REQUEST: str = "orion:cortex:request"
+    CHANNEL_CORTEX_RESULT_PREFIX: str = "orion:cortex:result"
 
     # Config
-    COUNCIL_MODEL: str = "llama-3-8b-instruct-q4_k_m"
     # metacog_perception (2026-10-23, body-economy design A0): vision is Orion's primary sense
     # (Tier 0). On metacog_background the 34 C heat reflex refused it 25,430 times in a week.
     # perception ranks below Juniper's turn (metacog_turn) and is never shed by heat.
     # Was metacog_background (2026-09-07, yield to Mind's metacog traffic).
     COUNCIL_LLM_ROUTE: str = "metacog_perception"
     COUNCIL_LLM_MAX_TOKENS: int = 2048
+    # The gateway's budget for one call, queue time included. Above 90, also raise
+    # timeout_ms in orion/cognition/verbs/vision_council_interpret.yaml (exec's step limit).
     COUNCIL_LLM_TIMEOUT_SEC: float = 90.0
     COUNCIL_STRUCTURED_OUTPUT_METHOD: str = "json_object_schema"
     # Streams whose window captions may reach the council (comma list). Every
@@ -73,11 +78,17 @@ class Settings(BaseSettings):
     # (Qwen-class, modalities.vision=true, confirmed live via /props) --
     # already-warm, already-proven infra (app/vision.py's kind="percept"
     # attachment path was built for exactly this). CHANNEL_FOVEAL_HOST_REQUEST
-    # and CHANNEL_FOVEAL_HOST_REPLY_PREFIX are retired: the probe now shares
-    # CHANNEL_LLM_REQUEST/CHANNEL_LLM_REPLY_PREFIX above with the council's
-    # own metacog calls rather than owning a separate channel.
+    # and CHANNEL_FOVEAL_HOST_REPLY_PREFIX are retired: the probe still uses
+    # CHANNEL_LLM_REQUEST/CHANNEL_LLM_REPLY_PREFIX. Main interpretation now
+    # goes through CHANNEL_CORTEX_REQUEST.
     FOVEAL_LLM_ROUTE: str = "chat"
     FOVEAL_HOST_TIMEOUT_SEC: float = 45.0
+
+    # Prime's look (POST /looks/prime, app/prime_look.py): one question Prime asked a camera, on the route Prime's own thoughts use
+    # (class chat, pool priority system: behind Juniper and the senses, and refused while the pool sheds). Not FOVEAL_LLM_ROUTE: `chat` is
+    # Juniper's priority. PRIME_LOOK_ENABLED false: the route answers 404. orion-mind and orion-durable-runs have the same key.
+    PRIME_LOOK_ENABLED: bool = False
+    PRIME_LOOK_LLM_ROUTE: str = "prime"
 
     # Where captured frames already live on this node's local disk (read-only
     # mount -- same convention orion-vision-host itself uses via
@@ -133,4 +144,25 @@ class Settings(BaseSettings):
             "COUNCIL_TRANSITION_REFRESH_SEC",
             "COUNCIL_EVIDENCE_SKIP_MAX_SEC",
         ),
+    )
+
+    # Room-arrival look (issue #4537 patches 3-4).
+    look_cam0_enabled: bool = Field(True, alias="ORION_LOOK_CAM0_ENABLED")
+    look_cam0_max_per_day: int = Field(6, alias="ORION_LOOK_CAM0_MAX_PER_DAY")
+    look_cam0_cooldown_sec: float = Field(1800.0, alias="ORION_LOOK_CAM0_COOLDOWN_SEC")
+    # Default matches .env_example so a missing live key does not open six
+    # failed look acts a day (Orion PR #4627 q4). Override per host if needed.
+    # Retired: cam0 stills come from retina frames under FOVEAL_FRAMES_DIR
+    # (orion-vision-retina-office). Kept only so old .env keys do not crash settings.
+    look_still_url: str = Field("", alias="ORION_LOOK_CAM0_STILL_URL")
+    look_still_timeout_sec: float = Field(12.0, alias="ORION_LOOK_CAM0_STILL_TIMEOUT_SEC")
+    look_host_request_channel: str = Field(
+        "orion:exec:request:VisionHostService", alias="LOOK_HOST_REQUEST_CHANNEL"
+    )
+    look_host_reply_prefix: str = Field("orion:council:look:reply", alias="LOOK_HOST_REPLY_PREFIX")
+    look_host_timeout_sec: float = Field(45.0, alias="LOOK_HOST_TIMEOUT_SEC")
+    look_enrolled_subject: str = Field("juniper", alias="ORION_LOOK_ENROLLED_SUBJECT")
+    named_scene_max_age_sec: float = Field(1800.0, alias="ORION_NAMED_SCENE_MAX_AGE_SEC")
+    room_look_request_channel: str = Field(
+        "orion:vision:room:look:request", alias="ROOM_LOOK_REQUEST_CHANNEL"
     )

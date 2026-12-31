@@ -28,7 +28,7 @@ def test_combined_session_does_not_abort_on_sibling_settings() -> None:
         sys.executable,
         "-m",
         "pytest",
-        "services/orion-hub/tests/test_attention_loops_api.py",
+        "services/orion-hub/tests/test_hub_ui_layout_pass.py",
         "services/orion-cortex-exec/tests/test_attention_frame.py",
         "-q",
         "-p",
@@ -38,5 +38,6 @@ def test_combined_session_does_not_abort_on_sibling_settings() -> None:
     proc = subprocess.run(cmd, cwd=_REPO_ROOT, capture_output=True, text=True)
     out = proc.stdout + proc.stderr
     tail = out[-3000:]
+    assert proc.returncode == 0, tail  # a missing file here would otherwise pass by collecting nothing
     assert "INTERNALERROR" not in out, tail
     assert "CHANNEL_VOICE_TRANSCRIPT" not in out, tail

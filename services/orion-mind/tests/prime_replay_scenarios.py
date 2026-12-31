@@ -38,6 +38,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent), str(HERE.parents[2])]
 
 import test_prime_loop as tpl  # noqa: E402
+from orion.prime.wake import PrimeChangeV1  # noqa: E402
 import test_prime_regulate_loop as trl  # noqa: E402
 
 
@@ -257,11 +258,42 @@ def scenarios() -> dict:
             asyncio.run(rt.tick())
             organ_view(rt.bus, rt.state.open_nominations[0].act_id, stance)
             rt.llm.answer = {"reading": "the organ answered", "concerns": {}, "move": None}
-            rt.state = rt.state.model_copy(update={"pending_changes": ["the organ answered"]})
+            rt.state = rt.state.model_copy(update={"pending_changes": [PrimeChangeV1(text="the organ answered")]})
             _ticks(rt, [6, 10])
             out[name] = _dump(rt, cap)
         finally:
             root.removeHandler(cap)
+    # Integration patch 3 (recorded LAST, so every older scenario's ids are unchanged): Prime reads Orion's now,
+    # the frame shows WHAT YOUR ORGANS LIVED, the thought cites one shown experience and posts it.
+    import test_prime_now as tpn
+
+    cap = _Capture()
+    root.addHandler(cap)
+    try:
+        posts = tpn.Posts()
+        rt = _instrument(tpl.runtime(answer=tpn.answer(tpn.EIDS[1], "gpu_wait:not-shown"), now_page=tpn.now_page(),
+                                     post_json=posts))
+        _ticks(rt, [0])
+        out["now_section_and_one_cite"] = {**_dump(rt, cap), "now_use_posts": posts.calls}
+    finally:
+        root.removeHandler(cap)
+    # Choice-as-EFE Step 2a (recorded LAST, so every older scenario's ids are unchanged): the attention schema line.
+    # The first thought reads a fresh row, the second a row past the 10-minute limit (absent).
+    import test_prime_attention_schema_loop as tas
+
+    cap = _Capture()
+    root.addHandler(cap)
+    try:
+        rows = iter([{"generated_at": tpl.T0 - timedelta(minutes=2), "self_model_json": tas.LIVE_MODEL},
+                     {"generated_at": tpl.T0 - timedelta(minutes=2), "self_model_json": tas.LIVE_MODEL}])
+        rt = _instrument(tas._rt(read=lambda: next(rows)))
+        rt.llm.answer = {"reading": "watching", "concerns": {}, "move": None}
+        _ticks(rt, [0])
+        rt.state = rt.state.model_copy(update={"pending_changes": [PrimeChangeV1(text="something changed")]})
+        _ticks(rt, [10])
+        out["attention_schema_fresh_then_stale"] = _dump(rt, cap)
+    finally:
+        root.removeHandler(cap)
     return out
 
 

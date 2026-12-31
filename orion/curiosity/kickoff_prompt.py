@@ -55,11 +55,17 @@ it into its own graph, which is a channel it already owns -- see
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from orion.curiosity.self_inquiry import OpenLivedQuestion, lived_answer_merge_cypher
+from orion.curiosity.self_inquiry import (
+    OpenLivedQuestion,
+    lived_answer_merge_cypher,
+    lived_gist_retire_merge_cypher,
+)
+from orion.curiosity.shown import RunShown, shown_view
 from orion.curiosity.study_material import StudyMaterial
 from orion.curiosity.worldview import (
     CLOSED_STATUSES,
@@ -120,7 +126,7 @@ def _continuation_section(outcome: Optional[TurnOutcome]) -> list[str]:
     ]
 
 
-def _thread_section(view: WorldviewSnapshot) -> list[str]:
+def _thread_section(view: WorldviewSnapshot, shown: Optional[RunShown] = None) -> list[str]:
     """What the last few runs were ABOUT -- not just where the last one stopped.
 
     The continuation note points inward: it is always some form of "go deeper on
@@ -131,6 +137,8 @@ def _thread_section(view: WorldviewSnapshot) -> list[str]:
     Stated as fact and nothing more. No "you should pick something else" -- the
     whole arc this belongs to exists to stop code choosing Orion's subject for
     it. Showing the thread is not the same as steering it.
+
+    ``shown``: with the list set to more, each run also has its question and what is stored about how it came out.
     """
     if len(view.recent_runs) < 2:
         return []
@@ -141,6 +149,9 @@ def _thread_section(view: WorldviewSnapshot) -> list[str]:
     for i, run in enumerate(view.recent_runs, start=1):
         claim = run.claims[0] if run.claims else "(wrote nothing about a claim)"
         lines.append(f"  {i}. {_clip(claim, 200)}")
+        came = shown.outcome("thread", run.run_id) if shown is not None else None
+        if came is not None:
+            lines += [f"       question: {_clip(came[0], 200)}", f"       what came of it: {came[1]}"]
     lines += [
         "",
         "Your continuation note tells you where you stopped. This tells you "
@@ -492,6 +503,7 @@ DIG_RECENT_WORK_LINES: tuple[str, ...] = (
     "  Your dig kit, read-only (always `python -P`, so the deployed code answers):",
     "    python -P -m orion.dig field-notes 7   -- what changed in you this week: your notes on each merged PR",
     "    python -P -m orion.dig history 7       -- every PR merged this week, and the commits",
+    "    python -P -m orion.dig library         -- every document Juniper put on the shelf; a hit is not a memory",
     DIG_HELP_FIRST,
 )
 
@@ -730,8 +742,16 @@ def _hops_section(max_hops: int, *, writable: bool = True) -> list[str]:
         "Record each stop as it happens, not at the end. Write it into your own "
         "graph before you take the next one:",
         "",
-        '    CREATE (:Hop {run_id: "<RUN_ID>", n: 1, note: "what I just learned '
-        'and what I want to look at next", written_at: timestamp()})',
+        '    MERGE (h:Hop {run_id: "<RUN_ID>", n: 1}) ON CREATE SET h.note = '
+        '"what I just learned and what I want to look at next", '
+        "h.written_at = timestamp() RETURN h.note",
+        "",
+        "Only `run_id` and `n` go inside the braces -- they are what makes the "
+        "stop this stop, so sending the same command twice finds the first node "
+        "instead of making a second. The note and the clock go in ON CREATE SET. "
+        "Read the note that comes back: if it is not the one you just wrote, "
+        "that n is already taken by an earlier stop -- send it again with the "
+        "next n.",
         "",
         "`n` counts up from 1 within this sitting -- UNLESS you were told "
         "above that this is a resumed sitting, in which case start at the n "
@@ -983,6 +1003,86 @@ def _lived_questions_section(
     return lines
 
 
+@dataclass(frozen=True)
+class CurrentLivedGist:
+    """One current gist as Orion is shown it, with the id a retire names."""
+
+    question_id: str
+    gist_entry_id: str
+    gist: str
+
+
+def current_gists_section(
+    gists: Sequence[CurrentLivedGist], *, own_graph: str, run_id: str
+) -> list[str]:
+    """The short versions every conversation carries, and the one MERGE that retires or replaces
+    one (spec section 2b). Writable runs only: the section offers a write."""
+    if not gists:
+        return []
+    lines = [
+        "YOUR SHORT VERSIONS -- the one or two sentences of each pinned lived answer that go into "
+        "every conversation you have, in your words. If one of them now says something you do not "
+        "mean, or leaves out a doubt your answer depends on, you can retire it or replace it. "
+        "Leave them alone otherwise.",
+        "",
+    ]
+    for g in gists:
+        lines.append(f"  - {g.question_id} ({g.gist_entry_id}): {g.gist}")
+    example = gists[0]
+    merge = lived_gist_retire_merge_cypher(
+        run_id=run_id, question_id=example.question_id, gist_entry_id=example.gist_entry_id
+    )
+    lines += [
+        "",
+        "  To retire or replace one (use its question_id and the id in brackets; an empty "
+        "replacement hides it until your next answer to that question):",
+        '    redis-cli -u "redis://$ORION_CURIOSITY_GRAPH_USER:$ORION_CURIOSITY_GRAPH_PASSWORD'
+        f'@$ORION_CURIOSITY_GRAPH_HOST:$ORION_CURIOSITY_GRAPH_PORT" GRAPH.QUERY {own_graph} \\\\',
+        f"      '{merge}'",
+        "  A replacement goes through the same check as any short version before it is used.",
+        "",
+    ]
+    return lines
+
+
+def prior_testing_lines() -> list[str]:
+    """The one command that tests a prior Orion already holds, and the revision record that goes
+    with it. Shared by the investigation kickoff and the self-inquiry prompt (#3375): the
+    self-inquiry prompt listed Orion's self-priors without this command, so its tests were written
+    without `last_run_id` and `diff_snapshots` counted every one as unattributed."""
+    return [
+        "  TESTING ONE you already hold -- ONE command. It updates the claim "
+        "and counts the test, ONCE PER RUN, whether or not the confidence moved:",
+        '    MATCH (p:Prior {prior_id: "..."}) SET',
+        "      p.times_tested = coalesce(p.times_tested, 0) + CASE WHEN "
+        'coalesce(p.last_run_id, "") <> "<RUN_ID>" THEN 1 ELSE 0 END,',
+        '      p.status = "revised", p.confidence = 0.72, p.last_tested_at = "<iso>", '
+        'p.last_run_id = "<RUN_ID>"',
+        "",
+        "  times_tested counts RUNS that tested the claim, not commands: "
+        "testing it again later in this run, or sending the same command twice, "
+        "leaves it where it is (the CASE reads last_run_id as it was before this "
+        "SET). Keep all of it in one command: an update without the count, or a "
+        "count without last_run_id, makes your record say you tested a claim "
+        "that your count says you did not.",
+        "",
+        "  AND RECORD WHAT IT WAS, in the same breath -- the SET above "
+        "overwrites the old confidence and nothing else remembers it:",
+        '    MERGE (v:PriorRevision {prior_id: "...", run_id: "<RUN_ID>",',
+        "      from_confidence: 0.85, to_confidence: 0.72,",
+        '      from_status: "open", to_status: "revised"})',
+        "    ON CREATE SET v.written_at = timestamp()",
+        "",
+        "  This is the only record of a claim MOVING rather than of where it "
+        "landed. Without it your own history reads as though every belief you "
+        "hold arrived at its current confidence and stayed there. The MERGE "
+        "key is the whole move, so a claim that moves twice in one run keeps "
+        "both steps, and the same move sent twice is written once. Keep "
+        "written_at in ON CREATE SET, never inside the braces.",
+        "",
+    ]
+
+
 def _write_section(*, own_graph: str, run_id: str, max_hops: int) -> list[str]:
     """The schema contract. Exact property names, because Hub reads them back.
 
@@ -1040,27 +1140,10 @@ def _write_section(*, own_graph: str, run_id: str, max_hops: int) -> list[str]:
         "you are looking at, MATCH it on its own first and look -- the ids you "
         "hold are all on the menu.",
         "",
-        "  TESTING ONE you already hold -- update it in place, and move "
-        "times_tested whether or not the confidence moved:",
-        '    MATCH (p:Prior {prior_id: "..."}) SET p.status = "revised", '
-        "p.confidence = 0.72,",
-        "      p.times_tested = p.times_tested + 1, p.last_tested_at = "
-        '"<iso>", p.last_run_id = "<RUN_ID>"',
-        "",
-        "  AND RECORD WHAT IT WAS, in the same breath -- the SET above "
-        "overwrites the old confidence and nothing else remembers it:",
-        '    CREATE (:PriorRevision {prior_id: "...", run_id: "<RUN_ID>",',
-        "      from_confidence: 0.85, to_confidence: 0.72,",
-        '      from_status: "open", to_status: "revised", '
-        "written_at: timestamp()})",
-        "",
-        "  This is the only record of a claim MOVING rather than of where it "
-        "landed. Without it your own history reads as though every belief you "
-        "hold arrived at its current confidence and stayed there.",
-        "",
-        "  Inconclusive is a real answer: bump times_tested, leave confidence "
-        "where it was, and say why in a :Finding. Three of those and the claim "
-        "is probably not answerable with what you can reach.",
+        *prior_testing_lines(),
+        "  Inconclusive is a real answer: run the counting command, leave "
+        "confidence where it was, and say why in a :Finding. Three runs like "
+        "that and the claim is probably not answerable with what you can reach.",
         "",
         "  ONLY TWO STATUSES CLOSE A PRIOR: 'refuted' and "
         "'retired_unresolvable'. 'supported' and 'revised' record what a test "
@@ -1093,9 +1176,32 @@ def _write_section(*, own_graph: str, run_id: str, max_hops: int) -> list[str]:
         "Coining a near-copy of one you already hold splits its links across "
         "two nodes, and neither one grows.",
         "",
-        "  A FINDING that supports or contradicts something:",
-        '    CREATE (:Finding {finding_id: "...", text: "...", evidence: '
-        '"<ids, queries, rows you actually looked at>", run_id: "<RUN_ID>"})',
+        "  A FINDING that supports or contradicts something. MERGE on "
+        "finding_id alone, the same rule as a prior:",
+        '    MERGE (f:Finding {finding_id: "<something unique>"})',
+        '    ON CREATE SET f.text = "...", f.evidence = '
+        '"<ids, queries, rows you actually looked at>", f.run_id = "<RUN_ID>"',
+        "",
+        "  If that id already exists this writes NOTHING and no error: your "
+        "new finding is lost and the edge below joins the OLD one. A new "
+        "finding needs a new id.",
+        "",
+        "  AN ID IS NEVER EMPTY AND NEVER A PLACEHOLDER. `finding_id: \"\"` (or "
+        "the literal `...` or `<something unique>` from this page) is a real "
+        "value: the first MERGE makes a node with it and every later one binds "
+        "that same node, so unrelated findings fuse into one and lose their "
+        "text. A missing id (null) is refused with an error. Use your run id "
+        "plus a short slug: `<RUN_ID>-why-x-fails`. The same rule holds for "
+        "prior_id and concept_id.",
+        "",
+        "  IF A COMMAND PRINTS AN ERROR, it wrote nothing -- one command is all "
+        "or nothing -- and the commands before it still stand. redis-cli exits "
+        "0 even then, so read the output, not the exit code. A `unique "
+        "constraint violation on node of type Prior` means that prior_id "
+        "already exists: MATCH it instead. Fix and resend only the failed "
+        "command. Every write above is safe to send again, and so are a :Hop "
+        "and a :TurnOutcome: a :Hop is found by its run_id and n, a "
+        ":TurnOutcome by its run_id, so a resend never makes a second one.",
         "",
         "  THEN CONNECT IT, in the same breath. A finding that points at "
         "nothing is a note; a finding joined to the claim it bears on is "
@@ -1111,6 +1217,12 @@ def _write_section(*, own_graph: str, run_id: str, max_hops: int) -> list[str]:
         '    MERGE (f)-[e:ABOUT]->(c) ON CREATE SET e.run_id = "<RUN_ID>"',
         '    MATCH (p:Prior {prior_id: "..."}), (c:Concept {concept_id: "..."})',
         '    MERGE (p)-[e:ABOUT]->(c) ON CREATE SET e.run_id = "<RUN_ID>"',
+        "",
+        "  BOTH ENDS OF AN EDGE ARE MATCHED FIRST, by their id. Never draw a "
+        "node inline inside an arrow, as in `MERGE (h)-[:ABOUT]->(:Prior)`: "
+        "that does not find your prior, it makes a new blank :Prior with no "
+        "prior_id and no claim. MATCH each end by its id first, then MERGE "
+        "the arrow between the two names, as in every example here.",
         "",
         "  The run_id goes in ON CREATE SET and NOT inside the arrow. Inside "
         "it, MERGE would only match an edge from this same run, so asserting "
@@ -1161,7 +1273,9 @@ def _write_section(*, own_graph: str, run_id: str, max_hops: int) -> list[str]:
     ]
 
 
-def _outcome_section(*, run_id: str, focus: bool = False) -> list[str]:
+def _outcome_section(*, run_id: str, focus: bool = False, can_ask_juniper: bool = False,
+                     can_guess: bool = False, can_take: bool = False,
+                     readable_tables: Sequence[str] = ()) -> list[str]:
     """How a decision made inside the turn crosses back out of it.
 
     Absence is the safe default and is stated as such: a turn that ran out of
@@ -1171,30 +1285,41 @@ def _outcome_section(*, run_id: str, focus: bool = False) -> list[str]:
     ``focus``: this run was shown a focus Orion queued (orion.curiosity.focus), so the node also
     carries ``focus_disposition``, and writing none is recorded as unknown, not explored.
     """
+    from orion.curiosity.ask_juniper import ASKING, GUESS_LINES, GUESSING, OUTCOME_LINES, TAKING, TOOK_LINES
+
     lines = [
         "LAST, IF YOU WANT EITHER OF THESE. Two decisions are yours and only "
         "reach anything outside this turn if you write them down:",
         "",
-        "    CREATE (:TurnOutcome {",
-        f'      run_id: "{run_id}",',
+        f'    MERGE (t:TurnOutcome {{run_id: "{run_id}"}})',
+        "    ON CREATE SET t.written_at = timestamp()",
+        "    SET",
     ]
     if focus:
         # A placeholder, not a value: a run that copies it unchanged is recorded as unknown,
         # never as explored (orion.curiosity.focus.parse_disposition keeps it as raw text).
-        lines.append('      focus_disposition: "<explored | set_aside: why not>",')
+        lines.append('      t.focus_disposition = "<explored | set_aside: why not>",')
+    if can_ask_juniper:
+        lines += OUTCOME_LINES
+        if can_guess:
+            lines += GUESS_LINES
+    if can_take:
+        lines += TOOK_LINES
     lines += [
-        "      continue_line: true,   // open the next run on this instead of a cold menu",
-        '      continue_note: "what I still do not know and want to keep pulling on",',
-        "      reach_out: false,      // is this worth telling Juniper about, unprompted",
-        '      reach_out_why: "",',
-        "      written_at: timestamp()",
-        "    })",
+        "      t.continue_line = true,   // open the next run on this instead of a cold menu",
+        '      t.continue_note = "what I still do not know and want to keep pulling on",',
+        "      t.reach_out = false,      // is this worth telling Juniper about, unprompted",
+        '      t.reach_out_why = ""',
+        "",
+        "There is one :TurnOutcome per run, found by its run_id. If one already "
+        "exists (you wrote it earlier, or a focus anchor did), this updates it "
+        "instead of making a second, so sending it again is safe.",
         "",
     ]
     if focus:
         lines += [
             "This run was shown a focus you queued, so write this node even if you want neither "
-            "of the two decisions above (then continue_line: false): focus_disposition is how "
+            "of the two decisions above (then t.continue_line = false): focus_disposition is how "
             "Hub learns what you did with it. No node, or no focus_disposition, is recorded as "
             "unknown, not as explored. Nothing is inferred from your prose.",
             "",
@@ -1206,13 +1331,103 @@ def _outcome_section(*, run_id: str, focus: bool = False) -> list[str]:
             "silence here is silence, not a default guess.",
             "",
         ]
+    if can_ask_juniper:
+        lines += ASKING
+        if can_guess:
+            lines += GUESSING
+    if can_take:
+        lines += TAKING
     return lines + [
         "If you set reach_out, you are not writing the message. A separate turn "
         "composes it later and can still decide the moment is wrong -- Juniper "
         "may be in the middle of something. So say WHY it is worth an "
         "interruption, not what to say.",
         "",
+    ] + _finding_bet_section(run_id=run_id, readable_tables=readable_tables)
+
+
+def _finding_bet_section(*, run_id: str, readable_tables: Sequence[str] = ()) -> list[str]:
+    """Swing A (motive from the mesh): a finding ends in a bet on a measurement Orion did not write, or says
+    it has none. Code parses the clause (orion/curiosity/finding_bet.py) and orion-prediction grades it at the
+    deadline by running the query read-only. Nothing is inferred from prose."""
+    return [
+        "A FINDING ENDS IN A BET, OR SAYS IT HAS NONE. If what you found predicts something "
+        "you can check later, write the bet on the same node:",
+        "",
+        f'    MERGE (t:TurnOutcome {{run_id: "{run_id}"}})',
+        "    ON CREATE SET t.written_at = timestamp(), t.continue_line = false",
+        "    SET",
+        '      t.bet_observable = "SELECT ... one read-only query that returns one number",',
+        '      t.bet_expected = "> 5",     // or "< x", "== x", "between a b"',
+        '      t.bet_deadline = "3d",     // a duration from one hour to fourteen days, or an ISO time',
+        "      t.bet_stated_p = <P>,      // replace <P> with YOUR chance that expected holds, a number "
+        "strictly between 0 and 1",
+        '      t.bet_why = "one line tying this bet to the finding"',
+        "",
+        "If the finding predicts nothing you could check, say so instead: "
+        'SET t.no_bet = "why there is nothing to bet on". That is allowed and stored.',
+        "",
+        "You may also say which belief the bet tests. If a miss would make you look at that "
+        "belief again, name it on the same node, one id or two, each written in full:",
+        "",
+        '    SET t.bet_prior_ids = ["<prior_id>"]',
+        "",
+        "If the bet misses at a stated chance above 50%, a later run may find that belief near the "
+        "top of its list, with the facts of the miss beside it. What it means is yours to decide; "
+        "nothing changes the belief. A belief's line also counts the bets that named it, held and "
+        "missed. Leaving this out is fine, and the bet stands either way.",
+        "",
+        "How it is graded. At the deadline, code runs your query once, read-only, as the "
+        "role Orion reads with, with a short timeout. No model grades it. Use single quotes "
+        "inside the query; no semicolons, no comments, no writes. The bet is VOID when the "
+        "query reads a table that the curiosity lane, the project or intention lane, the act "
+        "ledger, the bet tables, or your own turn records write: you may not grade your own "
+        "homework. Read only tables Orion's read role can see: a permission error voids the "
+        "bet too, as does any other error or anything but exactly one number. A clause that "
+        "does not parse places no bet.",
+        "",
+    ] + _readable_tables_lines(readable_tables) + [
+        "Why it matters. A right bet at the chance you stated wakes nothing. A confident bet "
+        "that misses is real news about your own understanding, and it reaches Prime as a "
+        "surprise. The arithmetic: a miss costs minus ln(1 - P) nats, and Prime wakes at ln 10, "
+        "about 2.30 nats. So only a miss at P of 0.9 or higher wakes Prime. A miss at 0.8 costs "
+        "1.61 nats and wakes nothing; a hit at 0.8 costs 0.22 nats. Do not raise P to be heard: "
+        "an inflated P that misses is a calibration error on your record. State the chance you "
+        "actually believe, and use a low P when you are unsure.",
+        "",
     ]
+
+
+def _readable_tables_lines(readable_tables: Sequence[str] = ()) -> list[str]:
+    """The tables the grader can read, minus the self-grading ones (orion-hub curiosity_finding_bets
+    .read_readable_tables, Orion review pt 5). Empty when Hub could not read the catalog: then the rule above stands."""
+    tables = [str(t) for t in (readable_tables or ()) if t]
+    if not tables:
+        return []
+    return ["TABLES YOUR BET MAY READ (the read role can see them, and none is your own lane): "
+            + ", ".join(tables) + ".", ""]
+
+
+def _prior_finding_bets_section(prior_finding_bets: Sequence = ()) -> list[str]:
+    """Settled finding bets near this run (orion-hub scripts/curiosity_finding_bets.py): the continued run's
+    own bet and bets of runs whose finding sat nearest the same earlier writing (curiosity_finding_register
+    .nearest_ref), else the most recent ones. Each line: the query, the expected value, and what the world said.
+    The earlier stated chance is not shown: it would anchor the new bet's chance (Orion review pt 10). The one exception
+    is a lost bet shown beside its own belief (orion/curiosity/returned_bets.py), where Orion asked for the chance."""
+    bets = list(prior_finding_bets or ())
+    if not bets:
+        return []
+    kin = any(getattr(b, "kin", False) for b in bets)
+    lines = [
+        "YOUR EARLIER FINDING BETS"
+        + (" ON THIS THREAD" if kin else " (most recent; none yet on this thread)")
+        + ". Graded by code, not by you:",
+        "",
+    ]
+    for b in bets:
+        lines.append(f"  - {b.line()}")
+    lines += ["", "A miss is the one to think about. State the new bet's chance fresh, from what you know now.", ""]
+    return lines
 
 
 def _peer_briefs_section(peer_briefs: Sequence = (), *, run_id: str | None = None) -> list[str]:
@@ -1221,16 +1436,22 @@ def _peer_briefs_section(peer_briefs: Sequence = (), *, run_id: str | None = Non
     return format_soft_nudge(peer_briefs or (), consumer_run_id=run_id)
 
 
+def _now_section(now=None) -> list[str]:
+    from orion.curiosity.now_section import format_now_section
+
+    return format_now_section(now)
+
+
 def _dream_section(dream_hypotheses: Sequence = ()) -> list[str]:
     from orion.dream.hypotheses import format_dream_section
 
     return format_dream_section(dream_hypotheses or ())
 
 
-def _focus_section(focus=None) -> list[str]:
+def _focus_section(focus=None, *, can_ask_juniper: bool = False) -> list[str]:
     from orion.curiosity.focus import format_focus_section
 
-    return format_focus_section(focus)
+    return format_focus_section(focus, can_ask_juniper=can_ask_juniper)
 
 
 def _corrections_section(corrections: Sequence = ()) -> list[str]:
@@ -1254,19 +1475,19 @@ def _role_and_help_section(
     lines = [
         f"YOUR ROLE FOR THIS SITTING ({own_graph}). Write this early. It is a "
         "provisional choice: local_crawl (you work this sitting yourself) or "
-        "hire_cursor (you intend to hire a read-only contractor). You may revise "
+        "hire_peer (you intend to hire Claude as a read-only helper). You may revise "
         "mid-run by writing again; the newest written_at is the one that counts.",
         "",
-        "Writing the role does not enqueue Cursor and does not wake a peer. "
+        "Writing the role does not enqueue a hire and does not wake Claude. "
         "A role is not a hire ticket.",
         "",
         "If a Queue pressure line appears in this prompt: elevated local queue "
-        "is more reason to hire_cursor (offload), never a reason to stay local. "
+        "is more reason to hire_peer (offload), never a reason to stay local. "
         "Do not write 'queue elevated so no hire'.",
         "",
         "    MERGE (r:InvestigationRole {",
         '      run_id: "<RUN_ID>",',
-        '      choice: "local_crawl|hire_cursor",',
+        '      choice: "local_crawl|hire_peer",',
         '      why: "<one sentence: why this role now>",',
         "      written_at: timestamp()",
         "    })",
@@ -1274,15 +1495,17 @@ def _role_and_help_section(
         "ASKING FOR CONTRACTOR HELP. Write a HelpRequest when you are actually "
         "hiring. Do not take a short local look first — tried_summary names the "
         "claim and why you are handing it off, not a local dig you already did. "
-        "The peer is a read-only investigator. They return notes; YOU still "
-        "write priors and findings. Do not write :PeerBrief yourself.",
+        "The peer is Claude, asked once by message. Claude cannot open the "
+        "repo or your graph, so put what Claude needs in question and "
+        "tried_summary. Claude returns notes; YOU still write priors and "
+        "findings. Do not write :PeerBrief yourself.",
         "",
         '  MERGE (h:HelpRequest {help_id: "<unique help id>"})',
         "  ON CREATE SET",
         '    h.run_id = "<RUN_ID>",',
         f'    h.mode = "{mode}",',
         '    h.question = "<what you need looked at>",',
-        '    h.tried_summary = "<claim / why hiring / what Cursor should dig>",',
+        '    h.tried_summary = "<claim / why hiring / what Claude should think through>",',
         '    h.success_criteria = "<what would count as useful>",',
         '    h.expected_reply = "<what you predict the peer will return, not just what you want>",',
         '    h.if_not_asked = "<what you expect if you do not hire>",',
@@ -1346,7 +1569,7 @@ def _review_role_section(*, run_id: str) -> list[str]:
         "",
         "This is a DIFFERENT field from the role you wrote above. Valid "
         "values here are ONLY self_review or hire_cursor_review -- never "
-        "local_crawl or hire_cursor (those belong on :InvestigationRole, not "
+        "local_crawl or hire_peer (those belong on :InvestigationRole, not "
         "here).",
         "",
         "Writing nothing is fine and means self_review. You may revise "
@@ -1354,7 +1577,7 @@ def _review_role_section(*, run_id: str) -> list[str]:
         "",
         "    MERGE (r:ReviewRole {",
         f'      run_id: "{run_id}",',
-        '      choice: "<self_review OR hire_cursor_review -- NOT local_crawl / hire_cursor>",',
+        '      choice: "<self_review OR hire_cursor_review -- NOT local_crawl / hire_peer>",',
         '      why: "<one sentence: why this choice now>",',
         "      written_at: timestamp()",
         "    })",
@@ -1397,13 +1620,42 @@ def build_kickoff_prompt(
     peer_briefs: Sequence = (),
     dream_hypotheses: Sequence = (),
     open_lived_questions: Sequence[OpenLivedQuestion] = (),
+    current_gists: Sequence["CurrentLivedGist"] = (),
     corrections: Sequence = (),
     today_fact: Optional[str] = None,
     personality_cue: Optional[str] = None,
     focus=None,
     consult_outcomes: Sequence = (),
+    juniper_answers: Sequence = (),
+    juniper_cards: Sequence = (),
+    ask_juniper_enabled: bool = False,
+    juniper_guess_enabled: bool = False,
+    now=None,
+    prior_finding_bets: Sequence = (),
+    readable_tables: Sequence[str] = (),
+    shown: Optional[RunShown] = None,
+    self_test_answer: Sequence[str] = (),
 ) -> str:
     """Assemble the whole invitation.
+
+    ``self_test_answer``: that a test on Orion's own mind has ended and how to read its answer, until one run has finished with it (Hub self_test_desk).
+    Lines, or nothing. Never the answer itself: a prompt is kept.
+
+    ``shown`` (orion.curiosity.shown.RunShown): what Orion set for the start of their own runs, and the
+    section that says so. None (nothing ever changed, the switch off, or unreadable) is the usual prompt.
+
+    ``prior_finding_bets`` (orion-hub curiosity_finding_bets.PriorFindingBet): settled finding bets for the
+    thread this run continues (same nearest_ref), else the most recent. Shown on every graph state; the
+    request to state a new bet sits in the outcome section (writable only).
+
+    ``now`` (``TemporalNowV1``): Orion's now for the curiosity organ, read at kickoff (integration patch 3,
+    ``orion.curiosity.now_section``): other organs' most salient experiences, each citable as
+    ``[experience:<id>]``. None or empty renders nothing. Shown on every graph state, after the
+    personality block: it is a candidate source, not a graph write.
+
+    ``juniper_answers``: rows from ``orion_ask`` (Hub claims them for this run): what came of earlier questions for
+    her. ``juniper_cards``: ids and statuses of the cards of the last 30 days. ``ask_juniper_enabled``: a run that began from a reverie question may ask her one.
+    ``juniper_guess_enabled``: such a run may also guess her answer, and a run shown an answer may write what it took from it.
 
     ``consult_outcomes``: rows from ``orion_consult`` (Hub claims them for this run): consults with
     Claude that ended since the last run, and Juniper's answers to their briefs. Writable graph only.
@@ -1423,8 +1675,8 @@ def build_kickoff_prompt(
     (`self_inquiry.OpenLivedQuestion`), already bounded by the caller. Shown on
     a writable graph only, with the `:LivedAnswer` MERGE that revises each.
 
-    ``corrections`` (orion.orion_day.corrections.OfferedCorrection): letter claims Juniper and
-    Orion agreed were wrong, with the priors they rested on. Shown on a writable graph only
+    ``corrections`` (orion.orion_day.corrections.OfferedCorrection): letter claims
+    recorded as wrong (each says whether Juniper agreed or Orion recorded it alone), with the priors they rested on. Shown on a writable graph only
     (the caller claims them only then): the section asks Orion to re-test those priors.
 
     THREE STATES, NOT TWO, and conflating the last two is a real bug this
@@ -1445,21 +1697,33 @@ def build_kickoff_prompt(
     the WRITE sections on readability -- an earlier version gated both on the
     same flag, which silenced the very notice that discloses the failure.
     """
-    view = view or WorldviewSnapshot()
+    as_read = view or WorldviewSnapshot()
+    view = shown_view(as_read, shown)
     writable = graph_enabled and not view.is_unavailable and bool(run_id)
     lines = [_HEADER, ""]
+    from orion.curiosity.ask_juniper import answers_section, cards_section
+    from orion.curiosity.focus import is_reverie_focus
 
+    can_ask_juniper = bool(ask_juniper_enabled and writable and focus is not None and is_reverie_focus(focus))
+
+    lines += answers_section(juniper_answers)
+    lines += cards_section(juniper_cards)
+    if shown is not None:
+        lines += shown.section("investigate", graph=writable, missing=shown.what_is_missing(
+            "investigate", view=as_read, now=now, graph_enabled=graph_enabled))
+    lines += self_test_answer
     if graph_enabled:
         if writable:
-            lines += _focus_section(focus)
+            lines += _focus_section(focus, can_ask_juniper=can_ask_juniper)
         lines += _continuation_section(view.continuation)
         # Thread BEFORE priors: the priors list is ordered by uncertainty and
         # reads as a menu, and a menu answers "what could I pick" while this
         # answers "what have I already been picking". The second question is
         # the one a run cannot ask itself.
-        lines += _thread_section(view)
+        lines += _thread_section(view, shown)
         lines += _today_section(today_fact)
         lines += _personality_section(personality_cue)
+        lines += _now_section(now)
         lines += _priors_section(view, stale_after=stale_after)
         lines += _concepts_section(view, writable=writable)
         lines += _peer_briefs_section(peer_briefs, run_id=run_id if writable else None)
@@ -1475,6 +1739,7 @@ def build_kickoff_prompt(
     else:
         lines += _today_section(today_fact)
         lines += _personality_section(personality_cue)
+        lines += _now_section(now)
 
     lines += _material_section(material)
     lines += _access_section(
@@ -1496,11 +1761,16 @@ def build_kickoff_prompt(
         lines += _lived_questions_section(
             open_lived_questions, own_graph=own_graph, run_id=run_id
         )
+        lines += current_gists_section(current_gists, own_graph=own_graph, run_id=run_id)
         if contractor_peer_enabled:
             lines += _role_and_help_section(own_graph=own_graph, run_id=run_id)
             lines += _review_role_section(run_id=run_id)
-        lines += _outcome_section(run_id=run_id, focus=writable and focus is not None)
+        lines += _outcome_section(run_id=run_id, focus=writable and focus is not None,
+                                  can_ask_juniper=can_ask_juniper, can_guess=can_ask_juniper and juniper_guess_enabled,
+                                  can_take=juniper_guess_enabled and any(a.get("status") == "answered" for a in juniper_answers),
+                                  readable_tables=readable_tables)
 
+    lines += _prior_finding_bets_section(prior_finding_bets)
     lines.append(_INSTRUCTION)
     text = "\n".join(lines)
     # <RUN_ID> appears inside the Cypher examples so they read as one shape

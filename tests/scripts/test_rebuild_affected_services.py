@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import ast
+import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 MODULE = ROOT / "scripts" / "rebuild_affected_services.py"
@@ -64,10 +68,15 @@ def test_orion_curiosity_import_closure() -> None:
     assert "orion-harness-governor" in payload["services"]
 
 
-def test_orion_bus_contract_broadcast() -> None:
-    payload = _resolve(["orion/bus/channels.yaml"], ROOT)
-    assert payload["services"] == []
-    assert "orion/bus/channels.yaml" in payload["skipped"]
+def test_channel_catalog_rebuilds_only_the_graph_writer() -> None:
+    """2026-12-24: the bus mirror ran an 8-day-old catalog, so a new reply channel was never folded."""
+    payload = _resolve(["orion/bus/channels.yaml"], ROOT, host="athena")
+    assert payload["services"] == ["orion-bus-mirror"], payload["reasons"]
+    assert "orion/bus/channels.yaml" not in payload["skipped"]
+    # The mirror runs only on athena.
+    other = _resolve(["orion/bus/channels.yaml"], ROOT, host="circe")
+    assert other["services"] == []
+    assert other["host_filtered_out"] == ["orion-bus-mirror"]
 
 
 def test_any_orion_package_fans_out_through_the_import_graph() -> None:
@@ -91,6 +100,150 @@ def test_pr2684_shared_code_rebuilds_its_importers() -> None:
     # Importers only -- not the 60+ COPY-orion fleet.
     assert len(payload["services"]) < 10, payload["services"]
     assert "orion/schemas/situation.py" not in payload["skipped"]
+
+
+def test_a_service_whose_only_change_is_a_test_is_not_rebuilt() -> None:
+    """2026-12-24: one cortex-exec test file (PR #5865) restarted cortex-exec and cortex-orch."""
+    paths = [
+        "services/orion-cortex-exec/tests/test_lived_relevance_evals.py",
+        "services/orion-hub/tests/fixtures/prime_agenda_state.json",
+        "services/orion-hub/evals/conftest.py",
+    ]
+    payload = _resolve(paths, ROOT, host="athena")
+    assert payload["services"] == []
+    for path in paths:
+        assert payload["reasons"][path] == "service tests (no auto rebuild)"
+    # Real code next to it still rebuilds.
+    assert "orion-cortex-exec" in _resolve([*paths, "services/orion-cortex-exec/app/main.py"], ROOT, host="athena")["services"]
+
+
+def test_the_plan_names_services_whose_tests_alone_changed(tmp_path: Path, monkeypatch, capsys) -> None:
+    note = tmp_path / "note"
+    monkeypatch.setenv("ORION_PLAN_TESTS_ONLY_FILE", str(note))
+    paths = ["services/orion-recall/tests/test_x.py", "services/orion-mind/tests/test_x.py", "services/orion-mind/app/main.py"]
+    assert _module().main(["--plan", "--repo-root", str(ROOT), "--host", "athena", "--paths", *paths]) == 0
+    planned = [ln.split("\t")[0] for ln in capsys.readouterr().out.splitlines()]
+    assert "orion-mind" in planned and "orion-recall" not in planned
+    assert note.read_text() == "orion-recall"
+
+
+def test_the_tests_only_note_leaves_out_other_hosts_and_never_stops_the_plan(monkeypatch, tmp_path: Path, capsys) -> None:
+    mod, note = _module(), tmp_path / "note"
+    excluded = sorted(s for s in mod._load_excludes(ROOT) if (ROOT / "services" / s / "tests").is_dir())
+    assert excluded
+    plan = ["--plan", "--repo-root", str(ROOT), "--host", "athena", "--paths"]
+    monkeypatch.setenv("ORION_PLAN_TESTS_ONLY_FILE", str(note))
+    assert mod.main([*plan, *(f"services/{s}/tests/test_x.py" for s in excluded)]) == 0
+    assert note.read_text() == ""
+    capsys.readouterr()
+    monkeypatch.setenv("ORION_PLAN_TESTS_ONLY_FILE", str(tmp_path))   # a folder: the write fails
+    assert mod.main([*plan, "services/orion-recall/tests/test_x.py", "services/orion-mind/app/main.py"]) == 0
+    out = capsys.readouterr()
+    assert "orion-mind\t" in out.out and "no tests-only note" in out.err
+
+
+def test_another_services_folder_copy_does_not_count_its_tests(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    for name, copy in (("a", "services/a"), ("b", "services/a"), ("c", "services/c/tests")):
+        folder = root / "services" / name
+        folder.mkdir(parents=True)
+        (folder / "docker-compose.yml").write_text(
+            f"services:\n  {name}:\n    build:\n      context: ../..\n      dockerfile: services/{name}/Dockerfile\n"
+        )
+        (folder / "Dockerfile").write_text(f"FROM x\nCOPY {copy} /app\n")
+    assert _resolve(["services/a/app/main.py"], root)["services"] == ["a", "b"]
+    assert _resolve(["services/a/tests/test_x.py"], root)["services"] == []
+    # An image that copies the tests by name gets them.
+    assert _resolve(["services/c/tests/test_x.py"], root)["services"] == ["c"]
+
+
+def _tests_paths(source: str) -> set[str]:
+    """Every tests path the code names in a string or a `/` chain, or imports. Docstrings and comments do not count.
+
+    A path it cannot follow to a file comes back as its last known folder, so that folder has to be listed."""
+    tree = ast.parse(source)
+    done = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr)}
+    found = set()
+
+    def add(text: str) -> None:
+        parts = [p for p in text.split("/") if p]
+        if "tests" in parts:
+            parts = parts[parts.index("tests"):]
+            found.add("/".join(parts[:parts.index("?")] if "?" in parts else parts))
+
+    for node in ast.walk(tree):   # outermost first, so a chain is read whole before its parts
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div) and id(node) not in done:
+            parts, left = [], node
+            while isinstance(left, ast.BinOp) and isinstance(left.op, ast.Div):
+                done |= {id(left), id(left.right)}
+                parts.append(left.right.value if isinstance(left.right, ast.Constant) else "?")
+                left = left.left
+            add("/".join(map(str, reversed(parts))))
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in done:
+            add(node.value)
+        names = [a.name for a in node.names] if isinstance(node, ast.Import) else (
+            [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
+        for name in names:
+            add(name.replace(".", "/"))
+    return found
+
+
+def _config_tests_paths(text: str) -> set[str]:
+    """The tests paths a settings, compose or shell file names. Comments do not count."""
+    lines = [re.sub(r"(?:^|\s)#.*", "", line) for line in text.splitlines()]
+    found = re.findall(r"(?:(?<![^\s\"'=:/])(?=tests/)|(?<=[=/])(?=tests(?:[:\s\"']|$)))(tests[^\s\"':,;$]*)", "\n".join(lines))
+    return {p.rstrip("/") for p in found}
+
+
+def test_the_tests_reader_check_sees_a_reader() -> None:
+    assert _config_tests_paths("FIXTURES=tests/fixtures/x.json") == {"tests/fixtures/x.json"}
+    assert _config_tests_paths('  path: "app/tests/x.json"') == {"tests/x.json"}
+    assert _config_tests_paths("  - ./tests:/app/x") == _config_tests_paths("DIR=tests") == {"tests"}
+    assert not _config_tests_paths('test-paths: ["tests"]\n  tests: [not_null]')
+    assert not _config_tests_paths("# tests/x\ngpu: 1  # see tests/test_x.py\nn: contests/x")
+    assert _tests_paths('p = root / "tests" / "x.json"') == {"tests/x.json"}
+    assert _tests_paths('p = Path(f).parents[2] / "tests" / name') == {"tests"}
+    assert _tests_paths('p = open("tests/fixtures/x.json")') == {"tests/fixtures/x.json"}
+    assert _tests_paths('p = Path(root, "tests", "x.json")') == {"tests"}
+    assert _tests_paths("from tests.pool import x") == {"tests/pool"}
+    assert not _tests_paths('"""See tests/test_x.py."""\n# tests/x\nn = "contests"')
+
+
+def test_every_service_that_reads_its_tests_live_is_listed() -> None:
+    """The planner skips service tests because no running service reads them. This keeps that true."""
+    listed = yaml.safe_load((ROOT / "scripts" / "service_rebuild_paths.yaml").read_text())["service_tests_read_live"]
+    readers = set()
+    config = {".yaml", ".yml", ".toml", ".sh", ".env_example"}
+    for path in (ROOT / "services").glob("*/**/*"):
+        rel = path.relative_to(ROOT)
+        kind = path.suffix or path.name
+        if kind != ".py" and kind not in config or {"tests", "evals", "node_modules", ".venv"} & set(rel.parts):
+            continue
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        named = _tests_paths(text) if kind == ".py" else _config_tests_paths(text)
+        readers |= {f"services/{rel.parts[1]}/{p}" for p in named}
+    assert readers == set(listed)
+    assert all((ROOT / p).exists() for p in listed)
+    assert _resolve(listed, ROOT, host="athena")["services"] == ["orion-world-pulse"]
+    other = "services/orion-world-pulse/tests/fixtures/sample_rss.xml"
+    assert _resolve([other], ROOT, host="athena")["services"] == []
+
+
+@pytest.mark.parametrize("line", ["FIXTURES=tests/data/x.json", "DIR=tests/data", "DIR=/app/tests"])
+def test_listing_what_the_config_scan_finds_makes_the_planner_rebuild(tmp_path: Path, monkeypatch, line: str) -> None:
+    mod, root = _module(), tmp_path / "repo"
+    (root / "services" / "a").mkdir(parents=True)
+    (root / "services" / "a" / "docker-compose.yml").write_text("services:\n  a:\n    image: x\n")
+    changed = ["services/a/tests/data/x.json"]
+    mapping = tmp_path / "paths.yaml"
+    monkeypatch.setattr(mod, "_MAPPING_PATH", mapping)
+    mapping.write_text("service_tests_read_live: []\n")
+    assert mod.resolve_affected_services(changed, root).services == []
+    [found] = _config_tests_paths(line)
+    mapping.write_text(f"service_tests_read_live: [services/a/{found}]\n")
+    assert mod.resolve_affected_services(changed, root).services == ["a"]
 
 
 def test_orion_tests_select_nothing() -> None:
@@ -234,6 +387,16 @@ def test_data_reader_entries_can_name_services() -> None:
     assert payload["services"] == ["orion-graphiti-adapter"], payload["reasons"]
 
 
+@pytest.mark.parametrize("path", [
+    "orion/person_model/person.py", "orion/schemas/person_model.py", "config/person_model/people.yaml",
+])
+def test_orions_pronouns_line_rebuilds_both_prompt_builders(path: str) -> None:
+    """The governor builds the prompt Orion runs on and Hub records the same one (issue #4211). The import
+    graph alone missed Hub for person.py and the governor for the schema."""
+    payload = _resolve([path], ROOT, host="athena")
+    assert {"orion-harness-governor", "orion-hub"} <= set(payload["services"]), payload["reasons"]
+
+
 def test_orion_eval_fixtures_and_makefiles_select_nothing() -> None:
     paths = [
         "orion/substrate/evals/fixtures/repair_pressure/grounding_negative.json",
@@ -311,7 +474,7 @@ def test_exclude_services_respected(mini_repo: Path) -> None:
 
 
 def test_actual_pull_scope() -> None:
-    """Atlas graph pull: direct service touches only (no bus blast, no graph fan-out)."""
+    """Atlas graph pull: direct touches plus the catalog's one reader (no bus blast, no graph fan-out)."""
     paths = [
         "orion/bus/channels.yaml",
         "orion/graph/analytics.py",
@@ -321,7 +484,7 @@ def test_actual_pull_scope() -> None:
         "services/orion-ai-town/scripts/generate_descriptions.py",
     ]
     payload = _resolve(paths, ROOT)
-    assert payload["services"] == ["orion-embodiment", "orion-hub", "orion-social-memory"]
+    assert payload["services"] == ["orion-bus-mirror", "orion-embodiment", "orion-hub", "orion-social-memory"]
 
 
 def test_circe_host_allowlist_rebuilds_ai_town() -> None:
@@ -433,6 +596,35 @@ def test_athena_pull_never_rebuilds_hecate_vllm_worker() -> None:
         "config/llm_profiles.yaml",
     ], ROOT, host="athena")
     assert "orion-vllm-host" not in payload["services"]
+
+
+def test_athena_pull_never_rebuilds_body_runtime() -> None:
+    """Hermes-only car body service must stay off athena post-pull rebuilds."""
+    payload = _resolve(
+        [
+            "services/orion-body-runtime/app/serial_protocol.py",
+            "services/orion-body-runtime/docker-compose.yml",
+            "services/orion-body-runtime/Dockerfile",
+        ],
+        ROOT,
+        host="athena",
+    )
+    assert "orion-body-runtime" not in payload["services"]
+
+
+def test_circe_pull_never_rebuilds_body_runtime() -> None:
+    """Circe allowlist omits orion-body-runtime; keep it that way."""
+    payload = _resolve(
+        [
+            "services/orion-body-runtime/app/serial_protocol.py",
+            "services/orion-ai-town/scripts/generate_descriptions.py",
+        ],
+        ROOT,
+        host="circe",
+    )
+    assert "orion-body-runtime" not in payload["services"]
+    assert "orion-body-runtime" in payload["host_filtered_out"]
+    assert "orion-ai-town" in payload["services"]
 
 
 def test_vllm_worker_requires_explicit_compose_profile() -> None:
@@ -1223,3 +1415,179 @@ def test_own_python_code_mounts_are_also_baked_into_the_image() -> None:
         "bind-mounted Python code with no matching Dockerfile COPY; a pull would "
         f"leave the old process running: {offenders}"
     )
+
+
+def _module():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("rebuild_affected_services_mod", MODULE)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    sys.modules[spec.name] = mod  # dataclasses look their module up here
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_start_before_puts_the_door_before_the_governor() -> None:
+    mod = _module()
+    order = {"orion-docker-door": ["orion-harness-governor"]}
+    # Alphabetical order would already agree; a reversed key proves the rule moves things.
+    assert mod.apply_start_before(["a", "orion-harness-governor", "z"], order) == ["a", "orion-harness-governor", "z"]
+    assert mod.apply_start_before(["orion-harness-governor", "orion-docker-door"], order) == [
+        "orion-docker-door", "orion-harness-governor"]
+    assert mod.apply_start_before(["b-svc", "a-svc"], {"a-svc": ["b-svc"]}) == ["a-svc", "b-svc"]
+
+
+def test_start_before_cycle_fails_loudly() -> None:
+    with pytest.raises(RuntimeError, match="cycle"):
+        _module().apply_start_before(["a", "b"], {"a": ["b"], "b": ["a"]})
+
+
+def test_a_failed_writer_blocks_hub_and_a_failed_pageindex_blocks_nobody() -> None:
+    mod = _module()
+    order = {
+        "orion-sql-writer": ["orion-hub", "orion-durable-runs"],
+        "orion-hub": ["orion-mind"],
+    }
+    assert mod.blocked_by_predecessor("orion-hub", ["orion-sql-writer"], order) == (
+        "start_before predecessor orion-sql-writer failed")
+    # Hub was only skipped, so mind still names the writer. Once hub is in the
+    # failed set itself, mind names hub.
+    assert mod.blocked_by_predecessor("orion-mind", ["orion-sql-writer"], order) == (
+        "start_before predecessor orion-sql-writer failed")
+    assert mod.blocked_by_predecessor("orion-mind", ["orion-sql-writer", "orion-hub"], order) == (
+        "start_before predecessor orion-hub failed")
+    assert mod.blocked_by_predecessor("orion-pageindex", ["orion-sql-writer"], order) == ""
+    assert mod.blocked_by_predecessor("orion-hub", ["orion-pageindex"], order) == ""
+
+
+def test_mapping_starts_the_writer_before_hub_and_durable_runs() -> None:
+    import yaml
+
+    mapping = yaml.safe_load((ROOT / "scripts" / "service_rebuild_paths.yaml").read_text(encoding="utf-8"))
+    planned = _module().apply_start_before(
+        ["orion-durable-runs", "orion-hub", "orion-sql-writer"],
+        mapping["start_before"],
+    )
+    assert planned.index("orion-sql-writer") < planned.index("orion-hub")
+    assert planned.index("orion-sql-writer") < planned.index("orion-durable-runs")
+
+
+def test_mapping_starts_the_writer_before_the_vision_window_and_a_failed_writer_holds_it() -> None:
+    """An old writer refuses crop rows that carry a new vector field, and nothing replays them."""
+    import yaml
+
+    mod = _module()
+    order = yaml.safe_load((ROOT / "scripts" / "service_rebuild_paths.yaml").read_text(encoding="utf-8"))["start_before"]
+    assert mod.apply_start_before(["orion-vision-window", "orion-sql-writer"], order) == [
+        "orion-sql-writer", "orion-vision-window"]
+    assert mod.blocked_by_predecessor("orion-vision-window", ["orion-sql-writer"], order)
+
+
+def test_mapping_starts_memory_consolidation_before_the_writer_and_a_failed_one_holds_it() -> None:
+    """An old memory-consolidation refuses initiated_by someone_else from a new writer."""
+    import yaml
+
+    mod = _module()
+    order = yaml.safe_load((ROOT / "scripts" / "service_rebuild_paths.yaml").read_text(encoding="utf-8"))["start_before"]
+    assert mod.apply_start_before(["orion-sql-writer", "orion-memory-consolidation"], order) == [
+        "orion-memory-consolidation", "orion-sql-writer"]
+    assert mod.blocked_by_predecessor("orion-sql-writer", ["orion-memory-consolidation"], order)
+
+
+def test_mapping_starts_the_governor_before_hub_and_a_failed_governor_holds_hub() -> None:
+    """An old governor refuses the longer recent-message list a new Hub sends (PR #5715)."""
+    import yaml
+
+    order = yaml.safe_load((ROOT / "scripts" / "service_rebuild_paths.yaml").read_text(encoding="utf-8"))["start_before"]
+    mod = _module()
+    assert mod.apply_start_before(["orion-hub", "orion-harness-governor"], order) == [
+        "orion-harness-governor", "orion-hub"]
+    assert "orion-harness-governor failed" in mod.blocked_by_predecessor("orion-hub", ["orion-harness-governor"], order)
+
+
+def test_a_block_passes_on_only_through_a_service_this_run_deploys() -> None:
+    """Door before governor, governor before Hub. A failed door must not hold Hub in a run that leaves
+    the governor alone (PR #5715 added the second link)."""
+    import yaml
+
+    order = yaml.safe_load((ROOT / "scripts" / "service_rebuild_paths.yaml").read_text(encoding="utf-8"))["start_before"]
+    mod = _module()
+    failed = ["orion-docker-door"]
+    assert mod.blocked_by_predecessor("orion-hub", failed, order, ["orion-docker-door", "orion-hub"]) == ""
+    assert "orion-docker-door failed" in mod.blocked_by_predecessor(
+        "orion-hub", failed, order, ["orion-docker-door", "orion-harness-governor", "orion-hub"])
+    # The governor itself is still held, in the plan or not asked about one.
+    assert "orion-docker-door failed" in mod.blocked_by_predecessor(
+        "orion-harness-governor", failed, order, ["orion-docker-door", "orion-harness-governor"])
+    assert "orion-docker-door failed" in mod.blocked_by_predecessor("orion-hub", failed, order)
+
+
+def test_start_order_puts_a_retried_governor_before_hub(capsys) -> None:
+    """The shell appends last run's failed services after the plan and asks for the order again."""
+    mod = _module()
+    assert mod.main(["--start-order", "orion-hub", "orion-pageindex", "orion-harness-governor", "orion-hub"]) == 0
+    names = capsys.readouterr().out.split()
+    assert sorted(names) == ["orion-harness-governor", "orion-hub", "orion-pageindex"]
+    assert names.index("orion-harness-governor") < names.index("orion-hub")
+
+
+def test_predecessor_block_cli_reads_the_plan(capsys) -> None:
+    mod = _module()
+    asked = ["--predecessor-block", "orion-hub", "--failed", "orion-docker-door"]
+    assert mod.main(["--planned", "orion-docker-door", "orion-hub", *asked]) == 0
+    assert capsys.readouterr().out.strip() == ""
+    assert mod.main(["--planned", "orion-docker-door", "orion-harness-governor", "orion-hub", *asked]) == 0
+    assert "orion-docker-door failed" in capsys.readouterr().out
+
+
+def test_mapping_orders_the_door_before_the_governor() -> None:
+    import yaml
+
+    mapping = yaml.safe_load((ROOT / "scripts" / "service_rebuild_paths.yaml").read_text(encoding="utf-8"))
+    assert "orion-harness-governor" in mapping["start_before"]["orion-docker-door"]
+
+
+def test_mapping_starts_every_reader_of_primes_agenda_before_mind() -> None:
+    import yaml
+
+    mapping = yaml.safe_load((ROOT / "scripts" / "service_rebuild_paths.yaml").read_text(encoding="utf-8"))
+    readers = ["orion-cortex-exec", "orion-durable-runs", "orion-explorer", "orion-harness-governor", "orion-hub",
+               "orion-prediction", "orion-thought"]
+    planned = _module().apply_start_before(sorted([*readers, "orion-mind"]), mapping["start_before"])
+    assert planned[-1] == "orion-mind" and sorted(planned[:-1]) == readers
+
+
+def test_the_cars_planner_starts_after_everything_that_reads_or_copies_what_it_saw() -> None:
+    """An older one of these keeps what the car saw where no "forget" reaches it, or refuses the planner's messages."""
+    import yaml
+
+    spec = importlib.util.spec_from_file_location("body_roam_ready", ROOT / "scripts" / "check_body_roam_ready.py")
+    ready = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ready)
+    readers = {c.replace("orion-athena-", "orion-") for c in ready.MAP_READERS} - {"orion-body-roam"} | {"orion-percept-store"}
+    mapping = yaml.safe_load((ROOT / "scripts" / "service_rebuild_paths.yaml").read_text(encoding="utf-8"))
+    mod, order = _module(), mapping["start_before"]
+    assert mod.apply_start_before(sorted([*readers, "orion-body-roam"]), order)[-1] == "orion-body-roam"
+    for service in readers:
+        assert "failed" in mod.blocked_by_predecessor("orion-body-roam", [service], order), service
+
+
+def test_cite_writers_start_after_durable_runs_and_orch() -> None:
+    """An old durable-runs overwrites citing_ref when a new Hub or thought posts citing_act_id (issue #5591), and an
+    old orch refuses a brief with parent_act_id (issue #5590)."""
+    import yaml
+
+    mapping = yaml.safe_load((ROOT / "scripts" / "service_rebuild_paths.yaml").read_text(encoding="utf-8"))
+    mod, order = _module(), mapping["start_before"]
+    planned = mod.apply_start_before(
+        ["orion-thought", "orion-mind", "orion-hub", "orion-durable-runs", "orion-cortex-orch"], order)
+    for first, then in (("orion-durable-runs", "orion-hub"), ("orion-durable-runs", "orion-thought"),
+                        ("orion-cortex-orch", "orion-hub")):
+        assert planned.index(first) < planned.index(then), (first, then)
+        assert mod.blocked_by_predecessor(then, [first], order) == f"start_before predecessor {first} failed"
+
+
+def test_start_order_prints_the_real_mapping_order(capsys) -> None:
+    assert _module().main(["--start-order", "orion-hub", "orion-thought", "orion-durable-runs"]) == 0
+    assert capsys.readouterr().out.split() == ["orion-durable-runs", "orion-hub", "orion-thought"]

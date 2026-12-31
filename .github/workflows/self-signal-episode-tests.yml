@@ -36,15 +36,22 @@ on:
       - "scripts/analysis/replay_self_signal_episodes.py"
       - ".github/workflows/self-signal-episode-tests.yml"
 
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   unit:
     name: Self-signal episodes — lifecycle, wiring, prose-once consumers, replay eval
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "off"
       - name: Install deps
         run: |
           python -m pip install --upgrade pip

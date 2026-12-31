@@ -21,6 +21,8 @@ class SelfSenseEvalLogSQL(Base):
     self_label_score = Column(Integer, nullable=False)
     grounded_record_score = Column(Integer, nullable=False)
     self_definition_version = Column(Integer, nullable=True)
+    # The entry the answering turn hydrated. Nullable. No backfill.
+    self_definition_entry_id = Column(String, nullable=True)
     notes = Column(Text, nullable=True)
 
     __table_args__ = (

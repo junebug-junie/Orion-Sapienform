@@ -4,6 +4,7 @@ import asyncio
 import os
 import time
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import FastAPI, Request
@@ -13,13 +14,18 @@ from loguru import logger
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.schemas.vision import (
+    RetinaCameraSwitchRequestPayload,
+    RetinaCameraSwitchResultPayload,
     RetinaClipCaptureRequestPayload,
     RetinaClipCaptureResultPayload,
     VisionFramePointerPayload,
 )
 
+from orion.vision import camera_switch
+
 from .clip_capture import ClipCaptureCooldownError, ClipCaptureError, capture_clip
 from .envelopes import make_frame_pointer_envelope
+from .eye_state import COVERED, NO_FRAME, PAUSED, SEEING, brightness, is_covered, is_paused, set_paused
 from .frame_store import (
     PerceptUploadError,
     cleanup_old_frames,
@@ -34,6 +40,10 @@ from .sources import create_frame_source
 
 # Longest self-look key value (a handoff id) kept for logs and health.
 SELF_LOOK_VALUE_MAX_CHARS = 80
+# How long an "off" from Hub waits for a clip that is still recording to let go
+# of the camera. Below Hub's own wait, so Hub hears "not confirmed", not silence.
+SWITCH_LOCK_WAIT_SEC = 8.0
+SWITCHES_KEPT = 16  # of Hub's presses, so a press whose answer was lost can still be found
 
 
 class RetinaService:
@@ -72,6 +82,13 @@ class RetinaService:
         # Ring source: every recorded push is published as events.
         if hasattr(self.source, "event_sink"):
             self.source.event_sink = self._on_ring_push
+        self._is_webcam = self.settings.RETINA_SOURCE_TYPE.strip().lower() == "webcam"
+        self._dimmest: Optional[float] = None  # since the last brightness log line
+        self._covered_pictures = 0
+        self._covered_min: Optional[float] = None
+        self._covered_max: Optional[float] = None
+        self._eye_state_changes = 0
+        self._brightness_logged_at = 0.0
         self._ring_publish_tasks: set[asyncio.Task] = set()
         self._self_look_task: Optional[asyncio.Task] = None
         # Last key value acted on: one live view per handoff, not one per poll.
@@ -102,6 +119,9 @@ class RetinaService:
         # -- both must serialize through the same lock, not one each.
         self._clip_capture_lock = asyncio.Lock()
         self._clip_consumer_task: Optional[asyncio.Task] = None
+        self._switch_consumer_task: Optional[asyncio.Task] = None
+        self._switch_requests: set[asyncio.Task] = set()
+        self._switches_taken: dict[str, bool] = {}  # Hub's press id -> did it change the switch
         # 0.0 means "no prior capture" -- the very first request is never
         # subject to the cooldown. See RETINA_CLIP_MIN_INTERVAL_SEC.
         self._last_clip_capture_ts: float = 0.0
@@ -131,7 +151,10 @@ class RetinaService:
         logger.add(lambda m: print(m, end=""), level=self.settings.LOG_LEVEL)
 
         await self.bus.connect()
-        await self.source.start()
+        if self._paused():
+            self._set_eye_state(PAUSED)  # never open the camera, not even at boot
+        else:
+            await self.source.start()
         self._shutdown.clear()
         # The boot grace starts now, not at module import.
         self._started_at = self._stall_clock_ts = time.time()
@@ -146,6 +169,9 @@ class RetinaService:
             logger.info(
                 f"[RETINA] clip RPC intake → {self.settings.CHANNEL_RETINA_CLIP_INTAKE}"
             )
+        if self._is_webcam and self.settings.RETINA_PAUSE_FILE:
+            self._switch_consumer_task = self._spawn_forever(self._switch_consume_loop(), "switch_consume_loop")
+            logger.info(f"[RETINA] camera switch intake → {camera_switch.REQUEST_CHANNEL}")
         logger.info(f"[RETINA] Started → {self.settings.CHANNEL_RETINA_PUB}")
 
     def _spawn_forever(self, coro, name: str) -> asyncio.Task:
@@ -203,7 +229,8 @@ class RetinaService:
 
     async def stop(self) -> None:
         self._shutdown.set()
-        for task in (self._capture_task, self._health_task, self._clip_consumer_task, self._self_look_task):
+        for task in (self._capture_task, self._health_task, self._clip_consumer_task, self._switch_consumer_task,
+                     self._self_look_task):
             if task:
                 task.cancel()
                 try:
@@ -431,6 +458,95 @@ class RetinaService:
         reply_channel = envelope.reply_to or f"{s.CHANNEL_RETINA_CLIP_REPLY_PREFIX}:{corr_id}"
         await self.bus.publish(reply_channel, reply_envelope)
 
+    async def _switch_consume_loop(self) -> None:
+        """Hub's camera button (Orion's Vision card). Same switch file as
+        scripts/laptop_camera_switch.sh, so the two always agree."""
+        while not self._shutdown.is_set():
+            try:
+                async with self.bus.subscribe(camera_switch.REQUEST_CHANNEL) as pubsub:
+                    async for msg in self.bus.iter_messages(pubsub):
+                        data = msg.get("data")
+                        if not data:
+                            continue
+                        decoded = self.bus.codec.decode(data)
+                        if not decoded.ok or not decoded.envelope:
+                            logger.error(f"[RETINA] camera switch decode failed: {decoded.error}")
+                            continue
+                        task = asyncio.create_task(self._handle_switch_request(decoded.envelope))
+                        self._switch_requests.add(task)
+                        task.add_done_callback(self._switch_requests.discard)
+            except Exception as exc:  # noqa: BLE001 -- a bus hiccup must not kill the switch
+                logger.error(f"[RETINA] camera switch consumer error: {exc}")
+            await asyncio.sleep(1)
+
+    async def _handle_switch_request(self, envelope: BaseEnvelope) -> None:
+        s = self.settings
+        try:
+            payload = envelope.payload
+            req = (payload if isinstance(payload, RetinaCameraSwitchRequestPayload)
+                   else RetinaCameraSwitchRequestPayload(**payload))
+        except Exception as exc:  # noqa: BLE001
+            logger.error(f"[RETINA] camera switch payload invalid: {exc}")
+            return
+        if req.target_stream_id != s.RETINA_STREAM_ID:
+            # No reply: the camera that was meant answers for itself.
+            logger.warning(f"[RETINA] camera switch for {req.target_stream_id!r}, this is {s.RETINA_STREAM_ID!r}: ignored")
+            return
+        try:
+            if req.action != "status" and datetime.now(timezone.utc) > req.expires_at:
+                logger.warning(f"[RETINA] camera switch {req.action} arrived too late: ignored")
+                result = self._switch_result(ok=False, error="the request arrived too late", error_code="expired")
+            else:
+                result = await self.switch_camera(req.action, press_id=str(envelope.correlation_id))
+        except Exception as exc:  # noqa: BLE001 -- always answer; silence reads as "the laptop is away"
+            logger.error(f"[RETINA] camera switch {req.action} failed: {type(exc).__name__}: {exc}")
+            result = self._switch_result(ok=False, error=f"{type(exc).__name__}: {exc}", error_code="unexpected_error")
+        reply = envelope.derive_child(
+            kind=camera_switch.RESULT_KIND,
+            source=ServiceRef(name=s.SERVICE_NAME, version=s.SERVICE_VERSION),
+            payload=result,
+        )
+        await self.bus.publish(envelope.reply_to or f"{camera_switch.REPLY_PREFIX}:{envelope.correlation_id}", reply)
+
+    def _switch_result(self, *, ok: bool, error: str | None = None,
+                       error_code: str | None = None) -> RetinaCameraSwitchResultPayload:
+        return RetinaCameraSwitchResultPayload(
+            ok=ok, stream_id=self.settings.RETINA_STREAM_ID, paused=self._paused(),
+            laptop_time=datetime.now(timezone.utc), taken=dict(self._switches_taken),
+            eye_state=self.metrics.eye_state, error=error, error_code=error_code,
+        )
+
+    async def switch_camera(self, action: str, press_id: str = "") -> RetinaCameraSwitchResultPayload:
+        """Off answers ok only once the device is released, not when the file is written.
+        Every answer lists the presses that were carried out, so a lost answer costs Hub nothing."""
+        if action == "status":
+            return self._switch_result(ok=True)
+        was = self._paused()
+        try:
+            set_paused(self.settings.RETINA_PAUSE_FILE, action == "off")
+        except OSError as exc:
+            logger.error(f"[RETINA] camera switch file not writable: {exc}")
+            return self._switch_result(ok=False, error=str(exc), error_code="switch_not_writable")
+        if press_id:
+            self._switches_taken[press_id] = was != (action == "off")
+            while len(self._switches_taken) > SWITCHES_KEPT:
+                self._switches_taken.pop(next(iter(self._switches_taken)))
+        logger.info(f"[RETINA] camera switched {action} from Hub")
+        if action == "on":
+            return self._switch_result(ok=True)  # the next capture tick opens it
+        try:
+            await asyncio.wait_for(self._device_lock.acquire(), timeout=SWITCH_LOCK_WAIT_SEC)
+        except asyncio.TimeoutError:
+            return self._switch_result(ok=False, error_code="not_confirmed",
+                                       error="a recording still holds the camera; it closes when that ends")
+        try:
+            await self.source.stop()
+            self.metrics.eye_brightness = None
+            self._set_eye_state(PAUSED)
+        finally:
+            self._device_lock.release()
+        return self._switch_result(ok=True)
+
     @asynccontextmanager
     async def pause_device(self):
         """Release the physical capture device for the duration of the
@@ -442,12 +558,16 @@ class RetinaService:
         the device, and cannot start a new read until this has reopened it.
         """
         async with self._device_lock:
+            if self._paused():
+                raise ClipCaptureError("the camera is paused on this machine")
+            self._leave_paused()
             await self.source.stop()
             try:
                 yield
             finally:
                 try:
-                    await self.source.start()
+                    if not self._paused():  # paused during the clip: stay closed
+                        await self.source.start()
                 except Exception as exc:
                     # Don't let a failed reopen crash the caller (e.g. the
                     # HTTP handler returning a clip result) -- capture_loop's
@@ -555,8 +675,53 @@ class RetinaService:
                 logger.warning(f"[RETINA] ring self_look poll failed: {type(exc).__name__}: {exc}")
             await asyncio.sleep(self.settings.RETINA_RING_SELF_LOOK_POLL_SECONDS)
 
+    def _paused(self) -> bool:
+        return self._is_webcam and is_paused(self.settings.RETINA_PAUSE_FILE)
+
+    def _set_eye_state(self, state: str) -> None:
+        if state != self.metrics.eye_state:
+            logger.info(f"[RETINA] eye_state {self.metrics.eye_state} -> {state}")
+            self.metrics.eye_state = state
+            self._eye_state_changes += 1
+
+    def _leave_paused(self) -> None:
+        """Called just before the camera can open: "paused" is read as proof that it is closed (Hub's button and
+        scripts/laptop_camera_switch.sh), so it must not outlive the pause."""
+        if self.metrics.eye_state == PAUSED:
+            self._set_eye_state(NO_FRAME)
+
+    def _note_brightness(self, level: float, *, covered: bool) -> None:
+        """One log line every 10 minutes: the dimmest picture that was sent, how many were
+        held back as black and how bright those were, and how often the eye changed state.
+        Enough to set the limit from, and to see an evening that hovers around it."""
+        self.metrics.eye_brightness = round(level, 1)
+        if covered:
+            self._covered_pictures += 1
+            self._covered_min = level if self._covered_min is None else min(self._covered_min, level)
+            self._covered_max = level if self._covered_max is None else max(self._covered_max, level)
+        else:
+            self._dimmest = level if self._dimmest is None else min(self._dimmest, level)
+        now = time.monotonic()
+        if not self._brightness_logged_at or now - self._brightness_logged_at >= 600:
+            dimmest = "none" if self._dimmest is None else f"{self._dimmest:.1f}"
+            held = "none" if self._covered_min is None else f"{self._covered_min:.1f}-{self._covered_max:.1f}"
+            logger.info(f"[RETINA] eye_brightness now={level:.1f} dimmest_sent={dimmest} "
+                        f"held_back={self._covered_pictures} held_back_brightness={held} "
+                        f"state_changes={self._eye_state_changes} covered_at={self.settings.RETINA_COVERED_MAX_BRIGHTNESS:g}")
+            self._dimmest, self._covered_pictures, self._brightness_logged_at = None, 0, now
+            self._covered_min, self._covered_max, self._eye_state_changes = None, None, 0
+
     async def capture_once(self) -> bool:
         self._sample_attempted = True
+        if self._paused():
+            # Every paused tick, not only the first: anything that reopened the
+            # camera meanwhile must not keep it from the video call.
+            await self.source.stop()
+            self.metrics.eye_brightness = None
+            self._set_eye_state(PAUSED)
+            self.metrics.last_error = None
+            return False
+        self._leave_paused()
         result = await self.source.read()
         if getattr(self.source, "needs_process_restart", False) is True:
             # RTSP readers wedged in FFmpeg and the session cap stops us opening
@@ -565,6 +730,21 @@ class RetinaService:
             await self._die(str(getattr(self.source, "stall_error", "") or "rtsp readers wedged"))
             return False
         self._copy_source_metrics()
+        if self._is_webcam:
+            covered = False
+            if result is not None:
+                level = brightness(result.frame)
+                covered = is_covered(level, max_brightness=self.settings.RETINA_COVERED_MAX_BRIGHTNESS)
+                self._note_brightness(level, covered=covered)
+            if result is None:
+                self.metrics.eye_brightness = None
+                self._set_eye_state(NO_FRAME)
+            elif covered:
+                self._set_eye_state(COVERED)
+                self.metrics.last_error = None
+                return False
+            else:
+                self._set_eye_state(SEEING)
         if result is None:
             if getattr(self.source, "waiting_for_event", False) is True:
                 # Event camera (Ring) between events: no frame is the normal
@@ -709,6 +889,8 @@ class RetinaService:
         Read live from the source, not from metrics (capture_loop copies
         those, and capture_loop may be the thing that is stuck)."""
         src = self.source
+        if self.metrics.eye_state in (PAUSED, COVERED):
+            return True
         if getattr(src, "waiting_for_event", False) is True:
             return True
         qwr = getattr(src, "quiet_wait_remaining", None)

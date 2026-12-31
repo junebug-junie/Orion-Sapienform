@@ -36,6 +36,17 @@ from orion.metrics.lineage import (
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.fixture(scope="module")
+def repo_graph():
+    return build_graph()
+
+
+@pytest.fixture(scope="module")
+def repo_scan(repo_graph):
+    """One scan of the real repo for every test that reads it: it takes about a minute."""
+    return scan_repo(repo_graph.scan_tokens().keys())
+
+
 # ---------------------------------------------------------------- resolver
 
 
@@ -59,9 +70,11 @@ def test_every_registry_resolves_nonempty():
     """
     assert len(resolve_field_channels()) >= 38
     assert len(resolve_bus_channels()) >= 250
-    # 252 -> 240 on 2026-09-24: retiring orion-security-watcher removed its two
-    # organ signals (250 left). Floor, not census -- see docstring.
-    assert len(resolve_organ_signals()) >= 240
+    # Floor, not census -- see docstring. 208 on 2026-12-23. The 42 that left were
+    # all retired on purpose: rpc_health_cortex_exec (3, 2026-09-24), and three
+    # graph_cognition kinds x 12 dimensions plus 3 dimensions of its fourth kind
+    # (39, 2026-11-16, commit 72cc4253a), which no producer ever emitted.
+    assert len(resolve_organ_signals()) >= 150
     # 13 signals + their enumerable scalar fields
     assert len(resolve_inner_state()) >= 13
 
@@ -205,11 +218,14 @@ def test_urns_are_unique_and_well_formed():
 
 def test_node_qualified_field_channel_gets_a_distinct_urn_from_the_bare_entry():
     """A node-qualified prediction_error entry (the real registry content;
-    bus_synaptic's until its 2026-11 retirement, execution's now) must not
-    collide with the bare prediction_error entry's URN."""
+    bus_synaptic's until its 2026-11 retirement, execution's until 2026-11-24, perception's until it
+    moved to scene_change the same day, node:prediction.room's now) must not collide with the bare
+    prediction_error entry's URN."""
     nodes = {n.name: n for n in resolve_field_channels()}
     assert "node:substrate.bus_synaptic.prediction_error" not in nodes  # retired 2026-11
-    bus_name = "node:substrate.execution.prediction_error"
+    assert "node:substrate.perception.prediction_error" not in nodes  # scene_change since 2026-11-24
+    assert "node:substrate.perception.scene_change" in nodes
+    bus_name = "node:prediction.room.prediction_error"
     assert bus_name in nodes
     assert "prediction_error" in nodes
     assert nodes[bus_name].urn != nodes["prediction_error"].urn
@@ -279,10 +295,11 @@ def test_organ_signal_urn_carries_dimension_field():
     assert nodes[urn].producer_service == "orion-biometrics"
 
 
-def test_brain_region_resolver_covers_all_five_dimensions():
+def test_brain_region_resolver_covers_all_four_dimensions():
     """BrainRegionV1.dimension's full Literal set, no more no less -- a
     closed enumeration, so this is an exact-equality check, not a floor.
-    (self_state retired 2026-10-07: source table had 0 rows since 2026-07-22.)"""
+    (self_state retired 2026-10-07: source table had 0 rows since 2026-07-22.
+    field_anomaly retired 2026-12-02 with the mood-arc anomaly scorer, #4310.)"""
     from typing import get_args
 
     from orion.schemas.brain_frame import BrainRegionV1
@@ -293,25 +310,10 @@ def test_brain_region_resolver_covers_all_five_dimensions():
         "lane",
         "lattice_layer",
         "honesty_metrics",
-        "field_anomaly",
     }
     assert set(nodes) == expected
     assert set(get_args(BrainRegionV1.model_fields["dimension"].annotation)) == expected
-    assert nodes["field_anomaly"].producer_service == "orion-field-digester"
-    assert nodes["lane"].producer_service == "orion-substrate-runtime"
-
-
-def test_brain_region_field_anomaly_links_to_the_real_bus_channel():
-    """field_anomaly's upstream must point at a URN that actually exists in
-    the graph (test_no_dangling_upstream_urns already enforces this
-    generically; this asserts the specific link is the right one, not just
-    that it's non-dangling)."""
-    nodes = {n.name: n for n in resolve_brain_regions()}
-    assert nodes["field_anomaly"].upstream == (
-        "metric://bus_channel/orion-field-digester/orion:field_channel:anomaly_score",
-    )
-    graph = build_graph()
-    assert nodes["field_anomaly"].upstream[0] in graph.nodes
+    assert all(n.producer_service == "orion-substrate-runtime" for n in nodes.values())
 
 
 def test_brain_regions_are_not_orphaned_by_the_gate():
@@ -488,17 +490,15 @@ def test_null_byte_file_is_reported_not_crashing(tmp_path):
     assert [h.path for h in result.hits] == ["orion/ok.py"]
 
 
-def test_registry_of_origin_is_excluded_from_its_own_blast_radius():
+def test_registry_of_origin_is_excluded_from_its_own_blast_radius(repo_graph, repo_scan):
     """orion/signals/registry.py declaring an organ's signal_kinds is not a
     consumer of them. Counting it reported 'blast radius: 1' for 38 of 57
     organ tokens that have no real consumer at all -- the tool's central
     claim inverted.
     """
-    graph = build_graph()
-    scan = scan_repo(graph.scan_tokens().keys())
-    sources = graph.registry_sources_for("gpu_load")
+    sources = repo_graph.registry_sources_for("gpu_load")
     assert "orion/signals/registry.py" in sources
-    consumers = scan.consumers_for("gpu_load", exclude_paths=sources)
+    consumers = repo_scan.consumers_for("gpu_load", exclude_paths=sources)
     assert all(h.path != "orion/signals/registry.py" for h in consumers)
 
 
@@ -517,7 +517,7 @@ def test_test_paths_are_tagged_not_dropped(tmp_path):
 # ------------------------------------------------------------- regression
 
 
-def test_prediction_error_blast_radius_includes_endogenous_curiosity():
+def test_prediction_error_blast_radius_includes_endogenous_curiosity(repo_scan):
     """Regression for the transport_prediction_error retirement miss.
 
     CLAUDE.md 0A records that transport_prediction_error was excluded from
@@ -526,15 +526,18 @@ def test_prediction_error_blast_radius_includes_endogenous_curiosity():
     a generic consumer nobody checked. The whole point of mechanical blast
     radius is that both files surface together, so retiring a metric by
     editing one consumer is visibly incomplete.
+
+    attention_self_model.py left this list: its one read went with the
+    harness_closure producer (2026-11-11, commit ba94a2b26). The second reader
+    pinned here is the attention contest, which reads the same key from every
+    node to type its signal.
     """
-    graph = build_graph()
-    scan = scan_repo(graph.scan_tokens().keys())
-    consumers = {h.path for h in scan.consumers_for("prediction_error")}
+    consumers = {h.path for h in repo_scan.consumers_for("prediction_error")}
     assert "orion/substrate/endogenous_curiosity.py" in consumers
-    assert "orion/substrate/attention_self_model.py" in consumers
+    assert "orion/substrate/attention_broadcast.py" in consumers
 
 
-def test_cpu_pressure_generic_consumers_are_discovered():
+def test_cpu_pressure_generic_consumers_are_discovered(repo_scan):
     """cpu_pressure has NO explicit non-test key read anywhere in the repo.
 
     Every real production consumer registers it into a collection that some
@@ -543,20 +546,16 @@ def test_cpu_pressure_generic_consumers_are_discovered():
     confidence, this metric's blast radius would read as empty -- which is
     exactly how a "retired" metric keeps silently feeding a live consumer.
     """
-    graph = build_graph()
-    scan = scan_repo(graph.scan_tokens().keys())
-    consumers = {h.path for h in scan.consumers_for("cpu_pressure")}
+    consumers = {h.path for h in repo_scan.consumers_for("cpu_pressure")}
     assert "orion/field/pressure.py" in consumers
     assert "orion/field_coherence.py" in consumers
 
 
-def test_repo_scan_finds_real_consumers_across_all_surfaces():
+def test_repo_scan_finds_real_consumers_across_all_surfaces(repo_scan):
     """Lifecycle check: real registries -> real tokens -> real hits."""
-    graph = build_graph()
-    scan = scan_repo(graph.scan_tokens().keys())
-    assert scan.files_scanned > 1000
-    assert len(scan.hits) > 1000
+    assert repo_scan.files_scanned > 1000
+    assert len(repo_scan.hits) > 1000
     # a field channel, an organ signal kind, and a bus channel each land
-    assert scan.consumers_for("cpu_pressure")
-    assert scan.consumers_for("gpu_load", high_confidence_only=False)
-    assert scan.consumers_for("orion:substrate:brain_frame", high_confidence_only=False)
+    assert repo_scan.consumers_for("cpu_pressure")
+    assert repo_scan.consumers_for("gpu_load", high_confidence_only=False)
+    assert repo_scan.consumers_for("orion:substrate:brain_frame", high_confidence_only=False)

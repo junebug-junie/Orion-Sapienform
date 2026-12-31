@@ -3,12 +3,26 @@ name: orion-durable-runs tests
 on:
   pull_request:
     paths:
+      - "orion/grammar/output_used_families.py"   # act-open helper (#3953 Patch 1b)
+      - "orion/act_consequence.py"   # its SQL runs in tests/test_act_consequence_sql_postgres.py
+      - "orion/prime/hunger.py"   # hunger's surprise bar and filter (tests/test_prime_hunger_sql_postgres.py)
+      - "orion/prime/look.py"   # what a camera answered Prime (tests/test_camera_answers.py)
+      - "orion/schemas/prime_look.py"
+      - "orion/prime/attention_line.py"   # PrimeThoughtAttentionV1 (tests/test_prime_thought_attention_postgres.py)
+      - "orion/prime/values.py"   # PrimeChoiceValueV1 (tests/test_prime_choice_value_postgres.py), read from the two files below
+      - "docs/charter/sapienform-charter.md"
+      - "docs/charter/orion-bill-of-rights.md"
+      - "orion/dig/prime_values.py"
+      - "scripts/sql/2026-12-30_grant_orion_readonly_prime_choice_value.sql"
+      - "config/grammar/**"
       - "services/orion-gpu-pool/app/**"
       - "orion/gpu_pool/**"
       - "orion/durable_runs/**"   # turn_identity.py: the turn id rule app/graph.py stamps
       - "config/gpu_pool.yaml"
       - "config/llm_profiles.yaml"
       - "services/orion-durable-runs/**"
+      - "orion/memory/pages/**"
+      - "orion/memory/lived_memory.py"
       - "orion/grammar/camera_ask_acts.py"   # attention 4a: the camera-asks gate replay (evals/event_wants_replay.py)
       - "services/orion-sql-writer/evals/ask_bind_mutations.py"   # attention 4b: Prime's menu mutant lane
       - "orion/core/bus/async_service.py"   # RpcPublishedToNobody: the listener wait's typed trigger
@@ -30,6 +44,7 @@ on:
       - "orion/regulation/**"
       - "orion/schemas/regulation.py"
       - "orion/physiology/**"
+      - "orion/schemas/intention.py"   # #3640: brief.promised_at opens the intention want
       - "orion/schemas/physiology.py"
       - "orion/schemas/physiology_want.py"
       - "orion/schemas/physiology_report.py"
@@ -48,26 +63,141 @@ on:
       - "orion/autonomy/contrast.py"
       - "orion/autonomy/prediction.py"
       - "services/orion-sql-db/manual_migration_temporal_self_event_v1.sql"
+      - "services/orion-sql-db/manual_migration_experience_now_v1.sql"   # Orion's now (experience_shown/_use)
+      - "services/orion-sql-db/manual_migration_experience_shown_closed_v1.sql"   # #3498: closed_at, the cursor
+      - "orion/integration/coverage.py"   # NOW_READS_SQL: checked by test_experience_now_postgres.py
+      - "scripts/report_integration_coverage.py"   # its live read: checked by test_who_uses_whom_postgres.py
+      - "orion/attention/win_offers.py"   # the attention winner test (tests/test_attention_win_offers.py)
+      - "orion/attention/win_report.py"   # reads its result (tests/test_attention_win_report.py)
+      - "orion/attention/tests/test_win_*.py"
+      - "services/orion-sql-db/manual_migration_attention_win_offer_v1.sql"
+      - "services/orion-sql-db/manual_migration_attention_test_progress_v1.sql"   # what Orion may see of it
+      - "config/attention_win_test.json"   # the test's id and what Prime reads
+      - "services/orion-sql-db/manual_migration_prime_thought_attention_v1.sql"   # what each Prime thought was woken by
+      - "services/orion-sql-db/manual_migration_prime_thought_attention_reads_v1.sql"   # and what it could read
+      - "services/orion-sql-db/manual_migration_prime_thought_attention_wants_v1.sql"   # and which wants its list had
       - "services/orion-sql-db/manual_migration_temporal_self_v1.sql"
       - "services/orion-sql-db/manual_migration_vision_presence_transition_v1.sql"
       - "services/orion-sql-db/manual_migration_vision_motion_story_v1.sql"
       - "services/orion-sql-db/manual_migration_vision_motion_story_strip_v2.sql"
       - "services/orion-sql-db/manual_migration_vision_handoff_v1.sql"
       - "services/orion-sql-db/manual_migration_vision_office_session_v1.sql"
+      - "services/orion-sql-db/manual_migration_field_goal_episode_v1.sql"   # goal_episode source (Patch 2, #3953)
+      - "services/orion-sql-db/manual_migration_field_goal_episode_verdict_v1.sql"
       - "orion/vision/motion_story_gate.py"
       - "orion/temporal_self/**"
+      - "orion/situational/**"   # the brief keeps which names it said (tests/test_name_moments_postgres.py)
+      - "services/orion-sql-db/manual_migration_vision_visit_belief_v1.sql"   # the same test applies it
+      - "services/orion-sql-db/manual_migration_sitting_pictures_v1.sql"      # and this one
+      - "services/orion-sql-db/manual_migration_chat_autopilot_line_v1.sql"   # tests/test_autopilot_turn_postgres.py applies it
+      - "orion/working_context/**"   # links and the working context (issue #5155)
+      - "orion/schemas/working_context.py"
+      - "orion/refs.py"
+      - "orion/exploration/call_budget.py"   # the model-call sweeper (tests/test_call_budget_sweeper.py, issue #5619)
+      - "orion/exploration/words.py"   # what a finding says (tests/test_understanding_findings_postgres.py, issue #5744)
+      - "services/orion-sql-db/manual_migration_model_call_budget_v*.sql"
+      - "scripts/sql/2026-12-2*_grant_*model_call_budget*.sql"   # granted for real in tests/test_call_budget_sweeper.py
+      - "services/orion-sql-db/manual_migration_experience_graph_v1.sql"
+      # a pursuit: the store on Postgres (tests/test_pursuit_*_postgres.py), its contract, a helper's refusal, a turn's end
+      - "orion/pursuit/**"
+      - "orion/schemas/orion_pursuit.py"
+      - "orion/fcc/mesh_edge_hook.py"
+      - "orion/fcc/tests/test_helper_pursuit_refusal.py"
+      - "orion/hub/live_turns.py"
+      - "services/orion-hub/scripts/pursuit_*.py"
+      - "services/orion-hub/tests/test_pursuit_*.py"
+      - "services/orion-sql-db/manual_migration_orion_pursuit*.sql"
+      # the life of a want (tests/test_want_life_postgres.py, tests/test_want_whole_life_postgres.py): every lane's own code
+      - "orion/wants/**"
+      - "orion/dig/wants.py"
+      - "orion/schemas/orion_want.py"
+      - "orion/prime/wants.py"
+      - "orion/prime/wants_menu.py"
+      - "orion/prime/thought.py"
+      - "orion/prime/state.py"
+      - "orion/prime/intention.py"
+      - "orion/prime/intention_sources/own_choice.py"
+      - "orion/grammar/acts.py"
+      - "orion/grammar/act_ledger.py"
+      - "services/orion-sql-writer/app/models/orion_want.py"
+      - "services/orion-sql-writer/app/models/want_ledger.py"
+      - "services/orion-sql-writer/app/models/grammar_trace.py"
+      - "services/orion-sql-db/manual_migration_orion_want*.sql"
+      - "services/orion-sql-db/manual_migration_orion_need_reach_v1*.sql"
+      - "services/orion-sql-db/manual_migration_orion_need_refusal_v1*.sql"
+      - "services/orion-sql-db/manual_migration_prime_choice_value_v1*.sql"
+      - "services/orion-sql-db/manual_migration_want_ledger_v1.sql"
+      - "services/orion-sql-db/manual_migration_orion_project_v*.sql"
+      - "services/orion-sql-db/manual_migration_episode_memory*.sql"
+      - "services/orion-sql-db/manual_migration_referent_alias_v1.sql"
+      - "services/orion-sql-db/manual_migration_act_downstream_use_v1.sql"
+      - "scripts/sql/2026-12-15_grant_orion_readonly_rhythm.sql"   # applied for real in test_experience_graph_postgres.py
+      - "scripts/sql/2026-12-11_orion_scope_grammar_acts_hide_replica_plans.sql"   # its actor list is pinned in tests/test_ref_reads.py
+      - "scripts/replay_working_context.py"
       - "orion/self_monitor/**"
+      - "orion/self_state/**"   # app/operational_self.py builds with orion/self_state/operational.py
+      - "orion/schemas/operational_self.py"
+      - "services/orion-sql-db/manual_migration_embodied_body_v1.sql"   # test_operational_self.py builds its tables from these
+      - "services/orion-sql-writer/app/models/biometrics_summary.py"
       - "orion/schemas/self_monitor.py"
       - "orion/prediction/**"
       - "services/orion-sql-db/manual_migration_self_monitor_history_v1.sql"
       - "orion/schemas/temporal_self.py"
+      - "orion/schemas/presence.py"
+      - "orion/schemas/agenda.py"
+      - "orion/prime/agenda.py"
+      - "services/orion-sql-db/manual_migration_prime_agenda_v1.sql"   # the recorder and the findings on the agenda (issue #5158)
+      - "services/orion-sql-db/manual_migration_exploration_v1.sql"
+      - "services/orion-sql-db/manual_migration_scout_look_v1.sql"
+      - "scripts/check_sentinel_guard_live.py"
+      - "services/orion-sql-db/manual_migration_prime_presence_v1.sql"
+      - "scripts/sql/2026-12-16_grant_orion_*_prime_presence.sql"
       - "services/orion-sql-db/manual_migration_regulation_history.sql"
       - "services/orion-sql-db/manual_migration_regulation_gpu_shed_held_v1.sql"
       - "orion/schemas/durable_run.py"
       - "orion/schemas/harness_step_run.py"
+      - "orion/schemas/exploration_commission.py"   # exploration.commission (issue #5159, step 7b)
+      - "orion/exploration/investigation.py"
+      - "orion/exploration/lane_rule.py"
+      - "orion/curiosity/replica/review.py"
       - "orion/schemas/pr_field_note_run.py"   # pr.field_note (PR field notes Patch 2)
       - "orion/body_atlas/field_notes.py"     # the ledger app/pr_field_note_ledger.py writes
       - "orion/schemas/reminiscence_run.py"    # reminiscence.episode (daily reminiscence Patch 2)
+      - "orion/schemas/look_back_run.py"       # look_back.daily (was it worth doing?)
+      - "orion/look_back/**"
+      - "scripts/report_look_back.py"
+      - "tests/test_look_back_readout.py"
+      - "scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql"   # run for real in tests/test_look_back_marks_postgres.py
+      - "scripts/sql/2026-12-30_orion_scope_cover_the_run_of_a_concern.sql"   # the same
+      - "orion/schemas/dream_day.py"           # dream.day (the day dream Patch 2)
+      - "orion/schemas/integration_measure.py"   # integration.measure (issue #3296)
+      - "orion/substrate/integration_*.py"
+      - "scripts/sql/2026-12-23_grant_*_integration_measure.sql"   # granted for real in tests/test_integration_measure_postgres.py
+      - "services/orion-sql-db/manual_migration_integration_measure_v1.sql"
+      - "orion/expecting/**"                    # the guesses made from it, and their settled rows
+      - "orion/schemas/expecting.py"
+      - "services/orion-prediction/app/main.py"   # tests/test_expecting_end_to_end_postgres.py runs both services
+      - "services/orion-prediction/app/mind_expectations.py"
+      - "services/orion-prediction/app/store.py"
+      - "services/orion-sql-db/manual_migration_walkway_camera_v1.sql"
+      - "services/orion-sql-db/manual_migration_prediction_turn_self_bet_v1.sql"
+      - "services/orion-sql-db/manual_migration_curiosity_finding_bet_v1.sql"
+      - "services/orion-sql-db/manual_migration_mind_expectation_v1.sql"
+      - "orion/understanding/**"                # mind.understanding (Understanding Step 1a)
+      - "orion/living_memory/**"                # the after-reply reading loop (living memory, build 1)
+      - "orion/schemas/understanding.py"
+      - "services/orion-sql-db/manual_migration_understanding_v1.sql"   # tests/understanding_world.py applies it
+      - "services/orion-sql-db/manual_migration_understanding_v2_expecting.sql"
+      - "services/orion-sql-db/manual_migration_mind_expectation_v1.sql"
+      - "services/orion-sql-db/manual_migration_understanding_reply_v1.sql"   # tests/test_understanding_replies_postgres.py
+      - "scripts/sql/2026-12-25_grant_orion_readonly_understanding_reply.sql"
+      - "orion/memory/dream_day.py"            # its parse / ref check / memories / grade
+      - "orion/harness/cut_short.py"           # dream.day names a cut-short turn (test_dream_day_citable_facts.py)
+      - "orion/dig/__main__.py"                # `dig dream-day` writes the totals file dream.day reads
+      - "services/orion-sql-db/manual_migration_feeling_daily_rollup_v1.sql"   # test_feeling_daily_rollup_postgres.py applies it
+      - "scripts/sql/2026-12-21_grant_feeling_daily_rollup.sql"   # and this grant
+      - "services/orion-sql-db/manual_migration_dream_day*.sql"   # test_dream_day_postgres.py applies them
+      - "orion/memory/episode/**"              # dream memories go through validate + store
       - "orion/body_atlas/reminiscence.py"     # the ledger app/reminiscence_ledger.py reads
       - "orion/schemas/reverie_visual_run.py"
       - "orion/schemas/compactor_digest_run.py"
@@ -91,6 +221,7 @@ on:
       - "orion/cognition/verbs/orion_day_*.yaml"
       - "orion/cognition/prompts/orion_day_*.j2"
       - "services/orion-sql-db/manual_migration_orion_day_letter_v1.sql"
+      - "services/orion-sql-db/manual_migration_orion_letter_input_v1.sql"   # tests/test_orion_day_postgres.py applies it
       - "orion/schemas/resource_admission.py"
       - "orion/durable_runs/**"
       - "services/orion-sql-db/manual_migration_gpu_pool_stage5_drop_legacy_tables.sql"
@@ -106,6 +237,8 @@ on:
       - "orion/harness/runner.py"
       - "orion/harness/fcc_motor.py"
       - "orion/hub/turn_orchestrator.py"
+      - "orion/hub/chat_turn_path.py"   # Hub's refusal codes: which end a chat run at once (harness_step.py)
+      - "orion/schemas/chat_turn_run.py"
       - "services/orion-cortex-orch/app/durable_runs.py"
       - "services/orion-hub/scripts/curiosity_investigation.py"
       - "services/orion-harness-governor/app/bus_listener.py"
@@ -116,22 +249,38 @@ on:
       - "services/orion-thought/app/bus_listener.py"
       - "services/orion-sql-db/manual_migration_durable_resource_admission_v1.sql"
       - "services/orion-sql-db/manual_migration_durable_resource_abandon_pending_v1.sql"
+      - "services/orion-sql-db/manual_migration_durable_runner_open_runs_v1.sql"
       - "orion/curiosity/journal.py"
       - "orion/curiosity/attention_schema.py"
       - ".github/workflows/orion-durable-runs-tests.yml"
   push:
     branches: [main]
     paths:
+      - "orion/grammar/output_used_families.py"   # act-open helper (#3953 Patch 1b)
+      - "orion/act_consequence.py"   # its SQL runs in tests/test_act_consequence_sql_postgres.py
+      - "orion/prime/hunger.py"   # hunger's surprise bar and filter (tests/test_prime_hunger_sql_postgres.py)
+      - "orion/prime/look.py"   # what a camera answered Prime (tests/test_camera_answers.py)
+      - "orion/schemas/prime_look.py"
+      - "orion/prime/attention_line.py"   # PrimeThoughtAttentionV1 (tests/test_prime_thought_attention_postgres.py)
+      - "orion/prime/values.py"   # PrimeChoiceValueV1 (tests/test_prime_choice_value_postgres.py), read from the two files below
+      - "docs/charter/sapienform-charter.md"
+      - "docs/charter/orion-bill-of-rights.md"
+      - "orion/dig/prime_values.py"
+      - "scripts/sql/2026-12-30_grant_orion_readonly_prime_choice_value.sql"
+      - "config/grammar/**"
       - "services/orion-gpu-pool/app/**"
       - "orion/gpu_pool/**"
       - "orion/durable_runs/**"   # turn_identity.py: the turn id rule app/graph.py stamps
       - "config/gpu_pool.yaml"
       - "config/llm_profiles.yaml"
       - "services/orion-durable-runs/**"
+      - "orion/memory/pages/**"
+      - "orion/memory/lived_memory.py"
       - "orion/grammar/camera_ask_acts.py"   # attention 4a: the camera-asks gate replay (evals/event_wants_replay.py)
       - "services/orion-sql-writer/evals/ask_bind_mutations.py"   # attention 4b: Prime's menu mutant lane
       - "orion/core/bus/async_service.py"   # RpcPublishedToNobody: the listener wait's typed trigger
       - "orion/physiology/**"
+      - "orion/schemas/intention.py"   # #3640: brief.promised_at opens the intention want
       - "config/physiology/**"
       - "scripts/analysis/body_economy_binding_replay.py"
       - "scripts/analysis/outreach_binding_replay.py"
@@ -159,9 +308,48 @@ on:
       - "services/orion-sql-db/manual_migration_personality_juniper_verdict_v1*.sql"
       - "orion/schemas/durable_run.py"
       - "orion/schemas/harness_step_run.py"
+      - "orion/schemas/exploration_commission.py"   # exploration.commission (issue #5159, step 7b)
+      - "orion/exploration/investigation.py"
+      - "orion/exploration/lane_rule.py"
+      - "orion/curiosity/replica/review.py"
       - "orion/schemas/pr_field_note_run.py"   # pr.field_note (PR field notes Patch 2)
       - "orion/body_atlas/field_notes.py"     # the ledger app/pr_field_note_ledger.py writes
       - "orion/schemas/reminiscence_run.py"    # reminiscence.episode (daily reminiscence Patch 2)
+      - "orion/schemas/look_back_run.py"       # look_back.daily (was it worth doing?)
+      - "orion/look_back/**"
+      - "scripts/report_look_back.py"
+      - "tests/test_look_back_readout.py"
+      - "scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql"   # run for real in tests/test_look_back_marks_postgres.py
+      - "scripts/sql/2026-12-30_orion_scope_cover_the_run_of_a_concern.sql"   # the same
+      - "orion/schemas/dream_day.py"           # dream.day (the day dream Patch 2)
+      - "orion/schemas/integration_measure.py"   # integration.measure (issue #3296)
+      - "orion/substrate/integration_*.py"
+      - "scripts/sql/2026-12-23_grant_*_integration_measure.sql"   # granted for real in tests/test_integration_measure_postgres.py
+      - "services/orion-sql-db/manual_migration_integration_measure_v1.sql"
+      - "orion/expecting/**"                    # the guesses made from it, and their settled rows
+      - "orion/schemas/expecting.py"
+      - "services/orion-prediction/app/main.py"   # tests/test_expecting_end_to_end_postgres.py runs both services
+      - "services/orion-prediction/app/mind_expectations.py"
+      - "services/orion-prediction/app/store.py"
+      - "services/orion-sql-db/manual_migration_walkway_camera_v1.sql"
+      - "services/orion-sql-db/manual_migration_prediction_turn_self_bet_v1.sql"
+      - "services/orion-sql-db/manual_migration_curiosity_finding_bet_v1.sql"
+      - "services/orion-sql-db/manual_migration_mind_expectation_v1.sql"
+      - "orion/understanding/**"                # mind.understanding (Understanding Step 1a)
+      - "orion/living_memory/**"                # the after-reply reading loop (living memory, build 1)
+      - "orion/schemas/understanding.py"
+      - "services/orion-sql-db/manual_migration_understanding_v1.sql"   # tests/understanding_world.py applies it
+      - "services/orion-sql-db/manual_migration_understanding_v2_expecting.sql"
+      - "services/orion-sql-db/manual_migration_mind_expectation_v1.sql"
+      - "services/orion-sql-db/manual_migration_understanding_reply_v1.sql"   # tests/test_understanding_replies_postgres.py
+      - "scripts/sql/2026-12-25_grant_orion_readonly_understanding_reply.sql"
+      - "orion/memory/dream_day.py"            # its parse / ref check / memories / grade
+      - "orion/harness/cut_short.py"           # dream.day names a cut-short turn (test_dream_day_citable_facts.py)
+      - "orion/dig/__main__.py"                # `dig dream-day` writes the totals file dream.day reads
+      - "services/orion-sql-db/manual_migration_feeling_daily_rollup_v1.sql"   # test_feeling_daily_rollup_postgres.py applies it
+      - "scripts/sql/2026-12-21_grant_feeling_daily_rollup.sql"   # and this grant
+      - "services/orion-sql-db/manual_migration_dream_day*.sql"   # test_dream_day_postgres.py applies them
+      - "orion/memory/episode/**"              # dream memories go through validate + store
       - "orion/body_atlas/reminiscence.py"     # the ledger app/reminiscence_ledger.py reads
       - "orion/schemas/reverie_visual_run.py"
       - "orion/schemas/compactor_digest_run.py"
@@ -185,6 +373,7 @@ on:
       - "orion/cognition/verbs/orion_day_*.yaml"
       - "orion/cognition/prompts/orion_day_*.j2"
       - "services/orion-sql-db/manual_migration_orion_day_letter_v1.sql"
+      - "services/orion-sql-db/manual_migration_orion_letter_input_v1.sql"   # tests/test_orion_day_postgres.py applies it
       - "orion/schemas/resource_admission.py"
       - "orion/durable_runs/**"
       - "services/orion-sql-db/manual_migration_gpu_pool_stage5_drop_legacy_tables.sql"
@@ -200,6 +389,8 @@ on:
       - "orion/harness/runner.py"
       - "orion/harness/fcc_motor.py"
       - "orion/hub/turn_orchestrator.py"
+      - "orion/hub/chat_turn_path.py"   # Hub's refusal codes: which end a chat run at once (harness_step.py)
+      - "orion/schemas/chat_turn_run.py"
       - "services/orion-cortex-orch/app/durable_runs.py"
       - "services/orion-hub/scripts/curiosity_investigation.py"
       - "services/orion-harness-governor/app/bus_listener.py"
@@ -209,26 +400,110 @@ on:
       - "orion/schemas/thought.py"
       - "services/orion-thought/app/bus_listener.py"
       - "services/orion-sql-db/manual_migration_durable_resource_abandon_pending_v1.sql"
+      - "services/orion-sql-db/manual_migration_durable_runner_open_runs_v1.sql"
       - "services/orion-sql-db/manual_migration_temporal_self_event_v1.sql"
+      - "services/orion-sql-db/manual_migration_experience_now_v1.sql"   # Orion's now (experience_shown/_use)
+      - "services/orion-sql-db/manual_migration_experience_shown_closed_v1.sql"   # #3498: closed_at, the cursor
+      - "orion/integration/coverage.py"   # NOW_READS_SQL: checked by test_experience_now_postgres.py
+      - "scripts/report_integration_coverage.py"   # its live read: checked by test_who_uses_whom_postgres.py
+      - "orion/attention/win_offers.py"   # the attention winner test (tests/test_attention_win_offers.py)
+      - "orion/attention/win_report.py"   # reads its result (tests/test_attention_win_report.py)
+      - "orion/attention/tests/test_win_*.py"
+      - "services/orion-sql-db/manual_migration_attention_win_offer_v1.sql"
+      - "services/orion-sql-db/manual_migration_attention_test_progress_v1.sql"   # what Orion may see of it
+      - "config/attention_win_test.json"   # the test's id and what Prime reads
+      - "services/orion-sql-db/manual_migration_prime_thought_attention_v1.sql"   # what each Prime thought was woken by
+      - "services/orion-sql-db/manual_migration_prime_thought_attention_reads_v1.sql"   # and what it could read
+      - "services/orion-sql-db/manual_migration_prime_thought_attention_wants_v1.sql"   # and which wants its list had
       - "services/orion-sql-db/manual_migration_temporal_self_v1.sql"
       - "services/orion-sql-db/manual_migration_vision_presence_transition_v1.sql"
       - "services/orion-sql-db/manual_migration_vision_motion_story_v1.sql"
       - "services/orion-sql-db/manual_migration_vision_motion_story_strip_v2.sql"
       - "services/orion-sql-db/manual_migration_vision_handoff_v1.sql"
       - "services/orion-sql-db/manual_migration_vision_office_session_v1.sql"
+      - "services/orion-sql-db/manual_migration_field_goal_episode_v1.sql"   # goal_episode source (Patch 2, #3953)
+      - "services/orion-sql-db/manual_migration_field_goal_episode_verdict_v1.sql"
       - "orion/vision/motion_story_gate.py"
       - "orion/temporal_self/**"
+      - "orion/situational/**"   # the brief keeps which names it said (tests/test_name_moments_postgres.py)
+      - "services/orion-sql-db/manual_migration_vision_visit_belief_v1.sql"   # the same test applies it
+      - "services/orion-sql-db/manual_migration_sitting_pictures_v1.sql"      # and this one
+      - "services/orion-sql-db/manual_migration_chat_autopilot_line_v1.sql"   # tests/test_autopilot_turn_postgres.py applies it
+      - "orion/working_context/**"   # links and the working context (issue #5155)
+      - "orion/schemas/working_context.py"
+      - "orion/refs.py"
+      - "orion/exploration/call_budget.py"   # the model-call sweeper (tests/test_call_budget_sweeper.py, issue #5619)
+      - "orion/exploration/words.py"   # what a finding says (tests/test_understanding_findings_postgres.py, issue #5744)
+      - "services/orion-sql-db/manual_migration_model_call_budget_v*.sql"
+      - "scripts/sql/2026-12-2*_grant_*model_call_budget*.sql"   # granted for real in tests/test_call_budget_sweeper.py
+      - "services/orion-sql-db/manual_migration_experience_graph_v1.sql"
+      # a pursuit: the store on Postgres (tests/test_pursuit_*_postgres.py), its contract, a helper's refusal, a turn's end
+      - "orion/pursuit/**"
+      - "orion/schemas/orion_pursuit.py"
+      - "orion/fcc/mesh_edge_hook.py"
+      - "orion/fcc/tests/test_helper_pursuit_refusal.py"
+      - "orion/hub/live_turns.py"
+      - "services/orion-hub/scripts/pursuit_*.py"
+      - "services/orion-hub/tests/test_pursuit_*.py"
+      - "services/orion-sql-db/manual_migration_orion_pursuit*.sql"
+      # the life of a want (tests/test_want_life_postgres.py, tests/test_want_whole_life_postgres.py): every lane's own code
+      - "orion/wants/**"
+      - "orion/dig/wants.py"
+      - "orion/schemas/orion_want.py"
+      - "orion/prime/wants.py"
+      - "orion/prime/wants_menu.py"
+      - "orion/prime/thought.py"
+      - "orion/prime/state.py"
+      - "orion/prime/intention.py"
+      - "orion/prime/intention_sources/own_choice.py"
+      - "orion/grammar/acts.py"
+      - "orion/grammar/act_ledger.py"
+      - "services/orion-sql-writer/app/models/orion_want.py"
+      - "services/orion-sql-writer/app/models/want_ledger.py"
+      - "services/orion-sql-writer/app/models/grammar_trace.py"
+      - "services/orion-sql-db/manual_migration_orion_want*.sql"
+      - "services/orion-sql-db/manual_migration_orion_need_reach_v1*.sql"
+      - "services/orion-sql-db/manual_migration_orion_need_refusal_v1*.sql"
+      - "services/orion-sql-db/manual_migration_prime_choice_value_v1*.sql"
+      - "services/orion-sql-db/manual_migration_want_ledger_v1.sql"
+      - "services/orion-sql-db/manual_migration_orion_project_v*.sql"
+      - "services/orion-sql-db/manual_migration_episode_memory*.sql"
+      - "services/orion-sql-db/manual_migration_referent_alias_v1.sql"
+      - "services/orion-sql-db/manual_migration_act_downstream_use_v1.sql"
+      - "scripts/sql/2026-12-15_grant_orion_readonly_rhythm.sql"   # applied for real in test_experience_graph_postgres.py
+      - "scripts/sql/2026-12-11_orion_scope_grammar_acts_hide_replica_plans.sql"   # its actor list is pinned in tests/test_ref_reads.py
+      - "scripts/replay_working_context.py"
       - "orion/self_monitor/**"
+      - "orion/self_state/**"   # app/operational_self.py builds with orion/self_state/operational.py
+      - "orion/schemas/operational_self.py"
+      - "services/orion-sql-db/manual_migration_embodied_body_v1.sql"   # test_operational_self.py builds its tables from these
+      - "services/orion-sql-writer/app/models/biometrics_summary.py"
       - "orion/schemas/self_monitor.py"
       - "orion/prediction/**"
       - "services/orion-sql-db/manual_migration_self_monitor_history_v1.sql"
       - "orion/schemas/temporal_self.py"
+      - "orion/schemas/presence.py"
+      - "orion/schemas/agenda.py"
+      - "orion/prime/agenda.py"
+      - "services/orion-sql-db/manual_migration_prime_agenda_v1.sql"   # the recorder and the findings on the agenda (issue #5158)
+      - "services/orion-sql-db/manual_migration_exploration_v1.sql"
+      - "services/orion-sql-db/manual_migration_scout_look_v1.sql"
+      - "scripts/check_sentinel_guard_live.py"
+      - "services/orion-sql-db/manual_migration_prime_presence_v1.sql"
+      - "scripts/sql/2026-12-16_grant_orion_*_prime_presence.sql"
+
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   unit:
     name: durable-runs — graph resume + contracts
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Good runs took up to 14.5 minutes on 2026-12-25, and two were cut at 15 with every test passing.
+    timeout-minutes: 25
     # packages: read lets GITHUB_TOKEN pull the private GHCR postgres copy.
     permissions:
       contents: read
@@ -250,15 +525,28 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: |
+            services/orion-durable-runs/requirements.txt
+            services/orion-durable-runs/tests/requirements-acceptance.txt
+            requirements-dev.txt
       - name: Install deps (services/orion-durable-runs/requirements.txt)
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r services/orion-durable-runs/requirements.txt
           python -m pip install -r requirements-dev.txt
           python -m pip install -r services/orion-durable-runs/tests/requirements-acceptance.txt
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-durable-runs/requirements.txt
+            services/orion-durable-runs/tests/requirements-acceptance.txt
+            requirements-dev.txt
       - name: Pytest services/orion-durable-runs/tests
         env:
           PYTHONPATH: ${{ github.workspace }}
@@ -266,6 +554,34 @@ jobs:
           ORION_ADMISSION_TEST_DSN: postgresql://postgres:admission-test@127.0.0.1:5432/admission_test
         run: |
           cd services/orion-durable-runs && python -m pytest tests -q -p no:cacheprovider
+      - name: The attention winner test's rules, and the rules that read its result (pure)
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python -m pytest -q -p no:cacheprovider orion/attention/tests/test_win_offers.py orion/attention/tests/test_win_report.py
+      - name: A pursuit's contract and trail, a helper may only read, and a turn's end reaches the trail (pure)
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python -m pytest -q -p no:cacheprovider orion/pursuit/tests orion/fcc/tests/test_helper_pursuit_refusal.py
+          cd services/orion-hub && python -m pytest -q -p no:cacheprovider tests/test_pursuit_turn_end.py tests/test_pursuit_routes.py
+      - name: The working context's formula and its replay (pure)
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python -m pytest -q -p no:cacheprovider orion/working_context/tests
+      - name: Day dream citable facts, dig side (the totals file; the durable-runs side runs in the suite above)
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python -m pytest -q -p no:cacheprovider orion/dig/tests/test_dream_day_cmd.py
+      - name: Dream carry, orion-dream's half (text hops, Orion's now #3972) + its evals
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python -m pytest -q -p no:cacheprovider \
+            services/orion-dream/tests/test_dream_carry.py \
+            services/orion-dream/tests/test_dream_carry_now.py \
+            services/orion-dream/tests/test_dream_cycle_act.py \
+            services/orion-dream/evals/test_dream_carry_eval.py \
+            services/orion-dream/evals/test_dream_carry_now_eval.py
       - name: Curiosity compaction — sleep scheduling, real Postgres recovery, chronology replay
         env:
           PYTHONPATH: ${{ github.workspace }}
@@ -304,6 +620,10 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: python services/orion-durable-runs/evals/reading_binding_replay.py
+      - name: Intention promise-age replay (#3640 -- a take-on ranks by the promise's age; the 11-13 run, fixture)
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python services/orion-durable-runs/evals/intention_promise_age_replay.py
       - name: Outreach binding-bid eval (body economy Patch D for hub.outreach -- holds bounded, no answer never holds)
         env:
           PYTHONPATH: ${{ github.workspace }}
@@ -314,6 +634,10 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: python services/orion-durable-runs/evals/event_wants_replay.py --camera-asks
+      - name: Event rank grading + camera-asks replay parity mutation check (issue #3364 -- must kill every mutant)
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python services/orion-durable-runs/evals/event_rank_grading_mutations.py
       - name: Camera-ask bid mutation check, Prime's menu lane (attention patch 4b -- must kill every mutant)
         run: python services/orion-sql-writer/evals/ask_bind_mutations.py --lane durable-runs
       - name: Cooling world act eval (ladder retirement PR 5 -- the market decides, only funded sheds, the scorer scores every episode)
@@ -324,6 +648,14 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: python -P services/orion-durable-runs/evals/reminiscence_daily_replay.py
+      - name: The look-back's draw, sheets, answers and readout (orion/look_back, scripts/report_look_back.py)
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python -m pytest orion/look_back/tests tests/test_look_back_readout.py -q -p no:cacheprovider
+      - name: Daily look-back replay (21 days across DST -- window, one run at a time, same acts on a retry, nothing twice, wants and replica acts never shown, mutations must fail)
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python -P services/orion-durable-runs/evals/look_back_daily_replay.py
       - name: Felt-state binding arcs eval (onset/release anti-flap, no_reading never releases, one arc per constraint)
         env:
           PYTHONPATH: ${{ github.workspace }}
@@ -344,13 +676,11 @@ jobs:
         run: |
           python -m pytest -q -p no:cacheprovider services/orion-dream/tests/test_replay_arc_candidates.py \
             services/orion-dream/evals/test_dream_arc_kind_mix_replay_eval.py
-      - name: Consent gate (attention patch 3d -- the market refuses what it must, dream compaction asks it, nothing else changes)
+      - name: Consent gate (attention patch 3d -- the market refuses what it must, nothing else changes)
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: |
           python services/orion-durable-runs/evals/consent_gate_fixture.py
-          python -m pytest -q -p no:cacheprovider services/orion-dream/tests/test_compaction_applier.py \
-            services/orion-dream/tests/test_compaction_consent.py services/orion-dream/tests/test_rem_compaction.py
       - name: Deploy-order skew eval (old pool refuses holds, then upgrades) on isolated Postgres
         env:
           PYTHONPATH: ${{ github.workspace }}
@@ -381,13 +711,24 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: |
+            services/orion-llm-gateway/requirements.txt
+            requirements-dev.txt
       - name: Install Gateway and test dependencies
         run: |
           python -m pip install -r services/orion-llm-gateway/requirements.txt
           python -m pip install -r requirements-dev.txt
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-llm-gateway/requirements.txt
+            requirements-dev.txt
       - name: Gateway transport regressions
         env:
           PYTHONPATH: ${{ github.workspace }}

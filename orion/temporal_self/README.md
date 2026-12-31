@@ -28,6 +28,9 @@ state, closed_days = drain_closed_days(state)
 
 Subject-less events (metacog observations, GPU waits, Orion's own outreach rows, attention
 rows, room percepts, memory episodes) bind by time to the arcs open then, or to the day.
+A chat turn's payload carries `shown_to_juniper` (hashes only) when the message carried pictures from Orion to
+Juniper: paintings, or image files from their own folder. No key means not recorded, not that she got none: Hub writes the list since PR #5725 went live (2026-12-23).
+
 Reverie attention rows bind to their chain by correlation id. Late verdicts attach by id and
 never reopen an arc.
 
@@ -43,7 +46,7 @@ with Juniper's decisions). Both renderers are fixed templates over stored rows; 
 | Module | Reader | What it renders |
 |---|---|---|
 | `stance_cue.py` (`project_stance_cue`) | orion-thought, the unified turn's `stance_react` | <= 400 chars: phase and local time, what Orion is on, what it came from, Juniper's last turn, open threads, last sleep. Every clause cites `[arc:<id>]`. Frame missing / invalid / another local day / older than 900 s: `text == ""` with `skip_reason`. No open arc: a rest line. |
-| `day_block.py` (`render_closed_day_block`) | Orion's Day letter (Hub gather -> digest) | <= 2,400 chars for one closed day: arc counts, Juniper's turns, top attention subjects, curiosity runs, sleep, images, expectations, refusals, threads, instrument warnings. Lines cite `[arc:<id>]`, whole-day counts `[day:<date>]`. First line: "as recorded at close". |
+| `day_block.py` (`render_closed_day_block`) | Orion's Day letter (Hub gather -> digest) | <= 2,400 chars for one closed day: arc counts, Juniper's turns, top attention subjects, curiosity runs, sleep, images, expectations, refusals, threads, instrument warnings. Lines cite `[arc:<id>]`, whole-day counts `[day:<date>]`. First line: "as recorded at close". Over the cap, the last line names what was cut: "(16 lines cut to fit: curiosity, images; some attention)". |
 | `citations.py` | stance pipeline, durable-runs letter graph, Hub letter reread | The gate: unknown `arc:` ids removed and counted; a sentence naming a shown label or local clock time with no `[arc:]` counted and labelled `UNVERIFIED` (never blocked). |
 
 Results land in `thought_decision.day_citations` (Hub turn trace) and
@@ -184,6 +187,8 @@ read lag is read in the window it was written in instead of being stored late an
 arc keeps the real times. A story ending just before midnight and written after it lands in the next
 day's arcs.
 
+**Late memories join the day they were written.** An episode memory (`memory_episode`) is distilled 0.5 to 97 h after the moment it is about. It is ordered by its write time and binds by `occurred_at` to an arc of the current day that covers that moment. When none does (for example, the moment is in an earlier, closed day), it joins the current day's unbound context: the day it was remembered. The closed day is not rewritten, and the event row keeps `occurred_at`. Nothing is dropped (#3584).
+
 **Names say where they came from.** A story's written name (`name_label`) is the recognizer matching its
 crops to a cluster Juniper named: the label says "Robin (a guess)", like a handoff's person guess. It
 says "Robin (named by Juniper)" only when she vouched for that story: her latest name answer on it (the
@@ -222,3 +227,12 @@ open-thread counts), using the renderers' own phrasing; anything else is **undec
 counted, never guessed. No LLM judge. Output: per sentence match / mismatch / undecidable with
 reasons, and per ISO week `truth_rate = match / (match + mismatch)`. A measurement, not a gate.
 Calibration tests run it over the renderers' own output (`tests/test_citation_truth.py`).
+
+`now.py` (integration design 2026-11-15, Part A patch 1): Orion's now. Every `temporal_self_event`
+row is an experience owned by one organ (`config/integration/organs.yaml`, read by
+`orion/integration/organs.py`). `build_now` picks at most 24 experiences (`NOW_MAX_ITEMS`, a seat for every organ that emits, #4752) of OTHER organs, at most 2 per
+organ, by salience (the kind's own 30-day strictly-below percentile; NULL under 20 past events or with
+no declared magnitude, ranked last). `record_use` checks a reader's cites against what it was shown
+(at most 3 count); `use_rate` is the integration metric (share of experiences a different organ used
+within 24 h, and the closed organs). The three new kinds (`reading_turn`, `prediction_surprise`,
+`prime_thought`) fold into no arc. Served by orion-durable-runs `/temporal-self/now`.

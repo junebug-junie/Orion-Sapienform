@@ -14,14 +14,21 @@ on:
       - 'config/vision_frame_router.yaml'
       - 'config/vision_zones.yaml'
       - '.github/workflows/orion-vision-retina-tests.yml'
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
-          python-version: '3.10'
-      - run: pip install -r services/orion-vision-retina/requirements.txt pytest pyyaml
+          python-version: "3.10"
+          cache: "off"
+      - run: pip install -r services/orion-vision-retina/requirements.txt pytest pyyaml httpx
       - run: PYTHONPATH=. python -m pytest services/orion-vision-retina/tests -q -p no:cacheprovider
       - run: PYTHONPATH=. python -m pytest tests/test_street_event_bus_catalog.py -q -p no:cacheprovider

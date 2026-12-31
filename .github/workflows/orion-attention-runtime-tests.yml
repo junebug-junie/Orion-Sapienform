@@ -7,6 +7,11 @@ on:
       - 'services/orion-sql-writer/**'
       - 'services/orion-sql-db/**'
       - 'orion/attention/**'
+      - 'orion/substrate/attention/goal_context.py'
+      - 'services/orion-substrate-runtime/app/goal_context_listener.py'
+      - 'services/orion-substrate-runtime/tests/test_goal_context_listener.py'
+      - 'orion/grammar/act_ledger.py'
+      - 'config/goals/**'
       - 'orion/schemas/**'
       - 'orion/bus/channels.yaml'
       - 'tests/test_attention*'
@@ -20,12 +25,23 @@ on:
       - 'services/orion-sql-writer/**'
       - 'services/orion-sql-db/**'
       - 'orion/attention/**'
+      - 'orion/substrate/attention/goal_context.py'
+      - 'services/orion-substrate-runtime/app/goal_context_listener.py'
+      - 'services/orion-substrate-runtime/tests/test_goal_context_listener.py'
+      - 'orion/grammar/act_ledger.py'
+      - 'config/goals/**'
       - 'orion/schemas/**'
       - 'orion/bus/channels.yaml'
       - 'tests/test_attention*'
       - 'orion/autonomy/**'
       - 'config/autonomy/**'
       - '.github/workflows/orion-attention-runtime-tests.yml'
+
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   attention-focus-runs:
@@ -54,16 +70,27 @@ jobs:
       FOCUS_RUN_TEST_POSTGRES_URI: postgresql://postgres:postgres@localhost:5432/focus_runs_test
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
-          python-version: '3.12'
+          python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: services/orion-attention-runtime/requirements.txt
       - run: python -m pip install -r services/orion-attention-runtime/requirements.txt pytest pytest-asyncio httpx
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: services/orion-attention-runtime/requirements.txt
       - name: Attention decisions, focus persistence and retirement
         run: >-
           python -m pytest -q services/orion-attention-runtime/tests
           tests/test_attention_runtime_worker.py tests/test_attention_runtime_store.py
           tests/test_attention_field_goal_provenance.py
           tests/test_attention_world_first_field_frame.py
+          tests/test_attention_frame_rollup.py
+          orion/attention/tests/test_goal_verdict.py
+      - name: Goal context listener logs the held priority
+        run: PYTHONPATH=.:services/orion-substrate-runtime python -m pytest -q services/orion-substrate-runtime/tests/test_goal_context_listener.py
       - name: Goal gate (world goals unlock readonly fetch/recall)
         run: >-
           python -m pytest -q orion/autonomy/tests/test_capability_policy.py

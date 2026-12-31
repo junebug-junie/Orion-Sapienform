@@ -11,7 +11,10 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Sequence
 
-from app.series import OFFICE_ENV_KEYS, SeriesSpec
+from orion.grammar.promise_acts import SHADOW_ACT_SIGNALS_SQL
+from orion.regulation.juniper_turns import JUNIPER_MESSAGE_SQL
+
+from app.series import CLOSET_ENV_KEYS, OFFICE_ENV_KEYS, SeriesSpec
 
 # Event tables the event_pair estimator may read (read-only), keyed by selector ``source``.
 # Each entry: (table, timestamp column, event-type column, stream column). Add a table here and to
@@ -20,7 +23,8 @@ EVENT_SOURCES = {
     "vision_events": ("vision_events", "created_at", "event_type", "stream_id"),
 }
 EVENT_READ_TIMEOUT_MS = 10_000
-# office_env_sample is written by orion-sql-writer: read it read-only, bounded like the event tables.
+# office_env_sample and closet_env_sample are written by orion-sql-writer: read them read-only, bounded
+# like the event tables (one timeout for both).
 OFFICE_ENV_READ_TIMEOUT_MS = 10_000
 
 _KEY = re.compile(r"^[a-z0-9_]{1,40}$")
@@ -38,9 +42,10 @@ TABLES = {
     "prediction_turn_self_bet": ("bet_id", "correlation_id", "faculty", "status", "stated_p", "stated_lo", "observed",
                                  "reference"),
     "prediction_reachable_forecast": ("forecast_id", "origin", "p", "p_state", "p_baseline", "served", "features",
-                                      "happened"),
+                                      "happened", "p_no_hub", "p_no_outreach", "fit"),
+    "prediction_act_chain_forecast": ("forecast_id", "origin", "probs", "served", "observed", "surprise", "excess"),
     "prediction_bill_forecast": ("bet_id", "origin", "period_start", "projected_kwh", "kwh_lo80", "usd_hi80",
-                                 "settled_at", "kwh_in_80", "usd_in_80"),
+                                 "settled_at", "kwh_in_80", "usd_in_80", "regrades"),
 }
 # Checked at boot only when family A runs (PREDICTION_FAMILY_A_ENABLED): the kill switch removes the
 # dependency on the table (app/main.py).
@@ -52,22 +57,35 @@ JOINT_ISSUE_COLS = ("family", "run_id", "horizon_min", "issued_at", "origin_ts",
                     "n_forecast", "difficulty")
 JOINT_SCORE_COLS = ("scored_at", "status", "n_observed", "d2", "p_static", "p_adaptive", "p", "calibration",
                     "calm_point", "excess", "top_shares")
+ACTION_BET_BASE_COLS = ("bet_id", "domain", "body", "skill", "context", "place", "action", "model", "p", "p_baseline",
+                        "level", "counts", "chosen_rank", "session_id", "placed_at", "settled_at", "result", "outcome",
+                        "detail", "shadow")
 ACTION_BET_COLS = ("bet_id", "domain", "body", "skill", "context", "place", "action", "model", "p", "p_baseline",
-                   "level", "counts", "chosen_rank", "session_id", "placed_at", "settled_at", "result", "outcome",
-                   "detail", "shadow")
-_ACTION_BET_JSONB = {"context", "action", "counts", "detail", "shadow"}
+                   "level", "counts", "chosen_rank", "session_id", "placed_at", "expires_at", "settled_at", "result",
+                   "outcome", "detail", "shadow", "prior", "settled_by", "prompted")
+_ACTION_BET_WAYS_EXTRA = frozenset({"expires_at", "prior", "settled_by", "prompted"})
+_ACTION_BET_JSONB = {"context", "action", "counts", "detail", "shadow", "prior"}
 _SETTLED = "result IN ('success', 'failure')"
 TURN_SELF_BET_COLS = ("bet_id", "correlation_id", "faculty", "claim_kind", "caller", "placed_at", "settled_at",
                       "status", "void_reason", "stated_p", "stated_lo", "stated_hi", "coverage", "observed", "reference",
                       "hit")
 
 
-# Juniper's own messages to Orion: user turns outside Orion's own sessions (orion_journal, ...).
-# Checked 2026-11-10: chat_history_log's non-empty prompts agree with this to within 1 of 121 rows.
-JUNIPER_MESSAGE_SQL = "role = 'user' AND coalesce(session_id, '') NOT LIKE 'orion\\_%%'"
+# Orion's unsolicited messages to Juniper (endogenous outreach, curiosity, retro commentary): the hub stamps
+# client_meta.unsolicited = true (jsonb boolean; orion-hub outreach_provenance._meta_unsolicited).
+# No session filter: with no browser attached, outreach is stored under orion_outreach (orion_journal before
+# November), and it still reaches her (issue #4582: the filter dropped 70 of 417 rows in 30 days).
+ORION_OUTREACH_SQL = "role = 'assistant' AND (metadata->'client_meta'->>'unsolicited') = 'true'"
 REACHABLE_COLS = ("forecast_id", "origin", "window_end", "issued_at", "model", "p", "p_state", "p_baseline", "served",
                   "hours_since", "state_bucket", "local_hour", "n_messages", "features", "settled_at", "happened",
-                  "n_in_window")
+                  "n_in_window", "p_no_hub", "p_no_outreach", "fit")
+
+REACHABLE_JSONB = ("features", "fit")
+
+ACT_CHAIN_COLS = ("forecast_id", "origin", "window_end", "issued_at", "model", "served", "prev_state", "block",
+                  "n_train", "k", "probs", "settled_at", "observed", "n_acts", "surprise", "excess")
+_ACT_CHAIN_ISSUE = ACT_CHAIN_COLS[:11]
+_ACT_CHAIN_JSONB = {"k", "probs"}
 
 BILL_BET_COLS = ("bet_id", "usage_point_id", "bet_date", "origin", "as_of", "model", "period_start", "period_end",
                  "covered_through", "days_into_cycle", "remaining_days", "observed_kwh", "projected_kwh",
@@ -82,6 +100,8 @@ ENERGY_BILL_COLS = ("source", "usage_point_id", "billing_period_start", "billing
                     "energy_charge", "customer_charge", "adjustments", "fees", "taxes", "credits", "current_charges",
                     "amount_due", "due_date", "statement_artifact_id", "retrieved_at", "source_file")
 ENERGY_READ_TIMEOUT_MS = 10_000
+STREET_BANDS_READ_TIMEOUT_MS = 60_000    # app/street_bands.py, 28 days of vision_scene_inventory
+STREET_RHYTHM_READ_TIMEOUT_MS = 10_000   # app/street_rhythm.py, vision_percept_expectation
 
 
 def _since(ts: datetime) -> str:
@@ -97,17 +117,30 @@ def _j(value: Any) -> str:
     return json.dumps(value, default=str, allow_nan=False)
 
 
+# Read only after SET LOCAL ROLE orion_readonly (config/integration/postgres_table_writers.yaml).
+WANT_REFUSAL_SQL = ("SELECT reason FROM public.want_ledger WHERE want_id = %s AND outcome <> 'funded' "
+                    "AND reason <> ALL(%s) ORDER BY decided_at LIMIT 1")
+
+
 class PostgresStore:
     def __init__(self, conninfo: str):
         from psycopg.rows import dict_row
         from psycopg_pool import ConnectionPool
 
+        self._conninfo = conninfo   # finding bets open their own short-lived connection (read_observable)
         self.pool = ConnectionPool(conninfo=conninfo, min_size=1, max_size=3, open=True,
                                    kwargs={"row_factory": dict_row, "autocommit": True,
                                            "application_name": "orion-prediction"})
 
     def close(self) -> None:
         self.pool.close()
+
+    def require_login_role(self, role: str) -> None:
+        from orion.postgres.dsn import require_role
+
+        with self.pool.connection() as conn:
+            row = conn.execute("SELECT current_user").fetchone()
+            require_role(row["current_user"], role)
 
     def _all(self, sql: str, args: Sequence = ()) -> list[dict]:
         with self.pool.connection() as conn:
@@ -159,6 +192,18 @@ class PostgresStore:
             # A stale or offline sample is not a reading (the producer already NULLs its values;
             # the flags are checked too so a future producer change cannot leak one in).
             sql = (f"SELECT ts, {src.key} AS v FROM office_env_sample WHERE node = %s AND ts >= %s "
+                   f"AND sensor_online AND NOT stale AND {src.key} IS NOT NULL")
+            args = [src.node, since]
+            if until is not None:
+                sql += " AND ts < %s"
+                args.append(until)
+            return [(r["ts"], r["v"]) for r in self._read_only(sql + " ORDER BY 1", args, OFFICE_ENV_READ_TIMEOUT_MS)]
+        elif src.kind == "closet_env":
+            # Same producer and table shape as office_env (orion-office-env with ENV_ROOM=closet ->
+            # sql-writer). Column from the allowlist; stale/offline samples never read.
+            if src.key not in CLOSET_ENV_KEYS:
+                raise ValueError(f"bad closet_env key {src.key!r}")
+            sql = (f"SELECT ts, {src.key} AS v FROM closet_env_sample WHERE node = %s AND ts >= %s "
                    f"AND sensor_online AND NOT stale AND {src.key} IS NOT NULL")
             args = [src.node, since]
             if until is not None:
@@ -236,6 +281,64 @@ class PostgresStore:
         args.append(limit + 1)
         return [r["ts"] for r in self._read_only(sql, args, EVENT_READ_TIMEOUT_MS)]
 
+    # --- Family C Experiment 1: the fast lane, Kev and the town (read-only; other services write these) ------
+    # Lane: role 'fast', or a QUEUED lease not yet placed whose work class is served first by fast
+    # (config/gpu_pool.yaml classes: fast, metacog, commission). Test: tests/test_town_hold.py pins the class list.
+    FAST_LANE_SQL = "(role = 'fast' OR (role IS NULL AND work_class IN ('fast', 'metacog', 'commission')))"
+
+    def queued_fast_leases(self, older_than_sec: float, priorities: Sequence[str]) -> int:
+        """Leases on the fast lane still queued for more than ``older_than_sec`` at one of ``priorities``."""
+        rows = self._read_only(
+            f"SELECT count(*) AS n FROM gpu_pool_leases WHERE status = 'queued' AND {self.FAST_LANE_SQL} "
+            "AND priority = ANY(%s) AND queued_since < now() - make_interval(secs => %s)",
+            [list(priorities), float(older_than_sec)], EVENT_READ_TIMEOUT_MS)
+        return int(rows[0]["n"]) if rows else 0
+
+    def lane_leases(self, since: datetime, until: datetime) -> list[dict]:
+        """Fast-lane leases queued or granted in [since, until): holder, class, priority, status and times."""
+        return self._read_only(
+            "SELECT holder, work_class, priority, status, queued_since, granted_at, updated_at FROM gpu_pool_leases "
+            f"WHERE {self.FAST_LANE_SQL} AND coalesce(queued_since, granted_at, created_at) >= %s "
+            "AND coalesce(queued_since, granted_at, created_at) < %s", [since, until], EVENT_READ_TIMEOUT_MS)
+
+    def kev_latencies(self, since: datetime, until: datetime) -> list[tuple[datetime, float]]:
+        """Kev's (System One appraisal) per-appraisal latency, ms, generated in [since, until)."""
+        rows = self._read_only(
+            "SELECT generated_at AS ts, (frame_json->>'latency_ms')::float AS v FROM substrate_system_one_appraisal "
+            "WHERE generated_at >= %s AND generated_at < %s AND frame_json ? 'latency_ms' ORDER BY 1",
+            [since, until], EVENT_READ_TIMEOUT_MS)
+        return [(r["ts"], r["v"]) for r in rows if r["v"] is not None]
+
+    def town_acts(self, since: datetime, until: datetime) -> list[dict]:
+        """``aitown.session`` play acts that overlap [since, until) (Orion's own town sessions)."""
+        return self._read_only(
+            "SELECT act_id, opened_at, closed_at FROM grammar_acts WHERE actor = 'aitown.session' "
+            "AND opened_at < %s AND (closed_at IS NULL OR closed_at > %s) ORDER BY opened_at",
+            [until, since], EVENT_READ_TIMEOUT_MS)
+
+    def act_starts(self, actor: str, verb: str, since: datetime, until: datetime) -> list[datetime]:
+        """When each act of one actor started, in [since, until)."""
+        rows = self._read_only(
+            "SELECT opened_at FROM grammar_acts WHERE actor = %s AND verb = %s AND opened_at >= %s AND opened_at < %s "
+            "ORDER BY opened_at", [actor, verb, since, until], EVENT_READ_TIMEOUT_MS)
+        return [r["opened_at"] for r in rows]
+
+    def want_refusal(self, want_id: str, no_answer: Sequence[str]) -> str | None:
+        """Why the body economy said no to this want, or None if it never did. ``no_answer``: reasons that mean it
+        could not decide. Read as orion_readonly, so this login needs no grant on another service's ledger."""
+        import psycopg
+        from psycopg.rows import dict_row
+
+        # Its own application_name: SET LOCAL ROLE does not change usename, and the live drift check would take this
+        # session's reads for the service's own.
+        with psycopg.connect(self._conninfo, autocommit=True, row_factory=dict_row, connect_timeout=10,
+                             application_name="orion-prediction-want-refusal") as conn, conn.transaction():
+            conn.execute("SET TRANSACTION READ ONLY")
+            conn.execute(f"SET LOCAL statement_timeout = {int(EVENT_READ_TIMEOUT_MS)}")
+            conn.execute("SET LOCAL ROLE orion_readonly")
+            r = conn.execute(WANT_REFUSAL_SQL, (want_id, list(no_answer))).fetchone()
+        return r["reason"] if r else None
+
     # --- model runs -----------------------------------------------------------------------
     def insert_runs(self, rows: list[dict]) -> None:
         cols = ("run_id", "selection_id", "series_id", "kind", "model", "fitted_at", "train_start", "train_end",
@@ -294,6 +397,41 @@ class PostgresStore:
             "SELECT role, origin_ts, horizon_min, point, abs_error, in_80, in_95 FROM prediction_forecast "
             "WHERE series_id = %s AND score_status = 'scored' AND target_ts >= %s ORDER BY horizon_min, origin_ts",
             (series_id, since))
+
+    def daily_skill_pairs(self, series_ids: Sequence[str], horizon_min: int, since: datetime) -> list[dict]:
+        """Per series and UTC day of origin: paired scored champion/baseline rows at one horizon, and each role's
+        MAE (app/learning_progress.py). Pairs share ``origin_ts`` and ``horizon_min``."""
+        return self._all(
+            "SELECT c.series_id, (c.origin_ts AT TIME ZONE 'UTC')::date AS day, count(*) AS pairs, "
+            "avg(c.abs_error) AS mae_champion, avg(b.abs_error) AS mae_baseline "
+            "FROM prediction_forecast c JOIN prediction_forecast b ON b.series_id = c.series_id "
+            "AND b.origin_ts = c.origin_ts AND b.horizon_min = c.horizon_min AND b.role = 'baseline' "
+            "AND b.series_id = ANY(%s) AND b.horizon_min = %s AND b.origin_ts >= %s "
+            "WHERE c.series_id = ANY(%s) AND c.role = 'champion' AND c.horizon_min = %s AND c.origin_ts >= %s "
+            "AND c.abs_error IS NOT NULL AND b.abs_error IS NOT NULL GROUP BY 1, 2",
+            (list(series_ids), horizon_min, since, list(series_ids), horizon_min, since))
+
+    def daily_rosters(self, series_ids: Sequence[str], since: datetime) -> list[dict]:
+        """Per series and UTC day: the model names fitted (kind 'model') plus the selection config of the day's
+        last champion_blend run (gate rule version, covariates; a missing list reads as [], as the engine's restore
+        does), sorted (``learning_progress.roster_keys``). The
+        config is read from a week before ``since`` so the first day has one."""
+        from app.learning_progress import roster_keys
+
+        models = self._all(
+            "SELECT series_id, (fitted_at AT TIME ZONE 'UTC')::date AS day, "
+            "array_agg(DISTINCT model ORDER BY model) AS models FROM prediction_model_run "
+            "WHERE series_id = ANY(%s) AND kind = 'model' AND fitted_at >= %s GROUP BY 1, 2",
+            (list(series_ids), since))
+        config = self._all(
+            "SELECT DISTINCT ON (series_id, (fitted_at AT TIME ZONE 'UTC')::date) series_id, "
+            "(fitted_at AT TIME ZONE 'UTC')::date AS day, metrics ->> 'gate_version' AS gate_version, "
+            "COALESCE(metrics -> 'covariates', '[]'::jsonb)::text AS covariates, "
+            "COALESCE(metrics -> 'overlap_covariates', '[]'::jsonb)::text AS overlap_covariates "
+            "FROM prediction_model_run WHERE series_id = ANY(%s) AND kind = 'champion_blend' "
+            "AND fitted_at >= %s - interval '7 days' ORDER BY series_id, (fitted_at AT TIME ZONE 'UTC')::date, fitted_at DESC",
+            (list(series_ids), since))
+        return roster_keys(models, config)
 
     def champion_pool(self, series_id: str, since: datetime, max_horizon_min: int) -> list[dict]:
         """Scored champion rows for the adaptive range (app/adaptive.py), each with ``owner``: the model
@@ -397,6 +535,17 @@ class PostgresStore:
             "AND target_ts < %s ORDER BY target_ts LIMIT %s", (prefix, before, limit * 100))
         return joints, readings
 
+    def family_due_joints(self, families: list[str], origins: list[datetime]) -> list[dict]:
+        """Joint-group rows (family_a_body / family_a_room) still 'issued' at these origins: the origins of the
+        blended rows taken this scoring pass. They score from the same reading rows as their blended row.
+        Served by the (family, origin_ts, horizon_min) unique index; bounded by the blended pass limit."""
+        if not origins:
+            return []
+        return self._all(
+            "SELECT joint_id, family, run_id, horizon_min, origin_ts, target_ts, difficulty FROM prediction_joint_surprise "
+            "WHERE family = ANY(%s) AND origin_ts = ANY(%s) AND status = 'issued'",
+            (list(families), list(origins)))
+
     def write_family_scores(self, reading_scores: list[dict], joint_scores: list[dict]) -> None:
         r_sql = ("UPDATE prediction_forecast SET scored_at = %s, score_status = %s, actual = %s, abs_error = %s, "
                  "in_80 = %s, in_95 = %s WHERE forecast_id = %s AND scored_at IS NULL")
@@ -412,6 +561,17 @@ class PostgresStore:
                     cur.executemany(j_sql, [tuple(_j(s.get(c)) if c == "top_shares" and s.get(c) is not None
                                                   else s.get(c) for c in JOINT_SCORE_COLS) + (s["joint_id"],)
                                             for s in joint_scores])
+
+    def family_champion_pool(self, series_ids: list[str], since: datetime, max_horizon_min: int) -> list[dict]:
+        """Scored champion rows of the named family readings with targets at or after ``since``, for the
+        per-reading adaptive range (app/adaptive.py). ``owner`` = the rung that served the row (family rows
+        store it as ``model``). Equality on series_id (never a string range: en_US collation, #3334) and
+        ``scored_at IS NOT NULL`` so prediction_forecast_scored_idx serves it."""
+        return self._all(
+            "SELECT series_id, origin_ts, target_ts, horizon_min, point, actual, interval_source, in_80, "
+            "model AS owner FROM prediction_forecast WHERE series_id = ANY(%s) AND role = 'champion' "
+            "AND scored_at IS NOT NULL AND score_status = 'scored' AND target_ts >= %s AND horizon_min <= %s",
+            (list(series_ids), since, max_horizon_min))
 
     def family_recent_scored(self, family: str, since: datetime) -> list[dict]:
         """Scored joint rows with targets after ``since`` (the adaptive difficulty)."""
@@ -533,16 +693,24 @@ class PostgresStore:
         rows = self._all("SELECT * FROM prediction_experiment WHERE experiment_id = %s", (experiment_id,))
         return rows[0] if rows else None
 
+    def experiments(self, status: str | None = None, limit: int = 500, action: str | None = None,
+                    series_id: str | None = None) -> list[dict]:
+        asked = {k: v for k, v in (("status", status), ("action", action), ("series_id", series_id)) if v}
+        where = " WHERE " + " AND ".join(f"{k} = %s" for k in asked) if asked else ""
+        return self._all(f"SELECT * FROM prediction_experiment{where} ORDER BY created_at DESC LIMIT %s",
+                         (*asked.values(), limit))
+
     def set_experiment_status(self, experiment_id: str, status: str) -> None:
         self._all("UPDATE prediction_experiment SET status = %s WHERE experiment_id = %s", (status, experiment_id))
 
     def insert_effect(self, row: dict) -> dict:
+        """A row that brings its own ``estimate_id`` is stored once: a second insert of that id changes nothing."""
         row = {"estimate_id": str(uuid.uuid4()), "created_at": datetime.now(timezone.utc),
                "intervention_id": None, "experiment_id": None, **row}
         self._all(
             "INSERT INTO prediction_effect_estimate (estimate_id, action, series_id, claim_kind, intervention_id, "
             "experiment_id, effect, ci_lo, ci_hi, p_value, n, details, created_at) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s)",
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s) ON CONFLICT (estimate_id) DO NOTHING",
             (row["estimate_id"], row["action"], row["series_id"], row["claim_kind"], row["intervention_id"],
              row["experiment_id"], row["effect"], row["ci_lo"], row["ci_hi"], row["p_value"], row["n"],
              _j(row["details"]), row["created_at"]))
@@ -586,13 +754,13 @@ class PostgresStore:
 
     def action_bet_counts(self, domain: str | None, skills: Sequence[str] | None, places: Sequence[str] | None,
                           body: str | None = None, combos: bool = False) -> list[dict]:
-        """Settled success/failure counts in ONE query: per skill over every domain and body, per
+        """Settled success/failure counts in ONE query: per skill over every domain, per
         (domain, skill, context), per (domain, place). ``None`` for skills/places/domain = all.
-        ``body`` narrows the situation and place levels only (the skill level pools every body).
+        ``body`` narrows every level: no body's bets move another's. None = every body.
         ``combos`` adds each distinct (domain, skill, context, place) that has a place (for /live)."""
         parts, args = [], []
         # Skill and situation levels weigh each place as one unit (1/n per bet), see action_bets.py.
-        weighted = ("(SELECT *, CASE WHEN place IS NULL THEN 1.0 ELSE 1.0 / count(*) OVER (PARTITION BY domain, place) "
+        weighted = ("(SELECT *, CASE WHEN place IS NULL THEN 1.0 ELSE 1.0 / count(*) OVER (PARTITION BY body, domain, place) "
                     f"END AS w FROM prediction_action_bet WHERE {_SETTLED}) AS weighted")
         wsum = ("COALESCE(sum(w) FILTER (WHERE result = 'success'), 0) AS successes, "
                 "COALESCE(sum(w) FILTER (WHERE result = 'failure'), 0) AS failures")
@@ -600,6 +768,9 @@ class PostgresStore:
         if skills is not None:
             where.append("skill = ANY(%s)")
             args.append(list(skills))
+        if body is not None:
+            where.append("body = %s")
+            args.append(body)
         parts.append("SELECT 'skill' AS level, skill, NULL::text AS domain, NULL::jsonb AS context, NULL::text AS place, "
                      f"{wsum} FROM {weighted} WHERE {' AND '.join(where)} GROUP BY skill")
         scope, scope_args = [_SETTLED], []
@@ -678,18 +849,173 @@ class PostgresStore:
                          "AND status IN ('happened', 'not_happened') AND stated_p IS NOT NULL AND placed_at >= %s "
                          "ORDER BY placed_at", (caller, list(faculties), since))
 
+    # --- finding bets (app/finding_bets.py; manual_migration_curiosity_finding_bet_v1.sql, Hub's table) -------
+    def pending_finding_bets(self, now: datetime, limit: int) -> list[dict]:
+        """Placed curiosity finding bets whose deadline has passed and that have no graded row yet, oldest
+        deadline first. [] while Hub's table is not migrated."""
+        if not self._all("SELECT to_regclass('curiosity_finding_bet') IS NOT NULL AS present")[0]["present"]:
+            return []
+        return self._all(
+            "SELECT b.run_id, b.placed_at, b.observable, b.expected_op, b.expected_a, b.expected_b, b.deadline, "
+            "b.stated_p FROM curiosity_finding_bet b WHERE b.status = 'placed' AND b.deadline <= %s "
+            "AND NOT EXISTS (SELECT 1 FROM prediction_turn_self_bet s WHERE s.bet_id = 'curiosity.finding:' || b.run_id) "
+            "ORDER BY b.deadline LIMIT %s", (now, limit))
+
+    # --- answer checks (app/answer_checks.py; manual_migration_self_answer_check_v1.sql, Hub writes the checks) ----
+    def due_answer_checks(self, read_before: datetime, limit: int) -> list[dict]:
+        """Live checks never read, or last read at or before ``read_before``: never read first, then the longest ago.
+        [] while the tables are not migrated."""
+        if not self._all("SELECT to_regclass('self_answer_check') IS NOT NULL "
+                         "AND to_regclass('self_answer_check_reading') IS NOT NULL AS present")[0]["present"]:
+            return []
+        return self._all(
+            "SELECT c.check_id, c.query, c.expected_op, c.expected_a, c.expected_b FROM self_answer_check c "
+            "LEFT JOIN LATERAL (SELECT max(r.read_at) AS at FROM self_answer_check_reading r "
+            "WHERE r.check_id = c.check_id) last ON true "
+            "WHERE c.retired_at IS NULL AND c.refused IS NULL AND (last.at IS NULL OR last.at <= %s) "
+            "ORDER BY last.at NULLS FIRST, c.written_at LIMIT %s", (read_before, limit))
+
+    def insert_answer_check_reading(self, row: dict) -> None:
+        self._all("INSERT INTO self_answer_check_reading (check_id, read_at, value, holds, unread_reason) "
+                  "VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING RETURNING check_id",
+                  (row["check_id"], row["read_at"], row["value"], row["holds"], row["unread_reason"]))
+
+    def effects_of(self, action: str) -> list[dict]:
+        return self._all("SELECT estimate_id, details, created_at FROM prediction_effect_estimate WHERE action = %s "
+                         "ORDER BY created_at", (action,))
+
+    def effect_exists(self, estimate_id: str) -> bool:
+        return bool(self._all("SELECT 1 AS one FROM prediction_effect_estimate WHERE estimate_id = %s", (estimate_id,)))
+
+    def named_finding_bets(self) -> list[dict]:
+        """Every graded (not void) finding bet that named a belief, with when and where it first came back."""
+        return self._all(
+            "SELECT b.run_id, b.prior_ids, b.stated_p, b.returned_run_id, b.returned_at, b.returned_prior_ids, s.status, "
+            "s.settled_at FROM curiosity_finding_bet b "
+            "JOIN prediction_turn_self_bet s ON s.bet_id = 'curiosity.finding:' || b.run_id "
+            "WHERE b.prior_ids IS NOT NULL AND s.status IN ('happened', 'not_happened')")
+
+    def run_outcomes_since(self, since: datetime) -> list[dict]:
+        return self._all("SELECT run_id, completed_at, per_prior FROM curiosity_run_outcomes WHERE completed_at > %s "
+                         "ORDER BY completed_at", (since,))
+
+    def finding_bet_naming(self, since: datetime) -> dict:
+        """Of the bets placed since then: how many named a belief at all, and how many hold a link to a live one."""
+        return self._all(
+            "SELECT count(*) AS placed, count(*) FILTER (WHERE prior_ids IS NOT NULL OR prior_link_reason IS NOT NULL) "
+            "AS named, count(prior_ids) AS linked FROM curiosity_finding_bet WHERE status = 'placed' AND placed_at >= %s",
+            (since,))[0]
+
+    def read_observable(self, sql: str, timeout_ms: int, refuse) -> tuple[list | None, str | None]:
+        """Run one finding bet's observable as Orion's read role, inside READ ONLY, always rolled back.
+
+        Its own connection, never the pool's, closed after the bet: nothing a query sets on its session can outlive
+        it. ``sql`` is already checked (orion.curiosity.finding_bet.check_observable) and runs only in the wrapped
+        form (finding_bet.wrapped: a subquery with LIMIT 2), sent as a prepared statement, so a second statement is
+        refused by the server twice over. The EXPLAIN plan goes to ``refuse(plan)`` first; a reason stops the run.
+
+        (rows, None) or (None, reason). Raises app.finding_bets.ReadUnavailable when the grader cannot read at all
+        (the role cannot be taken, the connection fails): the bet waits. Any other error is the query's own (the
+        bet is void). Boundary today: the login is the service's own; the session drops to orion_readonly with SET
+        LOCAL ROLE. A dedicated orion_readonly login is the follow-up (PR report, Risks)."""
+        import psycopg
+        from psycopg.rows import dict_row
+
+        from app.finding_bets import ReadUnavailable
+        from orion.curiosity.finding_bet import wrapped
+
+        query = wrapped(sql)
+        try:
+            # Not "orion-prediction". SET LOCAL ROLE does not change usename, so the
+            # drift check would count this bet session as the writer. This name is
+            # listed and not compared, because it is not a service directory.
+            conn = psycopg.connect(self._conninfo, autocommit=True, row_factory=dict_row, connect_timeout=10,
+                                   application_name="orion-prediction-finding-bet")
+        except Exception as exc:  # noqa: BLE001
+            raise ReadUnavailable(f"connect: {type(exc).__name__}: {exc}"[:200]) from exc
+        try:
+            with conn.transaction(force_rollback=True):
+                conn.execute("SET TRANSACTION READ ONLY")
+                conn.execute(f"SET LOCAL statement_timeout = {int(timeout_ms)}")
+                try:
+                    with conn.transaction():   # a savepoint: a refused SET ROLE must not poison the outer block
+                        conn.execute("SET LOCAL ROLE orion_readonly")
+                except Exception as exc:  # noqa: BLE001
+                    raise ReadUnavailable(f"role: {type(exc).__name__}: {exc}"[:200]) from exc
+                # Orion's own login has this path; SET ROLE does not bring it. Without it a table Orion reads through
+                # an orion_scope view (grammar_acts, harness_turn_trace) answers "permission denied" here.
+                conn.execute("SET LOCAL search_path = orion_scope, public")
+                plan_row = conn.execute("EXPLAIN (FORMAT JSON) " + query, prepare=True).fetchone()
+                plan = next(iter(plan_row.values())) if isinstance(plan_row, dict) else plan_row
+                reason = refuse(plan)
+                if reason:
+                    return None, reason
+                return list(conn.execute(query, prepare=True).fetchall()), None
+        except psycopg.errors.QueryCanceled:
+            raise   # the statement timeout: the query's own outcome, so the bet is void
+        except (psycopg.OperationalError, psycopg.InterfaceError) as exc:
+            raise ReadUnavailable(f"{type(exc).__name__}: {exc}"[:200]) from exc
+        finally:
+            conn.close()
+
     def turn_self_bets(self, since: datetime, limit: int = 20000) -> list[dict]:
+        """Turn self-bets only: a curiosity finding bet (faculty curiosity.finding) is a bet on the world, read
+        separately by ``finding_bets_settled`` so it never enters a turn aggregate."""
         return self._all(f"SELECT {', '.join(TURN_SELF_BET_COLS)} FROM prediction_turn_self_bet "
-                         "WHERE placed_at >= %s ORDER BY placed_at DESC LIMIT %s", (since, limit))
+                         "WHERE placed_at >= %s AND faculty <> 'curiosity.finding' "
+                         "ORDER BY placed_at DESC LIMIT %s", (since, limit))
+
+    def finding_bets_settled(self, since: datetime, limit: int = 5000) -> list[dict]:
+        """Settled curiosity finding bets placed since ``since``, for their own block in the live summary, with
+        the query and thread (curiosity_finding_register.nearest_ref) that calibration independence keys on."""
+        if not self._all("SELECT to_regclass('public.curiosity_finding_bet') IS NOT NULL "
+                         "AND to_regclass('public.curiosity_finding_register') IS NOT NULL AS ok")[0]["ok"]:
+            return []
+        cols = ", ".join(f"s.{c}" for c in TURN_SELF_BET_COLS)
+        return self._all(f"SELECT {cols}, b.observable, COALESCE(r.nearest_ref, b.run_id) AS thread "
+                         "FROM prediction_turn_self_bet s "
+                         "LEFT JOIN curiosity_finding_bet b ON b.run_id = substr(s.correlation_id, 9) "
+                         "LEFT JOIN curiosity_finding_register r ON r.run_id = b.run_id "
+                         "WHERE s.placed_at >= %s AND s.faculty = 'curiosity.finding' "
+                         "ORDER BY s.placed_at DESC LIMIT %s", (since, limit))
 
     # --- Act chain (app/act_chain.py; read-only, grammar_acts is orion-sql-writer's) ---------------
     def grammar_acts(self, start: datetime, end: datetime) -> list[tuple[datetime, datetime, str]]:
         """(opened_at, created_at, verb) of Orion's acts opened in ``[start, end)``. ``created_at`` is
         when the row landed; act_chain uses it so a replay sees only what was known at each origin."""
+        # Acts on a shadow signal (promise_kept until #3531, orion/grammar/promise_acts.py) are on the
+        # ledger but not yet part of what Orion learns its own act rhythm from.
         rows = self._all("SELECT opened_at AS o, created_at AS c, verb AS v FROM grammar_acts "
-                         "WHERE opened_at >= %s AND opened_at < %s AND verb IS NOT NULL ORDER BY opened_at",
+                         "WHERE opened_at >= %s AND opened_at < %s AND verb IS NOT NULL "
+                         f"AND COALESCE(signal_id, '') <> ALL (ARRAY[{SHADOW_ACT_SIGNALS_SQL}]) ORDER BY opened_at",
                          (start, end))
         return [(r["o"], r["c"], r["v"]) for r in rows]
+
+    def act_chain_exists(self, origin: datetime) -> bool:
+        return bool(self._all("SELECT 1 FROM prediction_act_chain_forecast WHERE origin = %s", (origin,)))
+
+    def insert_act_chain(self, row: dict) -> str | None:
+        cols = _ACT_CHAIN_ISSUE
+        rows = self._all(f"INSERT INTO prediction_act_chain_forecast ({', '.join(cols)}) VALUES "
+                         f"({', '.join('%s::jsonb' if c in _ACT_CHAIN_JSONB else '%s' for c in cols)}) "
+                         "ON CONFLICT (forecast_id) DO NOTHING RETURNING forecast_id",
+                         [_j(row[c]) if c in _ACT_CHAIN_JSONB else row[c] for c in cols])
+        return rows[0]["forecast_id"] if rows else None
+
+    def pending_act_chain(self, window_ended_before: datetime) -> list[dict]:
+        return self._all("SELECT forecast_id, origin, window_end, served, probs FROM prediction_act_chain_forecast "
+                         "WHERE settled_at IS NULL AND window_end <= %s ORDER BY origin", (window_ended_before,))
+
+    def settle_act_chain(self, forecast_id: str, observed: str, n_acts: int, surprise: float, excess: float,
+                         now: datetime) -> int:
+        return len(self._all("UPDATE prediction_act_chain_forecast SET observed = %s, n_acts = %s, surprise = %s, "
+                             "excess = %s, settled_at = %s WHERE forecast_id = %s AND settled_at IS NULL "
+                             "RETURNING forecast_id", (observed, n_acts, surprise, excess, now, forecast_id)))
+
+    def act_chain_rows(self, since: datetime, settled_only: bool) -> list[dict]:
+        where = "origin >= %s" + (" AND settled_at IS NOT NULL" if settled_only else "")
+        return self._all(f"SELECT {', '.join(ACT_CHAIN_COLS)} FROM prediction_act_chain_forecast WHERE {where} "
+                         "ORDER BY origin", (since,))
 
     # --- Juniper reachable (manual_migration_prediction_reachable_forecast_v1.sql) -----------------
     def juniper_messages(self, start: datetime, end: datetime) -> list[datetime]:
@@ -713,15 +1039,33 @@ class PostgresStore:
                          "WHERE window_until > %s AND window_since < %s ORDER BY window_since", (start, end))
         return [(r["a"], r["b"]) for r in rows]
 
+    def juniper_hub_minutes(self, start: datetime, end: datetime) -> list[datetime]:
+        """Start times of minutes Juniper had the Hub open and in view, in ``[start, end)``, any client.
+        hub_attention_minute is written by orion-hub (#3179); read-only here."""
+        rows = self._all("SELECT DISTINCT minute AS t FROM hub_attention_minute WHERE minute >= %s AND minute < %s "
+                         "ORDER BY minute", (start, end))
+        return [r["t"] for r in rows]
+
+    def orion_outreach_times(self, start: datetime, end: datetime) -> list[datetime]:
+        """Times of Orion's unsolicited messages to Juniper in ``[start, end)``, read-only."""
+        rows = self._all(f"SELECT timestamp AS t FROM chat_message WHERE {ORION_OUTREACH_SQL} "
+                         "AND timestamp >= %s AND timestamp < %s ORDER BY timestamp", (start, end))
+        return [r["t"] for r in rows]
+
+    def juniper_hub_since(self) -> datetime | None:
+        """First minute the Hub attention sensor recorded (None = no rows yet)."""
+        rows = self._all("SELECT min(minute) AS t FROM hub_attention_minute")
+        return rows[0]["t"] if rows else None
+
     def reachable_exists(self, origin: datetime) -> bool:
         return bool(self._all("SELECT 1 FROM prediction_reachable_forecast WHERE origin = %s", (origin,)))
 
     def insert_reachable(self, row: dict) -> str | None:
         cols = REACHABLE_COLS
         rows = self._all(f"INSERT INTO prediction_reachable_forecast ({', '.join(cols)}) VALUES "
-                         f"({', '.join('%s::jsonb' if c == 'features' else '%s' for c in cols)}) "
+                         f"({', '.join('%s::jsonb' if c in REACHABLE_JSONB else '%s' for c in cols)}) "
                          "ON CONFLICT (forecast_id) DO NOTHING RETURNING forecast_id",
-                         [_j(row[c]) if c == "features" else row[c] for c in cols])
+                         [_j(row.get(c)) if c in REACHABLE_JSONB else row[c] for c in cols])
         return rows[0]["forecast_id"] if rows else None
 
     def pending_reachable(self, window_ended_before: datetime) -> list[dict]:
@@ -773,6 +1117,14 @@ class PostgresStore:
         return len(self._all(f"UPDATE prediction_bill_forecast SET {sets} WHERE bet_id = %s AND settled_at IS NULL "
                              "RETURNING bet_id", [fields[c] for c in BILL_SETTLE_COLS] + [bet_id]))
 
+    def regrade_bill_bet(self, bet_id: str, fields: dict, entry: dict) -> int:
+        """Overwrite one settled grade after a corrected bill and append what it replaced to ``regrades``."""
+        sets = ", ".join(f"{c} = %s" for c in BILL_SETTLE_COLS)
+        return len(self._all(f"UPDATE prediction_bill_forecast SET {sets}, "
+                             "regrades = COALESCE(regrades, '[]'::jsonb) || jsonb_build_array(%s::jsonb) "
+                             "WHERE bet_id = %s AND settled_at IS NOT NULL RETURNING bet_id",
+                             [fields[c] for c in BILL_SETTLE_COLS] + [_j(entry), bet_id]))
+
     def bill_bet_rows(self, since: datetime) -> list[dict]:
         return self._all(f"SELECT {', '.join(BILL_BET_COLS + BILL_SETTLE_COLS)} FROM prediction_bill_forecast "
                          "WHERE as_of >= %s ORDER BY as_of", (since,))
@@ -781,9 +1133,23 @@ class PostgresStore:
         rows = self._all("SELECT * FROM prediction_action_bet WHERE bet_id = %s", (bet_id,))
         return self._bet(rows[0]) if rows else None
 
+    def supports_ways_columns(self) -> bool:
+        """True once manual_migration_prediction_action_bet_ways_v1 has added expires_at/prior/settled_by/prompted."""
+        if getattr(self, "_has_ways_cols", False):
+            return True
+        rows = self._all(
+            "SELECT count(*) AS n FROM information_schema.columns "
+            "WHERE table_name = 'prediction_action_bet' AND column_name = ANY(%s)",
+            (sorted(_ACTION_BET_WAYS_EXTRA),),
+        )
+        if rows and int(rows[0].get("n") or 0) >= len(_ACTION_BET_WAYS_EXTRA):
+            self._has_ways_cols = True
+        return bool(getattr(self, "_has_ways_cols", False))
+
     def insert_action_bet(self, row: dict) -> dict | None:
         """Insert once by bet_id; None when a row with that id already exists (the caller reads it)."""
-        cols = [c for c in ACTION_BET_COLS if c in row]
+        allowed = ACTION_BET_COLS if self.supports_ways_columns() else ACTION_BET_BASE_COLS
+        cols = [c for c in allowed if c in row]
         sql = (f"INSERT INTO prediction_action_bet ({', '.join(cols)}) VALUES "
                f"({', '.join('%s::jsonb' if c in _ACTION_BET_JSONB else '%s' for c in cols)}) "
                "ON CONFLICT (bet_id) DO NOTHING RETURNING *")
@@ -792,17 +1158,42 @@ class PostgresStore:
                                 None if c in _ACTION_BET_JSONB else row[c]) for c in cols])
         return self._bet(rows[0]) if rows else None
 
-    def settle_action_bet(self, bet_id: str, result: str, outcome: str, detail: dict, now: datetime) -> dict | None:
+    def settle_action_bet(self, bet_id: str, result: str, outcome: str, detail: dict, now: datetime,
+                          *, settled_by: str | None = None) -> dict | None:
         """Open -> settled only; None when the bet is unknown or already settled."""
-        rows = self._all("UPDATE prediction_action_bet SET result = %s, outcome = %s, detail = %s::jsonb, "
-                         "settled_at = %s WHERE bet_id = %s AND result IS NULL RETURNING *",
-                         (result, outcome, _j(detail), now, bet_id))
+        if settled_by is not None and self.supports_ways_columns():
+            rows = self._all("UPDATE prediction_action_bet SET result = %s, outcome = %s, detail = %s::jsonb, "
+                             "settled_at = %s, settled_by = %s WHERE bet_id = %s AND result IS NULL RETURNING *",
+                             (result, outcome, _j(detail), now, settled_by, bet_id))
+        else:
+            rows = self._all("UPDATE prediction_action_bet SET result = %s, outcome = %s, detail = %s::jsonb, "
+                             "settled_at = %s WHERE bet_id = %s AND result IS NULL RETURNING *",
+                             (result, outcome, _j(detail), now, bet_id))
         return self._bet(rows[0]) if rows else None
 
     def expire_action_bets(self, placed_before: datetime, now: datetime, outcome: str) -> list[str]:
-        rows = self._all("UPDATE prediction_action_bet SET result = 'void', outcome = %s, settled_at = %s "
-                         "WHERE result IS NULL AND placed_at < %s RETURNING bet_id", (outcome, now, placed_before))
+        if self.supports_ways_columns():
+            rows = self._all("UPDATE prediction_action_bet SET result = 'void', outcome = %s, settled_at = %s "
+                             "WHERE result IS NULL AND ((expires_at IS NOT NULL AND expires_at < %s) "
+                             "OR (expires_at IS NULL AND placed_at < %s)) RETURNING bet_id",
+                             (outcome, now, now, placed_before))
+        else:
+            rows = self._all("UPDATE prediction_action_bet SET result = 'void', outcome = %s, settled_at = %s "
+                             "WHERE result IS NULL AND placed_at < %s RETURNING bet_id", (outcome, now, placed_before))
         return [r["bet_id"] for r in rows]
+
+    # A forgotten place of the car's house map. A car bet's place is "<place_id>|<way>". starts_with, not LIKE: an id
+    # may hold _ or %. The body is written in the SQL, so no caller can reach another body's bets.
+    _CAR_PLACE = "body = 'car' AND domain = %s AND starts_with(place, %s)"
+
+    def count_car_place_bets(self, domain: str, place_id: str) -> int:
+        rows = self._all(f"SELECT count(*) AS n FROM prediction_action_bet WHERE {self._CAR_PLACE}",
+                         (domain, f"{place_id}|"))
+        return int(rows[0]["n"])
+
+    def delete_car_place_bets(self, domain: str, place_id: str) -> int:
+        return len(self._all(f"DELETE FROM prediction_action_bet WHERE {self._CAR_PLACE} RETURNING bet_id",
+                             (domain, f"{place_id}|")))
 
     def _bet_where(self, domain: str | None, body: str | None, session_id: str | None = None) -> tuple[list, list]:
         where, args = [], []
@@ -816,8 +1207,10 @@ class PostgresStore:
         """Most recent settled success/failure bets (the grading + verdict input)."""
         where, args = self._bet_where(domain, body)
         where.append(_SETTLED)
-        return self._all("SELECT bet_id, session_id, placed_at, skill, p, p_baseline, counts, result, shadow "
-                         f"FROM prediction_action_bet WHERE {' AND '.join(where)} "
+        cols = ("bet_id, session_id, placed_at, skill, p, p_baseline, counts, result, shadow, prior"
+                if self.supports_ways_columns()
+                else "bet_id, session_id, placed_at, skill, p, p_baseline, counts, result, shadow")
+        return self._all(f"SELECT {cols} FROM prediction_action_bet WHERE {' AND '.join(where)} "
                          "ORDER BY settled_at DESC LIMIT %s", (*args, limit))
 
     def action_bets(self, domain: str | None = None, body: str | None = None, session_id: str | None = None,
@@ -843,3 +1236,93 @@ class PostgresStore:
         rows = self._all(sql, (never_settled, since, since, since, *args))
         r = rows[0] if rows else {}
         return {k: int(r.get(k) or 0) for k in ("open", "never_settled", "void", "settled")}
+
+    # --- The walkway by parts of the day (app/street_bands.py) -----------------------------------------
+    def street_arrivals(self, stream_id: str, label: str, since: datetime, until: datetime,
+                        gap_sec: float) -> list[datetime]:
+        """First moments ``label`` is in view after ``gap_sec`` without it. The read starts one gap early, so
+        something already in view at ``since`` is not an arrival. The detector sometimes joins two names into one
+        key ("vehicle mail truck"), so ``label`` counts when its words are in the key."""
+        rows = self._read_only(
+            "SELECT observed_at FROM (SELECT observed_at, lag(observed_at) OVER (ORDER BY observed_at) AS prev "
+            "FROM vision_scene_inventory WHERE stream_id = %s AND observed_at >= %s AND observed_at < %s "
+            "AND EXISTS (SELECT 1 FROM jsonb_each_text(counts) c WHERE strpos(' ' || c.key || ' ', ' ' || %s || ' ') > 0 "
+            "AND c.value::numeric > 0)) q "
+            "WHERE observed_at >= %s AND (prev IS NULL OR observed_at - prev > make_interval(secs => %s)) "
+            "ORDER BY observed_at",
+            (stream_id, since - timedelta(seconds=gap_sec), until, label, since, gap_sec), STREET_BANDS_READ_TIMEOUT_MS)
+        return [r["observed_at"] for r in rows]
+
+    def street_watch_minutes(self, stream_id: str, since: datetime, until: datetime) -> dict[datetime, int]:
+        """UTC hour -> minutes in it with at least one frame."""
+        rows = self._read_only(
+            "SELECT date_trunc('hour', m) AS hour, count(*) AS minutes FROM (SELECT DISTINCT "
+            "date_trunc('minute', observed_at AT TIME ZONE 'UTC') AS m FROM vision_scene_inventory "
+            "WHERE stream_id = %s AND observed_at >= %s AND observed_at < %s AND frame_count > 0) q GROUP BY 1",
+            (stream_id, since, until), STREET_BANDS_READ_TIMEOUT_MS)
+        return {r["hour"].replace(tzinfo=timezone.utc): int(r["minutes"]) for r in rows}
+
+    def street_bands_stated(self, stream_id: str, day: Any) -> set[tuple[str, int]]:
+        return {(r["subject"], r["band_start"]) for r in self._all(
+            "SELECT subject, band_start FROM street_band_forecast WHERE stream_id = %s AND local_date = %s",
+            (stream_id, day))}
+
+    def put_street_bands(self, rows: list[dict]) -> int:
+        """Written once: a row that is already there keeps its first statement."""
+        n = 0
+        for r in rows:
+            n += len(self._all(
+                f"INSERT INTO street_band_forecast ({', '.join(r)}) VALUES ({', '.join(['%s'] * len(r))}) "
+                "ON CONFLICT (forecast_id) DO NOTHING RETURNING forecast_id", list(r.values())))
+        return n
+
+    def street_bands_due(self, ended_by: datetime) -> list[dict]:
+        return self._all("SELECT forecast_id, subject, window_start, window_end, p, count_low, count_high "
+                         "FROM street_band_forecast WHERE status = 'open' AND window_end <= %s "
+                         "ORDER BY window_end, subject LIMIT 500", (ended_by,))
+
+    def score_street_band(self, forecast_id: str, *, status: str, actual_count: int, coverage: float,
+                          in_range: bool | None, scored_at: datetime) -> bool:
+        return bool(self._all(
+            "UPDATE street_band_forecast SET status = %s, actual_count = %s, coverage = %s, in_range = %s, "
+            "scored_at = %s WHERE forecast_id = %s AND status = 'open' RETURNING forecast_id",
+            (status, actual_count, coverage, in_range, scored_at, forecast_id)))
+
+    def street_band_outcomes(self, since: datetime, until: datetime | None = None,
+                             stream_id: str = "walkway") -> list[dict]:
+        """Graded bands in the shape of ``street_rhythm_outcomes``, for the same surprise."""
+        sql = ("SELECT 'street_band_forecast:' || forecast_id AS expectation_id, stream_id, 'band:' || subject AS "
+               "subject_key, window_start, window_end, p AS confidence, status, scored_at, "
+               "NULL::timestamptz AS last_seen_before, NULL::timestamptz AS first_seen_before "
+               "FROM street_band_forecast WHERE stream_id = %s AND status IN ('met', 'missed', 'unscorable') "
+               "AND scored_at >= %s")
+        args: list = [stream_id, since]
+        if until is not None:
+            sql += " AND scored_at < %s"
+            args.append(until)
+        return self._read_only(sql + " ORDER BY scored_at, forecast_id", args, STREET_RHYTHM_READ_TIMEOUT_MS)
+
+    # --- Street rhythm surprise (app/street_rhythm.py; read-only, vision_* are orion-sql-writer's) -----
+    # Kept in its own block, apart from the Juniper-reachable reads.
+    def street_rhythm_outcomes(self, since: datetime, until: datetime | None = None,
+                               stream_id: str = "walkway") -> list[dict]:
+        """Closed walkway rhythm expectations scored in ``[since, until)`` (vision_percept_expectation),
+        oldest first, with each individual subject's latest and earliest sighting START before the
+        window opened (``last_seen_before`` / ``first_seen_before``; None for a label subject or a key
+        with no earlier sighting). Stationary sightings (a parked car) do not count, the same rule the
+        forecaster fits on (vision_rhythm.py), so a parked key cannot stay "fresh". The stale-key rule in app/street_rhythm.py reads those two."""
+        sql = ("SELECT e.expectation_id, e.stream_id, e.subject_key, e.window_start, e.window_end, "
+               "e.confidence, e.status, e.scored_at, s.last_seen_before, s.first_seen_before "
+               "FROM vision_percept_expectation e "
+               "LEFT JOIN LATERAL (SELECT max(v.started_at) AS last_seen_before, "
+               "min(v.started_at) AS first_seen_before FROM vision_individual_sighting v "
+               "WHERE e.subject_key LIKE 'individual:%%' "
+               "AND v.individual_id = substr(e.subject_key, 12) AND v.started_at < e.window_start "
+               "AND NOT v.stationary) s ON true "
+               "WHERE e.stream_id = %s AND e.status IN ('met', 'missed', 'unscorable') "
+               "AND e.scored_at >= %s")
+        args: list = [stream_id, since]
+        if until is not None:
+            sql += " AND e.scored_at < %s"
+            args.append(until)
+        return self._read_only(sql + " ORDER BY e.scored_at, e.expectation_id", args, STREET_RHYTHM_READ_TIMEOUT_MS)

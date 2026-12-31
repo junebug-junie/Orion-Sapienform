@@ -53,6 +53,14 @@ class Settings(BaseSettings):
     FRAME_RETENTION_SECONDS: int = 300
     JPEG_QUALITY: int = 90
 
+    # Webcam only (app/eye_state.py). While PAUSE_FILE exists the camera is
+    # released (so a video call can use it) and nothing is published. A picture
+    # whose 99th-percentile brightness (0-255) is at or below COVERED_MAX is
+    # black (lid, shutter, no light) and is not published either. Both read
+    # downstream as "camera dark", never as "nobody there". Empty / 0 disables.
+    RETINA_PAUSE_FILE: str = ""
+    RETINA_COVERED_MAX_BRIGHTNESS: float = 16.0
+
     HEALTH_INTERVAL_SECONDS: float = 10.0
     # Publisher watchdog. Nothing published for this long, outside an
     # expected quiet state (RTSP quiet wait, Ring between events) ->
@@ -173,6 +181,30 @@ class Settings(BaseSettings):
     # HTTP port, nothing needs to be additionally exposed to reach it).
     CHANNEL_RETINA_CLIP_INTAKE: str = "orion:exec:request:RetinaClipCaptureService"
     CHANNEL_RETINA_CLIP_REPLY_PREFIX: str = "orion:retina:clip:reply"
+
+    # Body car camera ring (app/body_ring.py; body car Phase 3 spec §3.1).
+    # Read only by the compose service orion-body-retina on Hermes.
+    #   RETINA_BODY_RING          1 = this process is the body ring (entry
+    #                             point app.body_ring:app refuses without it).
+    #   RETINA_BODY_RING_SECONDS  depth of the in-memory ring (RAM only).
+    #   ORION_BODY_RETINA_HOST    host the ring may run on (issue #4485).
+    #   ORION_BODY_CAMERA_ENABLED 0 = camera closed; witness answers policy_off.
+    #   ORION_BODY_WITNESS_MIN_STRENGTH  phase-correlation peak strength for
+    #                             "moved". Empty = uncalibrated: the peak is
+    #                             reported, motion_observed stays null, until
+    #                             the labeled attended pairs set it (issue #4744).
+    RETINA_BODY_RING: bool = False
+    RETINA_BODY_RING_SECONDS: float = 3.0
+    ORION_BODY_RETINA_HOST: str = "hermes"
+    ORION_BODY_CAMERA_ENABLED: bool = True
+    ORION_BODY_WITNESS_MIN_STRENGTH: float | None = None
+
+    @field_validator("ORION_BODY_WITNESS_MIN_STRENGTH", mode="before")
+    @classmethod
+    def _blank_threshold_to_none(cls, v: object) -> object:
+        if isinstance(v, str) and v.strip() == "":
+            return None
+        return v
 
     @field_validator("RETINA_CLIP_WIDTH", "RETINA_CLIP_HEIGHT", mode="before")
     @classmethod

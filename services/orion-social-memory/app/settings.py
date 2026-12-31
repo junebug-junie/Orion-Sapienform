@@ -22,7 +22,7 @@ class Settings(BaseSettings):
     heartbeat_interval_sec: float = Field(10.0, alias="HEARTBEAT_INTERVAL_SEC")
 
     database_url: str = Field(
-        "postgresql://postgres:postgres@orion-athena-sql-db:5432/conjourney",
+        "postgresql://orion_social_memory:@orion-athena-sql-db:5432/conjourney",
         alias="DATABASE_URL",
     )
     social_memory_input_channel: str = Field("orion:chat:social:stored", alias="SOCIAL_MEMORY_INPUT_CHANNEL")

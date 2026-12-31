@@ -10,7 +10,7 @@ if [[ ! -f "${ENV_FILE}" ]]; then
 fi
 
 if [[ -z "${SKIP_COMPOSE:-}" ]]; then
-  docker compose -f "${SERVICE_DIR}/docker-compose.yml" up -d --build
+  ./scripts/safe_docker_build.sh orion-notify up -d --build
   sleep 2
 fi
 

@@ -150,6 +150,14 @@ def test_uneven_summaries_still_fit_the_budget():
     assert all(i.text == "x" * 50 for i in items[1:4])
 
 
+def test_sight_keeps_its_own_group_when_it_comes_in_through_cortex_exec():
+    hour = datetime(2026, 12, 27, 3, tzinfo=timezone.utc)
+    rows = [{"hour": hour, "holder": h, "workflow": None, "priority": p, "busy_h": b}
+            for h, p, b in (("vision-council", "perception", 0.1), ("cortex-exec", "perception", 0.2), ("cortex-exec", "background", 0.4))]
+    assert [(b.group, b.busy_h) for b in pa.busy_rows(rows)] == [("vision-council", 0.1), ("vision-council", 0.2), ("cortex-exec", 0.4)]
+    assert "priority" in pa.POOL_BUSY_SQL.split("group by")[0].rsplit("select h as hour", 1)[1]
+
+
 def test_reader_pins_utc_hours_inside_its_transaction():
     conn, _ = _read()
     assert conn.executed == ["set local timezone = 'UTC'"]

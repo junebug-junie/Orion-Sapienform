@@ -17,8 +17,11 @@ than what the writer would have kept:
 * Anything on an internal channel (reverie, curiosity, dream, journal,
   topic_model) renders as Orion's own private thought, whatever its voice
   says: an informed prior, never something Juniper said or discussed.
+* ``someone_said`` renders as somebody not known to be Juniper, and is never put to her to check.
 * Everything else falls back to "My own note…, not Juniper's words".
 * A memory Juniper rejected or corrected never renders as current truth.
+* An ``own_thought`` memory (Orion's own thought, never put to Juniper: issue #3840) renders as
+  "My own thought ..., not checked with Juniper", never as "Unconfirmed, check with Juniper".
 
 Callers: the daily episode report (``orion/memory/episode/report.py``, live)
 and the legacy ``chat_general`` stance's reverie glimpse
@@ -30,7 +33,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, datetime
 
-from orion.memory.episode.validate import INTERNAL_CHANNELS, _supported_voice
+from orion.memory.episode.validate import INTERNAL_CHANNELS, SOMEONE_VOICE, _supported_voice
 
 
 @dataclass(frozen=True)
@@ -46,7 +49,9 @@ class VoicedMemory:
     has_verified_juniper_quote: bool = False
     has_verified_orion_quote: bool = False
     # auto | pending_confirmation | unconfirmed (asked, no answer in 7 days; set by
-    # orion/memory/episode/confirmation.py) | confirmed | corrected | rejected
+    # orion/memory/episode/confirmation.py) | not_asked (high stakes, never to be asked: the
+    # July-September backfill, #3537) | own_thought (Orion's own thought, never asked: issue
+    # #3840) | confirmed | corrected | rejected
     confirmation_state: str = "auto"
 
 
@@ -59,13 +64,15 @@ def _day(value: date | datetime | None) -> str:
 def speaker(item: VoicedMemory) -> str:
     """Whose words the rendered line attributes the statement to.
 
-    One of ``juniper``, ``together``, ``orion_to_juniper``, ``orion_private``
+    One of ``juniper``, ``together``, ``someone``, ``orion_to_juniper``, ``orion_private``
     (internal channel) or ``orion_note`` (anything else). Tests key on this.
     """
     if item.channel in INTERNAL_CHANNELS:
         return "orion_private"
     if item.channel != "chat":
         return "orion_note"
+    if item.voice == SOMEONE_VOICE:
+        return "someone"
     voice = _supported_voice(item.voice, item.has_verified_juniper_quote, item.has_verified_orion_quote)
     if voice == "worked_out_together":
         return "together"
@@ -85,10 +92,17 @@ def render_memory(item: VoicedMemory) -> str:
     if item.confirmation_state == "corrected":
         return f"Something I had remembered ({when}) that Juniper corrected, superseded: {statement}"
     who = speaker(item)
+    if item.confirmation_state == "own_thought":
+        # Orion's own thought is Orion's own view, never a fact about Juniper waiting for her check.
+        if who == "orion_to_juniper":
+            return f"My own thought, which I told Juniper ({when}); not checked with her: {statement}"
+        return f"My own thought ({item.channel or 'unknown source'}, {when}), not checked with Juniper: {statement}"
     if who == "juniper":
         line = f"Juniper told me ({when}): {statement}"
     elif who == "together":
         line = f"Juniper and I worked out ({when}): {statement}"
+    elif who == "someone":
+        return f"Someone told me ({when}), and I do not know that it was Juniper: {statement}"
     elif who == "orion_to_juniper":
         line = f"I told Juniper ({when}): {statement}"
     elif who == "orion_private":
@@ -96,7 +110,7 @@ def render_memory(item: VoicedMemory) -> str:
                 f"not something Juniper and I discussed: {statement}")
     else:
         line = f"My own note ({item.channel or 'unknown source'}, {when}), not Juniper's words: {statement}"
-    if item.confirmation_state in ("pending_confirmation", "unconfirmed"):
+    if item.confirmation_state in ("pending_confirmation", "unconfirmed", "not_asked"):
         # An expired ask is not a resolution: the memory keeps its Unconfirmed label for good.
         line = "Unconfirmed, check with Juniper if natural: " + line
     return line

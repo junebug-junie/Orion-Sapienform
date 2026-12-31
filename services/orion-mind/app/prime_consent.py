@@ -5,7 +5,10 @@ parts (frame, parse, act) are orion/prime/consent.py; this module does the I/O:
 
 1. the self-monitor act gate on ``act.prime.infer.consent`` (refuse-only; a refusal is a no,
    "Orion's consent faculty is paused");
-2. Prime's present (orion/prime/block.py, 600 characters) from Redis;
+2. Prime's present (orion/prime/block.py) from Redis, rendered to the room the ask leaves in the frame. The act's
+   note ends with what that left out: ``block room=<characters the ask left> dropped=<lines>
+   concerns=<of those, concerns> cut=<concerns cut short>`` or, with no
+   block to show, ``block room=<n> <why>`` (scripts/prime_slot_census.py reads it);
 3. one model call on PRIME_CONSENT_LLM_ROUTE (circe chat lane 0, interactive), thinking off, at most
    PRIME_CONSENT_MAX_TOKENS, seat wait PRIME_CONSENT_SEAT_WAIT_SEC then PRIME_CONSENT_LLM_TIMEOUT_SEC;
 4. the act: opened (stamped with the call's start) and closed at once when the model was reached,
@@ -46,6 +49,7 @@ from orion.prime.consent import (
     consent_act,
     consent_object_ref,
     parse_consent_answer,
+    prime_block_room,
 )
 from orion.schemas.claude_tools import PrimeConsentAnswerV1, PrimeConsentRequestV1
 
@@ -90,10 +94,15 @@ class PrimeConsentResponder:
             return answer("gate_refused", GATE_PAUSED_REASON)
 
         block_text: Optional[str] = None
+        block_note = "block unread"
         try:
-            from orion.prime.block import fetch_prime_block
+            from orion.prime.block import BLOCK_CAP, fetch_prime_block
 
-            block_text = (await fetch_prime_block(self.bus.redis)).text
+            room = prime_block_room(req)
+            block = await fetch_prime_block(self.bus.redis, cap=min(BLOCK_CAP, room))
+            block_text = block.text
+            block_note = (f"block room={room} dropped={block.dropped_lines} concerns={block.dropped_concerns} cut={block.cut_concerns}"
+                          if block.status == "ok" else f"block room={room} {block.status}")
         except Exception:  # noqa: BLE001 -- the frame goes without Prime's present, and says nothing false
             logger.warning("prime_consent_block_failed call=%s", req.call_id, exc_info=True)
         frame = build_consent_frame(req, block_text)
@@ -122,13 +131,13 @@ class PrimeConsentResponder:
             await self._publish_act(act_closed_event(act, produced=False, source_service=SOURCE_SERVICE,
                                                      source_component=CONSENT_COMPONENT,
                                                      correlation_id=req.turn_request_id,
-                                                     note=f"failed: unparsed: {str(why)[:160]}"))
+                                                     note=f"failed: unparsed: {str(why)[:160]}; {block_note}"))
             logger.info("prime_consent_unparsed call=%s why=%s", req.call_id, str(why)[:160])
             return answer("unparsed", "Orion's answer did not parse", act_id=act.act_id, error=str(why))
         await self._publish_act(act_closed_event(act, produced=True, source_service=SOURCE_SERVICE,
                                                  source_component=CONSENT_COMPONENT,
                                                  correlation_id=req.turn_request_id,
-                                                 note=f"{got['answer']} ({got['scope']}) {req.tool}"))
+                                                 note=f"{got['answer']} ({got['scope']}) {req.tool}; {block_note}"))
         logger.info("prime_consent_answered call=%s tool=%s category=%s answer=%s scope=%s ms=%d",
                     req.call_id, req.tool, req.category, got["answer"], got["scope"],
                     int((time.monotonic() - started_mono) * 1000))

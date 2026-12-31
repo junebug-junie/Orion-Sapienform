@@ -120,7 +120,9 @@ Gates:
 - `python orion/body_atlas/evals/run_field_note_truth_eval.py`: Orion's PR field notes (spec
   `2026-11-04-pr-field-notes-design.md`, acceptance check 7). Built-in cases: a clean note passes, and a
   note with a ref outside its PR, an organ outside its body map, or a changed spec it never read each
-  fails exactly that check. `--live` re-checks every live note in the ledger against the PR on GitHub
+  fails exactly that check. The same run checks that a planted review brief is visible in the field-note
+  "earlier review" section (its own impact, flags, live checks, and brief id), and that a second line
+  for the same turn or a brief for another PR is not. `--live` re-checks every live note in the ledger against the PR on GitHub
   (read-only, through `gh`): refs per label, organs, read, plus two printed rates (figures in `pr_text`
   sentences found in the PR's own text, and flags equal to today's flag rule).
 
@@ -213,7 +215,11 @@ count), or an env key the code reads (`os.getenv`, `os.environ[...]`). Most hub 
 on a shared model) counts only for a service whose code reads that field: importing the model is
 not calling it. The host is matched to a part like any container name (`orion-athena-notify`,
 `notify` are orion-notify). A host that matches no part (`127.0.0.1`, a tailscale address, an
-outside site, an RDF namespace) is listed under `unmatched["declared_url"]`, never guessed. Each
+outside site, an RDF namespace) is listed under `unmatched["declared_url"]`, never guessed.
+A `None` unmatched name or evidence label is shown as `"(none)"` so the sort cannot crash
+(issue #4596). Postgres CSV for the body map is read from stdout only; a row whose field
+count does not match the header raises with the parsed fields clipped, and the psql process
+runs with `LC_ALL=C.utf8`. Each
 callee adds one unit, split over its callers by `log(1 + N / df)` (df = callees the same module
 names), so a service a dozen call (orion-notify) cannot glue them into one organ.
 *Redis:* a call `<handle>.<verb>(KEY, ...)`. A handle is bound from a Redis constructor
@@ -319,14 +325,22 @@ PR #2888). One past week per Denver day, oldest first from 2025-06-24; five hops
 in through `World`, so the check runs the same in tests, the eval and the dig CLI.
 
 - **Write check:** source labels per sentence, the label each hop needs, a ref per non-reflection
-  sentence that resolves under that label (`resolve`), no `lived_record` before 2026-07-23, the
+  sentence that resolves under that label (`resolve`), no `lived_record` or `memory` before 2026-07-23, the
   personal-terms denylist. One live line per (day, hop); `rewrite` supersedes.
 - **Re-check on read:** refs that can change (live atlas ids, `now` paths, field notes, arcs and acts,
-  dig files) are checked again on every read; git history and merged PRs are checked at write only.
+  distilled memories, dig files) are checked again on every read; git history and merged PRs are checked at write only.
+- **Distilled memories** (issue #5290): `[memory episode_memory:<id>]` is the only label that takes a memory id.
+  Code writes the day it was written down into the stored label (`[memory, written down 2026-11-23, about 2026-07-24, voice orion_thought]`, plus `via dream` when it did not come from a chat), in the text
+  because an older reader would skip a page whose claim has a new field. A corrected or rejected memory turns the
+  page STALE; one that only changed later still holds and says so.
 - **Body diff:** the first hop of a day saves a snapshot (part -> status, multi-part organs -> members);
   the next day's read matches organs by member overlap (Jaccard >= 0.5, the organ-name carry rule)
   and says which changed members, which are new, and which are gone (split or merged).
-- **Partition:** `reminiscence.jsonl` and `reminiscence_body.jsonl` join `tests/test_organ_names_partition.py`.
+- **Partition:** `reminiscence.jsonl`, `reminiscence_body.jsonl`, and `reminiscence_gaps.jsonl` join `tests/test_organ_names_partition.py`. Issue #4546 opened that gate to recall: `services/orion-recall/app/self_ledger.py` cites query-matched lines.
 - **Eval:** `evals/run_reminiscence_source_truth_eval.py` (reviewed hops on a frozen fixture world, label
   truth against an independent oracle, five mutations must each be caught; `--live` re-resolves every
   stored ref in the real ledger).
+
+## Lenses, cache, and the Inner Sky voyage (PR #5952)
+
+`lenses.py` builds `BodyLensV1`: one rung plus one projection, ids from the atlas, per-moment `id_space` decided from `organ_ids.jsonl` as of that moment, refused mixed `carried`+`member_hash` joins, labeled Jaccard ≥ 0.5 inferred matches, and snapshot organ names stripped. Every frame carries `counts`: how much of the body it shows, of how much, and the rule that picked it. `cache.py` writes the structure-only cache at `$ORION_DIG_HOME/body_lens/atlas_latest.json` (atomic write, unread receipts) and adds one line per publish to `publishes.jsonl` beside it. It opens the body-snapshot and organ-id ledgers, so the partition test treats it as a ledger module: only the atlas, dig and the durable-runs ticker may import it. `cache_read.py` is the reader Hub uses (36-hour staleness clock). Its types have no field for a sentence, a note or a claim's reason. A ledger that cannot be read sets `history_status`, so the Time frame says UNREAD and not "no history". A file written by a build with other models is named as a version mismatch. `voyage.py` walks the eight Inner Sky frames. `dig body lens` is Orion's CLI consumer; Hub reads only the cache file at `GET /api/inner-sky/body-voyage` and `GET /api/inner-sky/body-lens`. Eval: `evals/run_lens_eval.py`.

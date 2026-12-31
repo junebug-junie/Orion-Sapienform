@@ -4,7 +4,9 @@ from __future__ import annotations
 from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field
 
+from orion.llm.resource_lease import GATEWAY_POOL_WAIT_MAX_SEC
 from orion.schemas.cortex.types import ExecutionStep, StepExecutionResult, SystemState
+from orion.schemas.gpu_pool import GpuLeaseRefV1
 from orion.schemas.metacognitive_trace import MetacognitiveTraceV1
 
 
@@ -46,6 +48,16 @@ class PlanExecutionRequest(BaseModel):
     kind: Literal["cortex.exec.request"] = "cortex.exec.request"
     args: PlanExecutionArgs = Field(default_factory=PlanExecutionArgs)
     context: Dict[str, Any] = Field(default_factory=dict)
+    gpu_lease: Optional[GpuLeaseRefV1] = Field(
+        default=None,
+        description="Optional GPU pool hold ref carried into cortex-exec for gateway attach.",
+    )
+    gateway_pool_wait_sec: Optional[float] = Field(
+        default=None,
+        gt=0,
+        le=GATEWAY_POOL_WAIT_MAX_SEC,
+        description="Optional caller GPU pool seat wait in seconds (capped at 900 s).",
+    )
 
 
 class PlanExecutionResult(BaseModel):

@@ -125,3 +125,18 @@ def test_a_404_sibling_does_not_relabel_a_thin_real_page():
         SourceFetchEvidenceV1(url=url, tool_name="WebFetch", content_chars=150, content_text="x" * 150),
     ]
     assert no_evidence_reason(url, fetches) == NO_READ_EVIDENCE_THIN
+
+
+def test_internal_rows_are_never_source_read_evidence():
+    """Issue #4506 / Orion r1 on PR #4665: dig / self_model rows never count."""
+    from orion.schemas.reading import SourceFetchEvidenceV1
+    from orion.world_pulse_read.read_evidence import source_page_candidates, source_read_evidence
+
+    seed = "https://example.com/a/story"
+    internal = SourceFetchEvidenceV1(
+        url="https://example.com/a/story", tool_name="Bash", content_chars=5000, kind="dig",
+    )
+    web = SourceFetchEvidenceV1(url="https://example.com/a/story", tool_name="WebFetch", content_chars=5000)
+    assert source_page_candidates(seed, [internal]) == []
+    assert source_read_evidence(seed, [internal]) == []
+    assert source_read_evidence(seed, [internal, web]) == [web]

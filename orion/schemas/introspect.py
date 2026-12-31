@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -47,12 +47,21 @@ CURIOSITY_RUN_ID_PATTERN = r"^[A-Za-z0-9_.:-]{1,64}$"
 
 IntrospectBusOperation = Literal[
     "dreams", "curiosity", "orion_day", "record_correction", "node_history", "queue_curiosity_focus",
-    "power_attribution",
+    "power_attribution", "daydream_pictures", "withdraw_self_answer",
 ]
 IntrospectOperation = Literal[
     "reading_result", "dreams", "curiosity", "orion_day", "record_correction", "node_history",
-    "queue_curiosity_focus", "power_attribution",
+    "queue_curiosity_focus", "power_attribution", "daydream_pictures", "withdraw_self_answer",
 ]
+
+# daydream_pictures: a picture is named by its content hash or the start of it. The now line prints 12.
+DAYDREAM_PICTURE_PATTERN = r"^[0-9a-f]{12,64}$"
+# Where a picture came from: painted from a waking daydream, painted inside a dream, painted because Orion asked
+# for it (`dig paint`), or an image file from Orion's own folder that they put on a reply.
+# The same word is the ``origin`` of a picture on a message (``client_meta.attachments``). Juniper's uploads carry
+# no origin. static/js/orion-picture.js has the address for each.
+PictureKind = Literal["daydream", "dream", "asked", "file"]
+PICTURE_ORIGINS: tuple[str, ...] = get_args(PictureKind)
 
 # power_attribution: heat archaeology over hourly watts (orion.physiology.heat_archaeology).
 # Raw per-node watts (orion_biometrics_cluster) are kept ~30 days, so the window may not start
@@ -85,7 +94,7 @@ NODE_HISTORY_EDGE_SLACK = timedelta(seconds=60)
 # refs it is built from in orion.orion_day.letter_parts.SECTION_PREFIXES.
 OrionDaySection = Literal[
     "curiosity", "self_sense", "readings", "dreams", "code_changes", "conversations",
-    "world_news", "reveries",
+    "world_news", "reveries", "my_thoughts", "pursuits", "looking_back",
 ]
 # A note has ~25 paragraphs and a carry-forward ~10 items; a bound only so a
 # typo cannot ask for paragraph 10**9.
@@ -100,6 +109,8 @@ CORRECTION_EVIDENCE_MAX = 10
 CORRECTION_EVIDENCE_CAP = 500
 CORRECTION_PRIORS_MAX = 10
 CORRECTION_PRIOR_ID_PATTERN = r"^[^\s\"'\\`]{1,200}$"
+# withdraw_self_answer: why Orion takes an answer about themself back, in their own words.
+WITHDRAW_REASON_CAP = 1000
 
 # queue_curiosity_focus: one question for Orion's next regular investigate run, and why.
 FOCUS_TEXT_CAP = 500
@@ -146,8 +157,11 @@ class IntrospectToolBindingV1(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
     # "prime" (2026-10-30, Orion Prime 2A): Prime's resident loop in orion-mind, not a harness turn.
-    # Only Hub's queue_curiosity_focus responder accepts it (scripts/curiosity_focus_listener.py).
-    invocation_context: Literal["unified_chat", "curiosity", "prime"]
+    # Prime sends only queue_curiosity_focus with it (answered by Hub's scripts/curiosity_focus_listener.py).
+    # "reverie" (2026-11-24, reveries that ask Patch 1): orion-thought's quiet-stretch reverie queues its
+    # question the same way (origin self only, never replacing a pending focus, a daily cap). ADDITIVE on a
+    # forbid model: deploy orion-hub before orion-thought sends it.
+    invocation_context: Literal["unified_chat", "curiosity", "prime", "reverie"]
     parent_run_id: str
     parent_trace_id: str
     memory_allowed: bool
@@ -337,7 +351,7 @@ class OrionDayArguments(BaseModel):
             raise ValueError("index numbers a note paragraph or carry item; it needs part=note or part=carry_forward")
         if self.part == "section" and self.section is None:
             raise ValueError("part=section needs section=<curiosity|self_sense|readings|dreams|code_changes|"
-                             "conversations|world_news|reveries>")
+                             "conversations|world_news|reveries|my_thoughts|pursuits|looking_back>")
         if self.section is not None and self.part != "section":
             raise ValueError("section applies only with part=section")
         if self.query is not None and (self.index is not None or self.part == "section"):
@@ -358,7 +372,7 @@ def _strip_required(value: Any, field: str) -> Any:
 class RecordCorrectionArguments(BaseModel):
     """Model-supplied arguments for the ``record_correction`` tool.
 
-    A claim in an Orion's Day letter that a conversation with Juniper showed was wrong.
+    A claim in an Orion's Day letter that a conversation with Juniper, or Orion's own check, showed was wrong.
     Recording it changes no belief: it is evidence offered to Orion's next curiosity run,
     which re-tests ``prior_ids`` itself. ``ref`` must name a numbered note paragraph or carry
     item (``2026-10-09 ¶3`` / ``2026-10-09 carry 5``); the responder checks it exists and that
@@ -371,6 +385,12 @@ class RecordCorrectionArguments(BaseModel):
     correction: str = Field(min_length=1, max_length=CORRECTION_TEXT_CAP)
     evidence: list[str] = Field(min_length=1, max_length=CORRECTION_EVIDENCE_MAX)
     prior_ids: list[str] = Field(default_factory=list, max_length=CORRECTION_PRIORS_MAX)
+    # True only when Juniper agreed in this conversation. Hub also checks that the turn is hers.
+    # ADDITIVE on a forbid model. A pull starts orion-harness-governor before orion-hub (start_before in
+    # scripts/service_rebuild_paths.yaml), so until Hub is up every record_correction is refused with an error and
+    # nothing is written. That was accepted for this rarely used tool. For a field on a tool in steady use, ship
+    # the Hub side first, in its own pull request.
+    agreed_with_juniper: bool = False
 
     @field_validator("ref", mode="before")
     @classmethod
@@ -407,6 +427,23 @@ class RecordCorrectionArguments(BaseModel):
         if len(set(self.prior_ids)) != len(self.prior_ids):
             raise ValueError("prior_ids must not repeat")
         return self
+
+
+class WithdrawSelfAnswerArguments(BaseModel):
+    """Model-supplied arguments for the ``withdraw_self_answer`` tool.
+
+    Orion takes back an answer to "who am I" that they gave before. Its words stay on record; nothing shows it as their
+    answer any more. ``entry_id`` is the ``self_concept_history`` id of a ``self:definition`` row.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    entry_id: str = Field(min_length=1, max_length=120, pattern=r"^[A-Za-z0-9_.:-]+$")
+    reason: str = Field(min_length=1, max_length=WITHDRAW_REASON_CAP)
+
+    @field_validator("entry_id", "reason", mode="before")
+    @classmethod
+    def _strip_text(cls, value: Any, info) -> Any:
+        return _strip_required(value, info.field_name)
 
 
 class QueueCuriosityFocusArguments(BaseModel):
@@ -506,3 +543,44 @@ class PowerAttributionArguments(BaseModel):
     def window(self, now: datetime) -> tuple[datetime, datetime]:
         end = min(self.until, now) if self.until is not None else now
         return end - timedelta(days=self.days), end
+
+
+class DaydreamPicturesArguments(BaseModel):
+    """Model-supplied arguments for the ``daydream_pictures`` tool.
+
+    Without ``picture`` or ``path`` it lists pictures. ``picture`` opens that one for the turn that is running.
+    ``path`` shows Juniper an image file from Orion's own folder.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    query: str | None = Field(default=None, min_length=1, max_length=QUERY_CAP)
+    kind: PictureKind | None = None
+    picture: str | None = Field(default=None, pattern=DAYDREAM_PICTURE_PATTERN)
+    path: str | None = Field(default=None, min_length=2, max_length=1000, pattern=r"^/")
+    show_juniper: bool = False
+    limit: int = Field(default=DEFAULT_LIMIT, ge=1, le=MAX_ITEMS)
+    since: datetime | None = None
+
+    @field_validator("query", mode="before")
+    @classmethod
+    def _strip_query(cls, value: Any) -> Any:
+        return normalize_query(value)
+
+    @field_validator("picture", mode="before")
+    @classmethod
+    def _strip_picture(cls, value: Any) -> Any:
+        return value.strip().lower() if isinstance(value, str) else value
+
+    @model_validator(mode="after")
+    def _selectors(self):
+        _require_tz(self.since, "since")
+        listing = self.query is not None or self.since is not None or self.kind is not None
+        if self.picture is not None and self.path is not None:
+            raise ValueError("picture and path each name one picture; give only one of them")
+        if (self.picture is not None or self.path is not None) and listing:
+            raise ValueError("picture and path name one picture; they cannot be combined with query, since or kind")
+        if self.show_juniper and self.picture is None and self.path is None:
+            raise ValueError("show_juniper needs picture=<id> or path=<file>: find the picture first, then show that one")
+        if self.path is not None and not self.show_juniper:
+            raise ValueError("path is only for showing Juniper: add show_juniper=true. To look at the file yourself, use Read")
+        return self

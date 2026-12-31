@@ -321,6 +321,10 @@ class TestApplySparkMetaPatchRouting:
         assert "pg_advisory_xact_lock" in str(sess.lock_calls[0][0]).lower()
 
 
+# Town rows get no speaker: the upsert strips these three (test_chat_speaker_pg.py lands a town row with them set).
+NOT_IN_THE_MIRROR = {"speaker", "speaker_basis", "door"}
+
+
 class TestMirrorTableSchemaParity:
     """Code review (2026-08-19, PR #1734): no gate ensures
     AitownChatHistoryLogSQL stays column-for-column identical to
@@ -334,7 +338,7 @@ class TestMirrorTableSchemaParity:
     """
 
     def test_column_names_match_exactly(self):
-        primary_cols = set(worker.ChatHistoryLogSQL.__table__.columns.keys())
+        primary_cols = set(worker.ChatHistoryLogSQL.__table__.columns.keys()) - NOT_IN_THE_MIRROR
         mirror_cols = set(worker.AitownChatHistoryLogSQL.__table__.columns.keys())
         assert mirror_cols == primary_cols, (
             f"aitown_chat_history_log has drifted from chat_history_log's columns -- "
@@ -349,13 +353,35 @@ class TestMirrorTableSchemaParity:
     def test_column_types_match(self):
         primary_table = worker.ChatHistoryLogSQL.__table__
         mirror_table = worker.AitownChatHistoryLogSQL.__table__
-        for name in primary_table.columns.keys():
+        for name in set(primary_table.columns.keys()) - NOT_IN_THE_MIRROR:
             primary_type = type(primary_table.c[name].type)
             mirror_type = type(mirror_table.c[name].type)
             assert primary_type is mirror_type, (
                 f"column {name!r}: chat_history_log is {primary_type.__name__}, "
                 f"aitown_chat_history_log is {mirror_type.__name__}"
             )
+
+    def test_jsonb_columns_bind_a_missing_value_as_sql_null(self):
+        """coalesce() treats the JSON value null as a value, so every JSONB column must bind None as SQL NULL.
+
+        The chat-row merge walks every column (`_chat_history_conflict_updates`). A later JSON
+        or JSONB column that forgets none_as_null inherits the hole that hit client_meta (issue #5233).
+        Naming only client_meta and spark_meta would miss it. type() equality above does not see the flag.
+        A generic JSON column has the same None-as-JSON-null binding, so the check is the JSON family,
+        not the JSONB name alone.
+        """
+        models = (worker.ChatHistoryLogSQL, worker.AitownChatHistoryLogSQL)
+        names_by_table = []
+        for model in models:
+            cols = [col for col in model.__table__.columns if type(col.type).__name__ in {"JSON", "JSONB"}]
+            names = {col.name for col in cols}
+            assert {"client_meta", "spark_meta"} <= names
+            names_by_table.append(names)
+            for col in cols:
+                assert getattr(col.type, "none_as_null", False) is True, (
+                    f"{model.__tablename__}.{col.name} binds None as JSON null"
+                )
+        assert names_by_table[0] == names_by_table[1]
 
     def test_primary_key_matches(self):
         assert [c.name for c in worker.ChatHistoryLogSQL.__table__.primary_key] == ["id"]

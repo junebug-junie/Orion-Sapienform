@@ -1,0 +1,35 @@
+# Hecate project session limits (spec: docs/superpowers/specs/2026-12-16-orion-project-choice-and-hecate-sessions-design.md, section 5).
+# One config file owns every limit. A refusal prints the number that caused it.
+version: 1
+
+# Weekly allowance: 3 sessions per 7 days, 180 minutes each, counted from wake to shutdown.
+max_sessions_per_window: 3
+window_days: 7
+max_session_minutes: 180
+
+# No step may start or run past minute 150, leaving 30 minutes to close.
+step_cutoff_minutes: 150
+
+# How long closing waits for another lease on agent-deep before keeping hecate on and telling Juniper.
+# Deliberately 15 min: the rest record drops its own mark after 30 min on a host that never went quiet.
+close_lease_wait_minutes: 15
+
+# How long a session waits for hecate's heartbeat and first real model answer before ending as wake_failed.
+wake_grace_minutes: 20
+
+# Cooldown after a wake_failed session before another new session can page Juniper (6 hours).
+# A repeat attempt on the same concern_id is always refused once wake_failed occurs.
+wake_failed_cooldown_minutes: 360
+
+# Quiet hours (matching services/orion-notify/app/policy/rules.yaml): no new wake requests or emails while Juniper sleeps.
+quiet_hours_tz: America/Denver
+quiet_hours_start: 22
+quiet_hours_end: 7
+
+# Cabinet thermal thresholds (32 C hot, 30.5 C re-arm, 34 C critical, 300 s max age)
+# are owned by orion/autonomy/thermal_gate.py and imported directly (not duplicated here).
+# Running session ends after this many minutes without a fresh cabinet reading.
+heat_stale_end_minutes: 15
+
+# Closet top sensor: measured in Part 3; limit set before Part 4.
+closet_max_c: null

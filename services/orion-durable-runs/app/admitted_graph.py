@@ -22,7 +22,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
 from app.graph import CuriosityRunState, Deps, failed_turn_meta, is_urgent, make_nodes
-from app.pool_hold import URGENT_PREEMPT
+from app.pool_hold import BODY_SESSION, URGENT_PREEMPT
 from orion.cognition.model_output import ModelOutputRejected
 from orion.core.bus.async_service import RpcNoListener, RpcPublishedToNobody
 from orion.schemas.durable_run import CURIOSITY_NODES
@@ -64,6 +64,13 @@ class HoldPreempted(HoldLost):
     records ``run.preempted`` (via release's pool read) and is released as ``urgent_preempt``."""
 
     release_reason = URGENT_PREEMPT
+
+
+class HoldYielded(HoldLost):
+    """A live car session took this run's slot. The pool re-queued the hold in its original place.
+    The node replays when the session ends. Not a failed attempt. Records ``run.yielded``."""
+
+    release_reason = BODY_SESSION
 
 
 # ``AdmissionDeps.lease`` outcomes (resource_wait's decision).
@@ -168,7 +175,7 @@ def is_deterministic(exc: BaseException) -> bool:
     answer (``ModelOutputRejected``) is never deterministic: the next sample differs."""
     if isinstance(exc, ModelOutputRejected):
         return False
-    return isinstance(exc, DETERMINISTIC_ERRORS)
+    return isinstance(exc, DETERMINISTIC_ERRORS) or getattr(exc, "never_retry", False) is True
 
 
 # hold.listener_wait: the hold dict of a run parked by ``listener_wait`` (value: the firing case's
@@ -180,9 +187,36 @@ LISTENER_WAIT_HOLD_KEY = "listener_wait"
 # Which kind of missing listener a ``listener_wait`` was for (``run.listener_wait`` detail ``case``).
 PUBLISHED_TO_NOBODY = "published_to_nobody"   # the request reached no worker: a replay duplicates nothing
 LOST_IN_FLIGHT = "lost_in_flight"             # a worker got it, then its listener vanished mid-reply
+# A step waited 30 s for a Postgres connection and got none (psycopg_pool.PoolTimeout). Transient: the
+# pool frees up. Where in the step it fired is unknown (a model turn may already have run), so it is
+# replayed only by a workflow that declared its step duplicate-safe, under the LOST_IN_FLIGHT cap.
+# Live 2026-12-08: 129 reading and round-up runs failed on their first PoolTimeout.
+POOL_TIMEOUT = "pool_timeout"
+
+# A chat turn holds no GPU, and the GPU pool gave one of its model calls no card (busy, restarting, or shedding heat). Juniper
+# waits, so the first waits are short. The run's own deadline ends the waiting; the count is only a backstop.
+NO_GPU = "no_gpu"
+NO_GPU_WAITS_MAX = 30
+NO_GPU_WAIT_BASE_SECONDS = 15.0
 
 
-def listener_absence(exc: BaseException | None) -> tuple[str, RpcNoListener] | None:
+# A wonder sitting found Juniper talking, or the body busy, before its next turn. Its saved turns are never asked again,
+# so it waits as long as the run's deadline allows. The wait is Hub's own 5 quiet minutes; the count is only a backstop.
+WONDER_IN_FLIGHT_RESENDS = 3   # Hub restarts one sitting waits out free of charge: every saved turn is kept, none is asked twice
+WAITS_FOR_QUIET = "waits_for_quiet"
+QUIET_WAITS_MAX = 100
+QUIET_WAIT_SECONDS = 300.0
+
+
+def _is_pool_timeout(exc: BaseException) -> bool:
+    try:
+        from psycopg_pool import PoolTimeout
+    except ImportError:  # pragma: no cover -- psycopg_pool is a service requirement
+        return False
+    return isinstance(exc, PoolTimeout)
+
+
+def listener_absence(exc: BaseException | None) -> tuple[str, BaseException] | None:
     """``(case, error)`` for the ``RpcNoListener`` behind ``exc``, or None. Follows
     ``__cause__``/``__context__`` because some steps wrap their transport error (self-sense:
     ``SelfSenseAskFailed from exc``). Classified by type, never by message. The first
@@ -194,6 +228,12 @@ def listener_absence(exc: BaseException | None) -> tuple[str, RpcNoListener] | N
             return PUBLISHED_TO_NOBODY, exc
         if isinstance(exc, RpcNoListener):
             return LOST_IN_FLIGHT, exc
+        if _is_pool_timeout(exc):
+            return POOL_TIMEOUT, exc
+        if getattr(exc, "waits_for_gpu", False) is True:
+            return NO_GPU, exc
+        if getattr(exc, "waits_for_quiet", False) is True:
+            return WAITS_FOR_QUIET, exc
         seen.add(id(exc))
         exc = exc.__cause__ if exc.__cause__ is not None else (None if exc.__suppress_context__ else exc.__context__)
     return None
@@ -223,13 +263,19 @@ async def listener_wait(admission: AdmissionDeps, state: dict, exc: BaseExceptio
     separately in ``listener_in_flight_resends``. Live 2026-11-03: 3 readings failed this way
     during Hub redeploys at 18:12 and 18:26 UTC.
 
+    ``NO_GPU``: the pool refused a chat turn's own model call. Counted in ``no_gpu_waits``, 15 s doubling to
+    ``listener_wait_max_seconds``, until the run's deadline leaves no whole attempt.
+
+    ``WAITS_FOR_QUIET``: a wonder sitting may not go on while Juniper is talking. Counted in ``quiet_waits``, 5 minutes
+    each, until the run's deadline leaves no whole attempt.
+
     Either way the hold is handed back (nothing to run on it meanwhile), the run is parked until
     ``retry_at`` -- ``hold.retry_at`` for a graph that goes straight to ``resource_request``
     (``register`` waits it out), plus ``retry_at`` on the state for a graph with a ``retry_wait``
     node -- and the step replays. No attempt is spent.
 
     None (the caller's normal failure handling runs, as before this existed) when the error is
-    anything else, the feature is off (``listener_wait_max_tries`` 0 turns off both cases), the
+    anything else, the feature is off (``listener_wait_max_tries`` 0 turns off every case), the
     case's counter is spent, or the wait would leave no whole attempt before the run's deadline.
 
     A graph that passes ``in_flight_resends > 0`` must declare ``listener_in_flight_resends`` in
@@ -242,8 +288,13 @@ async def listener_wait(admission: AdmissionDeps, state: dict, exc: BaseExceptio
     max_tries, base, cap = (admission.listener_wait_max_tries, admission.listener_wait_base_seconds,
                             admission.listener_wait_max_seconds)
     counter = "listener_waits"
-    if case == LOST_IN_FLIGHT:
+    if case in (LOST_IN_FLIGHT, POOL_TIMEOUT):
+        # POOL_TIMEOUT shares the in-flight cap and counter: both may replay work already done.
         max_tries, counter = min(max_tries, max(int(in_flight_resends), 0)), "listener_in_flight_resends"
+    if case == NO_GPU and max_tries > 0:
+        max_tries, base, counter = NO_GPU_WAITS_MAX, min(base, NO_GPU_WAIT_BASE_SECONDS), "no_gpu_waits"
+    if case == WAITS_FOR_QUIET and max_tries > 0:
+        max_tries, base, cap, counter = QUIET_WAITS_MAX, QUIET_WAIT_SECONDS, QUIET_WAIT_SECONDS, "quiet_waits"
     if is_urgent(state):
         # Urgent runs end in a report within minutes: the urgent retry budget bounds the wait too.
         max_tries, base = min(max_tries, URGENT_MAX_ATTEMPTS), min(base, URGENT_RETRY_BASE_SECONDS)
@@ -259,12 +310,14 @@ async def listener_wait(admission: AdmissionDeps, state: dict, exc: BaseExceptio
         return None
     released = await admission.release(state, "listener_absent")
     at = retry_at.isoformat()
-    label = "listener_wait" if case == PUBLISHED_TO_NOBODY else "listener_wait_in_flight"
+    label = {PUBLISHED_TO_NOBODY: "listener_wait", POOL_TIMEOUT: "pool_wait", NO_GPU: "no_gpu_wait",
+             WAITS_FOR_QUIET: "quiet_wait"}.get(case, "listener_wait_in_flight")
     error = f"{label}:{count}/{max_tries}: {err}"[:500]
     logger.warning("durable_listener_wait run=%s case=%s waits=%s retry_in=%.0fs err=%s", state.get("run_id"),
                    case, count, delay, err)
     await admission.event(state, "run.listener_wait",
-                          {"waits": count, "case": case, "retry_at": at, "error": str(err)[:300]})
+                          {"waits": count, "case": case, "retry_at": at, "error": str(err)[:300],
+                           "attempts_spent": int(state.get("attempt") or 0)})    # unchanged by this wait
     update = {**released, **waiting, counter: count, "last_error": error,
               "hold": {"retry_at": at, LISTENER_WAIT_HOLD_KEY: count, "case": case}, **(extra or {})}
     if waiting.get("status") == "retrying":
@@ -278,15 +331,17 @@ def _retry_at(admission: AdmissionDeps, attempt: int, retry_base: float, backoff
 
 
 def retry_would_run(admission: AdmissionDeps, state: dict, *, attempt_sec: float | None = None,
-                    backoff: bool = True) -> bool:
+                    backoff: bool = True, after_sec: float = 0.0) -> bool:
     """Whether ``failed_attempt`` would retry this state rather than fail it (budget left and a whole
     attempt fits before the deadline). For a node that may keep a weak result instead of failing:
-    it retries only when a retry will actually run."""
+    it retries only when a retry will actually run. ``after_sec`` asks it ahead of time: would a retry
+    run if this attempt ended that many seconds from now."""
     attempt = int(state.get("attempt") or 0) + 1
     max_attempts, retry_base = retry_budget(admission, state)
     if attempt >= max_attempts:
         return False
-    return not retry_cannot_finish(state, _retry_at(admission, attempt, retry_base, backoff), attempt_sec)
+    retry_at = _retry_at(admission, attempt, retry_base, backoff) + timedelta(seconds=after_sec)
+    return not retry_cannot_finish(state, retry_at, attempt_sec)
 
 
 async def failed_attempt(admission: AdmissionDeps, state: dict, exc: BaseException, *, waiting: dict,
@@ -362,10 +417,14 @@ async def taken_back(admission: AdmissionDeps, state: dict, reason: str, error: 
     return {**released, **waiting, "hold_takebacks": count, "last_error": error[:500]}
 
 
-async def replay_if_requeued(admission: AdmissionDeps, state: dict, waiting: dict) -> dict | None:
+async def replay_if_requeued(admission: AdmissionDeps, state: dict, waiting: dict,
+                             exc: BaseException | None = None) -> dict | None:
     """A node's turn came back failed: if the pool says it took the hold back meanwhile, the failure
     is the pool's (the turn's calls could not attach to the aborted hold). Returns ``taken_back``'s
-    update (the node replays, or the take-back limit fails the run); None when it was a real failure."""
+    update (the node replays, or the take-back limit fails the run); None when it was a real failure, or when ``exc``
+    is never retried (Orion's no): the turn was answered, whatever the pool did after."""
+    if getattr(exc, "never_retry", False) is True:
+        return None
     reason = None if admission.requeued is None else await admission.requeued(state)
     if not reason:
         return None
@@ -418,10 +477,17 @@ def build_admitted_graph(deps: Deps, admission: AdmissionDeps, checkpointer: Any
             return {**released, "status": "failed", "last_error": "workflow_deadline", **failed_meta}
         except RunControlPending:
             raise
-        except HoldRecalled:
-            # Released by the runtime before the turn started: straight back to resource_request.
+        except HoldRecalled as exc:
+            # Released by the runtime (before start, or mid-node on H6 ``background_max_hold``):
+            # straight back to resource_request for a fresh acquire. Does not spend an attempt
+            # (same as HoldLost). Mid-node max-hold gets retry_base backoff so an armed short-cap
+            # window cannot burn a partial turn every heartbeat (Orion r1 on PR #4509).
+            delay = 0.0
+            if "max_hold" in str(exc):
+                _, retry_base = retry_budget(admission, state)
+                delay = float(retry_base)
             return {"status": "retrying", "lease": None, "hold": None, "retry_node": None,
-                    "retry_at": admission.now().isoformat()}
+                    "retry_at": (admission.now() + timedelta(seconds=delay)).isoformat()}
         except HoldLost as exc:
             # The pool took the hold back (urgent pause, recall past its grace, lost heartbeat): wait
             # for the same hold again now (or ask afresh if the pool ended it), attempt untouched.
@@ -431,9 +497,13 @@ def build_admitted_graph(deps: Deps, admission: AdmissionDeps, checkpointer: Any
             return {**update, **failed_meta}
         except Exception as exc:
             # GraphBubbleUp/interrupt is a BaseException and is not caught here.
-            return await failed_attempt(admission, dict(state), exc,
-                                        waiting={"status": "retrying", "retry_node": None},
-                                        extra=failed_meta)
+            waiting = {"status": "retrying", "retry_node": None}
+            if (state.get("brief") or {}).get("line") == "wonder":
+                parked = await listener_wait(admission, dict(state), exc, waiting=waiting, extra=failed_meta,
+                                             in_flight_resends=WONDER_IN_FLIGHT_RESENDS)
+                if parked is not None:
+                    return parked
+            return await failed_attempt(admission, dict(state), exc, waiting=waiting, extra=failed_meta)
 
     async def run_started(state: CuriosityRunState) -> dict:
         return {"status": "running"}

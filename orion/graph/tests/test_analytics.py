@@ -438,10 +438,11 @@ def test_backend_failure_surfaces_as_a_typed_error():
 # --- resolve_node -----------------------------------------------------------
 #
 # Callers hold a label, not an id: a click on the atlas, or a name typed into a
-# box. Labels are NOT unique in this graph -- live 2026-08-30, "Hospital"
+# box. Labels are NOT unique in this graph -- live 2026-08-30, "[topic]"
 # prefix-matches three distinct concepts and community detection surfaced
 # near-duplicates like "Rest and support" / "Rest and recovery" -- so a single
 # silent guess would answer a traversal question about the wrong node.
+# The "Garden" labels in the test are made up. The real label is redacted; the count is as measured.
 
 
 def test_resolve_node_prefers_an_exact_id_over_an_exact_label():
@@ -479,11 +480,11 @@ def test_resolve_node_does_not_run_the_prefix_query_when_exact_matched():
 
 def test_resolve_node_returns_every_candidate_rather_than_guessing():
     rows = [
-        {"node_id": "c-h1", "label": "Hospital and family chaos", "rank": 2},
-        {"node_id": "c-h2", "label": "Hospital and fear experience", "rank": 2},
-        {"node_id": "c-h3", "label": "Hospital and medical concerns", "rank": 2},
+        {"node_id": "c-h1", "label": "Garden and summer chaos", "rank": 2},
+        {"node_id": "c-h2", "label": "Garden and frost worries", "rank": 2},
+        {"node_id": "c-h3", "label": "Garden and watering plans", "rank": 2},
     ]
-    out = GraphAnalytics(StubClient([], rows)).resolve_node("Hospital")
+    out = GraphAnalytics(StubClient([], rows)).resolve_node("Garden")
     assert len(out) == 3, "ambiguity is the caller's to resolve, not ours to hide"
 
 

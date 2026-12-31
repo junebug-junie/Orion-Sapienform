@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Any, Literal, Union
+from typing import Annotated, Any, Literal, Union, get_args
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_serializer
 
 from orion.schemas.attention_frame import AttentionBroadcastProjectionV1
 from orion.schemas.pre_turn_appraisal import TurnAppraisalBundleV1
@@ -22,6 +22,25 @@ class CoalitionSnapshotV1(BaseModel):
     broadcast_stale: bool = False
 
 
+# What answering a turn takes beyond thinking and talking.
+StanceNeed = Literal["tool", "memory", "look", "move"]
+STANCE_NEEDS: tuple[str, ...] = get_args(StanceNeed)
+
+
+def coerce_stance_needs(value: object) -> list[str] | None:
+    """The stance's ``needs`` list, or None when the stance did not say in words this contract knows.
+
+    None is doubt, not "nothing". One unknown word makes the whole
+    answer None, so a need this build does not know is never dropped quietly.
+    """
+    if not isinstance(value, list):
+        return None
+    needs = [str(item).strip().lower() for item in value]
+    if any(need not in STANCE_NEEDS for need in needs):
+        return None
+    return [need for need in STANCE_NEEDS if need in needs]
+
+
 class StanceHarnessSliceV1(BaseModel):
     schema_version: Literal["stance.harness.slice.v1"] = "stance.harness.slice.v1"
     task_mode: str
@@ -31,6 +50,48 @@ class StanceHarnessSliceV1(BaseModel):
     response_hazards: list[str] = Field(default_factory=list)
     answer_strategy: str
     companion_closing_move: str | None = None
+    # Orthogonal to task_mode. True when this turn asks Orion to check their
+    # own capabilities, continuity, behavior, or self-record. False keeps
+    # today's toolset (presence, play, household facts).
+    # Design: docs/superpowers/specs/2026-12-06-epic-1-self-report-tool-allowlist-design.md
+    needs_self_model_check: bool = False
+    # Epic 3 (cognition walls): orthogonal to needs_self_model_check. True when
+    # this turn invites Orion to speak a want, a preference, or an imagined form
+    # of their own -- something no record holds, so no record can warrant it.
+    # Consumers: operator_brief (motor discipline), stance_quality (enforce
+    # tags), finalize reflect (judge contract). Instrument honesty does not
+    # change: a claimed reading or check still needs a tool result this turn.
+    # Design: docs/superpowers/specs/2026-12-04-cognition-walls-from-embodiment-chat-design.md
+    invites_emergence: bool = False
+    # Set by normalize_stance_react_raw, never by the model: True when the stance
+    # JSON carried the invites_emergence key, False when the flag above is only
+    # the default. Lets a reader tell "the stance said no" from "the stance said
+    # nothing" (Orion r3 on PR #4680, q5). Stamped into run_artifact.
+    # None: the producer predates this field (unknown), never read as "not supplied".
+    invites_emergence_supplied: bool | None = None
+    # What answering this turn takes beyond thinking and talking, as Orion said it (stance_react.j2). []: nothing. None: the
+    # stance did not say, or said a word coerce_stance_needs does not know. The evals and the head-start comparison read it.
+    needs: list[StanceNeed] | None = None
+
+
+def coerce_needs_self_model_check(value: object) -> bool:
+    """JSON true/false for ``needs_self_model_check``. Anything else is false.
+
+    Stance models sometimes emit the string ``"true"`` or ``1``. This is the
+    one coerce both producers share. It does not look at the user message.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    if isinstance(value, (int, float)):
+        return value == 1
+    return False
+
+
+# Same JSON-bool contract for every orthogonal stance flag. One coerce, so the
+# slice, the brief, and the Mind handoff cannot drift apart.
+coerce_stance_flag = coerce_needs_self_model_check
 
 
 SELF_PREDICTION_COVERAGE = 0.8
@@ -94,6 +155,68 @@ class HubAssociationBundleV1(BaseModel):
     read_source: Literal["felt_state_reader", "hub_sql_fallback"]
 
 
+class CorePageV1(BaseModel):
+    """One core memory page carried on the grounding capsule (e.g. ``page:juniper``).
+
+    ``text`` is the page as the prompt shows it (cites removed; the stored row in
+    ``self_concept_history`` keeps them). Spec: docs/superpowers/specs/
+    2026-11-13-core-memory-pages-and-concept-growth-design.md, Phase 1a.
+    """
+
+    concept_id: str
+    version: int = 0
+    text: str
+    written_at: str | None = None
+    evidence_count: int = 0
+
+
+class LivedGistV1(BaseModel):
+    """Orion's own short version of one pinned lived answer, carried on the grounding capsule.
+
+    Written by Orion (the gist hop, orion/curiosity/self_inquiry.py), paired to the current answer
+    by the felt-state reader; code never writes or cuts one. Spec: docs/superpowers/specs/
+    2026-12-02-lived-answers-gist-and-relevance-design.md, section 4."""
+
+    question_id: str
+    gist: str
+    written_at: str | None = None   # date of the answer the gist belongs to
+    # True: not Orion's gist but code's sentence cut of the answer, because no current gist exists
+    # (missing or stale). Rendered with a note saying so. An older reader ignores the field.
+    code_cut: bool = False
+
+
+class LivedFullAnswerV1(BaseModel):
+    """The one full lived answer a Juniper turn touches (relevance pick, cortex-exec)."""
+
+    question_id: str
+    text: str
+    written_at: str | None = None
+    score: float                    # centered cosine of the message and the candidate text
+    threshold: float
+    full_cut: bool = False          # True when an unfitted row was cut at a sentence to fit
+    # Gap to the runner-up (Orion's PR #4348 round 2, Q1). Optional so older writers still validate.
+    margin: float | None = None
+    runner_up: str | None = None
+
+
+class SelfRecordV1(BaseModel):
+    """One self record from the shared reader (``self:showing:chat``, ``self:body`` pointer).
+
+    ADDITIVE on ``GroundingCapsuleV1`` (spec 2026-12-17, Part 5, Patch 3): an older reader drops
+    unknown fields and an older producer sends ``None``."""
+
+    concept_id: str
+    text: str = ""
+    version: int | None = None
+    entry_id: str = ""
+    written_at: str | None = None
+    age_days: float | None = None
+    is_old: bool = False
+    status: Literal["fresh", "old", "cached_after_read_failure", "read_failed", "absent"] = "fresh"
+    last_read_at: str | None = None
+    status_note: str = ""
+
+
 class GroundingCapsuleV1(BaseModel):
     """Bounded self-context for the unified turn: identity + relationship + policy + PCR digests."""
 
@@ -110,6 +233,34 @@ class GroundingCapsuleV1(BaseModel):
     # any downstream check) tell live substrate signal apart from retrieved
     # memory, static identity config, or the user's own message.
     context_provenance: dict[str, str] = Field(default_factory=dict)
+    # Core memory pages (page:anchor, page:juniper, page:origin, page:lately). ADDITIVE on a model that ignores unknown
+    # fields (no extra="forbid"), so an old reader drops it and an old producer sends none; the
+    # harness prefix renders today's RELATIONSHIP bullets whenever this is empty.
+    core_pages: list[CorePageV1] = Field(default_factory=list)
+    # Pinned lived answers (gists on every turn, at most one full answer on a Juniper turn). ADDITIVE
+    # like core_pages: an old reader drops them, an old producer sends none. provenance["lived"]
+    # says what was shown and why.
+    lived_gists: list[LivedGistV1] = Field(default_factory=list)
+    lived_full: LivedFullAnswerV1 | None = None
+    # Shared self reader (spec 2026-12-17, Part 5, Patch 3): chat showing note (whole, never cut)
+    # and one-line self:body pointer (metadata only). ADDITIVE like core_pages and lived_gists.
+    showing_note: SelfRecordV1 | None = None
+    self_body: SelfRecordV1 | None = None
+    # How Orion is running right now, measured by code: printed lines, heading first (Patch 6,
+    # orion/self_state/operational.py). Beside identity_summary, never part of it. ADDITIVE as above.
+    # provenance["operational_self"] says which snapshot it was.
+    operational_self: list[str] = Field(default_factory=list)
+    # The positions Orion holds as theirs: printed lines, heading first (orion/curiosity/wonder_shown.py). Empty until
+    # orion/curiosity/wonder_mine.py POSITIONS_OPEN. ADDITIVE as above. provenance["lived"]["positions"] says what was read.
+    positions: list[str] = Field(default_factory=list)
+
+    @model_serializer(mode="wrap")
+    def _no_empty_positions(self, handler: Any):  # no return type: with one, the published schema loses every field
+        """While nothing may be shown, the stored and sent capsule is what it was before the field existed."""
+        out = handler(self)
+        if not self.positions:
+            out.pop("positions", None)
+        return out
 
 
 class AutonomySliceV1(BaseModel):
@@ -129,6 +280,29 @@ class AutonomySliceV1(BaseModel):
     # _MAX_RECENT_DISPATCH_ACTIONS entries) -- not enforced at this layer,
     # callers are responsible for the bound.
     recent_actions: list[str] = Field(default_factory=list)
+
+
+# How a caller of a turn names Orion's own no in its error: this, then their words. It is an answer, not a failure:
+# never retried, never tried again on another lane.
+TURN_REFUSED_PREFIX = "turn_refused:"
+
+
+def refusal_words(frame: Any) -> str | None:
+    """Orion's words from a turn frame that carries their chosen refuse, else None. A trust-rupture refuse carries a
+    code and a wordless one says only "refuse": both give ""."""
+    if not isinstance(frame, dict) or frame.get("type") != "turn_deferred" or frame.get("disposition") != "refuse":
+        return None
+    words = str(frame.get("reason") or "").strip()
+    return "" if frame.get("boundary_register") or words == "refuse" else words
+
+
+def refused_error(frame: Any) -> str | None:
+    """The one error a caller writes for a turn that ended in a refuse, else None: the mark, then Orion's words. A no by
+    the trust check carries that check's name, whatever other gate codes the frame holds, so no code reads as their words."""
+    words = refusal_words(frame)
+    if words is None:
+        return None
+    return f"{TURN_REFUSED_PREFIX}{words or ('trust_rupture' if frame.get('boundary_register') else 'refuse')}"
 
 
 class ThoughtEventV1(BaseModel):
@@ -152,7 +326,9 @@ class ThoughtEventV1(BaseModel):
     disposition: Literal["proceed", "defer", "refuse"] = "proceed"
     disposition_reasons: list[str] = Field(default_factory=list)
     boundary_register: bool = False
-
+    # The stance call failed (pool, model, transport), so ``disposition`` is a placeholder and not Orion's choice. Set by
+    # build_stance_react_failure_thought only, never by the stance LLM. ADDITIVE: an old reader drops it.
+    stance_failed: bool = False
     stance_harness_slice: StanceHarnessSliceV1
     grounding_capsule: GroundingCapsuleV1 | None = None
     autonomy_slice: AutonomySliceV1 | None = None
@@ -259,6 +435,17 @@ class StanceReactRequestV1(BaseModel):
     # an old orion-thought silently ignores it: deploy orion-thought (and
     # orion-recall, PR #2416) before orion-hub starts sending it.
     retrieval_query: str | None = Field(default=None, max_length=1000)
+    # What kind of turn this stance belongs to: Hub's turn_workflow_label (the value written to
+    # harness_turn_trace.workflow: "chat", "world_pulse_read", "curiosity_investigation", ...). orion-thought
+    # forwards it with the stance's arc cites (integration patch 7d) so they are filed under the turn's own organ,
+    # not all under chat. None = the caller did not say; the arc cites are then not recorded. Additive on a
+    # non-forbid model.
+    turn_workflow: str | None = Field(default=None, max_length=120)
+    # False = this turn never spawns Mind's unheld background metacog trigger, which runs on circe gpu3.
+    # Set by the producer (Hub sets False on a session round-up, issue #4131). orion-thought copies it to
+    # MindRunRequestV1. Not in stance_inputs, because every stance_inputs key is rendered into the prompt.
+    # Additive on a non-forbid model: deploy orion-mind, then orion-thought, then orion-hub.
+    background_metacog: bool = True
 
 
 def __getattr__(name: str) -> object:

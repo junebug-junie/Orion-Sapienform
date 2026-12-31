@@ -7,6 +7,7 @@ on:
       - "services/orion-vllm-host/**"
       - "orion/gpu_pool/**"
       - "orion/schemas/gpu_pool.py"
+      - "scripts/gpu_debug_lane.py"
       # the swap guard's thermal line is owned here (test_guard_thermal_line_pin.py)
       - "orion/autonomy/thermal_gate.py"
       - "orion/autonomy/cabinet_heat.py"
@@ -18,6 +19,19 @@ on:
       - "config/llm_profiles.yaml"
       - "config/chat_templates/**"
       - "services/orion-llamacpp-host/**"
+      - "services/orion-lapilli-host/**"
+      # its lane_requests.py runs these callers' real requests against Lapilli's rules
+      - "orion/cognition/compactor/map_reduce.py"
+      - "orion/embodiment/town_sim_bridge.py"
+      - "orion/fcc/context_budget.py"
+      - "orion/journaler/worker.py"
+      - "orion/memory/crystallization/concept_relation.py"
+      - "services/orion-cortex-exec/app/executor.py"
+      - "services/orion-cortex-orch/app/workflow_runtime.py"
+      - "services/orion-durable-runs/app/runner.py"
+      - "services/orion-hub/scripts/retro_planner.py"
+      - "services/orion-llm-gateway/app/**"
+      - "services/orion-thought/app/reverie.py"
       - "services/orion-llamacpp-bonsai-host/**"
       # bonsai is manual-only: its test guards the auto-rebuild host lists
       - "mesh-utilities/common/include_services*"
@@ -30,6 +44,9 @@ on:
       - "services/orion-equilibrium-service/.env_example"
       - "services/orion-equilibrium-service/docker-compose.yml"
       - "scripts/check_gpu_pool_config.py"
+      # topic foundry: the whole service, its test folder runs in the pool job (#4762); its LLM route
+      # must stay background (#4217) and a training run's calls name the run act on the lease (#4740)
+      - "services/orion-topic-foundry/**"
       # tests/test_stage5_3_cutover_e2e.py drives the real circe controller (stage 5.3)
       - "services/orion-gpu-lane-controller/app/**"
       - "scripts/gpu_pool_actuator_probe.py"
@@ -81,6 +98,7 @@ on:
       - "services/orion-cortex-exec/app/stance_prepare.py"
       - "services/orion-cortex-exec/app/executor.py"
       - "services/orion-cortex-exec/tests/test_stance_react_thinking_forwarding.py"
+      - "orion/cognition/prompts/stance_react.j2"
       - "services/orion-cortex-exec/tests/test_gpu_lease_forwarding.py"
       - "services/orion-harness-governor/app/bus_listener.py"
       - "services/orion-hub/scripts/curiosity_investigation.py"
@@ -88,6 +106,8 @@ on:
       - "services/orion-hub/tests/test_curiosity_gpu_lease.py"
       # stage 3 loose ends: self-knowledge + fcc hop key follow the granted role
       - "orion/harness/prefix.py"
+      - "orion/person_model/person.py"           # test_harness_runner.py checks its line in the run record
+      - "config/person_model/people.yaml"
       - "orion/situational/context.py"
       - "orion/weather/**"
       - "orion/schemas/situation.py"
@@ -103,6 +123,7 @@ on:
       - "services/orion-vllm-host/**"
       - "orion/gpu_pool/**"
       - "orion/schemas/gpu_pool.py"
+      - "scripts/gpu_debug_lane.py"
       # the swap guard's thermal line is owned here (test_guard_thermal_line_pin.py)
       - "orion/autonomy/thermal_gate.py"
       - "orion/autonomy/cabinet_heat.py"
@@ -114,6 +135,19 @@ on:
       - "config/llm_profiles.yaml"
       - "config/chat_templates/**"
       - "services/orion-llamacpp-host/**"
+      - "services/orion-lapilli-host/**"
+      # its lane_requests.py runs these callers' real requests against Lapilli's rules
+      - "orion/cognition/compactor/map_reduce.py"
+      - "orion/embodiment/town_sim_bridge.py"
+      - "orion/fcc/context_budget.py"
+      - "orion/journaler/worker.py"
+      - "orion/memory/crystallization/concept_relation.py"
+      - "services/orion-cortex-exec/app/executor.py"
+      - "services/orion-cortex-orch/app/workflow_runtime.py"
+      - "services/orion-durable-runs/app/runner.py"
+      - "services/orion-hub/scripts/retro_planner.py"
+      - "services/orion-llm-gateway/app/**"
+      - "services/orion-thought/app/reverie.py"
       - "services/orion-llamacpp-bonsai-host/**"
       # bonsai is manual-only: its test guards the auto-rebuild host lists
       - "mesh-utilities/common/include_services*"
@@ -121,6 +155,9 @@ on:
       - "services/orion-hub/scripts/gpu_pool_routes.py"
       - "services/orion-hub/static/js/gpu_pool*.js"
       - "scripts/check_gpu_pool_config.py"
+      # topic foundry: the whole service, its test folder runs in the pool job (#4762); its LLM route
+      # must stay background (#4217) and a training run's calls name the run act on the lease (#4740)
+      - "services/orion-topic-foundry/**"
       - "services/orion-sql-db/manual_migration_gpu_pool_*.sql"
       - "services/orion-world-model/**"
       - "services/orion-diffusion-host/docker-compose.yml"
@@ -157,15 +194,24 @@ on:
       - "services/orion-cortex-exec/app/stance_prepare.py"
       - "services/orion-cortex-exec/app/executor.py"
       - "services/orion-cortex-exec/tests/test_stance_react_thinking_forwarding.py"
+      - "orion/cognition/prompts/stance_react.j2"
       - "services/orion-cortex-exec/tests/test_gpu_lease_forwarding.py"
       - "services/orion-harness-governor/app/bus_listener.py"
       - "services/orion-hub/scripts/curiosity_investigation.py"
       - "services/orion-hub/scripts/thought_client.py"
       - "services/orion-hub/tests/test_curiosity_gpu_lease.py"
       - "orion/harness/prefix.py"
+      - "orion/person_model/person.py"           # test_harness_runner.py checks its line in the run record
+      - "config/person_model/people.yaml"
       - "orion/situational/context.py"
       - "orion/weather/**"
       - "orion/schemas/situation.py"
+
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   pool:
@@ -193,9 +239,15 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: |
+            services/orion-gpu-pool/requirements.txt
+            services/orion-vllm-host/requirements.txt
+            services/orion-llamacpp-host/requirements.txt
+            requirements-dev.txt
       - name: Install deps
         run: |
           python -m pip install --upgrade pip
@@ -203,6 +255,8 @@ jobs:
           python -m pip install -r requirements-dev.txt
           # the circe controller's logger, for tests/test_stage5_3_cutover_e2e.py (pool -> controller)
           python -m pip install loguru
+          # tests/test_event_stream.py: the durable pool-event stream (#3920), test-only
+          python -m pip install "fakeredis[lua]>=2.23,<3"
       - name: Config gate (config/gpu_pool.yaml vs llama.cpp compose roles/ports)
         env:
           PYTHONPATH: ${{ github.workspace }}
@@ -215,6 +269,15 @@ jobs:
         env:
           GPU_POOL_TEST_POSTGRES_URI: postgresql://postgres:gpu-pool-test@127.0.0.1:5432/gpu_pool_test
         run: cd services/orion-gpu-pool && python -m pytest tests -q -p no:cacheprovider
+      # Its own venv: it pins other numpy, fastapi and pydantic versions than the pool. The service's
+      # pins without torch and spaCy (fat wheels): the code runs without them, the tests embed nothing.
+      - name: Topic foundry's whole test folder (#4762), with its background route (#4217)
+        run: |
+          python -m venv /tmp/topic
+          grep -vE '^(sentence-transformers|spacy|bertopic)' services/orion-topic-foundry/requirements.txt > /tmp/topic-requirements.txt
+          /tmp/topic/bin/python -m pip install -r /tmp/topic-requirements.txt pandas plotly tqdm pytest pytest-asyncio
+          /tmp/topic/bin/python -m pip install --no-deps "$(grep '^bertopic' services/orion-topic-foundry/requirements.txt)"
+          cd services/orion-topic-foundry && PYTHONPATH="$GITHUB_WORKSPACE:." /tmp/topic/bin/python -m pytest tests -q -p no:cacheprovider
       - name: vLLM launch, discovery middleware and announcement (CPU only)
         run: |
           python -m pip install -r services/orion-vllm-host/requirements.txt
@@ -224,7 +287,12 @@ jobs:
           LLM_PROFILE_NAME: ci
         run: |
           python -m pip install -r services/orion-llamacpp-host/requirements.txt
-          cd services/orion-llamacpp-host && python -m pytest tests/test_worker_announce.py tests/test_prism_seat.py tests/test_bonsai_chat_template.py tests/test_probe_slot_bleed.py tests/test_strata_apply_defaults.py -q -p no:cacheprovider
+          cd services/orion-llamacpp-host && python -m pytest tests/test_worker_announce.py tests/test_prism_seat.py tests/test_bonsai_chat_template.py tests/test_qwen35_9b_chat_template.py tests/test_qwen35_fast_profile.py tests/test_probe_slot_bleed.py tests/test_strata_apply_defaults.py tests/test_probe_structured_output.py tests/test_qwen35_fast_eval_leased.py tests/test_operator_scripts_leased.py -q -p no:cacheprovider
+      - name: Lapilli challenger config, pack builder and engine exclusion (CPU only)
+        # sqlalchemy and asyncpg: without them the callers in lane_requests.py cannot be imported and their checks skip.
+        run: |
+          python -m pip install sqlalchemy asyncpg
+          python -m pytest services/orion-lapilli-host/tests -q -p no:cacheprovider
       - name: Bonsai fork worker contract (runs the llamacpp-host wrapper)
         env:
           LLM_PROFILE_NAME: ci
@@ -238,6 +306,15 @@ jobs:
           cd services/orion-hub && python -m pytest tests/test_gpu_pool_routes.py -q -p no:cacheprovider
       # Relies on the Hub pins installed by the previous step. Skips the pre-existing router-registration
       # test: it imports scripts.api_routes, which needs spacy (not installed in this job).
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-gpu-pool/requirements.txt
+            services/orion-vllm-host/requirements.txt
+            services/orion-llamacpp-host/requirements.txt
+            requirements-dev.txt
       - name: Hub biometrics GPU labels from pool state (stage 5.5)
         run: |
           cd services/orion-hub
@@ -279,15 +356,22 @@ jobs:
       GPU_POOL_TEST_POSTGRES_URI: postgresql://postgres:gpu-pool-test@127.0.0.1:5432/gpu_pool_test
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: requirements-dev.txt
       - name: Install deps
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements-dev.txt
           python -m pip install fastapi==0.111.0 httpx==0.27.2 pydantic==2.11.5 pydantic-settings==2.5.2 \
             SQLAlchemy==2.0.43 aiohttp==3.12.15 python-multipart requests python-dotenv loguru numpy==1.26.4 jsonschema
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: requirements-dev.txt
       - name: Pool client attach/status + harness/FCC ref transport
         run: python -m pytest orion/gpu_pool/tests/test_client_attach.py orion/harness/tests/test_gpu_lease_transport.py -q -p no:cacheprovider
       - name: field-digester durable_demand_pending from pool holds (real Postgres)
@@ -321,9 +405,10 @@ jobs:
       PYTHONPATH: ${{ github.workspace }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "off"
       - name: Install deps (CPU torch; the service's image uses the cu121 wheel)
         run: |
           python -m pip install --upgrade pip

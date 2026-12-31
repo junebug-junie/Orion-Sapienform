@@ -4,9 +4,6 @@ Candidates are what the day left unprocessed since the last cycle:
 
   metacog            Orion's own self-observations flagged degraded/critical
                      (surprise: it noticed something going wrong).
-  compaction_request themes reverie asked sleep to consolidate (unresolved).
-  resonance          themes reverie kept re-igniting faster than its refractory
-                     bound allows (emotional charge / rumination).
   crystallization    active memory crystallizations touched since the last
                      cycle, weighted by their own salience.
   arc                closed Temporal Self arcs since the last sleep (bottom of
@@ -16,9 +13,13 @@ Candidates are what the day left unprocessed since the last cycle:
 
 Weights are declared heuristics, stated here once.
 
+compaction_request and resonance (themes the old reverie chain asked sleep to consolidate, or kept
+re-igniting) were sources until 2026-11-24: their only producer, orion-thought's narration chain, was
+retired (reveries that ask, Patch 1). Their old replay rows keep their source_kind.
+
 Each candidate has a KEY naming the thing it is about, not the row it came
 from: metacog's normalized `trigger_reason` (its `summary` is model prose,
-reworded every time for the same event), the reverie theme, or the
+reworded every time for the same event), or the
 crystallization id. Rows sharing a key are one candidate at their highest
 weight, so 222 copies of one gateway timeout are one item to replay.
 
@@ -38,9 +39,6 @@ from typing import Any, Iterable, Mapping, Optional
 from orion.schemas.dream_cycle import MAX_REPLAY_ITEMS, ReplayItemV1
 
 SEVERITY_WEIGHT = {"critical": 1.0, "degraded": 0.6}
-COMPACTION_REQUEST_WEIGHT = 0.5
-RESONANCE_BASE = 0.3
-RESONANCE_PER_VIOLATION = 0.1
 TEXT_CAP = 600
 
 
@@ -70,18 +68,43 @@ def row_key(kind: str, row: dict[str, Any]) -> Optional[str]:
     if not key:
         fallback = {
             "metacog": row.get("id"),
-            "compaction_request": row.get("theme"),
-            "resonance": row.get("theme_key"),
             "crystallization": row.get("crystallization_id"),
         }.get(kind)
         key = " ".join(str(fallback or "").split()).lower()
     return f"{kind}:{key}" if key else None
 
 
+def _as_utc(value: Any) -> Optional[datetime]:
+    """A row's time as an aware UTC datetime: timestamptz, naive (read as UTC) or ISO text. None
+    for anything else; a bad time is dropped, never guessed."""
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if not isinstance(value, datetime):
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _when(value: Any) -> str:
+    """'[11-17 17:58 UTC] ' for a time the row carries, else ''. A link the dream claims between two
+    fragments is only checkable when each says when it happened (#3412)."""
+    at = _as_utc(value)
+    return f"[{at:%m-%d %H:%M} UTC] " if at else ""
+
+
 def candidate_from_metacog(row: dict[str, Any]) -> Optional[ReplayItemV1]:
     severity = str(row.get("severity") or "").strip().lower()
     weight = SEVERITY_WEIGHT.get(severity)
-    text = _clip(row.get("summary"))
+    summary = _clip(row.get("summary"))
+    head = f"{_when(row.get('occurred_at'))}{summary}"
+    # Evidence gets the room the summary leaves, so the overall cap never cuts its end.
+    room = min(300, TEXT_CAP - len(head) - len(" Evidence: ."))
+    evidence = _clip(row.get("evidence"), room).rstrip(". ") if room >= 20 else ""
+    text = _clip(head + (f" Evidence: {evidence}." if evidence else "")) if summary else ""
     rid = str(row.get("id") or "").strip()
     if weight is None or not text or not rid:
         return None
@@ -93,48 +116,7 @@ def candidate_from_metacog(row: dict[str, Any]) -> Optional[ReplayItemV1]:
         weight=weight,
         reason=f"metacog flagged {severity} ({kind})",
         tags=_tags(row.get("tags")),
-    )
-
-
-def _loop_name(row: dict[str, Any], theme: str) -> str:
-    """What the dream reads for a reverie theme: the open loop's human title when the
-    source query found one (cycle_store _title_join), else the bare id. Text only:
-    ref_id, tags and the novelty key keep the id."""
-    return _clip(row.get("title"), 200) or theme
-
-
-def candidate_from_compaction_request(row: dict[str, Any]) -> Optional[ReplayItemV1]:
-    rid = str(row.get("request_id") or "").strip()
-    theme = _clip(row.get("theme"), 200)
-    if not rid or not theme:
-        return None
-    reason_text = _clip(row.get("reason"), 400)
-    name = _loop_name(row, theme)
-    text = f"{name}: {reason_text}" if reason_text else name
-    return ReplayItemV1(
-        ref_id=f"compaction_request:{rid}",
-        source_kind="compaction_request",
-        text=text,
-        weight=COMPACTION_REQUEST_WEIGHT,
-        reason=f"reverie asked sleep to consolidate {theme!r}",
-        tags=[theme.lower()],
-    )
-
-
-def candidate_from_resonance(row: dict[str, Any]) -> Optional[ReplayItemV1]:
-    aid = str(row.get("alert_id") or "").strip()
-    theme = _clip(row.get("theme_key"), 200)
-    if not aid or not theme:
-        return None
-    violations = int(row.get("violation_count") or 0)
-    weight = min(1.0, RESONANCE_BASE + RESONANCE_PER_VIOLATION * max(0, violations))
-    return ReplayItemV1(
-        ref_id=f"resonance:{aid}",
-        source_kind="resonance",
-        text=f"a theme reverie kept returning to: {_loop_name(row, theme)}",
-        weight=weight,
-        reason=f"reverie re-ignited {theme!r} past its refractory bound ({violations} violations)",
-        tags=[theme.lower()],
+        occurred_at=_as_utc(row.get("occurred_at")),
     )
 
 
@@ -154,13 +136,12 @@ def candidate_from_crystallization(row: dict[str, Any]) -> Optional[ReplayItemV1
         weight=salience,
         reason=f"active crystallization touched since last sleep (salience {salience:.2f})",
         tags=_tags(row.get("tags")),
+        occurred_at=_as_utc(row.get("occurred_at")),
     )
 
 
 _BUILDERS = {
     "metacog": candidate_from_metacog,
-    "compaction_request": candidate_from_compaction_request,
-    "resonance": candidate_from_resonance,
     "crystallization": candidate_from_crystallization,
 }
 
@@ -299,7 +280,8 @@ ARC_CANDIDATES_MAX = 20
 # constraint whose price binds) is the same kind of body state, several open at once for hours: out
 # of dreams for the same reason.
 # A faculty arc (self-monitor patch 2) is a days-long stretch of a track record: same reason.
-ARC_EXCLUDED_KINDS = frozenset({"sleep", "strain", "binding", "faculty"})
+# A pursuit arc is a days-long thread with no dwell of its own: whether sleep should replay one is not decided, so it does not.
+ARC_EXCLUDED_KINDS = frozenset({"sleep", "strain", "binding", "faculty", "pursuit"})
 
 
 def arc_replay_slots(k: int) -> int:
@@ -365,6 +347,8 @@ def candidate_from_arc(row: dict[str, Any]) -> Optional[ReplayItemV1]:
         weight=weight,
         reason=f"closed {kind} arc since last sleep (dwell {dwell_min:.1f} min, {ret} returns)",
         tags=[kind],
+        occurred_at=_as_utc(row.get("began_at")),
+        occurred_until=_as_utc(row.get("ended_at")),
     )
 
 
@@ -507,6 +491,9 @@ def walkway_candidates(
                 weight=weight,
                 reason=f"walkway prediction graded since last sleep ({len(gs) - missed} met, {missed} missed)",
                 tags=["walkway", newest.subject.lower()],
+                # From the expected arrival window to its grading: the street event, not just the grade.
+                occurred_at=_as_utc(newest.window_start or newest.scored_at),
+                occurred_until=_as_utc(newest.scored_at),
             ),
             newest.scored_at,
         ))

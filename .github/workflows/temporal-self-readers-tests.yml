@@ -19,9 +19,15 @@ on:
       - "services/orion-thought/app/personality_cue.py"
       - "services/orion-thought/app/reverie.py"
       - "services/orion-thought/tests/test_personality_cue.py"
+      - "services/orion-thought/app/reverie_seeds.py"
+      - "orion/integration/**"
+      - "orion/prime/**"
+      - "orion/curiosity/now_section.py"
+      - "services/orion-thought/tests/test_reverie_questions.py"
+      - "orion/schemas/reverie.py"
       - "orion/personality/**"
       - "orion/schemas/personality.py"
-      - "orion/cognition/prompts/reverie_narrate.j2"
+      - "orion/cognition/prompts/reverie_question.j2"
       - "services/orion-hub/scripts/chat_turn_trace_routes.py"
       - "services/orion-hub/static/js/thought-process.js"
       - "services/orion-hub/scripts/orion_day_introspect.py"
@@ -32,17 +38,27 @@ on:
   push:
     branches: [main]
     paths:
+      - "orion/integration/**"
+      - "orion/prime/**"
+      - "orion/curiosity/now_section.py"
       - "orion/temporal_self/**"
       - "orion/schemas/temporal_self.py"
       - "orion/thought/**"
       - "services/orion-thought/app/temporal_self_cue.py"
       - "services/orion-thought/app/personality_cue.py"
       - "services/orion-thought/app/bus_listener.py"
+      - "services/orion-thought/app/reverie.py"
       - "services/orion-hub/scripts/chat_turn_trace_routes.py"
       - "services/orion-hub/static/js/thought-process.js"
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   readers:
     runs-on: ubuntu-latest
@@ -51,17 +67,30 @@ jobs:
       PYTHONPATH: ${{ github.workspace }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: |
+            services/orion-hub/tests/requirements-reading.txt
+            services/orion-thought/requirements.txt
       - name: Install
         run: |
           python -m pip install -r services/orion-hub/tests/requirements-reading.txt
           python -m pip install -r services/orion-thought/requirements.txt
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-hub/tests/requirements-reading.txt
+            services/orion-thought/requirements.txt
       - name: Renderers and gate (pure)
-        run: python -m pytest -q -p no:cacheprovider orion/temporal_self/tests orion/thought/tests
-      - name: orion-thought cue fetch and stance wiring
-        run: cd services/orion-thought && python -m pytest -q -p no:cacheprovider tests/test_stance_temporal_self_cue.py tests/test_personality_cue.py
+        run: python -m pytest -q -p no:cacheprovider orion/temporal_self/tests orion/thought/tests orion/integration/evals
+      - name: orion-thought cue fetch, stance wiring, and reverie's read of Orion's now
+        run: |
+          cd services/orion-thought && python -m pytest -q -p no:cacheprovider tests/test_stance_temporal_self_cue.py tests/test_personality_cue.py \
+          tests/test_reverie_questions.py
       - name: Hub turn trace (route + rendered panel, node) and letter closed-day block
         run: |
           cd services/orion-hub && python -m pytest -q -p no:cacheprovider \

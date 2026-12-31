@@ -67,7 +67,7 @@ async def test_lane_worker_resubscribes_and_still_runs_turns_concurrently(monkey
     started: list[str] = []
     release = asyncio.Event()
 
-    async def handle(_bus, msg):
+    async def handle(_bus, msg, **_kw):
         started.append(msg["data"]["n"])
         await release.wait()
 
@@ -96,7 +96,7 @@ async def test_lane_worker_resubscribes_and_still_runs_turns_concurrently(monkey
 async def test_cancel_worker_resubscribes_after_a_drop(monkeypatch) -> None:
     seen: list[dict] = []
 
-    async def handle(_bus, msg):
+    async def handle(_bus, msg, **_kw):
         seen.append(msg)
 
     queue: asyncio.Queue = asyncio.Queue()
@@ -144,7 +144,7 @@ async def test_lane_worker_keeps_inflight_turns_across_a_mid_stream_drop(monkeyp
     started: list[str] = []
     release = asyncio.Event()
 
-    async def handle(_bus, msg):
+    async def handle(_bus, msg, **_kw):
         started.append(msg["data"]["n"])
         await release.wait()
 

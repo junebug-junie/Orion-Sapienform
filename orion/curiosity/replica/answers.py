@@ -16,7 +16,7 @@ What the replica may answer (a ``TargetV1``): one of Prime's acts on curiosity -
 Every answer is an act: actor ``curiosity.replica.answer`` (``ANSWER_ACTOR``: its own actor, so answers stay out
 of the ``curiosity.replica`` family's history in the body economy; the thought behind a reply stays on
 ``curiosity.replica``), verb ``ask``, ``parent_act_id`` = Prime's act, keyed on
-Prime's act (so a second answer to the same act is the same act id), ``test_before = holdback:<arm>``. It
+Prime's act (so a second answer to the same act is the same act id). It
 closes at once; its note starts with the stance (``refuse: <reason>``), which is how the readout reads it.
 
 The rules (``answer_blocker``, which returns a ``Block`` with a code and plain words): one answer per Prime act;
@@ -26,21 +26,15 @@ answer to an act whose parent is itself an answer (no Prime-replica argument loo
 parented to Prime's own thought acts, never to an answer, so that last rule is a standing guard that real data
 does not reach yet; the caps are what bound a loop now.
 
-Holdback (``draw_answer_arm``): a deterministic draw per (Prime act, stance), like Prime's ``draw_arm``.
-``control``: a refusal is recorded but not applied (the focus is still shown, the charge still applies); a
-challenge is recorded but never reaches Prime. A support is never held back (it changes nothing).
+What reaches Prime (``replies_view``): the delivered challenges and refusals of the last 48 h, with reasons,
+never a support (it changes nothing). Every answer is delivered: none is held back at random.
 
-What reaches Prime (``replies_view``): the delivered challenges and refusals of the last 48 h, with reasons --
-never a held-back one, never a support.
-
-``artifact_produced`` of an answer act: 1 when the answer did what its arm says -- delivered (treated) or
-recorded held back (control); 0 when a treated answer could not be delivered (Hub would not refuse the focus,
-the signal was gone or replaced, a write failed). Same rule both arms, so the holdback comparison is fair.
+``artifact_produced`` of an answer act: 1 when it was delivered; 0 when it could not be (Hub would not refuse
+the focus, the signal was gone or replaced, a write failed).
 """
 
 from __future__ import annotations
 
-import hashlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Iterable, Literal, Optional, Sequence
@@ -48,6 +42,7 @@ from typing import Iterable, Literal, Optional, Sequence
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from orion.grammar.acts import build_act, stable_act_id
+from orion.grammar.output_used_families import act_signal_for
 from orion.schemas.curiosity_replica import (
     ANSWER_ACTOR,
     REPLICA_ACTOR,
@@ -67,9 +62,9 @@ REPLY_REF_PREFIX = "curiosity_replica_reply:"
 # An answer closes in the same coroutine that opens it; the horizon only covers a crash in between.
 ANSWER_HORIZON_SEC = 600.0
 ANSWER_BASIS = (
-    "artifact_produced = the answer did what its arm says: delivered to what it answers (treated: a refusal "
-    "applied, a challenge shown to Prime) or recorded held back (control); 0 when a treated answer could not be "
-    "delivered. Closes at once; the note starts with the stance and carries the reason"
+    "artifact_produced = the answer was delivered to what it answers (a refusal applied, a challenge shown to Prime, "
+    "a support recorded); 0 when it could not be delivered. Closes at once; the note starts with the stance and "
+    "carries the reason"
 )
 REPLY_BASIS = (
     "artifact_produced = the model returned a stance answer that parsed (a thought woken by a new Prime act, "
@@ -85,7 +80,6 @@ WOKEN_KEPT = 40
 # The answer's reason as an act note (orion/grammar/acts.py cuts notes at 500 characters).
 NOTE_REASON_CHARS = 300
 
-Arm = Literal["treated", "control"]
 AnswerSource = Literal["plan", "reply"]
 
 
@@ -110,7 +104,8 @@ class TargetV1(BaseModel):
 class AnswerRecordV1(BaseModel):
     """One answer the replica made, in its own state (never published as-is: see ``replies_view``)."""
 
-    model_config = ConfigDict(extra="forbid")
+    # ignore: a saved answer from before 2026-12-30 carries a field that is gone, and must still load.
+    model_config = ConfigDict(extra="ignore")
 
     answer_act_id: str
     prime_act_id: str
@@ -118,8 +113,7 @@ class AnswerRecordV1(BaseModel):
     target_id: str
     stance: Stance
     reason: str = Field(max_length=STANCE_REASON_MAX)
-    arm: Arm
-    # treated: did it reach its target; control: False (held back by design).
+    # Did it reach its target.
     delivered: bool = False
     delivery_note: str = ""
     about: str = ""
@@ -166,49 +160,33 @@ def signal_target(sig: object) -> TargetV1:
                     expires_at=getattr(sig, "expires_at", None))
 
 
-def draw_answer_arm(prime_act_id: str, stance: str, *, refusal_fraction: float, challenge_fraction: float) -> Arm:
-    """Deterministic per (Prime act, stance), so a retry draws the same arm. Support: always treated."""
-    if stance == "support":
-        return "treated"
-    fraction = refusal_fraction if stance == "refuse" else challenge_fraction
-    u = int(hashlib.sha256(f"curiosity-replica-holdback|{stance}|{prime_act_id}".encode("utf-8")).hexdigest()[:8],
-            16) / 0x100000000
-    return "control" if u < max(0.0, min(1.0, float(fraction))) else "treated"
-
-
-def answer_act(target: TargetV1, *, arm: Arm) -> ActV1:
+def answer_act(target: TargetV1) -> ActV1:
     """Keyed on Prime's act: one answer per Prime act, whatever the stance."""
     return build_act(
-        actor=ANSWER_ACTOR, verb="ask", key=f"answer:{target.prime_act_id}", signal_id="artifact_produced",
-        horizon_sec=ANSWER_HORIZON_SEC, basis=ANSWER_BASIS,
+        actor=ANSWER_ACTOR, verb="ask", key=f"answer:{target.prime_act_id}",
+        **act_signal_for("ask", ANSWER_ACTOR, horizon_sec=ANSWER_HORIZON_SEC, basis=ANSWER_BASIS),
         object_ref=(f"curiosity_focus:{target.target_id}" if target.kind == "focus"
                     else f"prime_signal:{target.target_id}"),
-        test_before=f"holdback:{arm}", parent_act_id=target.prime_act_id,
+        parent_act_id=target.prime_act_id,
     )
 
 
 def reply_act(thought_id: str, *, horizon_sec: float) -> ActV1:
     """The thought behind a reply (verb infer), like a plan's thought act."""
     return build_act(
-        actor=REPLICA_ACTOR, verb="infer", key=thought_id, signal_id="artifact_produced",
-        horizon_sec=float(horizon_sec) + REPLY_MARGIN_SEC, basis=REPLY_BASIS,
+        actor=REPLICA_ACTOR, verb="infer", key=thought_id,
+        **act_signal_for("infer", REPLICA_ACTOR, horizon_sec=float(horizon_sec) + REPLY_MARGIN_SEC, basis=REPLY_BASIS),
         object_ref=f"{REPLY_REF_PREFIX}{thought_id}",
     )
 
 
 def answer_note(record: AnswerRecordV1) -> str:
     """The answer act's close note: the stance first (the readout reads it), the reason, what happened."""
-    if record.arm == "control":
-        what = "held back (control): recorded, not applied" if record.stance == "refuse" else "held back (control): not shown to Prime"
-    elif record.stance == "support":
+    if record.stance == "support":
         what = "recorded"
     else:
         what = "delivered" if record.delivered else f"not delivered: {record.delivery_note or 'unknown'}"
     return f"{record.stance}: {record.reason[:NOTE_REASON_CHARS]} | {record.kind} {record.target_id} | {what}"
-
-
-def answer_produced(record: AnswerRecordV1) -> bool:
-    return True if record.arm == "control" or record.stance == "support" else bool(record.delivered)
 
 
 @dataclass(frozen=True)
@@ -253,7 +231,7 @@ def keep_answers(answers: Sequence[AnswerRecordV1], new: AnswerRecordV1) -> list
 
 
 def refusal_rate(answers: Sequence[AnswerRecordV1], *, window: int = REFUSAL_RATE_WINDOW) -> tuple[int, int]:
-    """(refusals, answers) over the last ``window`` answers, held-back ones included (they are answers)."""
+    """(refusals, answers) over the last ``window`` answers."""
     last = sorted(answers, key=lambda a: a.at)[-window:]
     return sum(1 for a in last if a.stance == "refuse"), len(last)
 
@@ -269,14 +247,11 @@ def refusal_rate_line(answers: Sequence[AnswerRecordV1]) -> str:
 
 
 def answer_lines(answers: Sequence[AnswerRecordV1], now: datetime, *, shown: int = 5) -> list[str]:
-    """The replica's own last answers, for its frames. Held-back ones are marked (the replica may know its own
-    draw: it changes nothing it could chase; Prime never sees them)."""
+    """The replica's own last answers, for its frames."""
     lines = [refusal_rate_line(answers)]
     for a in sorted(answers, key=lambda a: a.at, reverse=True)[:shown]:
         hours = max(0.0, (now - a.at).total_seconds() / 3600.0)
-        if a.arm == "control":
-            what = "held back at random (not applied, Prime not told)"
-        elif a.stance == "support":
+        if a.stance == "support":
             what = "recorded"
         else:
             what = "delivered" if a.delivered else f"not delivered ({a.delivery_note or 'unknown'})"
@@ -286,10 +261,10 @@ def answer_lines(answers: Sequence[AnswerRecordV1], now: datetime, *, shown: int
 
 
 def replies_view(answers: Sequence[AnswerRecordV1], now: datetime) -> CuriosityReplicaRepliesViewV1:
-    """What Prime hears: delivered challenges and refusals of the last 48 h. Never a held-back one."""
+    """What Prime hears: delivered challenges and refusals of the last 48 h."""
     out: list[CuriosityReplicaReplyV1] = []
     for a in sorted(answers, key=lambda a: a.at, reverse=True):
-        if a.arm != "treated" or not a.delivered or a.stance not in ("challenge", "refuse"):
+        if not a.delivered or a.stance not in ("challenge", "refuse"):
             continue
         if (now - a.at).total_seconds() > REPLIES_WINDOW_SEC:
             continue
@@ -330,8 +305,6 @@ __all__ = [
     "answer_blocker",
     "answer_lines",
     "answer_note",
-    "answer_produced",
-    "draw_answer_arm",
     "focus_target",
     "keep_answers",
     "prime_thought_act_id",

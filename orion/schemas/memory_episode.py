@@ -21,6 +21,11 @@ MEMORY_EPISODE_CLOSED_KIND = "memory.episode.closed.v1"
 
 EpisodeStatus = Literal["closed", "skipped"]
 
+# close_reason of an episode made of turns found after the conversation around them was already
+# closed (issue #5194). It is distilled late, so its memories must not count as newer than, and
+# retire, memories of things said since: the distiller skips the supersede check for it.
+CLOSE_MISSED_TURN = "late:missed_turn"
+
 
 class MemoryEpisodeClosedV1(BaseModel):
     """One shadow episode closed under boundary Rule 3.
@@ -53,10 +58,11 @@ class MemoryEpisodeClosedV1(BaseModel):
 # --- Stage 1 PR 2: the shadow distiller (memory.episode_distill) ---------------------------
 
 MEMORY_EPISODE_DISTILL_WORKFLOW = "memory.episode_distill"
-MEMORY_EPISODE_DISTILL_PROMPT_VERSION = "memory_episode_distill.v6"  # v6: Orion-initiated turns rendered ORION FIRST (2026-10-09)
+MEMORY_EPISODE_DISTILL_PROMPT_VERSION = "memory_episode_distill.v7"  # v7: each prompt is labelled by who said it (2026-12-30)
 
 Purpose = Literal["happened", "about_juniper", "orion_view", "follow_up"]
-Voice = Literal["juniper_said", "worked_out_together", "orion_thought", "orion_read", "orion_self_knowledge"]
+# someone_said: words that are not known to be Juniper's. Who said them is ``episode_memory.said_by``.
+Voice = Literal["juniper_said", "worked_out_together", "someone_said", "orion_thought", "orion_read", "orion_self_knowledge"]
 Channel = Literal[
     "chat", "reverie", "curiosity", "dream", "reading", "journal", "topic_model", "graphify", "legacy_crystallization"
 ]

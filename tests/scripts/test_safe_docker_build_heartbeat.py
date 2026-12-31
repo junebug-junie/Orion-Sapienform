@@ -119,6 +119,19 @@ def test_heartbeat_tags_claude_session_id_when_set(tmp_path: Path) -> None:
     assert '"session_id": "sess-docker-456"' in raw_events
 
 
+def test_a_preflight_writes_no_board_line(tmp_path: Path) -> None:
+    """A board "up" line means a real deploy: check_rebuild_log.py compares it with Juniper's yes."""
+    primary = _init_primary_repo(tmp_path, "orion-fake-service")
+    board = tmp_path / "agent-board.jsonl"
+    proc = subprocess.run(
+        ["sh", str(SCRIPT), "orion-fake-service", "up", "-d"],
+        cwd=primary, capture_output=True, text=True, timeout=30,
+        env={**os.environ, "ORION_AGENT_BOARD_PATH": str(board), "ORION_SAFE_BUILD_PREFLIGHT_ONLY": "1"},
+    )
+    assert proc.returncode == 0 and "preflight only" in proc.stderr
+    assert not board.exists()
+
+
 def test_never_fails_the_build_when_board_path_is_unwritable(tmp_path: Path) -> None:
     """The heartbeat is advisory-only -- an agent-board failure must never
     block a real deploy."""

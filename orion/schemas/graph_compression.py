@@ -13,7 +13,7 @@ class CompressionRegionV1(BaseModel):
     scope: Literal["episodic", "substrate"]
     kind: Literal["community", "hotspot", "contradiction"]
     summary: str
-    summary_kind: Literal["llm", "structural"]
+    summary_kind: Literal["structural"]
     salience: float
     trust_tier: str
     exemplar_ids: Annotated[list[str], Field(min_length=1)]

@@ -1517,7 +1517,7 @@ def test_model_written_future_created_at_is_overwritten_with_server_time(
     assert _tick(pipe, conn) is None
     after = datetime.now(timezone.utc)
 
-    stored = datetime.fromisoformat(conn.rows["finding:r1:x"]["handoff_json"]["created_at"])
+    stored = datetime.fromisoformat(conn.rows["finding:r1:x"]["handoff_json"]["created_at"].replace("Z", "+00:00"))
     assert before <= stored <= after
     nodes = list(store.snapshot().nodes.values())
     assert nodes, "concept node should materialize"
@@ -1525,7 +1525,7 @@ def test_model_written_future_created_at_is_overwritten_with_server_time(
         assert before <= node.temporal.observed_at <= after
     # The journal row sorts by the same server time, not the model's.
     (_, envelope), = bus.journal
-    assert before <= datetime.fromisoformat(envelope.payload["created_at"]) <= after
+    assert before <= datetime.fromisoformat(envelope.payload["created_at"].replace("Z", "+00:00")) <= after
 
 
 def test_stage1_prompt_no_longer_asks_the_model_for_created_at() -> None:
@@ -1593,3 +1593,33 @@ def test_short_real_page_still_counts(monkeypatch: pytest.MonkeyPatch) -> None:
     assert row["status"] == "done"
     (evidence,) = row["handoff_json"]["read_evidence"]
     assert evidence["content_chars"] == 202
+
+
+def test_an_experiment_hold_starts_no_new_read_but_polls_running_ones(monkeypatch) -> None:
+    """Issue #3291, Patch 5: an OFF block claims active seeds only; an operator's forced tick goes through."""
+    from orion.world_pulse_read.run_cap_hold import HOLD_REASON
+
+    asked: list[bool] = []
+    held = {"reason": HOLD_REASON}
+
+    async def _claim(conn, *, active_only=False, exclude=()):
+        asked.append(active_only)
+        return None
+
+    async def _hold(redis):
+        return held["reason"]
+
+    # The class's own module: other Hub tests reload scripts.*, so importing it here can give a second copy.
+    module = WorldPulseReadPipeline.tick.__globals__
+    monkeypatch.setitem(module, "claim_next_seed", _claim)
+    monkeypatch.setitem(module, "run_cap_hold_reason", _hold)
+    pipe = _pipeline(_FakeBus(), _FakeConn(), InMemorySubstrateGraphStore())
+    assert asyncio.run(pipe.tick()) == HOLD_REASON
+    assert asked and all(asked)
+    asked.clear()
+    asyncio.run(pipe.tick(force=True))
+    assert asked[0] is False
+    asked.clear()
+    held["reason"] = None
+    asyncio.run(pipe.tick())
+    assert asked[0] is False

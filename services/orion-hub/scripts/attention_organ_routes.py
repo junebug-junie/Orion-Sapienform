@@ -8,8 +8,8 @@ heartbeat-discrimination-design.md``:
 1. **The organ** -- ``orion-heartbeat``'s N-trajectory tensor-network
    dissipation ensemble (``/h1`` + ``/health``): dark seats, smear,
    organ distinctness, verdict, plus the older mean/std/bulk numbers,
-   intake/backpressure counters, and the real ``bus_synaptic``-driven
-   reheat inputs the dissipation loop last used.
+   intake/backpressure counters, and the live decay tuning. (The
+   ``bus_synaptic``-driven reheat was removed 2026-11-24, #3838.)
 2. **The consumer** -- AST/HOT's ``AttentionSelfModelV1``, read from the
    durable ``substrate_attention_self_model`` table that
    ``orion-substrate-runtime``'s ``_attention_self_model_tick()`` writes,
@@ -32,8 +32,7 @@ Acceptance Checks 1 and 3 ask for and which had no human-visible surface.
 copy of a constant that lives in another service. Ensemble verdict edges
 (``low_ratio`` silence floor, ``high_ratio`` redundant conjunct,
 ``std_mixed`` / ``std_redundant_max``, ``bulk_low`` / ``bulk_redundant_min``)
-and the reheat inputs (``raw_mean_abs_gap_zscore`` -> ``signal`` ->
-``reheat_prob``) are read from ``orion-heartbeat``'s own ``/health`` payload,
+and the decay tuning are read from ``orion-heartbeat``'s own ``/health`` payload,
 which reports the values that service actually used. Mean-ratio color bands
 are not the classifier — ``classify_ensemble_verdict()`` keys on std and
 bulk after the silence floor. A number this tab shows is a number some real
@@ -53,6 +52,7 @@ from sqlalchemy import create_engine, text
 
 from orion.graph.falkor_client import RedisGraphQueryClient
 from orion.substrate.attention_self_model import ACTIVE_INFERENCE_DOMAINS
+from orion.prediction.signal_history_sql import is_moved_signal_node
 from orion.substrate.prediction_error_freshness import (
     is_alarm_node,
     is_retired_prediction_error_node,
@@ -96,10 +96,12 @@ router = APIRouter(prefix="/api/attention-organ", tags=["attention-organ"])
 # `codebase` REMOVED 2026-11-13 (PE suite rebuild): a churn z, not a
 # forecast; node retired. Alarm nodes (cabinet, strain, street) are not
 # prediction-error domains and are skipped below (ALARM_NODE_IDS).
-KNOWN_PREDICTION_ERROR_DOMAINS: tuple[str, ...] = (
-    "biometrics",
-    "execution",
-)
+# `biometrics` REMOVED 2026-11-18 (step 6, #3575); successors
+# node:prediction.body_joint / .room_joint (family A joint surprise).
+# `execution` REMOVED 2026-11-24 (step 6, #3576), the last one; successors
+# node:prediction.chat_turn (more-steps bet) / node:prediction.body_joint. The
+# tuple is EMPTY: the panel shows no domain bars and the confidence reads unknown.
+KNOWN_PREDICTION_ERROR_DOMAINS: tuple[str, ...] = ()
 
 _NODE_ID_PREFIX = "node:substrate."
 
@@ -297,7 +299,9 @@ def build_domain_rows(
             continue
         # A retired node (2026-11: bus_synaptic, route) can linger in the
         # graph; its stored value is not a reading and is not shown.
-        if is_retired_prediction_error_node(node_id) or is_alarm_node(node_id):
+        # A moved signal node (alarms, Patch 2; the two cameras, Patch 3) is not a
+        # prediction-error domain: its prediction_error key is gone.
+        if is_retired_prediction_error_node(node_id) or is_alarm_node(node_id) or is_moved_signal_node(node_id):
             continue
         domain = node_id[len(_NODE_ID_PREFIX) :]
         raw_value = row.get("prediction_error")
@@ -362,7 +366,7 @@ def build_domain_rows(
     return out
 
 
-# How much the active-domain mean (3 domains since 2026-11) can move if exactly ONE active domain traverses
+# How much the active-domain mean (no domains since 2026-11-24, #3576) can move if exactly ONE active domain traverses
 # its full [0, 1] range between the row's write and this module's graph read:
 # 1.0 / len(ACTIVE_INFERENCE_DOMAINS). Confirmed live 2026-07-30 that this is
 # not hypothetical -- `execution` and `bus_synaptic` both swing between ~0 and

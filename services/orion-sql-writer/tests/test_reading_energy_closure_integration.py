@@ -56,7 +56,7 @@ CREATE TABLE substrate_action_outcomes (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(), baseline DOUBLE PRECISION NOT NULL,
     observed_after DOUBLE PRECISION NOT NULL, observed_delta DOUBLE PRECISION NOT NULL,
     predicted_delta DOUBLE PRECISION NOT NULL, prediction_error DOUBLE PRECISION NOT NULL,
-    surprise_nats DOUBLE PRECISION NOT NULL, posterior_mean DOUBLE PRECISION NOT NULL,
+    surprise_nats DOUBLE PRECISION NOT NULL, surprise_kind TEXT, posterior_mean DOUBLE PRECISION NOT NULL,
     posterior_variance DOUBLE PRECISION NOT NULL, posterior_n INTEGER NOT NULL,
     co_predictors INTEGER NOT NULL DEFAULT 0, latency_ms DOUBLE PRECISION, claim_upheld BOOLEAN,
     arm TEXT NOT NULL DEFAULT 'dispatched', baseline_bin SMALLINT NOT NULL DEFAULT 0,
@@ -79,6 +79,7 @@ CREATE TABLE world_pulse_read_seed (seed_id TEXT PRIMARY KEY, status TEXT NOT NU
 CREATE TABLE reading_durable_turn (seed_id TEXT NOT NULL, stage INTEGER NOT NULL, attempt INTEGER NOT NULL,
     run_id TEXT NOT NULL UNIQUE, request_json JSONB NOT NULL, consumed_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY (seed_id, stage, attempt));
+CREATE TABLE orion_biometrics_cluster (observed_at TIMESTAMPTZ PRIMARY KEY, measurements_by_node JSONB, measurements_proxied JSONB);
 CREATE TABLE orion_biometrics_summary (id VARCHAR PRIMARY KEY, "timestamp" VARCHAR NOT NULL, node VARCHAR,
     measurements JSONB);
 CREATE TABLE energy_cost_accrued (interval_start TIMESTAMPTZ NOT NULL, marginal_usd_per_kwh DOUBLE PRECISION,

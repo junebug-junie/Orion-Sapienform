@@ -3,9 +3,11 @@ from __future__ import annotations
 import importlib
 from uuid import uuid4
 
+import httpx
 import pytest
 
 from orion.mind.v1 import MindHandoffBriefV1, MindRunResultV1
+from orion.schemas.mind.artifact import MindRunArtifactV1
 from orion.schemas.thought import HubAssociationBundleV1, StanceReactRequestV1
 
 
@@ -173,3 +175,33 @@ async def test_enrichment_passes_utterance_origin_to_selector(monkeypatch):
     thought = await bl.run_stance_react(request, bus=None, cortex_client=client)
     assert captured.get("utterance_origin") == "orion"
     assert thought.imperative == "Stay present with Juniper."
+
+
+@pytest.mark.asyncio
+async def test_a_mind_timeout_is_stored_as_a_failed_run(monkeypatch):
+    """Issue #5295: the turn goes on without coloring, and the run leaves one row that says it timed out."""
+    monkeypatch.setenv("ORION_THOUGHT_MIND_ENRICHMENT_ENABLED", "true")
+    monkeypatch.setenv("ORION_THOUGHT_MIND_ARTIFACT_PUBLISH_ENABLED", "true")
+    import app.settings as s
+    importlib.reload(s)
+    import app.mind_enrichment as me
+    importlib.reload(me)
+    import app.bus_listener as bl
+    importlib.reload(bl)
+
+    def _timeout(request):
+        raise httpx.ReadTimeout("", request=request)
+
+    monkeypatch.setattr(me, "_mind_transport", lambda: httpx.MockTransport(_timeout))
+    published = []
+
+    class _Bus:
+        async def publish(self, channel, envelope):
+            published.append((channel, envelope))
+
+    assert await bl._maybe_build_mind_coloring(_request(), bus=_Bus()) is None
+    [(channel, envelope)] = published
+    row = MindRunArtifactV1.model_validate(envelope.payload)
+    assert channel == "orion:mind:artifact" and row.correlation_id == "corr-1"
+    assert (row.ok, row.error_code) == (False, "mind_http_timeout")
+    assert row.result_jsonb["timing_ms_by_phase"]["caller_waited_ms"] >= 0

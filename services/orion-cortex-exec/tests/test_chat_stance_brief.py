@@ -127,6 +127,13 @@ def test_parse_chat_stance_brief_and_fallback() -> None:
     )
     assert parsed is not None
     assert parsed.user_intent == "help"
+    assert parsed.needs_self_model_check is False
+
+    flagged = parse_chat_stance_brief(
+        '{"conversation_frame":"identity_emergence","user_intent":"help","self_relevance":"x","juniper_relevance":"y","active_identity_facets":[],"active_growth_axes":[],"active_relationship_facets":[],"social_posture":[],"reflective_themes":[],"active_tensions":[],"dream_motifs":[],"response_priorities":["direct"],"response_hazards":[],"answer_strategy":"DirectAnswer","stance_summary":"short","needs_self_model_check":"true"}'
+    )
+    assert flagged is not None
+    assert flagged.needs_self_model_check is True
 
     fb = fallback_chat_stance_brief({"user_message": "can you help"})
     assert fb.answer_strategy == "DirectAnswer"

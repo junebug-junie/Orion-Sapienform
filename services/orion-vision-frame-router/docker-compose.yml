@@ -24,8 +24,8 @@ services:
       - VISION_ORGAN_GRAMMAR_ENABLED=${VISION_ORGAN_GRAMMAR_ENABLED:-false}
       - VISION_ORGAN_WINDOW_SEC=${VISION_ORGAN_WINDOW_SEC:-60.0}
     volumes:
-      - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}/services/orion-vision-frame-router/app:/app/app
-      - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}/orion:/app/orion
+      - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}/services/orion-vision-frame-router/app:/app/app:ro
+      - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}/orion:/app/orion:ro
       - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}/config/vision_frame_router.yaml:/app/config/vision_frame_router.yaml:ro
       - /mnt/telemetry/vision/frames:/mnt/telemetry/vision/frames:ro
     networks:

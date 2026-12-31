@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from orion.schemas.temporal_self import STANCE_CUE_MAX_CHARS
 from orion.temporal_self import sources as S
 from orion.temporal_self.arcs import advance_clock, drain_closed_days, fold, initial_state
@@ -278,3 +280,49 @@ def test_stance_cue_drops_company_after_a_crash():
     rows = [row("present", at(0), None)]
     assert "been here" in _cue(rows, at(20)).text
     assert "been here" not in _cue(rows, at(0) + timedelta(seconds=1501)).text
+
+
+# --------------------------------------------------------------------------- two room cameras (the laptop, 2026-12-22)
+
+
+def test_the_laptop_going_dark_leaves_the_office_arc_active():
+    s = fold(initial_state(), events=evs([
+        row("present", at(0), "absent"), row("present", at(5), "absent", stream="carbon"),
+        row("unknown", at(12), "present", stream="carbon")]))
+    office, laptop = company(s)
+    assert (office.subject_ref, office.status) == ("cam0", "open")
+    assert (laptop.subject_ref, laptop.status, laptop.closed_reason) == ("carbon", "closed", "source_stale")
+    assert s.active["company"] == office.arc_id
+
+
+def test_one_sit_down_seen_by_two_cameras_keeps_its_first_start():
+    """The laptop sits on her office desk: opening it, or either camera losing her for a moment, must not
+    restart the "since" Orion says."""
+    rows = [row("present", at(0), "absent"), row("present", at(10), "absent", stream="carbon"),
+            row("recent", at(14), "present", stream="carbon"), row("present", at(15), "recent", stream="carbon"),
+            row("recent", at(16), "present"), row("present", at(17), "recent")]
+    for n in range(1, len(rows) + 1):
+        assert "has been here since 09:00" in _cue(rows[:n], at(18)).text, n
+    # The office camera loses her: the laptop's own stretch speaks, with its own start.
+    rows.append(row("absent", at(19), "present"))
+    assert "has been in front of the laptop since 09:10" in _cue(rows, at(20)).text
+
+
+@pytest.mark.parametrize("minute", range(6))
+def test_midnight_does_not_hand_the_since_to_the_other_camera(minute):
+    """Both stretches restart at midnight, a tie; arc ids are hashes, so several start minutes are tried."""
+    late = datetime(2026, 10, 10, 5, 40 + minute, tzinfo=timezone.utc)  # 23:4x local
+    past = datetime(2026, 10, 10, 6, 1, tzinfo=timezone.utc)
+    rows = [row("present", late, "absent"), row("present", late + timedelta(minutes=5), "absent", stream="carbon")]
+    assert "has been here since before midnight" in _cue(rows, past).text
+    for stream in ("carbon", "cam0"):
+        rows += [row("recent", past, "present", stream=stream),
+                 row("present", past + timedelta(seconds=20), "recent", stream=stream)]
+        past += timedelta(minutes=1)
+        assert "has been here since before midnight" in _cue(rows, past).text, stream
+
+
+def test_the_laptop_is_never_called_here():
+    s = fold(initial_state(), events=evs([row("present", at(0), "absent", stream="carbon")]))
+    cue = project_stance_cue(build_frame(s, at(3)), at(3))
+    assert "has been in front of the laptop since 09:00" in cue.text and "has been here" not in cue.text

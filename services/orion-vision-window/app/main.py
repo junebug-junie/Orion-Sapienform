@@ -26,6 +26,7 @@ from orion.schemas.vision import (
     VisionWindowResultPayload,
 )
 
+from orion.vision.stream_ids import BODY_CAR_STREAM_ID
 from .projection import (
     build_window_payload,
     is_caption_only,
@@ -41,6 +42,8 @@ from .caption_gate import CaptionGate
 from .fixtures import FixtureTracker
 from .recovery_store import RecoveryStore
 from .presence import PresenceRegistry, write_snapshot_to_postgres, write_transitions_to_postgres
+from .room_arrival_coordinator import RoomArrivalCoordinator
+from .room_arrival_events import build_room_arrival_bundle_item
 from .scene_belief import SceneBeliefRegistry
 from .settings import Settings
 
@@ -51,21 +54,23 @@ def _source_ref() -> ServiceRef:
     return ServiceRef(name=settings.SERVICE_NAME, version=settings.SERVICE_VERSION)
 
 
-def _person_boxes(items: List[Tuple[VisionArtifactPayload, float]]) -> List[Tuple[float, List[List[float]]]]:
-    """(artifact time, [person box, ...]) per artifact, for app/fixtures.py."""
-    out: List[Tuple[float, List[List[float]]]] = []
+def _person_boxes(items: List[Tuple[VisionArtifactPayload, float]]) -> List[Tuple[float, List[List[float]], List[bool]]]:
+    """(artifact time, [person box, ...], [has a face, ...]) per artifact, for
+    app/fixtures.py. A face restarts a prop run on a room camera."""
+    out: List[Tuple[float, List[List[float]], List[bool]]] = []
     for art, ts in items:
         objs = (art.outputs.objects or []) if art.outputs else []
-        boxes = [[float(v) for v in o.box_xyxy] for o in objs
-                 if str(o.label or "").strip().lower() == "person" and len(o.box_xyxy or []) == 4]
-        out.append((float(ts), boxes))
+        people = [o for o in objs if str(o.label or "").strip().lower() == "person" and len(o.box_xyxy or []) == 4]
+        out.append((float(ts), [[float(v) for v in o.box_xyxy] for o in people],
+                    [o.face_score is not None or bool(o.face_embedding) for o in people]))
     return out
 
 
 # Additive VisionCropV1 keys, dropped while None so a writer whose schema
 # predates them (extra="forbid") keeps accepting every crop it can store.
 _OPTIONAL_CROP_KEYS = ("face_embedding", "face_score", "face_thumb_ref",
-                       "embedding_model_id", "osnet_embedding", "osnet_model_id")
+                       "embedding_model_id", "osnet_embedding", "osnet_model_id",
+                       "adaface_embedding", "adaface_model_id", "adaface_norm", "adaface_face_px", "adaface_face_prob")
 
 
 def _crop_payload(obs: Any) -> Dict[str, Any]:
@@ -167,6 +172,8 @@ class WindowService:
             min_sec=settings.VISION_STATIONARY_MIN_SEC,
             iou=settings.VISION_STATIONARY_IOU,
             max_gap_sec=settings.VISION_STATIONARY_MAX_GAP_SEC,
+            room_streams=settings.VISION_STATIONARY_ROOM_STREAMS,
+            room_min_sec=settings.VISION_STATIONARY_ROOM_MIN_SEC,
         )
         self._caption_gate = CaptionGate(
             streams=settings.WINDOW_CAPTION_GATE_STREAMS,
@@ -177,6 +184,8 @@ class WindowService:
             stationary_iou=settings.VISION_STATIONARY_IOU,
             stationary_max_gap_sec=settings.VISION_STATIONARY_MAX_GAP_SEC,
             stationary_streams=settings.WINDOW_STATIONARY_STREAMS,
+            stationary_room_streams=settings.VISION_STATIONARY_ROOM_STREAMS,
+            stationary_room_min_sec=settings.VISION_STATIONARY_ROOM_MIN_SEC,
         )
         self._presence_registry = PresenceRegistry(
             grace_sec=settings.WINDOW_PRESENCE_GRACE_SEC,
@@ -187,6 +196,7 @@ class WindowService:
             unknown_after_sec=settings.STALE_AFTER_MS / 1000.0,
             keepalive_sec=settings.VISION_PRESENCE_KEEPALIVE_SEC,
         )
+        self._room_arrival = RoomArrivalCoordinator.from_settings(settings)
         # Background presence writes, tracked so they cannot be GC'd mid-flight
         # (asyncio.create_task holds only a weak reference -- same reasoning
         # as orion-vision-host's liveness alert task).
@@ -206,6 +216,8 @@ class WindowService:
         self._m_caption_gate_rejected: Dict[str, int] = {}
         self._m_caption_events_published = 0
         self._m_caption_events_failed = 0
+        self._m_room_arrival_published = 0
+        self._m_room_arrival_failed = 0
 
     def _recovery_url(self) -> str:
         return (settings.VISION_WINDOW_RECOVERY_REDIS_URL or settings.ORION_BUS_URL).strip()
@@ -328,6 +340,11 @@ class WindowService:
             logger.warning(f"[WINDOW] Invalid artifact payload: {e}")
             return
         sk = stream_key_from_artifact(payload)
+        # The body car's own view: orion-body-roam already reads it, and what is in it changes because Orion
+        # drives. It is not a room, so no window, scene inventory, presence or person crop comes from it.
+        if sk == BODY_CAR_STREAM_ID:
+            logger.debug(f"[WINDOW] body_car_artifact skip artifact={payload.artifact_id}")
+            return
         logger.debug(f"[WINDOW] ingest accepted stream={sk} artifact={payload.artifact_id}")
         self._m_ingest += 1
         async with self._buffer_lock:
@@ -484,6 +501,62 @@ class WindowService:
                 self._flush_presence_transitions()
             await asyncio.sleep(0.25)
 
+    async def _maybe_publish_room_arrival(
+        self,
+        stream_id: str,
+        *,
+        identity_hint: Optional[Dict[str, Any]],
+        now: float,
+        correlation_id: UUID,
+        causality_chain: List[Any],
+    ) -> None:
+        if not settings.VISION_ROOM_ARRIVAL_EVENTS_ENABLED:
+            return
+        snapshot = self._presence_registry.current_snapshot(stream_id)
+        if snapshot is None:
+            return
+        tracker = self._presence_registry.tracker(stream_id)
+        try:
+            event, narrative, verdict = self._room_arrival.maybe_fire(
+                stream_id,
+                snapshot,
+                tracker,
+                now=now,
+                identity_hint=identity_hint,
+                correlation_id=str(correlation_id),
+            )
+            if event is None:
+                if verdict.reason not in ("ok",):
+                    logger.debug(
+                        f"[WINDOW] room_arrival_gate stream={stream_id} reason={verdict.reason}"
+                    )
+                return
+            env_room = BaseEnvelope(
+                kind="vision.room.arrival.v1",
+                source=_source_ref(),
+                correlation_id=correlation_id,
+                causality_chain=[*causality_chain],
+                payload=event.model_dump(mode="json"),
+            )
+            await self.bus.publish(settings.CHANNEL_ROOM_ARRIVAL_EVENTS_PUB, env_room)
+            item = build_room_arrival_bundle_item(event, narrative=narrative or "someone came into the room")
+            env_ve = BaseEnvelope(
+                kind="vision.event.bundle",
+                source=_source_ref(),
+                correlation_id=correlation_id,
+                causality_chain=[*causality_chain],
+                payload=VisionEventPayload(events=[item]).model_dump(mode="json"),
+            )
+            await self.bus.publish(settings.CHANNEL_CAPTION_EVENTS_PUB, env_ve)
+            self._m_room_arrival_published += 1
+            logger.info(
+                f"[WINDOW] room_arrival_published stream={stream_id} event_id={event.event_id} "
+                f"channel={settings.CHANNEL_ROOM_ARRIVAL_EVENTS_PUB} reason={verdict.reason}"
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._m_room_arrival_failed += 1
+            logger.warning(f"[WINDOW] room_arrival_publish_failed stream={stream_id} err={exc}")
+
     async def _publish_caption_events(
         self,
         accepted: List[Dict[str, Any]],
@@ -587,6 +660,11 @@ class WindowService:
             payload = payload.model_copy(
                 update={"summary": {**(payload.summary or {}), "caption_gate": caption_gate_stats}}
             )
+        fixture_only = self._caption_gate.fixture_only_labels(stream_id)
+        if fixture_only:
+            summary = dict(payload.summary or {})
+            summary["evidence"] = {**(summary.get("evidence") or {}), "fixture_only_labels": fixture_only}
+            payload = payload.model_copy(update={"summary": summary})
         identity_hint: Optional[Dict[str, Any]] = None
         identity_confidence: Optional[str] = None
         if settings.WINDOW_BELIEF_ENABLED and settings.WINDOW_IDENTITY_ENABLED:
@@ -676,6 +754,14 @@ class WindowService:
                 self._m_recovery_fail += 1
 
         cid = _corr_uuid(correlation_id)
+        if settings.WINDOW_BELIEF_ENABLED and looked and settings.WINDOW_PRESENCE_ENABLED:
+            await self._maybe_publish_room_arrival(
+                stream_id,
+                identity_hint=identity_hint,
+                now=window_end,
+                correlation_id=cid,
+                causality_chain=causality_chain,
+            )
         envelope = BaseEnvelope(
             kind="vision.window",
             source=_source_ref(),
@@ -1068,6 +1154,12 @@ def build_heartbeat_chassis() -> HeartbeatOnly:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global heartbeat_chassis
+    from orion.postgres.dsn import require_nonempty
+
+    require_nonempty(settings.POSTGRES_URI, "VISION_WINDOW_PG_DSN", "orion_vision_window")
+    from app.presence import assert_service_login
+
+    await asyncio.to_thread(assert_service_login, settings.POSTGRES_URI, "orion_vision_window")
     await service.start()
     try:
         heartbeat_chassis = build_heartbeat_chassis()

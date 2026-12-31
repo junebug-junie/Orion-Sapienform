@@ -63,6 +63,8 @@ _DEP_SOURCE_EXCLUDED_TOPS = frozenset({"", _ORION_DIR})
 # image never runs them).
 _SERVICE_OFFLINE_DIRS = frozenset({"tests", "evals"})
 
+_SERVICE_TESTS = "service tests (no auto rebuild)"
+
 MODE_BUILD = "build"
 MODE_RECREATE = "recreate"
 
@@ -782,6 +784,72 @@ def _path_matches_prefix(path: str, prefix: str) -> bool:
     return path == normalized or path.startswith(f"{normalized}/")
 
 
+def apply_start_before(services: list[str], start_before: dict[str, list[str]]) -> list[str]:
+    """Reorder so each ``start_before`` key comes before the services it lists (when both rebuild).
+
+    Stable: services not named keep their sorted place. A cycle raises, so a bad mapping fails
+    loudly instead of planning a deploy that cannot come up.
+    """
+    present = set(services)
+    after: dict[str, set[str]] = {s: set() for s in services}  # s -> services that must come first
+    for first, thens in (start_before or {}).items():
+        for then in thens or []:
+            if first in present and then in present:
+                after[then].add(first)
+    out: list[str] = []
+    placed: set[str] = set()
+    pending = list(services)
+    while pending:
+        for svc in pending:
+            if after[svc] <= placed:
+                out.append(svc)
+                placed.add(svc)
+                pending.remove(svc)
+                break
+        else:
+            raise RuntimeError(f"start_before has a cycle among: {', '.join(pending)}")
+    return out
+
+
+def blocked_by_predecessor(
+    service: str,
+    failed: list[str],
+    start_before: dict[str, list[str]],
+    planned: list[str] | None = None,
+) -> str:
+    """Why ``service`` must not start, or "" when it may.
+
+    A ``start_before`` key has to be up before the services it names. If it
+    failed, those stay down, and so do theirs. A failure that is not in the
+    mapping (pageindex) blocks nobody. Issue #5451.
+
+    ``planned`` is every service this run deploys. A block passes on only
+    through a service that is one of them: a failed docker-door holds the
+    governor, but it does not hold Hub in a run that leaves the governor alone.
+    Without ``planned`` every link passes the block on.
+    """
+    down = {s for s in failed if s}
+    in_plan = None if planned is None else {s for s in planned if s}
+    blocked: dict[str, str] = {}
+    changed = True
+    while changed:
+        changed = False
+        for first, laters in (start_before or {}).items():
+            if first not in down and first not in blocked:
+                continue
+            if first not in down and in_plan is not None and first not in in_plan:
+                continue
+            why = first if first in down else blocked[first]
+            for later in laters or []:
+                if later and later not in down and later not in blocked:
+                    blocked[later] = why
+                    changed = True
+    pred = blocked.get(service, "")
+    if not pred:
+        return ""
+    return f"start_before predecessor {pred} failed"
+
+
 def resolve_affected_services(
     paths: list[str],
     repo_root: Path | None = None,
@@ -792,7 +860,7 @@ def resolve_affected_services(
         try:
             import yaml  # type: ignore  # noqa: F401
         except ImportError as exc:
-            # Without the mapping every skip/fleet-wide rule vanishes and a
+            # Without the mapping every skip/reader rule vanishes and a
             # channels.yaml edit would rebuild the whole COPY-orion fleet.
             raise RuntimeError(f"PyYAML is required to read {_MAPPING_PATH.name}") from exc
     mapping = _load_yaml(_MAPPING_PATH)
@@ -800,7 +868,6 @@ def resolve_affected_services(
     orion_copy_services = set(services_copying_orion(str(root)))
     contract_raw = mapping.get("contract_paths")
     contract_prefixes = list(["orion/bus/", "orion/schemas/"] if contract_raw is None else contract_raw)
-    fleet_wide_paths: dict[str, str] = mapping.get("fleet_wide_paths") or {}
     hops_raw = mapping.get("orion_import_hops")
     import_hops = 1 if hops_raw is None else int(hops_raw)
     data_readers: dict[str, list[str]] = mapping.get("orion_data_readers") or {}
@@ -810,8 +877,10 @@ def resolve_affected_services(
     skip_exact = set(mapping.get("skip_exact") or [])
     migration_globs: list[str] = list(mapping.get("hand_applied_migration_globs") or [])
     rebuild_only: dict[str, list[str]] = mapping.get("service_rebuild_only") or {}
+    tests_read_live: list[str] = list(mapping.get("service_tests_read_live") or [])
     script_services: dict[str, list[str]] = mapping.get("script_services") or {}
     orion_extra: dict[str, list[str]] = mapping.get("orion_package_extra_services") or {}
+    start_before: dict[str, list[str]] = mapping.get("start_before") or {}
     dep_sources = build_dependency_sources(str(root))
     own_dep_sources = build_dependency_sources(str(root), include_own=True)
 
@@ -830,6 +899,15 @@ def resolve_affected_services(
         # rules: config/ is skipped for the generic rule but is exactly what
         # Dockerfiles COPY (config/vision_zones.yaml, PR #2677).
         hits = [d for d in dependency_hits(path, dep_sources) if d.service in known_services]
+        # A folder COPY such as `COPY services/<svc> /app` puts the tests in the image, but no running service reads
+        # them. Only a source that names the tests themselves counts (2026-12-24: one test file restarted two services).
+        is_service_test = (
+            path.startswith(f"{_SERVICES_DIR}/")
+            and _is_test_path(tuple(path.split("/")))
+            and not any(_path_matches_prefix(path, p) for p in tests_read_live)
+        )
+        if is_service_test:
+            hits = [d for d in hits if _is_test_path(tuple(d.prefix.split("/")))]
         dep_reason = ""
         if hits:
             for dep in hits:
@@ -852,10 +930,6 @@ def resolve_affected_services(
             note("repo metadata (no runtime rebuild)", skip=True)
             continue
 
-        if path in fleet_wide_paths:
-            note(f"read by every bus service; not auto-rebuilt ({fleet_wide_paths[path]})", skip=True)
-            continue
-
         matched_skip = False
         for prefix in skip_prefixes:
             if _path_matches_prefix(path, prefix):
@@ -870,6 +944,12 @@ def resolve_affected_services(
             continue
 
         owner = _service_from_path(path)
+        if is_service_test and not any(
+            d.service == owner and _is_test_path(tuple(d.prefix.split("/")))
+            for d in dependency_hits(path, own_dep_sources)
+        ):
+            note(_SERVICE_TESTS, skip=True)
+            continue
         is_migration = any(_glob_match(path, g) for g in migration_globs)
         only = rebuild_only.get(owner or "")
         outside_only = (
@@ -1016,7 +1096,7 @@ def resolve_affected_services(
 
     if allowlist is not None:
         host_filtered_out = sorted(svc for svc in known_affected if svc not in allowlist)
-        filtered = sorted(svc for svc in known_affected if svc in allowlist)
+        filtered = apply_start_before(sorted(svc for svc in known_affected if svc in allowlist), start_before)
         return ResolveResult(
             services=filtered,
             skipped=sorted(set(skipped)),
@@ -1032,7 +1112,7 @@ def resolve_affected_services(
         )
 
     excludes = _load_excludes(root)
-    filtered = sorted(svc for svc in known_affected if svc not in excludes)
+    filtered = apply_start_before(sorted(svc for svc in known_affected if svc not in excludes), start_before)
     return ResolveResult(
         services=filtered,
         skipped=sorted(set(skipped)),
@@ -1370,6 +1450,13 @@ def _emit_host_summary(result: ResolveResult) -> None:
         )
 
 
+def tests_only_services(result: ResolveResult, repo_root: Path) -> list[str]:
+    """Services this host deploys whose tests changed and that nothing else in the change rebuilds."""
+    owners = {_service_from_path(p) for p in result.skipped if result.reasons.get(p) == _SERVICE_TESTS} - {None}
+    here = owners & set(result.host_allowlist) if result.host_allowlist else owners - _load_excludes(repo_root)
+    return sorted(here - set(result.services))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", help="Git ref before the merge/pull (default: ORIG_HEAD, MERGE_HEAD, …)")
@@ -1423,12 +1510,48 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--repo-root", type=Path, default=_REPO_ROOT, help="Repo root (for tests)")
     parser.add_argument(
+        "--predecessor-block",
+        metavar="SERVICE",
+        help="Print why SERVICE must not start when a start_before predecessor is in --failed",
+    )
+    parser.add_argument(
+        "--failed",
+        nargs="*",
+        default=[],
+        help="With --predecessor-block: services that already failed or were skipped this run",
+    )
+    parser.add_argument(
+        "--planned",
+        nargs="*",
+        default=None,
+        help="With --predecessor-block: every service this run deploys. A block passes on only through these",
+    )
+    parser.add_argument(
+        "--start-order",
+        nargs="+",
+        metavar="SERVICE",
+        help="Print these services one per line in start_before order and exit",
+    )
+    parser.add_argument(
         "--host",
         help="Mesh host name override (default: ORION_MESH_HOST, .env NODE_NAME, hostname)",
     )
     args = parser.parse_args(argv)
 
     repo_root = args.repo_root.resolve()
+
+    if args.predecessor_block:
+        raw = (_load_yaml(repo_root / "scripts" / "service_rebuild_paths.yaml").get("start_before") or {})
+        order = {str(k): [str(x) for x in (v or [])] for k, v in raw.items()} if isinstance(raw, dict) else {}
+        reason = blocked_by_predecessor(args.predecessor_block, list(args.failed or []), order, args.planned)
+        if reason:
+            print(reason)
+        return 0
+
+    if args.start_order:
+        raw = _load_yaml(repo_root / "scripts" / "service_rebuild_paths.yaml").get("start_before") or {}
+        print("\n".join(apply_start_before(list(dict.fromkeys(args.start_order)), raw)))
+        return 0
 
     if args.pool_held_services:
         # Exit 3 = "cannot tell what the pool owns here": the shell must not plain-`up` the stack.
@@ -1540,6 +1663,13 @@ def main(argv: list[str] | None = None) -> int:
         recreate = set(result.recreate)
         for svc in result.services:
             print(f"{svc}\t{MODE_RECREATE if svc in recreate else MODE_BUILD}")
+        # For the deploy log: which services keep an image with older tests in it.
+        note_file = os.environ.get("ORION_PLAN_TESTS_ONLY_FILE")
+        if note_file:
+            try:
+                Path(note_file).write_text(" ".join(tests_only_services(result, repo_root)))
+            except OSError as exc:   # a full /tmp must not stop the deploy
+                print(f"rebuild_affected_services: WARNING: no tests-only note: {exc}", file=sys.stderr)
     elif args.list_only:
         for svc in result.services:
             print(svc)

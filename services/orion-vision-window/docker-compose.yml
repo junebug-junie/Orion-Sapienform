@@ -28,10 +28,12 @@ services:
       - WINDOW_BELIEF_EXIT_VOTES=${WINDOW_BELIEF_EXIT_VOTES:-0}
       - WINDOW_CROP_OBSERVATIONS_ENABLED=${WINDOW_CROP_OBSERVATIONS_ENABLED:-true}
       - WINDOW_STATIONARY_STREAMS=${WINDOW_STATIONARY_STREAMS-walkway}
+      - VISION_STATIONARY_ROOM_STREAMS=${VISION_STATIONARY_ROOM_STREAMS-cam0}
+      - VISION_STATIONARY_ROOM_MIN_SEC=${VISION_STATIONARY_ROOM_MIN_SEC:-7200}
       - VISION_STATIONARY_MIN_SEC=${VISION_STATIONARY_MIN_SEC:-1800}
       - VISION_STATIONARY_IOU=${VISION_STATIONARY_IOU:-0.5}
       - VISION_STATIONARY_MAX_GAP_SEC=${VISION_STATIONARY_MAX_GAP_SEC:-300}
-      - WINDOW_CAPTION_GATE_STREAMS=${WINDOW_CAPTION_GATE_STREAMS-walkway,doorbell,cam0}
+      - WINDOW_CAPTION_GATE_STREAMS=${WINDOW_CAPTION_GATE_STREAMS-walkway,doorbell,cam0,carbon}
       - WINDOW_CAPTION_GATE_LABELS=${WINDOW_CAPTION_GATE_LABELS:-person,dog,bicycle,stroller,vehicle,package,mail truck}
       - WINDOW_CAPTION_GATE_MIN_SCORE=${WINDOW_CAPTION_GATE_MIN_SCORE:-0.25}
       - WINDOW_CAPTION_MAX_AGE_SEC=${WINDOW_CAPTION_MAX_AGE_SEC:-20}
@@ -41,11 +43,8 @@ services:
 
       # Presence writes go straight to Postgres (not via the bus + sql-writer,
       # unlike every other write this service makes) -- see app/presence.py.
-      # Deliberately NOT loaded from this service's own .env: pulled from the
-      # ROOT .env's already-correct POSTGRES_URI via compose interpolation, so
-      # this can never drift from what every other service actually connects
-      # to.
-      - POSTGRES_URI=${POSTGRES_URI}
+      # Own role orion_vision_window. Not the root .env POSTGRES_URI (that URL is the superuser).
+      - POSTGRES_URI=${VISION_WINDOW_PG_DSN}
       - WINDOW_PRESENCE_ENABLED=${WINDOW_PRESENCE_ENABLED:-true}
       - WINDOW_PRESENCE_GRACE_SEC=${WINDOW_PRESENCE_GRACE_SEC:-120.0}
       - WINDOW_PRESENCE_WRITE_MIN_INTERVAL_SEC=${WINDOW_PRESENCE_WRITE_MIN_INTERVAL_SEC:-5.0}

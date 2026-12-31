@@ -46,7 +46,8 @@ def _routes_called(monkeypatch, *, trigger="user_turn", origin=None, turn_route=
 
 
 def _calls(monkeypatch, *, trigger="user_turn", origin=None, turn_route="metacog_turn",
-           phase_routes=("metacog", "metacog", "metacog"), session_id=None, gpu_lease=None) -> list[dict]:
+           phase_routes=("metacog", "metacog", "metacog"), session_id=None, gpu_lease=None,
+           background_metacog=True) -> list[dict]:
     from app.engine import run_mind
     from app.llm_client import FakeMindLLMClient, set_llm_client_override
     from app.settings import settings
@@ -63,6 +64,7 @@ def _calls(monkeypatch, *, trigger="user_turn", origin=None, turn_route="metacog
         run_mind(
             MindRunRequestV1(correlation_id=str(uuid4()), trigger=trigger, utterance_origin=origin,
                              session_id=session_id, gpu_lease=gpu_lease,
+                             background_metacog=background_metacog,
                              snapshot_inputs={"user_text": "hello"},
                              policy=MindRunPolicyV1(n_loops_max=1, wall_time_ms_max=60_000)),
             router_profiles_dir=_CONFIG_DIR, snapshot_max_bytes=512_000, mind_settings=settings,
@@ -160,6 +162,14 @@ def test_unheld_turn_carries_no_hold(monkeypatch) -> None:
     calls = _calls(monkeypatch, origin="juniper")
     assert [c["route"] for c in calls] == ["metacog_turn"] * 3
     assert all(c["context"].gpu_lease is None for c in calls)
+
+
+def test_every_phase_context_carries_the_background_metacog_flag(monkeypatch) -> None:
+    """Issue #4131: a round-up's Mind run says background_metacog=False; every phase context must carry it,
+    because the metacog trigger reads it from the context."""
+    assert all(c["context"].background_metacog is False
+               for c in _calls(monkeypatch, origin="orion", background_metacog=False))
+    assert all(c["context"].background_metacog is True for c in _calls(monkeypatch, origin="orion"))
 
 
 def test_bus_client_sends_the_hold_as_gateway_option(monkeypatch) -> None:

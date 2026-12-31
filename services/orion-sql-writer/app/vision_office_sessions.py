@@ -1,6 +1,7 @@
 """Office sessions (2026-11-05, office camera design PR #3127 step B).
 
-Each visit to a room camera (``cam0``, the office) becomes ONE row in
+Each visit to a room camera (``cam0``, the office; since 2026-12-22 also ``carbon``,
+the laptop webcam, which opens no cards: ``asks: false`` in config/vision_zones.yaml) becomes ONE row in
 ``vision_office_session``: when it began and ended, who was probably there, and
 an ordered timeline of what they did. Two consumers in this patch:
 
@@ -31,6 +32,14 @@ away from the household. A lone stranger therefore reads "probably Juniper":
 that is the prior's known limit, and the label says "(probably)", never a bare
 name.
 
+Since 2026-12-23 the visit's faces check that guess (``app/visit_faces.py``): they are compared with the
+person's own labelled pictures. A match reads "Juniper (from the face)". Faces that are clearly not
+theirs take the guess away: "someone I don't know". Anything between leaves "(probably)".
+
+``who`` is about the whole visit: its head count is the most people the visit ever held. While the visit is
+open, ``who.now`` says the same thing about the last ten minutes only (``who_now``), and that is what chat
+reads. ``who.face_changes`` keeps each time the "now" verdict changed.
+
 Pure functions first, then the database cycle. No LLM: the timeline is the
 captions' own words with the "The person in the image is" opener removed.
 """
@@ -46,12 +55,16 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
+from app.visit_faces import FITS, HOLD_FOR, MISFIT, NEWEST, UNSURE, FaceRead, clearly_not
+from orion.vision.room_visit import BASIS_WORDS, LOOK
+
 logger = logging.getLogger("sql-writer.vision_office_sessions")
 
 TABLE = "vision_office_session"
 OFFICE_LOCK_KEY = 0x0A1C_0051
 # Words for the place a room stream looks at ("Juniper (probably) in the office").
-PLACE_WORDS = {"cam0": "the office"}
+# The laptop travels, so its words name the laptop, never a room.
+PLACE_WORDS = {"cam0": "the office", "carbon": "front of the laptop"}
 # evidence_refs marker on a "Who is this?" ask opened by this rule: its own daily
 # cap counts these, and the slow street rule's cap (ASKED_TODAY_SQL) skips them.
 OFFICE_RULE_REF = "rule:office_session"
@@ -108,10 +121,12 @@ def build_spans(rows: Iterable[Mapping[str, Any]], now: Optional[datetime] = Non
       closing row): it ends at its last row, ``end_reason = 'stale'``.
 
     A stretch whose opening row is before the rows given is not a visit here (its start is
-    unknown), and a keepalive with no open visit opens nothing."""
+    unknown), and a keepalive with no open visit opens nothing. So ``recent`` -> ``present`` opens a
+    visit only once the rows given show the room empty or dark (``_fold_presence`` opens one always)."""
     out: List[Span] = []
     cur: Optional[Span] = None
     left_at: Optional[datetime] = None   # the 'recent' row: when the person was last seen
+    seen_empty = False                   # so what comes next did not begin before the rows given
     for r in rows:
         to_state, frm, t = r.get("to_state"), r.get("from_state"), r.get("occurred_at")
         ref = str(r.get("transition_id") or "")
@@ -125,7 +140,10 @@ def build_spans(rows: Iterable[Mapping[str, Any]], now: Optional[datetime] = Non
             cur.ended_at, cur.end_reason = cur.last_seen_at, "producer_restart"
             out.append(cur)
             cur, left_at = None, None
+        seen_empty = seen_empty or frm in (None, "absent", "unknown") or to_state in ("absent", "unknown")
         if to_state == "present":
+            if cur is None and frm == "recent" and not seen_empty:
+                continue   # back from the grace period: this visit opened before the rows given
             if cur is None:
                 cur = Span(session_id=f"{r.get('presence_id')}-{ref}", stream_id=str(r.get("presence_id")),
                            started_at=t, last_seen_at=t, refs=[ref])
@@ -196,8 +214,9 @@ def caption_time(row: Mapping[str, Any]) -> Optional[datetime]:
 
 
 def build_timeline(captions: Iterable[Mapping[str, Any]]) -> List[dict]:
-    """Captions (any order) -> [{"at", "text", "repeats", "event_id"}], oldest first, consecutive
-    repeats (same phrase, case-insensitive) folded into one entry with a count."""
+    """Captions (any order) -> [{"at", "last_at", "text", "repeats", "event_id"}], oldest first,
+    consecutive repeats (same phrase, case-insensitive) folded into one entry with a count and the time
+    of the last one (``last_at``: Hub's office reach-out measures an open visit to it)."""
     rows = []
     for c in captions:
         text_ = caption_phrase(c.get("narrative"))
@@ -209,8 +228,9 @@ def build_timeline(captions: Iterable[Mapping[str, Any]]) -> List[dict]:
     for at, eid, text_ in rows:
         if out and out[-1]["text"].casefold() == text_.casefold():
             out[-1]["repeats"] += 1
+            out[-1]["last_at"] = at.isoformat()
             continue
-        out.append({"at": at.isoformat(), "text": text_, "repeats": 1, "event_id": eid})
+        out.append({"at": at.isoformat(), "last_at": at.isoformat(), "text": text_, "repeats": 1, "event_id": eid})
     return out[:TIMELINE_CAP]
 
 
@@ -263,8 +283,7 @@ class Record:
     ruled_out: frozenset = frozenset()   # casefolded names Juniper said it is not
 
 
-BASIS_WORDS = {"named": "", "matched": " (matched)", "prior": " (probably)", "likely": " (maybe)"}
-_RANK = {"named": 0, "matched": 1, "prior": 2, "likely": 3}
+_RANK = {"named": 0, "matched": 1, "face": 2, "prior": 3, "likely": 4}
 
 
 def _dominant(prior: Mapping[str, float], dominance: float) -> Optional[str]:
@@ -274,7 +293,7 @@ def _dominant(prior: Mapping[str, float], dominance: float) -> Optional[str]:
 
 def who_of_session(records: Sequence[Record], *, peak_people: Optional[int], props: int = 0,
                    prior: Optional[Mapping[str, float]] = None, dominance: float = 0.5,
-                   known_names: Iterable[str] = ()) -> dict:
+                   known_names: Iterable[str] = (), face: str = UNSURE) -> dict:
     """Who was probably in the visit.
 
     Each unnamed record is classified: a name Juniper gave (``named``), a confident album match
@@ -288,6 +307,11 @@ def who_of_session(records: Sequence[Record], *, peak_people: Optional[int], pro
     someone). The prior covers ONE head that no name or stranger explains: two people in view never
     read as two "probably Juniper"s, and a lone stranger record is not also "probably Juniper".
     Unknown people = (any stranger record ? 1 : 0) + the heads still unexplained.
+
+    ``face``: what the visit's faces say about the prior's person (``visit_faces``). ``fits`` turns the
+    "(probably)" into "(from the face)". ``misfit`` takes the guess away, but only from a lone head: with
+    two people in view the faces may be the other one's. A name Juniper gave, a confident album match and
+    a "that is not them" from her all outrank it.
     """
     spelled = {str(k).strip().casefold(): str(k).strip() for k in (prior or {}) if str(k).strip()}
     prior = {str(k).strip().casefold(): float(v) for k, v in (prior or {}).items() if str(k).strip()}
@@ -295,6 +319,13 @@ def who_of_session(records: Sequence[Record], *, peak_people: Optional[int], pro
     # person in the album (a known person, even if not usually here, is not "someone I don't know").
     household = set(prior) | {str(n).strip().casefold() for n in known_names if str(n).strip()}
     dominant = _dominant(prior, dominance)
+    # Heads: the most people in one window, less stationary people. A session exists because the
+    # presence state machine saw someone, so at least one (also when no window was read).
+    heads = max(1, int(peak_people) - max(0, int(props))) if peak_people is not None else 1
+    not_them = dominant if face == MISFIT and heads == 1 else None
+    if not_them is not None:
+        dominant = None
+    look = "face" if face == FITS else "prior"
     # casefolded name -> (rank, display name, individual ids)
     people: Dict[str, List[Any]] = {}
     strangers: List[str] = []
@@ -322,17 +353,14 @@ def who_of_session(records: Sequence[Record], *, peak_people: Optional[int], pro
                 # The prior's guess is not evidence: it may fill one head below, never a head
                 # a name or a stranger already explains.
                 covered.append(r.individual_id)
-            elif g in household:
+            elif g in household and g != not_them:
                 add(r.guess, "likely", r.individual_id)
             else:
                 strangers.append(r.individual_id)
-        elif dominant is not None and dominant not in r.ruled_out:
+        elif (dominant or not_them) is not None and (dominant or not_them) not in r.ruled_out:
             covered.append(r.individual_id)
         else:
             strangers.append(r.individual_id)
-    # Heads: the most people in one window, less stationary people. A session exists because the
-    # presence state machine saw someone, so at least one (also when no window was read).
-    heads = max(1, int(peak_people) - max(0, int(props))) if peak_people is not None else 1
     # A stranger record is one unknown head (several stranger records may be one split person).
     stranger_heads = 1 if strangers else 0
     unassigned: List[str] = []
@@ -340,12 +368,14 @@ def who_of_session(records: Sequence[Record], *, peak_people: Optional[int], pro
         # The prior covers ONE head nobody else explains: the prior-guessed and not-yet-guessed
         # records, or a person in view with no record at all (visits before the office crop
         # pipeline, PR #3125). Spelled as the config spells it.
-        add(spelled[dominant], "prior", None)
+        add(spelled[dominant], look, None)
         for iid in covered:
-            add(spelled[dominant], "prior", iid)
+            add(spelled[dominant], look, iid)
     elif dominant is not None and dominant in people:
+        if look == "face":   # their name came from a weaker clue ("maybe"): the face says it better
+            add(spelled[dominant], look, None)
         for iid in covered:   # the same name already stands for a head: these records are probably it
-            add(spelled[dominant], "prior", iid)
+            add(spelled[dominant], look, iid)
     else:
         unassigned = list(covered)   # every head is explained; these are split records of those people
     by_count = max(0, heads - len(people) - stranger_heads)
@@ -364,14 +394,16 @@ def who_of_session(records: Sequence[Record], *, peak_people: Optional[int], pro
         "people": [{"name": p[1], "basis": p[0], "individual_ids": sorted(p[2])} for p in ordered],
         "unknown": unknown,
         # Why someone is unknown: "count" (more people in one window than names), "evidence" (a
-        # record's own scores point outside the household, or nothing can cover it), or both.
-        "unknown_reason": "+".join(w for w, on in (("count", by_count > 0), ("evidence", bool(strangers))) if on) or None,
+        # record's own scores point outside the household, or nothing can cover it), "face" (the faces
+        # are not the person the prior names); joined with "+".
+        "unknown_reason": "+".join(w for w, on in (("count", by_count > 0), ("evidence", bool(strangers)),
+                                                   ("face", not_them is not None and unknown > 0)) if on) or None,
         "stranger_ids": sorted(strangers),
         "unassigned_ids": sorted(unassigned),
         "peak_people": peak_people,
         "props": int(props),
         "records": len(records),
-        "prior_dominant": dominant,
+        "prior_dominant": dominant or not_them,
     }
 
 
@@ -424,7 +456,7 @@ def office_ask_question(*, place: str, started_at: datetime, ended_at: Optional[
 
 @dataclass(frozen=True)
 class OfficeSessionsConfig:
-    streams: Tuple[str, ...] = ("cam0",)
+    streams: Tuple[str, ...] = ("cam0", "carbon")
     settle_sec: float = 660.0
     lookback_hours: float = 24.0
     ask_daily_cap: int = 4
@@ -485,7 +517,7 @@ def _records(conn, stream: str, lo: datetime, hi: datetime) -> Tuple[List[Record
 
     rows = conn.execute(text(
         "SELECT s.individual_id, s.sighting_id, s.started_at, s.ended_at, s.stationary AS s_stat, "
-        "i.label, i.stationary AS i_stat "
+        "i.label "
         "FROM vision_individual_sighting s JOIN vision_individual i USING (individual_id) "
         "WHERE s.stream_id = :s AND s.started_at <= :hi AND s.ended_at >= :lo AND i.kind = ANY(:k) "
         "ORDER BY s.started_at"), {"s": stream, "lo": lo, "hi": hi, "k": list(PEOPLE_KINDS)}).fetchall()
@@ -493,7 +525,12 @@ def _records(conn, stream: str, lo: datetime, hi: datetime) -> Tuple[List[Record
     stationary: set[str] = set()
     sightings: Dict[str, List[Tuple]] = {}
     for r in rows:
-        if r.s_stat or r.i_stat:
+        # The sighting's own flag only. The individual's flag is its state as of
+        # its newest crop: on a room camera it stays True after a person who sat
+        # still leaves, until they are seen again, and would drop their whole
+        # visit (#3614 review). became_stationary already back-flags the
+        # sightings a prop run covered.
+        if r.s_stat:
             stationary.add(r.individual_id)
             continue
         moving.setdefault(r.individual_id, r.label)
@@ -553,6 +590,7 @@ def _peak(conn, stream: str, lo: datetime, hi: datetime) -> Tuple[Optional[int],
 # per window (orion-vision-window projection.py), so one frame with a doubled box, a mirror or a monitor
 # would otherwise read as a second person and open a card about Juniper's own crop.
 CROWDED_MIN_WINDOWS = 2
+FACE_CHANGES_CAP = 50
 
 
 def sustained_peak(counts: Sequence[int], min_windows: int = CROWDED_MIN_WINDOWS) -> int:
@@ -572,7 +610,7 @@ def _stored(conn, stream: str, lo: datetime) -> Dict[str, dict]:
     from sqlalchemy import text
 
     return {r.session_id: dict(r._mapping) for r in conn.execute(text(
-        f"SELECT session_id, status, ask_id FROM {TABLE} WHERE stream_id = :s AND started_at >= :lo"),
+        f"SELECT session_id, status, ask_id, who, updated_at FROM {TABLE} WHERE stream_id = :s AND started_at >= :lo"),
         {"s": stream, "lo": lo - timedelta(seconds=PRE_SLACK_SEC)})}
 
 
@@ -595,9 +633,106 @@ OFFICE_ASKED_TODAY_SQL = (
 )
 
 
+def face_of_visit(conn, stream: str, lo: datetime, hi: datetime, prior: Mapping[str, float],
+                  tz: ZoneInfo, cache: Optional[dict] = None, now: bool = False, held: bool = False) -> Optional[FaceRead]:
+    """What the faces of [lo, hi] say about the person this camera's prior names, or None when there is
+    nobody to ask about or the read failed (logged; the visit then keeps its "(probably)"). ``cache``
+    holds the album for one pass: it is read only when a visit has enough faces. ``now``: the stricter
+    reading of who is here now (``visit_faces.read_now``)."""
+    from app import visit_faces as vf
+    from app.vision_person_model import PRIOR_DOMINANCE
+
+    person = _dominant({str(k).strip(): float(v) for k, v in (prior or {}).items() if str(k).strip()}, PRIOR_DOMINANCE)
+    if person is None or not (_present(conn, "vision_crop_observation") and _present(conn, "vision_person_exemplar")):
+        return None
+    cache = {} if cache is None else cache
+    try:
+        with conn.begin_nested():   # a failed read must not spoil the pass's transaction
+            faces, last_at = vf.visit_faces(conn, stream, lo, hi)
+            if len(faces) >= vf.MIN_FACES and "album" not in cache:
+                cache["album"] = vf.load_face_album(conn, tz)
+            newest: list = []
+            for span in (vf.NEWEST, vf.NEWEST_MAX) if now and len(faces) >= vf.MIN_FACES else ():
+                if len(newest) < vf.MIN_FACES:
+                    newest = vf.visit_faces(conn, stream, max(lo, hi - span), hi)[0]
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("office_visit_face_read_failed stream=%s error=%s: %s", stream, type(exc).__name__, exc)
+        return None
+    album = cache.get("album") or {}
+    return vf.read_now(faces, newest, person, album, last_at, held) if now else vf.read_visit(faces, person, album, last_at)
+
+
+def _reading(read: FaceRead) -> dict:
+    """The reading behind the words, so a wrong one can be traced. Never the vectors."""
+    def r3(x: Optional[float]) -> Optional[float]:
+        return None if x is None else round(x, 3)
+
+    return {"verdict": read.verdict, "faces": read.faces, "last_at": read.last_at, "score": r3(read.score),
+            "lead": r3(read.lead), "newest": r3(read.newest), "newest_lead": r3(read.newest_lead), "album": read.album}
+
+
+def _stored_who(prev: Optional[Mapping[str, Any]]) -> dict:
+    who = (prev or {}).get("who")
+    if isinstance(who, str):
+        try:
+            who = json.loads(who)
+        except ValueError:
+            who = None
+    return who if isinstance(who, dict) else {}
+
+
+def still_here(records: Sequence[Record], sightings: Mapping[str, Sequence[Tuple]], now: datetime,
+               *, misfit: bool, usual: Optional[str]) -> List[Record]:
+    """The records without a name whose person seems to have left: somebody else was sighted NEWEST later, or the
+    faces are not theirs and they were not seen in the last NEWEST. The faces are only ever compared with ``usual``
+    (the camera's usual person), so they say nothing against anybody else's name. A bare name carries no hedge,
+    so it must be about whoever sits there now."""
+    ends = {iid: max(s[2] for s in rows) for iid, rows in sightings.items() if rows}
+    newest = max(ends.values(), default=now)
+
+    def left(r: Record) -> bool:
+        if not ((r.label and r.label.strip()) or (r.guess and r.band == "accept")):
+            return False
+        at, name = ends.get(r.individual_id), (r.label or "").strip() or (r.guess or "").strip()
+        not_theirs = misfit and usual is not None and name.casefold() == usual.strip().casefold()
+        return at is None or newest - at > NEWEST or (not_theirs and now - at > NEWEST)
+
+    return [r for r in records if not left(r)]
+
+
+def who_now(conn, span: Span, now: datetime, prior: Mapping[str, float], tz: ZoneInfo, known: Sequence[str],
+            cache: Optional[dict], prev: Optional[Mapping[str, Any]]) -> dict:
+    """``who_of_session`` over the last LOOK of an open visit: the records, the head count and the faces of
+    those minutes only. Two people an hour ago are not two people now, and a name given to somebody not seen
+    for ten minutes does not cover whoever sits there."""
+    from app.vision_person_model import PRIOR_DOMINANCE
+
+    lo = max(span.started_at - timedelta(seconds=PRE_SLACK_SEC), now - LOOK)
+    last = _stored_who(prev).get("now")
+    last = last if isinstance(last, dict) else {}
+    before = last.get("face") or {}
+    full_at = datetime.fromisoformat(str(before["full_at"])) if before.get("full_at") else None
+    held = before.get("verdict") == FITS and full_at is not None and now - full_at <= HOLD_FOR
+    records, props, sightings = _records(conn, span.stream_id, lo, now)
+    peak, _ = _peak(conn, span.stream_id, lo, now)
+    read = face_of_visit(conn, span.stream_id, lo, now, prior, tz, cache, now=True, held=held)
+    # Three newest faces are enough to take a bare name back. The office has never had the eight a misfit needs.
+    records = still_here(records, sightings, now, usual=_dominant(prior or {}, PRIOR_DOMINANCE),
+                         misfit=read is not None and clearly_not(read.verdict, read.newest, read.newest_lead))
+    who = who_of_session(records, peak_people=peak, props=props, prior=prior, dominance=PRIOR_DOMINANCE,
+                         known_names=known, face=read.verdict if read else UNSURE)
+    out = {k: who[k] for k in ("text", "unknown", "unknown_reason", "peak_people", "prior_dominant")}
+    out["people"] = [{"name": p["name"], "basis": p["basis"]} for p in who["people"]]
+    if read is not None:
+        out["face"] = {**_reading(read), "full_at": now if read.full else full_at,
+                       "held": read.verdict == FITS and not read.full}
+    return out
+
+
 def compute_session(conn, span: Span, now: datetime, cfg: OfficeSessionsConfig,
-                    prior: Mapping[str, float]) -> Tuple[dict, List[Record], Dict[str, List[Tuple]], Dict[str, bool]]:
-    """Read the visit's rows and build the row to store (no write)."""
+                    prior: Mapping[str, float], cache: Optional[dict] = None,
+                    prev: Optional[Mapping[str, Any]] = None) -> Tuple[dict, List[Record], Dict[str, List[Tuple]], Dict[str, bool]]:
+    """Read the visit's rows and build the row to store (no write). ``prev``: the row stored last pass."""
     end = span.ended_at or now
     lo = span.started_at - timedelta(seconds=PRE_SLACK_SEC)
     hi = end + timedelta(seconds=POST_SLACK_SEC)
@@ -606,8 +741,36 @@ def compute_session(conn, span: Span, now: datetime, cfg: OfficeSessionsConfig,
     peak, crowded = _peak(conn, span.stream_id, lo, hi)
     from app.vision_person_model import PRIOR_DOMINANCE
 
+    tz, known, cache = ZoneInfo(cfg.local_tz), album_names(conn), {} if cache is None else cache
+    read = face_of_visit(conn, span.stream_id, lo, hi, prior, tz, cache)
+    changes = list(_stored_who(prev).get("face_changes") or [])
+    not_them = bool(_stored_who(prev).get("face_misfit_seen"))
+    fit_seen = bool(_stored_who(prev).get("face_fit_seen"))
+    here = None
+    if span.ended_at is None:
+        here = who_now(conn, span, now, prior, tz, known, cache, prev)
+        verdict, newest, lead = ((here.get("face") or {}).get(k) for k in ("verdict", "newest", "newest_lead"))
+        not_them = not_them or clearly_not(verdict, newest, lead)
+        fit_seen = fit_seen or verdict == FITS
+        if verdict is not None and (not changes or changes[-1].get("verdict") != verdict):
+            changes.append({"at": now, **{k: here["face"][k] for k in ("verdict", "score", "lead", "newest", "newest_lead")}})
+    face = read.verdict if read else UNSURE
+    if face == FITS and (not_them or not fit_seen):
+        # The closed row is what the day keeps. Minutes that were clearly somebody else's are in this average
+        # too, so it may not make the whole visit hers. Nor may it say more than any minute of the visit did.
+        face = UNSURE
     who = who_of_session(records, peak_people=peak, props=props, prior=prior, dominance=PRIOR_DOMINANCE,
-                         known_names=album_names(conn))
+                         known_names=known, face=face)
+    if read is not None:
+        who["face"] = _reading(read)
+    if here is not None:
+        who["now"] = here
+    if not_them:
+        who["face_misfit_seen"] = True
+    if fit_seen:   # its own flag: face_changes keeps only the last FACE_CHANGES_CAP
+        who["face_fit_seen"] = True
+    if changes:
+        who["face_changes"] = changes[-FACE_CHANGES_CAP:]
     place = PLACE_WORDS.get(span.stream_id, f"view of {span.stream_id}")
     overlap = {iid: _overlaps(s, crowded) for iid, s in sightings.items()}
     settled = span.ended_at is not None and now >= span.ended_at + timedelta(seconds=cfg.settle_sec)
@@ -641,14 +804,14 @@ def open_office_ask(conn, row: dict, records: Sequence[Record], overlap: Mapping
     its own daily cap (``ask_daily_cap``), the shared cooldown and "no picture, no ask"."""
     from sqlalchemy import text
 
-    from app.ask_bind import open_camera_ask
+    from app.ask_bind import cards_blocked, no_ask_streams, open_camera_ask
     from app.vision_individuals import (
         _NOT_ASKED_SQL, SOURCE_KIND_INDIVIDUAL, _images, _sighting_rows, local_day_start, remaining_ask_budget,
     )
     from orion.schemas.ask import OrionAskV1
 
     who = row["_who"]
-    if int(who["unknown"]) <= 0 or cfg.ask_daily_cap <= 0:
+    if int(who["unknown"]) <= 0 or cfg.ask_daily_cap <= 0 or cards_blocked() or row["stream"] in no_ask_streams():
         return None
     tz = ZoneInfo(cfg.local_tz)
     asked = conn.execute(text(OFFICE_ASKED_TODAY_SQL), {"d": local_day_start(now, tz),
@@ -699,6 +862,7 @@ def run_office_sessions(conn, now: datetime, cfg: OfficeSessionsConfig, icfg,
                "office_unknown_sessions": 0, "office_asks_opened": 0}
     opened: List[dict] = []
     lo = now - timedelta(hours=cfg.lookback_hours)
+    cache: dict = {}
     for stream in cfg.streams:
         stored = _stored(conn, stream, lo)
         for span in build_spans(_transitions(conn, stream, lo, now), now=now):
@@ -706,7 +870,8 @@ def run_office_sessions(conn, now: datetime, cfg: OfficeSessionsConfig, icfg,
             prev = stored.get(span.session_id)
             if prev is not None and prev["status"] == "closed":
                 continue
-            row, records, sightings, overlap = compute_session(conn, span, now, cfg, prior_by_stream.get(stream) or {})
+            row, records, sightings, overlap = compute_session(conn, span, now, cfg, prior_by_stream.get(stream) or {},
+                                                             cache, prev)
             order = ask_candidates(records, row["_who"], overlap) + [
                 r.individual_id for r in records if r.label and r.label.strip()]
             row["imgs"] = json.dumps(_session_images(conn, order, now, icfg))

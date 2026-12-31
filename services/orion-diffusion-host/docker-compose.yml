@@ -63,6 +63,11 @@ services:
     # CUDA_VISIBLE_DEVICES above scopes the container to one physical
     # device; this patch is the first one that actually loads a model onto
     # it. See README.md "Node/port/GPU assignment".
+    # `runtime: nvidia` is what puts the GPU on systemd's device list for this
+    # container. Without it, the next `systemctl daemon-reload` on the host takes
+    # the GPU away while the container keeps running (issue #5345). Gate:
+    # tests/test_compose_gpu_runtime.py.
+    runtime: nvidia
     gpus: all
 
     ports:

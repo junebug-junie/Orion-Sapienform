@@ -34,14 +34,20 @@ from orion.schemas.attention_frame import (
 from orion.schemas.attention_candidate import (
     NO_ATTENTION_CONSUMER_NODE_IDS,
     PERCEPTION_WALKWAY_NODE_ID,
+    WORLD_PLAY_SOURCE_ID,
     WORLD_READING_SOURCE_ID,
     world_first_fenced,
 )
 from orion.substrate.prediction_error_freshness import is_alarm_node, missing_input_reason
+from orion.substrate.signal_history import (
+    SIGNAL_KIND_SCENE_CHANGE,
+    SIGNAL_VALUE_KEY,
+    node_signal_value,
+    signal_kind_for,
+)
 from orion.substrate.attention.common import compact, stable_id
 from orion.substrate.attention.policy import select_actions
 from orion.substrate.attention.scoring import build_open_loops, merge_signals
-from orion.substrate.attention.verdicts import load_terminal_verdict_loop_ids
 
 _TRUTHY = {"1", "true", "yes", "on"}
 
@@ -125,7 +131,11 @@ def _node_salience(metadata: dict[str, Any]) -> tuple[float, str]:
     if reason is not None:
         kind = "prediction_error" if str(reason).startswith("prediction_error") else "pressure"
     else:
-        kind = "prediction_error" if _f("prediction_error") > 0.0 else "pressure"
+        kind = (
+            "prediction_error"
+            if _f("prediction_error") > 0.0 or _f(SIGNAL_VALUE_KEY) > 0.0
+            else "pressure"
+        )
     return pressure, kind
 
 
@@ -154,6 +164,9 @@ def substrate_pressure_signals(
             if kind == "prediction_error" and is_alarm_node(node_id):
                 # Same rule as world_first_signals: an alarm's seed is a firing.
                 kind = "alarm"
+            elif kind == "prediction_error" and signal_kind_for(node_id) == SIGNAL_KIND_SCENE_CHANGE:
+                # A camera's seed is camera scene change, not a prediction error (PE retire Patch 3).
+                kind = "scene_change"
             label = compact(str(getattr(node, "label", "") or node_id), 120)
             if not label:
                 continue
@@ -169,7 +182,9 @@ def substrate_pressure_signals(
                     signal_id=stable_id("substrate-signal", f"{node_id}|{kind}"),
                     source="substrate_broadcast",
                     target_text=label,
-                    target_type_hint="anomaly" if kind in ("prediction_error", "alarm") else "concept",
+                    target_type_hint=(
+                        "anomaly" if kind in ("prediction_error", "alarm", "scene_change") else "concept"
+                    ),
                     signal_kind=f"substrate_{kind}",
                     salience=salience,
                     confidence=confidence,
@@ -201,6 +216,7 @@ def build_substrate_attention_frame(
     event_decay: bool = True,
     pe_history_by_node_id: Mapping[str, Sequence[tuple[datetime, float]]] | None = None,
     sustain: bool = True,
+    feeling: Any = None,
 ) -> AttentionFrameV1:
     """One workspace competition over the substrate graph.
 
@@ -225,6 +241,11 @@ def build_substrate_attention_frame(
     (``provenance["borda_salience"]``). A calm tick has NO winner
     (``selected_action`` is the "none" action, ``attended_node_ids`` empty).
     Every candidate's verdict is traced in ``frame.debug["world_first"]``.
+
+    ``feeling`` (``AROUSAL_SPELL_ATTENTION_ENABLED``, world-first only; an
+    ``orion.feeling.shift.FeelingNow``): what it holds back, and who would have
+    won without it, is traced in ``frame.debug["world_first"]["feeling"]``.
+    None = no feeling is read and nothing is traced.
 
     ``world_first=False`` is the previous competition exactly: winner by
     Borda over ``dynamic_pressure``, and ``magnitude_by_node_id`` (attached
@@ -254,6 +275,7 @@ def build_substrate_attention_frame(
             limit=max_signals,
             pe_history_by_node_id=pe_history_by_node_id,
             sustain=sustain,
+            feeling=feeling,
         )
     else:
         signals = substrate_pressure_signals(nodes, min_salience=min_salience, limit=max_signals)
@@ -266,22 +288,8 @@ def build_substrate_attention_frame(
         direct_turn=False,
         stale_thread_active=False,
         max_open=max_open,
-        # Substrate broadcast is rung-3's continuous re-broadcast, the exact
-        # path a resolved/dismissed loop was found live still winning
-        # indefinitely (2026-07-14 investigation). Excludes those loops
-        # entirely rather than down-weighting them -- see
-        # orion.substrate.attention.verdicts. Not wired into the chat-scoped
-        # build_open_loops() caller (attention_frame.py): that path is
-        # per-turn and ephemeral, and this fix is scoped to the workspace
-        # competition that actually dominated indefinitely.
-        #
-        # `now=resolved_now` threads this tick's own timestamp into the TTL
-        # check (verdicts.py's VERDICT_EXCLUSION_TTL_HOURS) instead of letting
-        # it read the wall clock separately -- keeps "now" internally
-        # consistent with this frame's own generated_at, and this was the
-        # exact seam a resolved-forever exclusion was found live still
-        # blocking a loop 2026-08-19 with no way to lapse.
-        verdict_lookup=lambda ids: load_terminal_verdict_loop_ids(ids, now=resolved_now),
+        # A human Resolve/Dismiss has no say here (Juniper, 2026-12-15: "I don't want my view to
+        # matter"). Attention winner design, patch 2.
     )
     if magnitude_by_node_id:
         _attach_magnitudes(open_loops, magnitude_by_node_id)
@@ -331,6 +339,7 @@ def world_first_signals(
     event_decay: bool = True,
     pe_history_by_node_id: Mapping[str, Sequence[tuple[datetime, float]]] | None = None,
     sustain: bool = True,
+    feeling: Any = None,
 ) -> tuple[list[AttentionSignalV1], dict[str, Any], dict[str, float]]:
     """World-first candidates -> eligible workspace signals, plus the trace.
 
@@ -378,7 +387,9 @@ def world_first_signals(
             if world_first_fenced(node_id):
                 continue
             metadata = dict(getattr(node, "metadata", None) or {})
-            if node_id.startswith(PREDICTION_ERROR_NODE_PREFIXES) and metadata.get("prediction_error") is not None:
+            # A moved alarm (PE retire Patch 2) carries signal_value, not prediction_error: it
+            # stays a candidate. Its stale prediction_error key is never read.
+            if node_id.startswith(PREDICTION_ERROR_NODE_PREFIXES) and node_signal_value(node_id, metadata) is not None:
                 absent = None
                 if node_id == PERCEPTION_NODE_ID:
                     absent = perception_absent_reason(
@@ -417,6 +428,11 @@ def world_first_signals(
             continue
     candidates.extend(external_candidates)
     ranking = yield_reading_to_chat(rank_candidates(candidates))
+    felt = None
+    if feeling is not None:
+        from orion.feeling.shift import apply_to_ranking
+
+        felt = apply_to_ranking(ranking, feeling)
 
     signals: list[AttentionSignalV1] = []
     scores: dict[str, float] = {}
@@ -440,6 +456,8 @@ def world_first_signals(
         driver = (
             "world_activity" if node is None
             else "alarm" if is_alarm_node(cand.source_id)
+            # A camera competes on its scene change, not as a prediction error (PE retire Patch 3).
+            else "scene_change" if signal_kind_for(cand.source_id) == SIGNAL_KIND_SCENE_CHANGE
             else "prediction_error"
         )
         world_evidence = getattr(cand, "evidence", None)
@@ -459,7 +477,7 @@ def world_first_signals(
                     [cand.source_id]
                     + (
                         [str(ref) for ref in cand.evidence_refs if str(ref) != cand.source_id]
-                        if cand.source_id == WORLD_READING_SOURCE_ID
+                        if cand.source_id in (WORLD_READING_SOURCE_ID, WORLD_PLAY_SOURCE_ID)
                         else []
                     )
                     + [str(t) for t in metadata.get("contributing_turn_ids") or []]
@@ -483,6 +501,8 @@ def world_first_signals(
         )
     trace = ranking.trace()
     trace["uncalibrated"] = sorted(uncalibrated)[:24]
+    if felt is not None:
+        trace["feeling"] = felt
     return signals[: max(1, limit)], trace, scores
 
 

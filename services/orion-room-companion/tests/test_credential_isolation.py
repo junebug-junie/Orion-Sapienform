@@ -59,7 +59,7 @@ def test_subprocess_env_strips_api_key_and_fcc_gateway_vars():
     ANTHROPIC_API_KEY would open a second pay-per-token billing relationship
     instead of reusing the subscription. ANTHROPIC_BASE_URL and
     ANTHROPIC_AUTH_TOKEN are what orion-hub's FCC lane sets
-    (fcc_claude_bridge.py) to point `claude` at a LOCAL gateway -- inheriting
+    (orion/harness/fcc_motor.py) to point `claude` at a LOCAL gateway -- inheriting
     either would make the room produce fluent text that is not Claude at all,
     the hardest failure here to notice by eye.
     """

@@ -31,12 +31,17 @@ ENV IS_SANDBOX=1
 # exactly like a bad credential until versions were compared directly. `apt
 # list --installed nodejs` in a shell inside the built image is the fast way
 # to notice this recurring, since there's no error at build time either way.
+#
+# Pinned since 2026-12-16 (issue #5243). Without a pin, only Docker's build cache kept
+# this at 2.1.239. 2.1.348 ignores a changed --append-system-prompt on a resumed
+# session, and app/main.py sends that prompt on every turn. Before raising the pin,
+# check that a resumed turn follows a changed prompt.
 RUN apt-get update && \
     apt-get install -y --no-install-recommends curl ca-certificates gnupg && \
     mkdir -p /etc/apt/keyrings && \
     curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && \
     apt-get install -y --no-install-recommends nodejs && \
-    npm install -g @anthropic-ai/claude-code && \
+    npm install -g @anthropic-ai/claude-code@2.1.239 && \
     apt-get purge -y --auto-remove gnupg && \
     rm -rf /var/lib/apt/lists/*
 

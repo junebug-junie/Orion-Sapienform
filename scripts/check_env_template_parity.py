@@ -52,33 +52,15 @@ service configured differently from its own contract.
 """
 from __future__ import annotations
 
-import json
 import os
 import shlex
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sync_local_env_from_example import main_worktree_root, parse_kv  # noqa: E402
+from sync_local_env_from_example import main_worktree_root, parse_kv, structured_value as _structured  # noqa: E402
 
 MAX_REPORTED = 8
-
-
-def _structured(raw: str):
-    """Parse a value as a JSON list/object, or return None.
-
-    Tolerates the single-quote wrapping the templates document for shell safety.
-    """
-    s = raw.strip()
-    if len(s) >= 2 and s[0] == s[-1] and s[0] in "'\"":
-        s = s[1:-1]
-    if not s or s[0] not in "[{":
-        return None
-    try:
-        val = json.loads(s)
-    except (ValueError, TypeError):
-        return None
-    return val if isinstance(val, (list, dict)) else None
 
 
 def _missing_members(example_raw: str, local_raw: str) -> list[str]:
@@ -90,10 +72,18 @@ def _missing_members(example_raw: str, local_raw: str) -> list[str]:
     return [str(k) for k in ex if k not in lo]
 
 
+def _has_env_bytes(path: Path) -> bool:
+    """A missing or empty env file is not a config. The governor cover is an empty file."""
+    try:
+        return path.is_file() and path.stat().st_size > 0
+    except OSError:
+        return False
+
+
 def check_service(service_dir: Path) -> tuple[list[str], list[str]]:
     """Return (blocking, warnings) for one service. Both empty = full parity."""
     example, local = service_dir / ".env_example", service_dir / ".env"
-    if not example.is_file() or not local.is_file():
+    if not example.is_file() or not _has_env_bytes(local):
         return [], []
     ex_kv, lo_kv = parse_kv(example), parse_kv(local)
 
@@ -107,6 +97,12 @@ def check_service(service_dir: Path) -> tuple[list[str], list[str]]:
         warnings.append(f"{len(missing)} key(s) missing from .env: {shown}{more}")
 
     for key in sorted(set(ex_kv) & set(lo_kv)):
+        want = _structured(ex_kv[key])
+        # A list <-> object swap stays a redefinition (not blocked); plain or broken text does not.
+        if want is not None and _structured(lo_kv[key]) is None:
+            kind = "list" if isinstance(want, list) else "object"
+            blocking.append(f"{key} is not a JSON {kind} like the contract's value")
+            continue
         gone = _missing_members(ex_kv[key], lo_kv[key])
         if gone:
             shown = ", ".join(gone[:MAX_REPORTED])
@@ -150,7 +146,7 @@ def main() -> int:
     compared = 0
     no_env: list[str] = []
     for d in dirs:
-        if not (d / ".env").is_file() or not (d / ".env_example").is_file():
+        if not _has_env_bytes(d / ".env") or not (d / ".env_example").is_file():
             # A blanket scan of every services/* directory silently skips
             # non-services here and always has -- fine. But when a service
             # was NAMED explicitly (the real deploy-time call, from
@@ -160,7 +156,7 @@ def main() -> int:
             # for a branch-new service (2026-09-06, orion-durable-runs) whose
             # env is hand-bootstrapped outside the normal sync -- this is the
             # window where that bootstrap hasn't happened yet.
-            if argv and not (d / ".env").is_file():
+            if argv and not _has_env_bytes(d / ".env"):
                 no_env.append(d.name)
             continue
         compared += 1
@@ -204,8 +200,9 @@ def main() -> int:
         return 0
     print()
     print("A key that is PRESENT but short an entry deploys cleanly and then does nothing.")
-    print("`sync_local_env_from_example.py` cannot fix this -- it adds whole keys and does")
-    print("not look inside a value. Edit the .env by hand, then re-run.")
+    print("A plain sync does not look inside a value. From main, replace the key from its template:")
+    print("  python3 scripts/sync_local_env_from_example.py --force-keys <KEY> --allow-untouched <service>")
+    print("That drops host-only entries too; if the live value has any, edit the .env by hand.")
     print("Deliberate exception: ORION_ALLOW_ENV_DRIFT=1")
     return 1
 

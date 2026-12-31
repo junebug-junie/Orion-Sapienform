@@ -1,0 +1,230 @@
+name: orion_readonly blind-arm guard
+# scripts/sql/2026-11-18_blind_experiment_arms_orion_readonly.sql hides blinded experiment arms (#3183 curiosity,
+# dream hypothesis) from Orion's read-only SQL role (#3458). This applies it to a throwaway Postgres and checks, as
+# orion_readonly, that no query reads an arm, that the view keeps every temporal_self_event column, and that the
+# documented lift steps work.
+on:
+  pull_request:
+    paths:
+      - 'scripts/sql/**'   # any new GRANT to orion_readonly can reopen the arm
+      - 'orion/core/storage/schema_fingerprint.py'
+      - 'orion/temporal_self/sources.py'   # defines the stored payload keys
+      - 'services/orion-sql-db/manual_migration_*.sql'
+      - 'orion/curiosity/value.py'
+      - 'orion/schemas/dream_cycle.py'
+      - 'orion/schemas/reading_resonance.py'   # the labels the live check allows (PR #5799)
+      - 'tests/test_blind_experiment_arms_sql.py'
+      - 'tests/test_orion_readonly_sky_trail_grants_sql.py'
+      - 'tests/test_orion_readonly_blind_and_sky_sources_sql.py'
+      - 'orion/exploration/call_budget.py'
+      - 'orion/exploration/tests/test_call_budget.py'
+      - 'tests/test_orion_readonly_turn_record_arm_blind_sql.py'
+      - 'tests/test_orion_readonly_mind_run_phase_grant_sql.py'
+      - 'tests/test_orion_readonly_personality_choice_grant_sql.py'
+      - 'tests/test_orion_readonly_reading_comparison_grant_sql.py'
+      - 'tests/test_orion_readonly_vision_identity_and_gpu_leases_grant_sql.py'
+      - 'tests/test_orion_readonly_orion_day_correction_grant_sql.py'
+      - 'tests/test_attention_win_carry_grants_sql.py'
+      - 'services/orion-durable-runs/app/orion_day_store.py'   # its letter-input SQL runs in that test, as the role
+      - 'services/orion-hub/scripts/intention_order.py'        # the same, for Hub's two statements
+      - 'tests/test_orion_readonly_fingerprints_and_pe_history_grant_sql.py'
+      - 'tests/test_orion_readonly_chat_turn_path_grant_sql.py'
+      - 'tests/test_orion_readonly_energy_bills_grant_sql.py'
+      - 'services/orion-sql-writer/app/models/energy.py'
+      - 'tests/test_orion_readonly_picture_files_and_receipts_grant_sql.py'
+      - 'tests/test_orion_readonly_want_act_reach_sql.py'
+      - 'tests/test_play_ledger_pg.py'                  # `dig play` against its own grant (PR #5977)
+      - 'orion/dig/play.py'
+      - 'tests/test_blind_open_path_pg.py'              # an open arm is left out by its path only (issue #5249)
+      # The code that writes the durable_run: and orion_ask: refs the want-to-act view joins on (PR #5936).
+      - 'services/orion-thought/app/painting_self_start.py'
+      - 'services/orion-thought/app/visual_steps.py'
+      - 'services/orion-durable-runs/app/run_bids.py'
+      - 'services/orion-durable-runs/app/run_acts.py'
+      - 'services/orion-sql-writer/app/ask_bind.py'
+      - 'services/orion-sql-writer/app/ask_event_wants.py'
+      - 'orion/grammar/camera_ask_acts.py'
+      - 'services/orion-sql-writer/app/models/notify_models.py'
+      - 'orion/self_monitor/collect.py'
+      - 'scripts/check_orion_readonly_blind_live.py'
+      - 'scripts/pg_query_target.py'
+      - 'scripts/apply_orion_readonly_grant.py'
+      - 'scripts/run_orion_readonly_blind_between_deploys.py'
+      - 'scripts/install_orion_readonly_blind_gate_cron.sh'
+      - 'scripts/hooks/session_start_readonly_grants.py'
+      - 'tests/test_apply_orion_readonly_grant.py'
+      - 'tests/test_orion_readonly_blind_between_deploys.py'
+      - 'tests/test_session_start_readonly_grants.py'
+      - 'scripts/hooks/session_start_letter_inputs.py'
+      - 'tests/test_session_start_letter_inputs.py'
+      - 'scripts/check_orion_readonly_view_live.py'
+      - 'tests/test_orion_readonly_view_deploy_pg.py'
+      - 'tests/test_orion_readonly_access_closeout_pg.py'
+      - 'orion/blind_registry.py'                        # the one list of experiments (issue #5248)
+      - 'config/orion_readonly_open_columns.txt'         # the columns Orion reads whole (issue #5869)
+      - 'orion/sky_trail/blind.py'
+      - 'tests/test_blind_registry.py'
+      - 'tests/test_cortex_routing_census_view_pg.py'
+      - 'scripts/sql/2026-12-07_cortex_routing_census_7d.sql'
+      - 'scripts/check_cortex_census_view_live.py'
+      - 'scripts/check_orion_readonly_grants_live.py'
+      - 'tests/test_orion_readonly_grants_live_pg.py'
+      - '.github/workflows/orion-readonly-blind-guard.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    # packages: read lets GITHUB_TOKEN pull the private GHCR postgres copy.
+    permissions:
+      contents: read
+      packages: read
+    services:
+      postgres:
+        image: ghcr.io/junebug-junie/postgres:15  # private GHCR copy of postgres:15 (live is 15)
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: test-only
+          POSTGRES_DB: blind_arm_guard_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      BLIND_ARM_GUARD_TEST_POSTGRES_URI: postgresql://postgres:test-only@localhost:5432/blind_arm_guard_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: .github/workflows/orion-readonly-blind-guard.yml
+      - run: pip install pytest psycopg2-binary "psycopg[binary]" pydantic pyyaml numpy
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: .github/workflows/orion-readonly-blind-guard.yml
+      - name: psql client
+        run: command -v psql || (sudo apt-get update && sudo apt-get install -y postgresql-client)
+      - name: Guard against real Postgres
+        run: python -m pytest -q -rs -p no:cacheprovider tests/test_blind_experiment_arms_sql.py
+      # Shape pins for the sky-trail grant file, incl. the drift gate: a migration that adds a column to
+      # substrate_action_outcomes fails until orion_scope.substrate_action_outcomes decides about it (#4102).
+      - name: Sky-trail grant shape
+        run: python -m pytest -q -p no:cacheprovider tests/test_orion_readonly_sky_trail_grants_sql.py
+      # 2026-12-02 blind re-pin and sky-source grants (#4190, #4085, #4123) and its live gate's logic.
+      - name: Blind arms and sky-source grant shape
+        run: python -m pytest -q -p no:cacheprovider tests/test_orion_readonly_blind_and_sky_sources_sql.py
+      # Which columns count quoted text, and how (#4958, #5192). Its one live-database test skips here.
+      - name: Turn-record blind and quoted-text rules
+        run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_turn_record_arm_blind_sql.py
+      # How Mind's runs went: no claim text, and a run with no steps still shows (issues #5281, #5295).
+      - name: Mind run view shape and rows
+        run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_mind_run_phase_grant_sql.py
+      # Orion's own choices, without the experiment fields.
+      - name: Choice view shape and rows
+        run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_personality_choice_grant_sql.py
+      # How readings were compared with beliefs: times and counts, never the words (issue #5711).
+      - name: Reading comparison view shape and rows
+        run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_reading_comparison_grant_sql.py
+      # Camera-id identity and Orion's GPU queue: views only, the tables closed again (issues #5360, #4286).
+      # The same file holds the camera-naming view (issues #5374, #5488), applied live and checked forward in GRANT_FILES.
+      - name: Vision identity and GPU lease views against real Postgres
+        run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_vision_identity_and_gpu_leases_grant_sql.py
+      # Orion's own letter corrections: named-column view, base table and internal columns closed (issue #5519).
+      - name: Day correction view against real Postgres
+        run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_orion_day_correction_grant_sql.py
+      # Offered wins for Hub, the held-back ones closed to Hub and Orion; who may write and mark a letter input (issue #5644).
+      - name: Attention-win carry view and letter-input grants against real Postgres
+        env:
+          CARRY_GRANTS_TEST_DSN: postgresql://postgres:test-only@localhost:5432/blind_arm_guard_test
+        run: python -m pytest -q -rs -p no:cacheprovider tests/test_attention_win_carry_grants_sql.py tests/test_session_start_letter_inputs.py
+      # Schema fingerprints and per-node prediction-error history: SELECT-only grants (issues #5524, #4354).
+      - name: Fingerprints and PE history grants against real Postgres
+        run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_fingerprints_and_pe_history_grant_sql.py
+      # Which path answered a chat message: six named columns, later ones closed (PR #5691). DROPs the chat
+      # tables, so it gets its own database.
+      - name: Chat turn path grant against real Postgres (must not skip)
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:test-only@localhost:5432/chat_turn_path_grant_test
+        run: |
+          set -o pipefail
+          psql postgresql://postgres:test-only@localhost:5432/postgres -c "CREATE DATABASE chat_turn_path_grant_test"
+          python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_chat_turn_path_grant_sql.py | tee chat_turn_path_grant.out
+          if grep -q "SKIPPED" chat_turn_path_grant.out; then exit 1; fi
+      # Power bills and graded guesses: named columns, file name and statement pointer closed (issue #5738).
+      # DROPs the energy tables, so it gets its own database.
+      - name: Energy bills grant against real Postgres (must not skip)
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:test-only@localhost:5432/energy_bills_grant_test
+        run: |
+          set -o pipefail
+          psql postgresql://postgres:test-only@localhost:5432/postgres -c "CREATE DATABASE energy_bills_grant_test"
+          python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_energy_bills_grant_sql.py | tee energy_bills_grant.out
+          if grep -q "SKIPPED" energy_bills_grant.out; then exit 1; fi
+      # Picture file records and message dismissals: named columns, and Orion's two counts run as their role (issue #5813).
+      # DROPs the picture and notify tables, so it gets its own database.
+      - name: Picture files and receipts grant against real Postgres (must not skip)
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:test-only@localhost:5432/picture_receipts_grant_test
+        run: |
+          set -o pipefail
+          psql postgresql://postgres:test-only@localhost:5432/postgres -c "CREATE DATABASE picture_receipts_grant_test"
+          python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_picture_files_and_receipts_grant_sql.py | tee picture_receipts_grant.out
+          if grep -q "SKIPPED" picture_receipts_grant.out; then exit 1; fi
+      # The model-call counter: v1 and v2 migrations, both views, and reserve/refuse/sweep on real SQL (PR #5581).
+      - name: Model-call budget counter against real Postgres
+        run: python -m pytest -q -rs -p no:cacheprovider orion/exploration/tests/test_call_budget.py
+      # Between deploys: the log line, the grant wrapper, and the session-start text (issue #4921). No database.
+      - name: Blind gate between deploys, grant wrapper, session start
+        run: python -m pytest -q -p no:cacheprovider tests/test_orion_readonly_blind_between_deploys.py tests/test_apply_orion_readonly_grant.py tests/test_session_start_readonly_grants.py
+      # The post-pull view step's real psql path (apply on stdin, column read, SELECT as orion_readonly), #4236.
+      - name: Read-only view deploy step against real Postgres
+        run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_view_deploy_pg.py
+      # Which want reached which act (PR #5936): each key joins, a want no act names keeps its row, want_ledger.decision and
+      # the plan columns stay out, and the grant script refuses the file without Juniper's yes and runs it with one.
+      - name: Want-to-act reach view against real Postgres (must not skip)
+        run: |
+          set -o pipefail
+          python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_want_act_reach_sql.py | tee want_act_reach.out
+          if grep -q "SKIPPED" want_act_reach.out; then exit 1; fi
+      # `dig play` reads the bet table with only its grant file applied, on rows shaped like the stored ones (PR #5977).
+      - name: Play ledger reads against real Postgres (must not skip)
+        run: |
+          set -o pipefail
+          python -m pytest -q -rs -p no:cacheprovider tests/test_play_ledger_pg.py | tee play_ledger.out
+          if grep -q "SKIPPED" play_ledger.out; then exit 1; fi
+      # An open experiment's arm is left out by its one path; any other arm in the column still fails (issue #5249).
+      - name: Open paths of the live sweep against real Postgres (must not skip)
+        run: |
+          set -o pipefail
+          python -m pytest -q -rs -p no:cacheprovider tests/test_blind_open_path_pg.py | tee open_path.out
+          if grep -q "SKIPPED" open_path.out; then exit 1; fi
+      # What still gave the cooling arm away, four named-column grants, and the row each applied file leaves for Orion
+      # (issues #4039, #5627, #5649, #5756, #5870), run as the grant script runs them.
+      - name: Read-access files of 2026-12-24 against real Postgres
+        run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_access_closeout_pg.py tests/test_blind_registry.py
+      # Cortex-routing traffic census (issue #4261). The view is hand-applied; this checks the
+      # share against a hand count on a throwaway database, as orion_readonly.
+      - name: Cortex routing census view against real Postgres
+        run: python -m pytest -q -rsP -p no:cacheprovider tests/test_cortex_routing_census_view_pg.py
+      # Every grant file replayed onto a throwaway database and then broken one privilege at a time
+      # (issue #4040): the ticket's Done-when is "dropping one grant on a test database makes the check
+      # fail", which only a real server can answer. Must not skip: a skipped run here is the same blind
+      # spot the issue is about, so a skip fails the job instead of passing it.
+      - name: Read-only grant census against real Postgres (must not skip)
+        run: |
+          set -o pipefail
+          python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_grants_live_pg.py | tee grants_live.out
+          if grep -q "SKIPPED" grants_live.out; then exit 1; fi

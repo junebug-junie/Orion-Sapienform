@@ -94,10 +94,13 @@ class _SelfQuestionConn(_GrantConn):
                     "last_asked_at": asked_at,
                 }
             return "INSERT 0 1"
-        if "VALUES ($1, $2, $3, $4, 'orion', 'open')" in sql:
+        if "VALUES ($1, $2, $3, $4, 'orion', 'open', 'held')" in sql:
             qid, text, family, pinned = args[:4]
             if qid in self.questions:
                 row = self.questions[qid]
+                # The door (UPSERT_MINT_SQL): demoted stays demoted; new text or a pre-door row is held again.
+                if row.get("door") != "demoted" and (row.get("door") is None or row.get("text") != text):
+                    row["door"] = "held"
                 row["text"] = text
                 row["family"] = family
                 if row.get("status") != "parked":
@@ -112,6 +115,7 @@ class _SelfQuestionConn(_GrantConn):
                     "status": "open",
                     "ask_count": 0,
                     "last_asked_at": None,
+                    "door": "held",
                 }
             return "INSERT 0 1"
         if UPSERT_SEED_SQL.split()[0] in sql and "ON CONFLICT" in sql:
@@ -254,6 +258,7 @@ def test_mint_upsert_is_idempotent_and_preserves_ask_count() -> None:
     row = conn.questions["lived.orion.continuity"]
     assert row["ask_count"] == 2
     assert row["text"] == mint.text
+    assert row["door"] == "held"  # new words wait at the door before any sitting may take them
     assert len(conn.questions) == 1
     assert asyncio.run(loop._upsert_orion_minted_questions("abc123")) == 1
     assert conn.questions["lived.orion.continuity"]["ask_count"] == 2
@@ -278,8 +283,8 @@ def test_parked_row_is_excluded_from_pick_after_operator_park() -> None:
                 "last_asked_at": None,
             },
             {
-                "question_id": "anatomy.made_of",
-                "text": "What am I made of?",
+                "question_id": "anatomy.as_one",
+                "text": "How does my body live as one?",
                 "family": "anatomy",
                 "pinned": True,
                 "minted_by": "juniper",
@@ -292,7 +297,7 @@ def test_parked_row_is_excluded_from_pick_after_operator_park() -> None:
     assert asyncio.run(_park_question(conn, "lived.who_matters"))
     pool = merge_seed_with_rows([], list(conn.questions.values()))
     picked = pick_question(pool=pool, recent_families=[], now=datetime(2026, 9, 18, tzinfo=timezone.utc))
-    assert picked.question_id == "anatomy.made_of"
+    assert picked.question_id == "anatomy.as_one"
 
 
 def test_remint_upsert_preserves_parked_status_and_pick_excludes() -> None:
@@ -310,8 +315,8 @@ def test_remint_upsert_preserves_parked_status_and_pick_excludes() -> None:
                 "last_asked_at": datetime(2026, 9, 10, tzinfo=timezone.utc),
             },
             {
-                "question_id": "anatomy.made_of",
-                "text": "What am I made of?",
+                "question_id": "anatomy.as_one",
+                "text": "How does my body live as one?",
                 "family": "anatomy",
                 "pinned": True,
                 "minted_by": "juniper",
@@ -346,7 +351,7 @@ def test_remint_upsert_preserves_parked_status_and_pick_excludes() -> None:
         recent_families=[],
         now=datetime(2026, 9, 18, tzinfo=timezone.utc),
     )
-    assert picked.question_id == "anatomy.made_of"
+    assert picked.question_id == "anatomy.as_one"
 
 
 def test_merge_includes_orion_minted_rows_not_in_seed() -> None:

@@ -170,12 +170,15 @@ def verdict(r: dict) -> list[str]:
 def live(hours: float) -> dict:
     from sqlalchemy import create_engine, text
 
+    from orion.prediction.signal_history_sql import HISTORY_WITH_MOVED_SOURCE_SQL
+
     eng = create_engine(os.environ["POSTGRES_URI"])
     since = datetime.now(timezone.utc) - timedelta(hours=hours)
     with eng.connect() as c:
+        # The street alarm lives in substrate_node_signal_history (PE retire Patch 2, #3831).
         rows = c.execute(
             text(
-                "SELECT value FROM substrate_node_prediction_error_history "
+                f"SELECT value FROM {HISTORY_WITH_MOVED_SOURCE_SQL} "
                 "WHERE node_id = :n AND observed_at >= :s"
             ),
             {"n": STREET_NODE_ID, "s": since},

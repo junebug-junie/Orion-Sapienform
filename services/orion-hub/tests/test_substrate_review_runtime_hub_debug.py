@@ -70,7 +70,6 @@ def test_template_has_substrate_review_debug_row_modal_and_standalone_link() -> 
     assert 'id="selfExperimentsFilterSkill"' in template
     assert 'id="selfExperimentsApplyFilters"' in template
     assert 'id="selfExperimentsTriggerPulse"' in template
-    assert 'id="selfExperimentsTriggerMetacog"' in template
     assert 'id="selfExperimentsDebugOpenModal"' in template
     assert 'id="selfExperimentsModalRoot"' in template
     assert 'id="selfExperimentsModalBackdrop"' in template
@@ -112,7 +111,6 @@ def test_app_js_wires_substrate_review_debug_panel_modal_and_actions() -> None:
     assert "selfExperimentsModalClose.addEventListener('click'" in app_js
     assert "selfExperimentsApplyFilters.addEventListener('click'" in app_js
     assert "selfExperimentsTriggerPulse.addEventListener('click'" in app_js
-    assert "selfExperimentsTriggerMetacog.addEventListener('click'" in app_js
 
 
 def test_self_experiments_debug_status_endpoint_rolls_up_counts(monkeypatch) -> None:
@@ -133,7 +131,7 @@ def test_self_experiments_debug_status_endpoint_rolls_up_counts(monkeypatch) -> 
                         "experiment_id": "exp-2",
                         "skill_id": "skills.runtime.docker_prune_stopped_containers.v1",
                         "status": "rejected",
-                        "provenance": {"source": "daily_metacog_v1", "correlation_id": "c-2"},
+                        "provenance": {"source": "manual", "correlation_id": "c-2"},
                     },
                 ]
             }
@@ -985,3 +983,25 @@ def test_cognitive_review_action_returns_safety_block(monkeypatch) -> None:
     assert payload["data"]["review_recorded"] is True
     assert payload["data"]["safety"]["production_default_unchanged"] is True
     assert payload["data"]["safety"]["apply_performed"] is False
+
+
+def test_graphdb_payloads_mark_contradictions_unavailable_not_empty(monkeypatch) -> None:
+    """#3544: the substrate graph does not represent contradictions, on any backend.
+    Payloads must say so instead of serializing an empty slice that reads as 'none'."""
+    from types import SimpleNamespace
+
+    empty = SimpleNamespace(degraded=False, error=None, truncated=False, source_kind="falkor",
+                            slice=SimpleNamespace(nodes=[], edges=[]))
+    store = SimpleNamespace(
+        query_hotspot_region=lambda **kw: empty,
+        query_concept_region=lambda **kw: empty,
+    )
+    monkeypatch.setattr(api_routes, "SUBSTRATE_SEMANTIC_STORE", store)
+    monkeypatch.setattr(api_routes, "_serialize_slice", lambda s: {"nodes": [], "edges": []})
+    for backend in ("FalkorSubstrateStore", "InMemorySubstrateGraphStore"):
+        monkeypatch.setattr(api_routes, "store_type_name", lambda s, b=backend: b)
+        hot = api_routes._graphdb_hotspots_payload(limit=5)["data"]["contradiction_hotspots"]
+        assert hot["available"] is False and "#3544" in hot["reason"]
+        overview = api_routes._graphdb_overview_payload(limit=5)["data"]
+        assert overview["contradiction_count"] is None
+        assert overview["regions"]["contradiction"]["available"] is False

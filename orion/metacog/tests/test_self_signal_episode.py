@@ -95,21 +95,25 @@ def test_dwell_is_the_seams_orienting_window():
 @pytest.mark.parametrize(
     "node,mag,absent,kind",
     [
-        ("node:substrate.biometrics", _mag(0.95, "high"), None, "hot"),
-        ("node:substrate.biometrics", _mag(0.995, "unusual"), None, "hot"),
-        ("node:substrate.biometrics", _mag(0.5, "usual"), None, "calm"),
-        ("node:substrate.biometrics", _mag(0.0, "quiet"), None, "calm"),
+        # a per-tick body measurement (node:substrate.biometrics until its retirement, #3575)
+        ("node:prediction.body_joint", _mag(0.95, "high"), None, "hot"),
+        ("node:prediction.body_joint", _mag(0.995, "unusual"), None, "hot"),
+        ("node:prediction.body_joint", _mag(0.5, "usual"), None, "calm"),
+        ("node:prediction.body_joint", _mag(0.0, "quiet"), None, "calm"),
         # absent / no history / stale: silence is not calm
-        ("node:substrate.biometrics", _mag(0.99, "unusual"), "db down", "unknown"),
-        ("node:substrate.biometrics", None, None, "unknown"),
-        ("node:substrate.biometrics", _mag(0.99, "insufficient_history", n=10), None, "unknown"),
-        ("node:substrate.biometrics", _mag(0.99, "unusual", age=4000.0), None, "unknown"),
+        ("node:prediction.body_joint", _mag(0.99, "unusual"), "db down", "unknown"),
+        ("node:prediction.body_joint", None, None, "unknown"),
+        ("node:prediction.body_joint", _mag(0.99, "insufficient_history", n=10), None, "unknown"),
+        ("node:prediction.body_joint", _mag(0.99, "unusual", age=4000.0), None, "unknown"),
         # retired harness_closure (2026-11-11, no glossary entry): not a
         # measurement even when fresh -> unknown, never hot
         ("node:substrate.harness_closure", _mag(0.99, "unusual"), None, "unknown"),
-        # event-written: news for 300 s, then faded (carried value, not calm)
-        ("node:substrate.execution", _mag(0.97, "high", age=60.0), None, "hot"),
-        ("node:substrate.execution", _mag(0.97, "high", age=400.0), None, "faded"),
+        # event-written: news for 300 s, then faded (carried value, not calm). Pinned on
+        # node:prediction.chat_turn since node:substrate.execution was retired (2026-11-24, #3576).
+        ("node:prediction.chat_turn", _mag(0.97, "high", age=60.0), None, "hot"),
+        ("node:prediction.chat_turn", _mag(0.97, "high", age=400.0), None, "faded"),
+        # retired execution: not a measurement even when fresh -> unknown, never hot
+        ("node:substrate.execution", _mag(0.97, "high", age=60.0), None, "unknown"),
     ],
 )
 def test_observation_kind_comes_from_the_attention_verdict(node, mag, absent, kind):
@@ -315,6 +319,36 @@ def test_went_silent_close_is_not_rendered_as_a_recovery():
     assert ev[-1].close_reason == "went_silent"
     assert m.severity != "nominal"
     assert "NOT a recovery" in m.evidence[0] and "returned" not in m.evidence[0]
+
+
+def test_close_retired_writes_a_row_only_for_a_confirmed_non_silent_episode():
+    from orion.metacog.self_signal_episode import close_retired, mark_silent
+
+    obs = _obs(T0 + 400, "unknown")
+    assert close_retired(None, obs) is None
+    pending, _ = _run(_hot_run(T0, 3))
+    assert pending is not None and not pending.confirmed
+    assert close_retired(pending, obs) is None
+    confirmed, ev = _run(_hot_run(T0, 11))
+    assert confirmed.confirmed and [e.phase for e in ev] == ["open"]
+    assert close_retired(mark_silent(confirmed, "over_open_budget"), obs) is None
+    event = close_retired(confirmed, obs)
+    assert event is not None and event.phase == "close"
+    assert event.close_reason == "retired" and event.closed_at == obs.at
+    assert episode_upstream(event)["close_reason"] == "retired"
+
+
+def test_retired_close_is_not_rendered_as_a_recovery():
+    from orion.metacog.evidence_map import map_trigger
+    from orion.metacog.self_signal_episode import close_retired
+
+    confirmed, _ = _run(_hot_run(T0, 11))
+    event = close_retired(confirmed, _obs(T0 + 400, "unknown"))
+    m = map_trigger("self_signal_episode", episode_reason(event), episode_upstream(event))
+    assert m.severity == "nominal"
+    assert "retired" in m.evidence[0] and "NOT a recovery" in m.evidence[0]
+    assert "usual range" not in " ".join(m.evidence)
+    assert "settled" not in m.summary_fallback and "not a recovery" in m.summary_fallback
 
 
 def test_calm_and_unknown_interleaving_keeps_episode_open():

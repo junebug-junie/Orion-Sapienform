@@ -106,7 +106,7 @@ python scripts/bus_harness.py brain "hello world"
 ## Resource-admitted Curiosity runs
 
 `context.metadata.durable_run.admission` selects the resource-admission path.
-`CORTEX_DURABLE_ADMISSION_ENABLED=true` is the operator-template default and
+`CORTEX_DURABLE_ADMISSION_ENABLED` is true by default (settings, compose and template) and
 requires the migrated durable runner and Gateway authority to be ready first.
 Cortex waits at most `CORTEX_DURABLE_RECEIPT_TIMEOUT_SEC` (10 by default)
 for a matching `durable.run.receipt.v1` confirming committed registration, then

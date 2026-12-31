@@ -50,12 +50,21 @@ protected_paths:
   - {glob: "services/orion-dream/app/physiology_bind.py", organ: "choice (Patch D bid site: the dream cycle binds)"}
   # 2026-11-05, ladder retirement PR 5: the cooling world act binds here (only funded sheds), listed below as bidder.
   - {glob: "services/orion-durable-runs/app/cooling_act.py", organ: "choice (binding bid site: the cooling world act)"}
+  # 2026-12-16, attention winner design patch 3: an offer to Prime binds here (only a funded offer reaches Prime's list).
+  - {glob: "services/orion-durable-runs/app/attention_win_offers.py", organ: "choice (binding bid site: attention winners offered to Prime)"}
+  # 2026-12-24, the life of a want: an offer of a held want binds here (only a funded offer reaches Prime's list).
+  - {glob: "services/orion-durable-runs/app/want_life.py", organ: "choice (binding bid site: held wants offered to Prime)"}
   # 2026-11-07, Patch D for hub.outreach: every Hub door that composes a message binds here, listed below as bidder.
   - {glob: "services/orion-hub/scripts/outreach_bind.py", organ: "choice (Patch D bid site: Hub outreach binds)"}
-  # 2026-11-11, attention patch 3d: dream compaction apply asks the market's consent gate here, listed below as bidder.
-  - {glob: "services/orion-dream/app/compaction_consent.py", organ: "choice (consent gate bid site: dream compaction apply)"}
   # 2026-11-13, attention patch 4b: every camera ask bids here before its card opens, listed below as bidder.
   - {glob: "services/orion-sql-writer/app/ask_bind.py", organ: "choice (binding bid site: camera asks)"}
+  # 2026-11-18, game company patch 2: every look at a person's game screen bids here (only funded looks run), listed
+  # below as bidder.
+  - {glob: "services/orion-hub/scripts/retro_watch.py", organ: "choice (binding bid site: Orion's look at a game screen)"}
+  # 2026-11-18, game company patch 3: every line Orion says to a person who plays bids here (only funded lines run),
+  # listed below as bidder.
+  - {glob: "services/orion-hub/scripts/retro_commentary.py", organ: "choice (binding bid site: Orion's line in a person's game)"}
+  - {glob: "services/orion-durable-runs/app/exploration_pick.py", organ: "choice (binding bid site: an explorer's tied next step)"}
 
 readers:
   # --- spinal: hardware safety. The 34 C reflex and hardware-watch. ---
@@ -68,9 +77,23 @@ readers:
   - module: orion/gpu_pool/shed.py
     role: spinal
     reason: pool shed-reason table; cabinet_hot is the reflex reason that sheds background leases.
+  - module: orion/gpu_pool/config.py
+    role: spinal
+    reason: "imports PRIORITIES from orion.physiology.scale (one-scale Step 1); does not read live body state or veto."
+    note: PR #4415
+  - module: orion/gpu_pool/scheduler.py
+    role: spinal
+    reason: "imports SHEDDABLE from orion.physiology.scale (one-scale Step 1); shed/preempt sets only, no live body veto."
+    note: PR #4415
   - module: services/orion-gpu-pool/app/runtime.py
     role: spinal
     reason: pool runtime applies hardware-watch's cabinet_hot / cabinet_unknown reflex claims.
+  - module: orion/projects/hecate_session.py
+    role: spinal
+    reason: "hecate project session hardware thermal safety gate (spec 2026-12-16 section 5): refuses start at >= 32 C (re-arm 30.5 C) or missing/stale > 300 s, ends running session at 34 C critical or 15 min stale."
+  - module: services/orion-durable-runs/app/project_session_loop.py
+    role: spinal
+    reason: "drives hecate project sessions and applies the thermal safety gate on start, running-session reuse, and periodic ticks (spec 2026-12-16 section 5)."
 
   # --- bidder: today's vetoes on optional work. Each moves to bid() in Patch D. ---
   - module: orion/reverie/baseline.py
@@ -83,6 +106,21 @@ readers:
     note: 2026-11-05, ladder retirement PR 2 (moved from orion-proposal-runtime's worker); pending Patch D (painting is fourth in the binding order)
   # The reading pull's gate (orion/world_pulse_read/pull.py, fed by Hub's world_pulse_read_pipeline.py)
   # retired with the dispatch rung, 2026-11-07 (ladder retirement PR 6).
+  - module: services/orion-prediction/app/town_hold.py
+    role: bidder
+    reason: "Family C Experiment 1 (#3482): the experiment's own binding bid (prediction.experiment) decides whether a block runs; its stop rules also refuse a decision while strain is latched (data quality: the heat reflex sheds the town's background leases, so an arm would be contaminated). Gates only the experiment, never the town."
+  - module: services/orion-prediction/app/experiment_queue.py
+    role: bidder
+    reason: "the experiment queue (issue #3291): its binding bid (prediction.experiment) decides whether a whole experiment starts; it reads the market's no-answer reasons only. Gates only the experiment, never the family it holds."
+  - module: services/orion-prediction/app/experiment_runner.py
+    role: bidder
+    reason: "reads the run-cap override bounds (config/physiology/run_cap_overrides.yaml) to refuse a hold longer than the family allows; reads no regulation, thermal or price state itself."
+  - module: orion/world_pulse_read/run_cap_hold.py
+    role: bidder
+    reason: "obeys the run-cap override at world pulse reading's two start gates: a time-limited, TTL-bounded hold of new reads set by an orion-prediction experiment; reads no regulation, thermal or price state itself."
+  - module: services/orion-embodiment/app/town_sessions.py
+    role: bidder
+    reason: "obeys the run-cap override (orion/physiology/run_cap_override.py) at the town's start gate: a time-limited, TTL-bounded hold of new AI Town starts set by the Family C experiment runner; reads no regulation, thermal or price state itself."
   - module: services/orion-hub/scripts/retro_leisure.py
     role: bidder
     reason: retro leisure refuses on cabinet_hot and arousal_strained.
@@ -127,14 +165,30 @@ readers:
     role: bidder
     reason: Hub outreach's BINDING bid (Patch D) -- the background tick and the reading / office doors obey the market's decision (orion.physiology.binding) before composing; held at most to the end of Juniper's waking day (office visits 5 min).
     note: 2026-11-07, already the Patch D shape
+  - module: services/orion-hub/scripts/retro_watch.py
+    role: bidder
+    reason: "Orion's look at a person's game screen BINDS (game company patch 2, hub.retro_watch) -- only a funded bid runs a look (orion.physiology.binding names the producer). Reads no regulation or price state of its own; the heat reason it shows on the game page is the pool's own refusal text."
+    note: "2026-11-18, already the Patch D shape (stricter: deferred and no answer skip the look)"
+  - module: services/orion-durable-runs/app/exploration_pick.py
+    role: bidder
+    reason: "An explorer's model pick BINDS (issue #5619, explore.step) -- only a funded bid runs one small call (orion.physiology.binding names the producer). After the bid it also obeys pick_refusal (orion/exploration/rules.py), which refuses unless the body in Prime's saved presence is engaged or idle."
+    note: "2026-12-22, already the Patch D shape (stricter: any deferral and no answer keep code's step)"
+  - module: services/orion-durable-runs/app/commission_calls.py
+    role: bidder
+    reason: "A model call of an investigation or a review Prime asked for BINDS (issue #5159 step 7b, explore.investigation) -- only a funded bid runs it (orion.physiology.binding names the producer). Before the bid it also obeys pick_refusal (orion/exploration/rules.py), as an explorer's pick does."
+    note: "2026-12-24, already the Patch D shape (stricter: any deferral and no answer make the run wait)"
+  - module: orion/exploration/rules.py
+    role: bidder
+    reason: "pick_refusal, the rule for an explorer's model pick (issue #5707) -- no pick unless the body in Prime's saved presence reads engaged or idle. Strained, unknown, blank and any new word are a no. Read by orion-explorer before it asks and by orion-durable-runs after the bid. The pick is optional, and code's step stands without it."
+    note: "2026-12-22, Juniper chose picks at rest; before that Prime's activation held them back while the body was strained or unread"
+  - module: services/orion-hub/scripts/retro_commentary.py
+    role: bidder
+    reason: "Orion's line to a person who plays BINDS (game company patch 3, hub.retro_commentary) -- a funded or queued_at_pool bid runs a line turn (orion.physiology.binding names the producer). Reads no regulation or price state of its own; a heat refusal is the GPU pool's own refusal of its system hold."
+    note: "2026-11-18, already the Patch D shape (funded or queued_at_pool run the line; other deferrals and no answer skip it)"
   - module: services/orion-sql-writer/app/ask_bind.py
     role: bidder
     reason: camera asks' BINDING bid (attention patch 4b) -- every camera opener obeys the market's decision (orion.physiology.binding) before a card opens; held re-bids with a backoff, no deadline (#3285). Reads no regulation or price state of its own.
     note: 2026-11-13, already the Patch D shape
-  - module: services/orion-dream/app/compaction_consent.py
-    role: bidder
-    reason: dream compaction apply's consent ask (attention patch 3d) -- one bid with a consent request per staged delta; approves only on the market's allow verdict (orion.physiology.binding never admits a consent deferral). Reads no regulation or price state of its own.
-    note: 2026-11-11, first consumer of the consent gate (orion/physiology/consent.py)
   - module: services/orion-hub/scripts/endogenous_outreach_decisions.py
     role: bidder
     reason: the Hub daily cap (a veto on optional outreach) counts with the shared exempt lists (orion.physiology.attention_pacing CAP_EXEMPT_SOURCES / CAP_EXEMPT_DOOR_POLICIES) -- constants, not price state; one list for the cap and the attention:juniper line.
@@ -143,9 +197,9 @@ readers:
     role: bidder
     reason: constructs the Hub ArousalReader for the curiosity, outreach and pull vetoes.
     note: pending Patch D (goes with its callers)
-  - module: services/orion-thought/app/chain.py
+  - module: services/orion-thought/app/reverie.py
     role: bidder
-    reason: reverie chain stretches its interval while arousal is strained.
+    reason: reveries that ask (2026-11-24) -- the quiet gate starts a reverie only while arousal reads idle (spec 2026-11-18 "The quiet gate"); it reads the level, never prices, and a shut gate writes nothing. Replaces the retired chain.py entry.
     note: pending Patch D
   - module: services/orion-thought/app/visual_chain.py
     role: bidder
@@ -171,8 +225,20 @@ readers:
     role: bidder
     reason: "the cooling world act's loop and BINDING bid site (family self_regulate.shed). Reads the cabinet for the self_shed eligibility and the event's salience, posts the event want and obeys the decision -- funded sheds (0.5 treated/control), deferred waits, no answer never sheds."
     note: 2026-11-05, ladder retirement PR 5; replaces execution dispatch as the act's only trigger
+  - module: services/orion-durable-runs/app/attention_win_offers.py
+    role: bidder
+    reason: "posts the attention.win event want for a winner of Orion's attention (half held back by a coin) and stores the decision. Reads no price, heat or regulation state: its imports are the no-slot cost and the event-want builder. A deferred offer is bid again until its 2 h window ends; it never reaches Prime unfunded."
+    note: 2026-12-16, docs/superpowers/specs/2026-12-15-attention-winner-steers-design.md patch 3
+  - module: services/orion-durable-runs/app/want_life.py
+    role: bidder
+    reason: "posts the want.touched event want for a want Orion holds, when a new record touched it, its plan came due, or a need Orion named it for rose, and the need.open event want for such a need with no want. Stores a funded offer. Reads no price, heat or regulation state: its imports are the no-slot cost and the event-want builder. A deferred offer is bid again on the next pass; it never reaches Prime unfunded."
+    note: 2026-12-24, docs/superpowers/specs/2026-12-24-life-of-a-want-design.md; needs 2026-12-25, docs/superpowers/specs/2026-12-25-need-reaches-want-design.md
 
   # --- display: reads the state, gates nothing. ---
+  - module: scripts/check_priority_one_scale.py
+    role: display
+    reason: "CI gate for one-scale GPU priority (PR #4415); imports orion.physiology.scale constants only; gates nothing at runtime."
+    note: PR #4415 Step 1
   - module: services/orion-thought/app/visual_chain_health_monitor.py
     role: display
     reason: diagnostic read that explains a baseline deferral; its own comment says it gates nothing.
@@ -180,14 +246,34 @@ readers:
     role: display
     reason: SHADOW bids (the painting trigger's hunger bid, and the dream-hop generate step) logged beside the real gate; never obeyed.
     note: Patch C3b; becomes the bid site when Patch D cuts each producer over
+  - module: services/orion-hub/scripts/prime_gate.py
+    role: display
+    reason: today's count for Prime's frame uses the shared exempt lists (orion.physiology.attention_pacing CAP_EXEMPT_SOURCES / CAP_EXEMPT_DOOR_POLICIES) -- constants, not price state. The gate vetoes nothing on it.
+    note: 2026-12-24, the emails about what Prime starts
+  - module: orion/prime/run_now.py
+    role: display
+    reason: the plain words for each hold a curiosity run met (a table keyed by the hold's name). It reads no state and holds nothing; curiosity's own checks do.
+    note: 2026-12-24, a curiosity run Prime asks for now
   - module: services/orion-hub/scripts/reading_event_wants.py
     role: display
     reason: SHADOW event wants (one per finished read, salience = links made) posted to the market; nothing in Hub obeys the decision.
     note: attention as the want competition, patch 2; Prime reads the funded ones (orion-mind PRIME_CONCERNS_FROM_EVENT_WANTS)
+  - module: services/orion-hub/scripts/curiosity_event_wants.py
+    role: display
+    reason: SHADOW event wants (one per philosophical curiosity finding in the top tenth by novelty) posted to the market; nothing in Hub obeys the decision.
+    note: curiosity event wants step 3 (2026-11-16); Prime reads the funded ones (orion-mind PRIME_CONCERNS_FROM_EVENT_WANTS)
   - module: services/orion-hub/scripts/office_reach_out.py
     role: display
     reason: SHADOW event wants (one per office visit with a story, salience = activity novelty) posted to the market; nothing in Hub obeys the decision. The visit's chat message does not read it (Juniper 2026-11-05).
     note: office camera design step C; Prime reads the funded ones (orion-mind PRIME_CONCERNS_FROM_EVENT_WANTS)
+  - module: orion/curiosity/self_now_gather.py
+    role: display
+    reason: puts a recorded arousal change into words for the text Orion reads before answering "Who am I now?" (the transition's from and to). It reads history, not the current state, and gates nothing.
+    note: 2026-12-24, evolving self Rev 11
+  - module: services/orion-hub/scripts/retro_sitting.py
+    role: display
+    reason: SHADOW event want (one per finished sitting of 2 min or more, salience = its minutes against the last 30 days of sittings) posted to the market; nothing in Hub obeys the decision.
+    note: game company patch 4 (2026-11-24, hub.retro_sitting); Prime reads the funded ones (orion-mind PRIME_CONCERNS_FROM_EVENT_WANTS)
   - module: services/orion-sql-writer/app/ask_event_wants.py
     role: display
     reason: SHADOW event wants (one per open camera ask, salience = sightings) posted to the market; nothing in sql-writer obeys the decision.
@@ -196,6 +282,10 @@ readers:
     role: display
     reason: read-only menu of the market's funded event wants from want_ledger (GET /physiology/event-wants); gates nothing.
     note: attention as the want competition, patch 2; Prime's concern source
+  - module: orion/temporal_self/now.py
+    role: display
+    reason: "imports only event_wants' source_salience percentile rule (and its 30-day / 20-event constants) to score Temporal Self experiences; reads no regulation, thermal or price state and gates nothing."
+    note: Orion's now, integration design 2026-11-15 Part A patch 1
   - module: services/orion-hub/scripts/temporal_self_routes.py
     role: display
     reason: Hub temporal-self routes proxy the regulation state and arousal_level for display.
@@ -220,6 +310,10 @@ readers:
     role: bidder
     reason: Orion Prime (family prime, Tier 1); since 2026-11-04 its bid and obey run in the loop library (orion/mindloop/runtime.py, below). No arousal/thermal veto of its own. Step 3 (2026-10-30) also writes regulate signals (a bounded charge on another family's bids) and reads back the market's record; it vetoes nothing.
     note: 2026-10-30, Orion Prime 2A; the first binding bid (already the Patch D shape), so nothing left to cut over
+  - module: services/orion-mind/app/prime_agenda.py
+    role: spinal
+    reason: the work agenda in Prime's loop (issue #5158). A strained or unread body holds back a thought that only a ripe thread would start, as the plan of issue #5158 asks (the same rule presence uses, orion/prime/presence.py). The thread stays ripe. A thought for a need or a change is not touched, and one that may start still bids like every other.
+    note: 2026-12-16, Prime presence Stage D
   - module: orion/mindloop/runtime.py
     role: bidder
     reason: the loop library every resident loop in orion-mind runs on (Prime is instance #1). Bids once per thought with the instance's family, tier and lane at its cost ceiling, and OBEYS the decision -- funded thinks, a capacity_reserved deferral with a positive net thinks too (queues at the GPU pool, same rule as bind_verdict), any other deferral or no answer waits, never fails open. Reads no arousal/thermal/price state itself; it vetoes nothing.
@@ -298,6 +392,10 @@ readers:
   - module: scripts/analysis/measure_arousal_replay.py
     role: display
     reason: offline arousal replay.
+  # 2026-11-25, world:play hunger: borrows Appetite's pure drive formula, not its state.
+  - module: orion/attention/world_first.py
+    role: display
+    reason: "world:play's pull uses orion.physiology.appetite.intensity (1 - exp(-t / tau), t = time since attention last went to play in this sitting); reads no regulation, thermal or price state and gates nothing on it"
   - module: scripts/analysis/replay_attention_eligibility.py
     role: display
     reason: offline replay of attention eligibility with cabinet heat.
@@ -318,9 +416,24 @@ readers:
   - module: scripts/analysis/body_economy_binding_replay.py
     role: display
     reason: "read-only Patch D replay: re-bids each real run of a binding family with the live Choice code and app.run_bids.bind_verdict; reports holds and extra delay. Gates nothing"
+  - module: scripts/analysis/prime_picture_holdback.py
+    role: display
+    reason: "read-only comparison of what Prime picked with and without the standing picture; imports only the separator of an option key. Gates nothing"
   - module: scripts/analysis/outreach_binding_replay.py
     role: display
     reason: "read-only Patch D replay for hub.outreach: re-bids each real outreach compose attempt with the live Choice code and orion.physiology.binding.bind_verdict; reports holds per door. Gates nothing"
+  - module: docs/superpowers/evidence/2026-12-25-prime-reading-rebuild/rebuild_check.py
+    role: display
+    reason: "offline check of whether Prime's old readings can be rebuilt: loads the family list only, to build the prompts of today's code. Reads no live body state, gates nothing"
+  - module: orion/feeling/evidence.py
+    role: display
+    reason: "Feeling Patch 0 pure evidence extractor (docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md): translates operational arousal and lane bind states into embodied Feeling evidence; offline only, gates nothing"
+  - module: scripts/analysis/replay_feeling.py
+    role: display
+    reason: "Feeling Patch 0 read-only historical replay over orion_readonly Postgres rows; gates nothing"
+  - module: services/orion-durable-runs/app/feeling_store.py
+    role: display
+    reason: "Feeling Patch 2 runtime reader (docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md): reads live arousal exclusively through orion.regulation.arousal_read/arousal_view plus stored physiology_state lanes. feeling_transition is a decision input for Attention and Understanding when their switches are on."
 
 sources:
   - module: scripts/analysis/sample_body_economy_bids.py
@@ -349,6 +462,10 @@ sources:
     reason: visual-chain schema; defines the thermal_refused / deferred_thermal outcome literals.
   - module: orion/schemas/hardware_watch.py
     reason: hardware-watch claim schema (cabinet_hot reason literal).
+  - module: orion/schemas/orion_project_session.py
+    reason: hecate project session schema; imports shared thermal default constants from thermal_gate and gates nothing itself.
+  - module: services/orion-durable-runs/app/project_session_store.py
+    reason: reads cabinet temperature series from Postgres into hysteretic_thermal_state for ProjectSessionLoop; gating stays in its caller.
   - module: orion/inner_state_registry.py
     reason: registers RegulationStateV1 as an inner-state surface.
   - module: services/orion-hub/scripts/arousal_reader.py
@@ -368,6 +485,12 @@ sources:
     reason: defines PhysiologyStateV1 (Organ 1 Body readings; no prices yet).
   - module: orion/physiology/body.py
     reason: the pure Body reducer; builds PhysiologyStateV1 from raw source reads.
+  - module: services/orion-durable-runs/app/needs_reader.py
+    reason: needs-not-cost Patch 1 (SHADOW) -- fetches Prime's state, the hunger inputs, event wants and learning progress for the need vector (orion/physiology/needs.py) on the physiology tick. Gates nothing.
+  - module: orion/physiology/need_history.py
+    reason: needs-not-cost Patch 3 (SHADOW) -- pure; rebuilds need series from stored heat/energy readings, chat and surprise rows with the live need functions, for the relief learner. Gates nothing.
+  - module: services/orion-durable-runs/app/relief_store.py
+    reason: needs-not-cost Patch 3 (SHADOW) -- reads stored need history (physiology_state) and act closes to learn relief (orion/physiology/relief.py) and writes physiology_need_relief. Gates nothing.
   - module: services/orion-durable-runs/app/physiology_store.py
     reason: producer; reads the Body organ's sources (energy, GPU leases, deferrable backlog, host watts, outreach, claude limits).
   # Body economy Patch B2 (Organ 2 Budget + Organ 5 strain dial), SHADOW: computes and publishes a
@@ -391,12 +514,16 @@ sources:
     reason: pure Choice; prices a want against the posted prices with reservations and returns a SHADOW decision. Nobody obeys it yet.
   - module: services/orion-durable-runs/app/physiology_market.py
     reason: producer; POST /physiology/bid reads act history + the latest physiology state, decides (shadow) and publishes the decision. Gates nothing. Also reads Prime's regulate signal for a family with receptors and passes it to decide (Orion Prime step 3).
+  - module: services/orion-durable-runs/app/weights_worker.py
+    reason: runs the market's 30-day family-weights replay (orion/physiology/weights.py) in a worker process, off the bid loop (issue #3382). Pure computation; gates nothing.
   - module: services/orion-durable-runs/app/personality_values.py
     reason: personality rev 4 Move 2 reader for the market -- reads active tendencies + personality_choice rows and embeds want text, feeding care and source (c) into Market.bid. Gates nothing itself (care only lifts value; (c) is a weight source).
   - module: orion/physiology/prime_charge.py
     reason: pure contract for Prime's regulate signals (Orion Prime step 3, 2026-10-30) -- the Redis record, the bounded charge (<= 0.5 x family weight), and the effect classes. Defines a price input; gates nothing itself (Choice applies it, and a want can always outbid it).
   - module: orion/prime/choice.py
     reason: Prime's choice point (personality rev 4); imports only weights.endorsement_option_key to key each concern option by its event want's family for source (c). Reads no regulation or price state; gates nothing.
+  - module: orion/world_pulse_read/next_read_choice.py
+    reason: reading's choice point (personality rev 4); imports only weights.endorsement_option_key to key each shown link under hub.world_pulse_read for source (c). Reads no regulation or price state; gates nothing.
   - module: orion/prime/acts.py
     reason: Prime's acts; grades a regulate act from the market's per-bid record (prime_charge). Produces a signal, gates no organ's work.
   - module: orion/prime/thought.py

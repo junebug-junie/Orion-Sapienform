@@ -80,12 +80,23 @@ ARC_SOURCE_TABLES = (
     "dream_cycle", "dream_hypothesis", "episode_memory", "field_dominance_run", "gpu_pool_events",
     "memory_consolidation_windows", "orion_metacog", "physiology", "regulation", "retro_play_sessions",
     "reverie_visual_attempt", "reverie_visual_chain", "substrate_action_outcomes", "substrate_attention_schema",
-    "substrate_attention_broadcast_log", "substrate_reverie_chain", "substrate_reverie_thought", "vision_events", "vision_handoff_street_outbox",
+    "substrate_attention_broadcast_log", "substrate_reverie_thought", "vision_events", "vision_handoff_street_outbox",
     "vision_motion_story", "vision_presence_transition",
     # Self-monitor patch 2: the self_monitor node's faculty_status_changed rows (faculty arcs).
     "self_monitor",
     # Office sessions (2026-11-05): the final visit row that labels an office company arc.
     "vision_office_session",
+    # Game company patch 3: a settled checked_holds look (source retro_look) opens/refreshes a play arc.
+    "retro_watch_look",
+    # Body car Phase 4: consequential drives and now-worthy body events bind to arcs as context.
+    "embodied_action", "embodied_body_event",
+    # Free roam (spec 2026-12-25): one ended roam binds to arcs as context. Its ref is the roam id.
+    "embodied_roam_segment",
+    # A pursuit's moments are its arc's evidence. ``pursuit:<id>`` is only that arc's subject: a pursuit act carries it as
+    # object_ref, and listing it here would call each one linked and never used, when its use cannot be measured.
+    "orion_pursuit_moment",
+    # Missing chronology arcs (spec 2026-12-27, PR 2): review, carry, and Expecting expectation_result rows.
+    "body_change_review_event", "grammar_acts", "hub", "mind_expectation_result", "orion_project_step",
 )
 
 # Families with an explicit (non-direct) join path. Any other actor links only through a
@@ -100,8 +111,13 @@ WITH acts AS (
   -- last :recompute_hours of acts. An empty table backfills every act.
   SELECT a.act_id, a.actor, a.verb, a.object_ref, a.test_before, a.correlation_id,
          COALESCE(a.opened_at, a.created_at) AS started_at,
-         COALESCE(a.closed_at, a.opened_at, a.created_at) AS output_at,
-         COALESCE(a.closed_at, a.opened_at, a.created_at) + make_interval(hours => :use_window_hours) AS window_end
+         -- An output_used act closes when its use is graded (up to its horizon), not when its output exists:
+         -- its output dates from the open, so the use window matches the grade's (orion/grammar/output_used.py).
+         CASE WHEN a.signal_id = 'output_used' THEN COALESCE(a.opened_at, a.created_at)
+              ELSE COALESCE(a.closed_at, a.opened_at, a.created_at) END AS output_at,
+         CASE WHEN a.signal_id = 'output_used' THEN COALESCE(a.opened_at, a.created_at)
+              ELSE COALESCE(a.closed_at, a.opened_at, a.created_at) END
+           + make_interval(hours => :use_window_hours) AS window_end
   FROM grammar_acts a
   LEFT JOIN act_downstream_use x ON x.act_id = a.act_id
   WHERE x.act_id IS NULL OR NOT x.window_closed

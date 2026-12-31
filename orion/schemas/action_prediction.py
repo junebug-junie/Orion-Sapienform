@@ -40,6 +40,9 @@ PredictableSignal = Literal[
     # t0 -> t0 + 20 min window by orion/feedback/world_settlement.py, never in the ~30 s field
     # window (outcome_resolution skips it there, and the field-window control arm never sees it).
     "cabinet_heat_pressure",
+    # Room-arrival look (issue #4537 patch 3): 1.0 when identity_face on the
+    # arrival still reads possible or probable.
+    "look_face_verdict_possible",
 ]
 
 # Signals scored at settle time on their own clock, not in the per-tick field window.

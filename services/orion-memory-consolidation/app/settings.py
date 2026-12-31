@@ -105,6 +105,7 @@ class Settings(BaseSettings):
     # At most this many NEW cards per local day (MEMORY_CONFIRMATION_TZ), on top of the 5-open cap,
     # so prompt answers do not let the queue refill all day.
     MEMORY_CONFIRMATION_DAILY_CAP: int = Field(default=3, ge=0, alias="MEMORY_CONFIRMATION_DAILY_CAP")
+    # Whose midnight starts that day, and the calendar day printed on each card.
     MEMORY_CONFIRMATION_TZ: str = Field(default="America/Denver", alias="MEMORY_CONFIRMATION_TZ")
     CHANNEL_ATTENTION_LOOP_OUTCOME: str = Field(
         default="orion:attention:loop_outcome", alias="CHANNEL_ATTENTION_LOOP_OUTCOME"

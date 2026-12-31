@@ -27,8 +27,8 @@ Provenance: `.env_example` → `docker-compose.yml` → `settings.py`
 | `TTS_MODEL_NAME` | `tts_models/multilingual/multi-dataset/xtts_v2` | Coqui model id. |
 | `TTS_USE_GPU` | `true` | Pass GPU flag to Coqui. |
 | `TTS_DEFAULT_LANGUAGE` | `en` | Default language code. |
-| `TTS_DEFAULT_SPEAKER` | `Ana Florence` | Built-in XTTS speaker name -- used only when `TTS_DEFAULT_SPEAKER_WAV` is unset (see below). |
-| `TTS_DEFAULT_SPEAKER_WAV` | `/models/voices/orion_reference_v2.wav` | Reference `.wav` under `TTS_VOICE_PROFILE_DIR`. **Full resolve order is `options.speaker_wav` > `options.speaker` > `TTS_DEFAULT_SPEAKER_WAV` > `voice_id` > `TTS_DEFAULT_SPEAKER`** -- note this key outranks a per-request `voice_id`, not just `TTS_DEFAULT_SPEAKER`. Live default since 2026-08-29 (see "Changing the voice" below); the `.wav` itself is a host asset, not checked into git. |
+| `TTS_DEFAULT_SPEAKER` | `Ana Florence` | Built-in XTTS speaker name. Active live default since 2026-12-27 (used whenever `TTS_DEFAULT_SPEAKER_WAV` is unset or empty). |
+| `TTS_DEFAULT_SPEAKER_WAV` | *(empty)* | Optional reference `.wav` or chunk directory under `TTS_VOICE_PROFILE_DIR`. **Full resolve order is `options.speaker_wav` > `options.speaker` > `TTS_DEFAULT_SPEAKER_WAV` > `voice_id` > `TTS_DEFAULT_SPEAKER`** -- when non-empty, this key outranks a per-request `voice_id`, not just `TTS_DEFAULT_SPEAKER`. Cleared on 2026-12-27 to return to `Ana Florence` (host reference clips remain on disk for rollback; see "Changing the voice" below). |
 | `TTS_SPLIT_SENTENCES` | `true` | XTTS sentence splitting. |
 | `TTS_VOICE_PROFILE_DIR` | `/models/voices` | Voice profile mount inside container. |
 | `CHANNEL_TTS_INTAKE` | `orion:tts:intake` | Input channel. |
@@ -67,8 +67,9 @@ separate hard-fail paths regressed the exact resilience this closes:
   same way mid-uptime-broken does, not worse.
 - **The CUDA watchdog** (`app/cuda_watchdog.py`), a background task started
   alongside the bus heartbeat (`HeartbeatOnly`) -- the single real enforcement path
-  for BOTH "broken at boot" and "broken mid-uptime". Polls
-  `torch.cuda.is_available()` (off the event loop, under a timeout -- a
+  for BOTH "broken at boot" and "broken mid-uptime". Checks
+  that a new process can open the GPU (`nvidia-smi -L`) and that
+  `torch.cuda.is_available()` is true (off the event loop, under a timeout -- a
   genuine NVML wedge can hang rather than fast-return, and an in-line
   synchronous call would freeze the heartbeat/`listener_task`/`stt_task`
   right along with itself) every `CUDA_WATCHDOG_POLL_SEC`. On
@@ -77,8 +78,7 @@ separate hard-fail paths regressed the exact resilience this closes:
   from the check itself does not), it sends itself `SIGTERM` -- not
   `os._exit()`, so `shutdown()` still runs cleanly first -- and
   `restart: unless-stopped` brings the container back with a fresh device
-  mapping. A GPU broken from the very first boot simply fails its first
-  check almost immediately and restarts on the normal threshold.
+  mapping. A GPU already broken at boot does not restart (see below).
 
 Neither closes the underlying host/driver quirk; that is outside this
 service's code entirely. What they do is turn a silent, multi-hour "TTS is
@@ -86,23 +86,33 @@ just broken and nobody noticed" outage into a self-healing, few-second one.
 Both are gated on `TTS_USE_GPU` -- a deliberate CPU-mode deployment is not
 forced to have a GPU by either.
 
-`GET /health` reports `cuda_available` (a fresh, direct check, `null` in
-CPU mode) and `cuda_watchdog_enabled` -- an operator no longer has to wait
+A new process is asked because the running one cannot tell: from 2026-12-16
+to 2026-12-17 the container had lost the GPU while `torch.cuda.is_available()`
+stayed true here, and the watchdog never fired (issue #5345).
+
+`GET /health` reports `cuda_available` (the same fresh check, `null` in
+CPU mode or when the check could not run) and `cuda_watchdog_enabled` -- an operator no longer has to wait
 for a log line to see CUDA state mid-outage.
 
-**Known, deliberately deferred risk**: the watchdog has no cross-restart
-rate limit. Each restart is a brand-new process with fresh in-memory state,
-so a genuinely PERMANENT GPU failure (not the transient staleness this was
-built for) would restart the container roughly every
-`poll_sec * failure_threshold` seconds indefinitely, with no backoff.
-`services/orion-mesh-guardian` already has exactly this kind of
-`cooldown_sec`/`max_attempts_per_hour` remediation state machine
-(`config/mesh_remediation_roster.yaml`) -- whisper-tts is not registered
-there. Not fixed here: mesh-guardian is an external, cross-restart-persistent
-supervisor and doing this properly means registering with it (or exposing
-CUDA state through a probe it can reach), not reinventing a second,
-in-process, un-persisted rate limiter. Left as a named follow-up rather
-than silently uncovered.
+One lost card is one restart. The watchdog restarts only a process that has had a
+working GPU. A process that boots without one stays up, so speech-to-text keeps
+working on the CPU; speech output fails. When the card comes back the process
+restarts once, because speech-to-text was loaded on the CPU and stays there. It logs
+`cuda_watchdog_staying_up_without_gpu` once, `/health` says `"status": "degraded"`,
+the container healthcheck fails, and the bus heartbeat carries
+`details.cuda_available: false`. The alert for unhealthy containers in
+orion-actions has not worked so far (issue #5362).
+
+## Speed
+
+- **Both models load at boot** (`tts_warm_done`, `stt_warm_done` in the log). They used to load on the first
+  request, which cost 100 seconds of one reply on 2026-12-23.
+- **The reference clips are read once** (`[TTS] voice references read`), not once per sentence.
+- **One clip is made at a time.** XTTS keeps the running clip's state on the model. A clip's time limit
+  (`WHISPER_TTS_SYNTH_TIMEOUT_SEC`) starts when its turn comes, not while it waits behind another.
+- **CPU priority** (`cpu_shares` in compose). One CPU thread feeds the GPU, so a full host CPU makes speech
+  slower than it plays. Judge speed by `synthesis_ms` against `duration_sec` in `Sent TTS reply`: below 1 the
+  voice can keep up.
 
 ## Changing the voice
 
@@ -312,7 +322,7 @@ This service previously ran on circe (first the P100 at index 4, later
 "moonlighting" on a shared V100 after the P100 was pulled for a card
 upgrade). From 2026-09-21 it ran on athena's Tesla T10 16GB. Since
 2026-10-15 it runs on athena's Tesla P4 (7.68GB, PCI bus id
-`00000000:86:00.0`, `WHISPER_TTS_GPU_DEVICE_ID=00000000:86:00.0`), shared
+`00000000:86:00.0`; pinned by UUID in `WHISPER_TTS_GPU_DEVICE_ID`), shared
 with orion-vision-edge; vision-host took the T10. No fallback default — see
 `docker-compose.yml`'s own comment on why an unset var must fail loudly
 rather than silently grab GPU0. Pascal (sm_61) check, 2026-10-15: the
@@ -407,11 +417,11 @@ Wrap as `legacy.message` on `orion:tts:intake` if not using typed envelopes.
 
 Kind: `tts.synthesize.request`, `reply_to`: `orion:tts:result:<uuid>`.
 
-> **Inert under the current live config.** `TTS_DEFAULT_SPEAKER_WAV` is set,
-> and it outranks `voice_id` (`app/tts.py:89` before `:96`). This request
-> synthesizes with `orion_reference_v2.wav` and returns `"speaker": null`;
-> the `voice_id` is echoed into metadata but not used. To actually select a
-> built-in speaker per request, unset `TTS_DEFAULT_SPEAKER_WAV`.
+> **When voice cloning is enabled:** if `TTS_DEFAULT_SPEAKER_WAV` is non-empty,
+> it outranks `voice_id` (`app/tts.py`), so this request synthesizes with the
+> reference voice, returns `"speaker": null`, and merely echoes `voice_id` in
+> metadata. With `TTS_DEFAULT_SPEAKER_WAV` empty (the live default since
+> 2026-12-27), `voice_id` selects the built-in speaker as shown.
 
 ### 3. Reference voice via `options.speaker_wav`
 
@@ -437,11 +447,11 @@ Kind: `tts.synthesize.request`, `reply_to`: `orion:tts:result:<uuid>`.
 }
 ```
 
-> **Inert under the current live config.** `TTS_DEFAULT_SPEAKER_WAV` is set,
-> and it outranks `voice_id` (`app/tts.py:89` before `:96`). This request
-> synthesizes with `orion_reference_v2.wav` and returns `"speaker": null`;
-> the `voice_id` is echoed into metadata but not used. To actually select a
-> built-in speaker per request, unset `TTS_DEFAULT_SPEAKER_WAV`.
+> **When voice cloning is enabled:** if `TTS_DEFAULT_SPEAKER_WAV` is non-empty,
+> it outranks `voice_id` (`app/tts.py`), so this request synthesizes with the
+> reference voice, returns `"speaker": null`, and merely echoes `voice_id` in
+> metadata. With `TTS_DEFAULT_SPEAKER_WAV` empty (the live default since
+> 2026-12-27), `voice_id` selects the built-in speaker as shown.
 
 ## Replies
 

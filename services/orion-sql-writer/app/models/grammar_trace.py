@@ -194,6 +194,8 @@ class GrammarActSQL(Base):
     outcome_note = Column(Text, nullable=True)
     error = Column(Float, nullable=True)
     surprise_nats = Column(Float, nullable=True)
+    # 'surprisal' (-ln q(y), Patch B) or 'kl'; NULL on an ungraded close and on rows from before the column.
+    surprise_kind = Column(String, nullable=True)
     outcome_row_id = Column(BigInteger, nullable=True)
     closed_at = Column(DateTime(timezone=True), nullable=True)
     close_event_id = Column(String, nullable=True)

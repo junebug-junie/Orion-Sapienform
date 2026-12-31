@@ -19,19 +19,32 @@ on:
       - "config/energy/**"
       - ".github/workflows/orion-energy-tests.yml"
 
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   energy-unit:
     name: Energy — package + service + eval
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: services/orion-energy/requirements.txt
       - name: Install deps
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r services/orion-energy/requirements.txt pytest
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: services/orion-energy/requirements.txt
       - name: Package tests
         run: PYTHONPATH=. python -m pytest -q orion/energy/tests
       - name: Service tests + eval

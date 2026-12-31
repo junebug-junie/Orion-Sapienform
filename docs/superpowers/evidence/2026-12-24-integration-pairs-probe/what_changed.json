@@ -1,0 +1,183 @@
+{
+ "readings": 531,
+ "window": [
+  "2026-11-27",
+  "2026-12-24 23:25+00"
+ ],
+ "items": {
+  "today": 7090,
+  "rule": 6834,
+  "people_only": 6244
+ },
+ "full_at_24": {
+  "today": 19,
+  "rule": 18,
+  "people_only": 10
+ },
+ "camera_items_per_kind": {
+  "today": {
+   "vision_percept": 842,
+   "presence_transition": 39,
+   "street_event": 15,
+   "room_arrival": 1,
+   "office_session": 12,
+   "camera_switch": 2
+  },
+  "rule": {
+   "vision_percept": 589,
+   "presence_transition": 37,
+   "street_event": 15,
+   "room_arrival": 1,
+   "office_session": 12,
+   "camera_switch": 2
+  },
+  "people_only": {
+   "vision_percept": 0,
+   "presence_transition": 17,
+   "street_event": 18,
+   "room_arrival": 1,
+   "office_session": 15,
+   "camera_switch": 2
+  }
+ },
+ "gained_or_lost_by_kind": {
+  "arousal_transition": {
+   "today": 246,
+   "rule": 246,
+   "people_only": 249,
+   "live_offered": 208,
+   "live_used": 1
+  },
+  "body_change_review": {
+   "today": 225,
+   "rule": 225,
+   "people_only": 226,
+   "live_offered": 193,
+   "live_used": 5
+  },
+  "curiosity_run": {
+   "today": 281,
+   "rule": 281,
+   "people_only": 282,
+   "live_offered": 241,
+   "live_used": 15
+  },
+  "exploration_finding": {
+   "today": 98,
+   "rule": 98,
+   "people_only": 99,
+   "live_offered": 94,
+   "live_used": 2
+  },
+  "goal_episode": {
+   "today": 50,
+   "rule": 50,
+   "people_only": 52,
+   "live_offered": 48,
+   "live_used": 0
+  },
+  "intention_close": {
+   "today": 46,
+   "rule": 46,
+   "people_only": 47,
+   "live_offered": 45,
+   "live_used": 16
+  },
+  "office_session": {
+   "today": 12,
+   "rule": 12,
+   "people_only": 15,
+   "live_offered": 10,
+   "live_used": 0
+  },
+  "orion_want": {
+   "today": 133,
+   "rule": 133,
+   "people_only": 134,
+   "live_offered": 181,
+   "live_used": 11
+  },
+  "presence_transition": {
+   "today": 39,
+   "rule": 37,
+   "people_only": 17,
+   "live_offered": 39,
+   "live_used": 0
+  },
+  "reading_turn": {
+   "today": 273,
+   "rule": 272,
+   "people_only": 274,
+   "live_offered": 219,
+   "live_used": 1
+  },
+  "reverie_question": {
+   "today": 160,
+   "rule": 160,
+   "people_only": 161,
+   "live_offered": 136,
+   "live_used": 8
+  },
+  "street_event": {
+   "today": 15,
+   "rule": 15,
+   "people_only": 18,
+   "live_offered": 15,
+   "live_used": 0
+  },
+  "vision_percept": {
+   "today": 842,
+   "rule": 589,
+   "people_only": 0,
+   "live_offered": 705,
+   "live_used": 1
+  }
+ },
+ "readings_with_no_camera_item": {
+  "today": 39,
+  "rule": 185,
+  "people_only": 496
+ },
+ "repeats": {
+  "today": {
+   "compared": 840,
+   "same_as_one_before": 490
+  },
+  "rule": {
+   "compared": 587,
+   "same_as_one_before": 101
+  },
+  "people_only": {
+   "compared": 0,
+   "same_as_one_before": 0
+  }
+ },
+ "percepts_with_person_offered": {
+  "today": 14,
+  "rule": 16,
+  "people_only": 0
+ },
+ "percepts_by_camera": {
+  "cam0": {
+   "all": 10077,
+   "changes": 6686,
+   "straight_back": 5185
+  },
+  "carbon": {
+   "all": 508,
+   "changes": 389,
+   "straight_back": 155
+  }
+ },
+ "departures": {
+  "in_window": 16,
+  "back_within_5_min": 8,
+  "back_within_30_min": 9
+ },
+ "arrivals_and_departures": {
+  "in_window": 36,
+  "today": 6,
+  "rule": 10,
+  "people_only": 17
+ }
+}

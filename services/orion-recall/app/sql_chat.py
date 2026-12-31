@@ -18,9 +18,11 @@ except ImportError:  # pragma: no cover - test harness path
     from settings import settings  # type: ignore
 
 try:
-    from .chat_source_tagging import render_quoted_chat_text
+    from .chat_source_tagging import SAID_COL, render_quoted_chat_text, said_row
+    from .continuity_authorship import message_role_author, response_author, row_line_author
 except ImportError:  # pragma: no cover - test harness path
-    from chat_source_tagging import render_quoted_chat_text  # type: ignore
+    from chat_source_tagging import SAID_COL, render_quoted_chat_text, said_row  # type: ignore
+    from continuity_authorship import message_role_author, response_author, row_line_author  # type: ignore
 
 
 @dataclass
@@ -29,6 +31,14 @@ class ChatItem:
     ts: float
     text: str
     source_ref: str
+    # Who wrote the line continuity renders for this row, from the row's own columns
+    # (continuity_authorship.row_line_author). None for rows without that knowledge.
+    author: Optional[str] = None
+    author_name: Optional[str] = None
+    # Who wrote the row's response column (continuity_authorship.response_author). The belief lane
+    # renders both halves of a pair, so it needs the reply's author too (issue #4743).
+    reply_author: Optional[str] = None
+    reply_author_name: Optional[str] = None
 
 
 def _to_epoch(value: Any) -> float:
@@ -50,7 +60,7 @@ async def _fetch_rows_from_table(
 ) -> List[Any]:
     query = f"""
         SELECT {select_cols}
-        FROM {table}
+        FROM {table} AS t
         WHERE {id_col} = ANY($1::text[])
           {extra_where}
     """
@@ -219,7 +229,7 @@ async def fetch_chat_turns_by_id(turn_ids: List[str]) -> Dict[str, tuple[str, st
     id_col = settings.RECALL_SQL_CHAT_ID_COL
     select_cols = (
         f"{id_col} AS id, {settings.RECALL_SQL_CHAT_TEXT_COL} AS prompt, "
-        f"{settings.RECALL_SQL_CHAT_RESPONSE_COL} AS response, client_meta"
+        f"{settings.RECALL_SQL_CHAT_RESPONSE_COL} AS response, client_meta, {SAID_COL}"
     )
     try:
         conn = await asyncpg.connect(settings.RECALL_PG_DSN)
@@ -248,7 +258,8 @@ async def fetch_chat_turns_by_id(turn_ids: List[str]) -> Dict[str, tuple[str, st
     for row in (*primary_rows, *mirror_rows):  # mirror processed last -> wins on conflict
         rid = str(row.get("id") or "").strip()
         if rid:
-            out[rid] = (str(row.get("prompt") or ""), str(row.get("response") or ""), row.get("client_meta"))
+            prompt, meta = said_row(row.get("prompt"), row.get("client_meta"), row.get("said"))
+            out[rid] = (str(prompt or ""), str(row.get("response") or ""), meta)
     return out
 
 
@@ -273,8 +284,13 @@ async def fetch_chat_history_pairs(
     *,
     exclude_text: Optional[str] = None,
     exclude_ids: Optional[List[str]] = None,
+    include_aitown: bool = True,
 ) -> List[ChatItem]:
-    """AI Town chat-history table split: unions ``RECALL_SQL_AITOWN_CHAT_TABLE``
+    """``include_aitown=False`` scans the primary (Hub) chat table only: the
+    Juniper chat prompt's continuity recall must not carry AI Town NPC
+    exchanges (issue #3461). Other profiles keep the union below.
+
+    AI Town chat-history table split: unions ``RECALL_SQL_AITOWN_CHAT_TABLE``
     in alongside the primary table. Unlike fetch_chat_turn_timestamps/
     fetch_chat_turns_by_id above, this is a recency scan, not an id-batch
     lookup -- there is no known id set to query the two tables separately
@@ -301,26 +317,24 @@ async def fetch_chat_history_pairs(
     # ORDER BY/LIMIT below can reference the aliases (prompt/response/
     # created_at) directly with no wrapping subquery needed.
     id_col = settings.RECALL_SQL_CHAT_ID_COL
-    query = f"""
+    branches = [settings.RECALL_SQL_CHAT_TABLE]
+    if include_aitown:
+        branches.append(settings.RECALL_SQL_AITOWN_CHAT_TABLE)
+    selects = [
+        f"""
         SELECT {id_col} AS row_id,
                correlation_id,
                {settings.RECALL_SQL_CHAT_TEXT_COL} AS prompt,
                {settings.RECALL_SQL_CHAT_RESPONSE_COL} AS response,
                {settings.RECALL_SQL_CHAT_CREATED_AT_COL} AS created_at,
                client_meta,
-               '{settings.RECALL_SQL_CHAT_TABLE}' AS source_ref
-        FROM {settings.RECALL_SQL_CHAT_TABLE}
-        WHERE {settings.RECALL_SQL_CHAT_CREATED_AT_COL} >= NOW() - INTERVAL '{since_minutes} minutes'
-        UNION ALL
-        SELECT {id_col} AS row_id,
-               correlation_id,
-               {settings.RECALL_SQL_CHAT_TEXT_COL} AS prompt,
-               {settings.RECALL_SQL_CHAT_RESPONSE_COL} AS response,
-               {settings.RECALL_SQL_CHAT_CREATED_AT_COL} AS created_at,
-               client_meta,
-               '{settings.RECALL_SQL_AITOWN_CHAT_TABLE}' AS source_ref
-        FROM {settings.RECALL_SQL_AITOWN_CHAT_TABLE}
-        WHERE {settings.RECALL_SQL_CHAT_CREATED_AT_COL} >= NOW() - INTERVAL '{since_minutes} minutes'
+               {SAID_COL},
+               '{table}' AS source_ref
+        FROM {table} AS t
+        WHERE {settings.RECALL_SQL_CHAT_CREATED_AT_COL} >= NOW() - INTERVAL '{since_minutes} minutes'"""
+        for table in branches
+    ]
+    query = "\n        UNION ALL".join(selects) + f"""
         ORDER BY created_at DESC
         LIMIT {limit}
     """
@@ -331,6 +345,7 @@ async def fetch_chat_history_pairs(
         finally:
             await conn.close()
     except Exception:
+        logger.warning("sql_chat_pairs_query_failed", exc_info=True)
         return []
 
     items: List[ChatItem] = []
@@ -348,13 +363,20 @@ async def fetch_chat_history_pairs(
         if _contains_active_prompt(prompt, exclude_text or ""):
             suppressed += 1
             continue
-        text = render_quoted_chat_text(prompt, response, row.get("client_meta"))
+        prompt, client_meta = said_row(prompt, row.get("client_meta"), row.get("said"))
+        text = render_quoted_chat_text(prompt, response, client_meta)
+        author, author_name = row_line_author(prompt, response, client_meta)
+        reply_author, reply_author_name = response_author(client_meta)
         items.append(
             ChatItem(
                 id=row_id,
                 ts=_to_epoch(created_at),
                 text=text,
                 source_ref=source_ref,
+                author=author,
+                author_name=author_name,
+                reply_author=reply_author,
+                reply_author_name=reply_author_name,
             )
         )
     if suppressed:
@@ -390,6 +412,7 @@ async def fetch_chat_messages(
         finally:
             await conn.close()
     except Exception:
+        logger.warning("sql_chat_messages_query_failed", exc_info=True)
         return []
 
     items: List[ChatItem] = []
@@ -412,6 +435,7 @@ async def fetch_chat_messages(
                 ts=_to_epoch(created_at),
                 text=f"{role}: {text}",
                 source_ref=table,
+                author=message_role_author(role),
             )
         )
     if suppressed:

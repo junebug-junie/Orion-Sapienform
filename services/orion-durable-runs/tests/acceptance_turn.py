@@ -68,14 +68,13 @@ def build_turn_adapter(monkeypatch, bus, store, repair_required, *, authority_ap
     monkeypatch.setenv("SUBSTRATE_POLICY_SQL_DB_PATH", str(isolated_root / "policy.sqlite3"))
     monkeypatch.setenv("SUBSTRATE_POLICY_LEGACY_JSON_PATH", str(isolated_root / "policy.json"))
     # The real FCC environment builder may create its configuration directory.
-    # Pin both the effective directory and the Harness/Hub fallback aliases so
+    # Pin both the effective directory and the Harness alias so
     # running acceptance from an operator shell cannot touch their Claude state.
     claude_config = isolated_root / "claude"
     claude_config.mkdir()
-    for key in ("CLAUDE_CONFIG_DIR", "HARNESS_FCC_CLAUDE_CONFIG_DIR", "HUB_AGENT_CLAUDE_CONFIG_DIR"):
+    for key in ("CLAUDE_CONFIG_DIR", "HARNESS_FCC_CLAUDE_CONFIG_DIR"):
         monkeypatch.setenv(key, str(claude_config))
     monkeypatch.setenv("HARNESS_FCC_WORKSPACE", str(isolated_root))
-    monkeypatch.setenv("HUB_AGENT_CLAUDE_WORKSPACE", str(isolated_root))
     monkeypatch.setenv("HARNESS_FCC_ENV_PATH", str(isolated_root / "fixture-fcc.env"))
     monkeypatch.setenv("HARNESS_FCC_CONTEXT_MODE_DIR", str(isolated_root / "context-mode"))
     monkeypatch.setenv("CONTEXT_MODE_DIR", str(isolated_root / "context-mode"))

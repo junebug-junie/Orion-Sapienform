@@ -48,11 +48,13 @@ def state_history_row(state):
             raise ValueError("GPU history depths must be nonnegative integers")
     at = state.generated_at.astimezone(timezone.utc)
     # A pool with no shed lever sends shed={} (the schema default): unknown, stored as NULL.
-    held, reason = (shed_held_queue(state.leases, state.shed.get("blocked"), reasons=REFLEX_REASONS)
+    held, reason = (shed_held_queue(state.leases, state.shed.get("blocked"), reasons=REFLEX_REASONS,
+                                    resting_classes=state.shed.get("resting_classes"))
                     if state.shed else (None, None))
     queued_rows = any(getattr(r, "status", None) == "queued" for r in state.leases)
     deferrable = (deferrable_queued(state.leases, state.shed.get("blocked") if state.shed else None,
-                                    reasons=REFLEX_REASONS)
+                                    reasons=REFLEX_REASONS,
+                                    resting_classes=(state.shed or {}).get("resting_classes"))
                   if queued_rows or not any(state.queue_depth.values()) else None)
     # Redelivery is the same observation even if the envelope id changes.
     identity = f"gpu_pool.state.v1:{state.host}:{at.isoformat()}:{state.config_digest}"

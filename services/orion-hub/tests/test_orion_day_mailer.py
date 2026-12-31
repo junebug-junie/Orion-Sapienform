@@ -323,6 +323,14 @@ def test_a_row_emailed_by_another_process_since_the_sweep_read_is_not_resent():
     assert notify.sent == []
 
 
+def test_an_email_gmail_will_cut_says_so_at_the_top(monkeypatch):
+    letter = _letter()
+    assert "View entire message" not in email.render_html(letter, [])
+    monkeypatch.setattr(email, "GMAIL_CLIP_BYTES", 1000)
+    html = email.render_html(letter, [])
+    assert html.index("View entire message") < html.index('data-section="note"')
+
+
 def test_large_html_logs_the_gmail_clip_warning(caplog, monkeypatch):
     table = {LETTER_DATE: _row(_letter())}
     monkeypatch.setattr(odm, "GMAIL_CLIP_BYTES", 10)
@@ -431,13 +439,11 @@ def test_images_are_transcoded_inline_and_cid_refs_match_attachments(tmp_path):
     visuals.append(VisualReverieV1(sha256="ff" * 32, chain_id="vc-x", created_at=fx._t(20),
                                    path=str(tmp_path / "gone.png"), description="missing caption"))
     material = _material()
-    chains = [c.model_copy(update={"chain_id": f"vc-{i}", "ema_salience": i / 10}) for i, c in
-              enumerate(material.reverie_chains[:8])]
-    letter = _letter(material=material.model_copy(update={"visual_reveries": visuals, "reverie_chains": chains}))
+    letter = _letter(material=material.model_copy(update={"visual_reveries": visuals}))
     images = email.load_inline_images(letter, storage_dir=str(tmp_path), max_images=6, max_bytes=200_000)
-    assert len(images) == 6
-    # Most salient chains first: vc-7..vc-2, shown in time order.
-    assert [img.reverie.chain_id for img in images] == [f"vc-{i}" for i in range(2, 8)]
+    # The newest 6 are picked (vc-x, vc-7..vc-3); vc-x's file is gone, so 5 load, in time order.
+    assert len(images) == 5
+    assert [img.reverie.chain_id for img in images] == [f"vc-{i}" for i in range(3, 8)]
     from PIL import Image
 
     for img in images:
@@ -446,9 +452,10 @@ def test_images_are_transcoded_inline_and_cid_refs_match_attachments(tmp_path):
             assert im.format == "JPEG" and max(im.size) <= 1024
     req = email.build_notification(letter, images)
     cids = set(re.findall(r'src="cid:([^"]+)"', req.body_html))
-    assert cids == {a.content_id for a in req.attachments} == {f"reverie{n}@orion" for n in range(1, 7)}
+    assert cids == {a.content_id for a in req.attachments} == {f"reverie{n}@orion" for n in range(1, 6)}
     assert all(a.mime_type == "image/jpeg" for a in req.attachments)
     assert "missing caption" in req.body_html and "image caption 0" in req.body_html
+    assert 'data-section="reveries"' in req.body_html
     assert req.title == "Orion's Day — 2026-09-29"
     assert req.channels_requested == ["email"]
 
@@ -536,3 +543,176 @@ def test_provenance_shows_the_writing_turn_and_the_missed_days():
     plain = _letter(material=material)
     assert 'data-section="provenance"' not in email.render_html(plain, [])
     assert "unified turn" not in email.render_text(plain, [])
+
+
+# --- integration patch 4: "What each organ did" ----------------------------------------------------------
+
+ROUNDUP = ["organs 2026-09-29 (Denver): 16 organs, 7 experiences",
+           "dream: 2 experiences (dream_cycle 2)",
+           '  "dream cycle: <pressure>" [experience:dream_cycle:dc-1] salience none']
+
+
+def _roundup_letter():
+    from orion.schemas.orion_day import OrganRoundupV1
+
+    m = _material().model_copy(update={"organ_roundup": OrganRoundupV1(day=LETTER_DATE, lines=ROUNDUP,
+                                                                       refs=["experience:dream_cycle:dc-1"])})
+    return _letter(material=m)
+
+
+def test_email_has_what_each_organ_did_below_the_letter_in_both_parts():
+    letter = _roundup_letter()
+    text = email.render_text(letter, [])
+    assert f"## {email.ORGAN_ROUNDUP_HEADING}" in text
+    assert text.index("## Threads I am carrying") < text.index(email.ORGAN_ROUNDUP_HEADING) < text.index("# What the day held")
+    for line in ROUNDUP:
+        assert line in text  # every line as written
+    html = email.render_html(letter, [])
+    assert 'data-section="organ-roundup"' in html and email.ORGAN_ROUNDUP_HEADING in html
+    assert html.index('data-section="carry-forward"') < html.index('data-section="organ-roundup"')
+    assert "&lt;pressure&gt;" in html and "<pressure>" not in html  # escaped, never raw HTML
+    assert "[experience:dream_cycle:dc-1]" in html
+
+
+def test_email_without_a_roundup_has_no_empty_section():
+    letter = _letter()
+    assert email.ORGAN_ROUNDUP_HEADING not in email.render_text(letter, [])
+    assert 'data-section="organ-roundup"' not in email.render_html(letter, [])
+
+
+def test_email_roundup_never_shows_a_dream_hypothesis_id():
+    from orion.dig import organs as og
+    from orion.schemas.orion_day import OrganRoundupV1
+    from orion.temporal_self.now import parse_organs
+
+    reg = parse_organs({"organs": {"dream": {"temporal_sources": ["dream_hypothesis"], "reads_now": None,
+                                            "exempt_read": "later"}}})
+    rows = {"kinds": [{"source_kind": "dream_hypothesis", "n": "1"}],
+            "top": [{"event_id": "dream_hypothesis:dh-secret01", "source_kind": "dream_hypothesis",
+                     "source_table": "dream_hypothesis", "source_ref": "dh-secret01", "label": "", "verdict": "",
+                     "salience": None, "occurred_at": "2026-09-29 12:00:00+00", "payload": "{}"}]}
+    r = og.build(LETTER_DATE, rows, reg)
+    m = _material().model_copy(update={"organ_roundup": OrganRoundupV1(day=LETTER_DATE, lines=r.lines, refs=r.refs)})
+    letter = _letter(material=m)
+    assert "dh-secret01" not in email.render_text(letter, []) and "dh-secret01" not in email.render_html(letter, [])
+
+
+# --- day-dream Patch 3: "Last night I slept on the day" ------------------------------------------------------
+
+
+def _dream_letter(**conn_kw):
+    m = asyncio.run(gather_orion_day(fx.FakeConn(github=GITHUB, **conn_kw), LETTER_DATE, now=AFTER_SLOT))
+    return _letter(material=m)
+
+
+def test_email_shows_a_produced_night_with_its_paragraph_and_memory_ids():
+    letter = _dream_letter(dream_day={"run_id": "dream-day-2026-09-29", "produced": True, "note": "2 memories written",
+                                      "day_text": "A quiet day <of> reading.", "day_refs": [],
+                                      "memory_ids": ["m-1", "m-2"]})
+    text = email.render_text(letter, [])
+    assert f"## {email.DREAM_DAY_EMAIL_HEADING}" in text
+    assert "A quiet day <of> reading." in text and "Memories I wrote: m-1, m-2" in text
+    assert text.index("## Threads I am carrying") < text.index(email.DREAM_DAY_EMAIL_HEADING)
+    html = email.render_html(letter, [])
+    assert 'data-section="dream-day"' in html and "m-2" in html
+    assert "&lt;of&gt;" in html and "<of>" not in html
+    assert "no day dream" not in html
+
+
+def test_email_shows_one_line_for_a_bad_night():
+    cases = {
+        "the night wrote no memory (no lasting trace)": dict(dream_day={
+            "run_id": "dream-day-2026-09-29", "produced": False, "note": "no lasting trace", "day_text": None,
+            "day_refs": [], "memory_ids": []}),
+        "the night's run failed (dream_day_no_answer)": dict(dream_day_failed={
+            "run_id": "dream-day-2026-09-29", "generated_at": AFTER_SLOT, "error": "dream_day_no_answer"}),
+        "no dream_day row": {},
+    }
+    for reason, kw in cases.items():
+        letter = _dream_letter(**kw)
+        line = f"no day dream for 2026-09-29: {reason}"
+        text = email.render_text(letter, [])
+        assert line in text, (reason, text[:2000])
+        html = email.render_html(letter, [])
+        assert 'data-section="dream-day"' in html and email.DREAM_DAY_EMAIL_HEADING in html
+        assert "no day dream for 2026-09-29" in html and "Memories I wrote" not in html
+
+
+def test_email_of_an_older_letter_has_no_dream_section():
+    m = _material().model_copy(update={"dream_day": None})
+    m = m.model_copy(update={"sources": {k: v for k, v in m.sources.items() if k != "dream_day"}})
+    letter = _letter(material=m)
+    assert email.DREAM_DAY_EMAIL_HEADING not in email.render_text(letter, [])
+    assert 'data-section="dream-day"' not in email.render_html(letter, [])
+
+
+def test_an_unmeasured_self_sense_answer_reads_not_scored_in_both_letter_formats():
+    """Issue #5600: a blank score never renders as None or as a number."""
+    letter = _letter()
+    [first, *_] = letter.material.self_sense
+    assert "self-label" in email.render_text(letter, []) and "self-label" in email.render_html(letter, [])
+    first.self_label_score = first.grounded_record_score = None
+    letter.material.self_sense[:] = [first]
+    for out in (email.render_text(letter, []), email.render_html(letter, [])):
+        assert first.question in out and "not scored" in out
+        assert "self-label" not in out
+
+
+# --- pull requests and reviews -------------------------------------------------------------------
+
+
+def _with_prs(built=True, **over):
+    from orion.schemas.orion_day import BodyChangeReviewLetterV1, BuiltDayV1, BuiltPrV1, OrionDaySourceStatusV1
+
+    def review(n, rnd, impact, **kw):
+        return BodyChangeReviewLetterV1(brief_id=f"rb:{n}:{rnd}", pr_number=n, written_at=AFTER_SLOT, impact=impact,
+                                        round_index=rnd, code_record=impact is None, **kw)
+
+    m = _material()
+    status = OrionDaySourceStatusV1(status="ok", count=1) if built else OrionDaySourceStatusV1(
+        status="error", count=0, error="TimeoutError: ")
+    return m.model_copy(update={
+        "built": BuiltDayV1(prs=[
+            BuiltPrV1(number=5402, title="Open <one>", state="opened", opened_by="a Claude session"),
+            BuiltPrV1(number=5401, title="Merged one", state="merged", opened_by="Juniper", made_with=["Claude Opus"])]) if built else None,
+        "body_change_reviews": [review(5401, 1, "FIRST-ROUND words."), review(5401, 2, "SECOND-ROUND words."),
+                                review(5402, 1, None, impact_refused=True), review(5300, 1, "UNLISTED words.")],
+        "body_change_review_passing": 9, "body_change_review_prs": 3,
+        "sources": {**m.sources, "built": status}, **over})
+
+
+def test_pull_requests_and_every_review_have_their_own_section_whatever_the_letter_says():
+    letter = _letter(material=_with_prs())
+    html = _section(email.render_html(letter, []), "pull-requests")
+    text = email.render_text(letter, [])
+    text = text[text.index("## Pull requests and reviews"):]
+    for body in (html, text):
+        order = [body.index(x) for x in ("Merged one", "SECOND-ROUND words.", "5402", "UNLISTED words.")]
+        assert order == sorted(order)   # merged, then open, then a reviewed one GitHub did not list
+        assert "2 pull requests on GitHub; 9 reviews by Orion on 3 pull requests, 4 of them kept here." in body
+        assert "a check refused the review" in body
+    assert "Open &lt;one&gt;" in html and "/pull/5401" in html
+    # Gmail hides everything past ~102 KB: the HTML has the newest round, the text part has them all.
+    assert "FIRST-ROUND words." in text and "FIRST-ROUND words." not in html and "round 2 (and 1 earlier)" in html
+    assert email.render_text(letter, []).index("Threads I am carrying") < email.render_text(letter, []).index("## Pull requests")
+
+
+def test_a_github_list_that_could_not_be_read_is_said_and_the_reviews_still_show():
+    letter = _letter(material=_with_prs(built=False))   # 2026-12-22
+    html = _section(email.render_html(letter, []), "pull-requests")
+    assert "could not be read from GitHub for this day (TimeoutError)" in html and "SECOND-ROUND words." in html
+
+
+def test_reviews_that_could_not_be_read_are_said_never_shown_as_none():
+    from orion.schemas.orion_day import OrionDaySourceStatusV1
+
+    failed = OrionDaySourceStatusV1(status="error", count=0, error="TimeoutError: ")
+    m = _with_prs(body_change_reviews=[], body_change_review_passing=0, body_change_review_prs=0)
+    for built in (m.built, None):    # the whole section also stays when the day has no list
+        letter = _letter(material=m.model_copy(update={"built": built, "sources": {**m.sources, "reviews": failed}}))
+        for body in (_section(email.render_html(letter, []), "pull-requests"), email.render_text(letter, [])):
+            assert "reviews could not be read for this day (TimeoutError)" in body.replace("&#39;", "'")
+
+
+def test_a_day_with_no_pull_requests_has_no_such_section():
+    assert 'data-section="pull-requests"' not in email.render_html(_letter(), [])

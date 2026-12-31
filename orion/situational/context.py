@@ -9,15 +9,19 @@ import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from typing import Any, Optional
+from typing import Any, Optional, get_args
 from zoneinfo import ZoneInfo
 
+from .conversation_clock import classify_conversation_phase
 from .identity_ask_cooldown import try_claim_identity_ask
+from .face_names import FaceNames, arrived, fetch_face_names
 from .juniper_affect_state import read_latest_juniper_affect
 from .perception_reader import (
     coarse_duration,
     fetch_latest_percept,
+    fetch_newest_caption,
     fetch_presence_resolved,
+    fetch_room_visits,
     fetch_street_summary,
     percept_age_seconds,
     presence_fragment,
@@ -28,6 +32,7 @@ from .office_sound_reader import fetch_office_sound
 from .camera_eyes import CAMERA_EYES_DEADLINE_SEC, build_senses, describe_camera, fetch_camera_eyes, senses_line, street_framing
 from .presence import companions_phrase, is_child, normalize_presence_context
 from .reverie_reader import fetch_recent_reverie_snippets
+from .street_material import recency_phrase as _recency_phrase
 from .session_turn_phase import read_session_turn_state, write_session_turn_state
 from orion.curiosity.worldview import (
     LIVE_NON_SELF_PRIORS_CYPHER,
@@ -47,8 +52,11 @@ from orion.telemetry.cabinet_snapshot_merge import (
     device_label_from_sources,
     load_merged_cabinet_sensors,
 )
+from orion.vision.room_visit import FRESH as VISIT_FRESH
+from orion.vision.room_visit import LOOK, RoomVisit
 from orion.weather import openmeteo
 from orion.schemas.situation import (
+    FaceNameToldV1,
     AffectContextV1,
     AgendaContextV1,
     CabinetContextV1,
@@ -80,6 +88,7 @@ from orion.schemas.situation import (
 _LOCK = threading.Lock()
 logger = logging.getLogger(__name__)
 
+_WHO_IS_HERE_CACHE_SEC = 60.0
 _SITUATION_CACHE: dict[str, tuple[datetime, SituationBriefV1, SituationPromptFragmentV1]] = {}
 _WEATHER_CACHE: dict[str, tuple[datetime, EnvironmentContextV1]] = {}
 _RUNTIME_CACHE: dict[str, tuple[datetime, RuntimeContextV1]] = {}
@@ -310,7 +319,7 @@ def settings_from_runtime(settings: Any) -> SituationSettings:
         street_stream_ids=_split_stream_ids(
             getattr(settings, "orion_situation_street_stream_ids", None)
             if getattr(settings, "orion_situation_street_stream_ids", None) is not None
-            else os.getenv("ORION_SITUATION_STREET_STREAM_IDS", "doorbell,walkway,cam0")
+            else os.getenv("ORION_SITUATION_STREET_STREAM_IDS", "doorbell,walkway,cam0,carbon")
         ),
         # 1200s (20min): see identity_ask_cooldown.py's module docstring for
         # the reasoning -- long enough that "ask once per sit-down" is the
@@ -602,7 +611,7 @@ def hub_settings_to_runtime_namespace(cfg: Any) -> SimpleNamespace:
         # Plain getattr, no `or` fallback: an explicit "" disables the
         # Street line (settings_from_runtime's own contract).
         orion_situation_street_stream_ids=getattr(
-            cfg, "ORION_SITUATION_STREET_STREAM_IDS", "doorbell,walkway,cam0"
+            cfg, "ORION_SITUATION_STREET_STREAM_IDS", "doorbell,walkway,cam0,carbon"
         ),
         orion_situation_identity_ask_cooldown_seconds=1200,
         orion_situation_affect_enabled=bool(getattr(cfg, "ORION_SITUATION_AFFECT_ENABLED", True)),
@@ -708,8 +717,9 @@ def _situation_cache_key(ctx: dict[str, Any], cfg: SituationSettings) -> str:
     # surface_context), so the key never needed to distinguish it. Making
     # the field observable is what made the key wrong -- a real review
     # finding, not a hypothetical.
-    modality = _build_surface_context(ctx).input_modality
-    key = f"{session_key}:{modality}:{_presence_cache_fingerprint(ctx, cfg)}"
+    # The surface is in the brief too: the Hub chat and the Embodiment panel share one session.
+    where = _build_surface_context(ctx)
+    key = f"{session_key}:{where.surface}:{where.input_modality}:{_presence_cache_fingerprint(ctx, cfg)}"
     # The GPU pool placement is per turn (one turn holds agent, the next agent-gpu2), so a
     # cached brief must never carry another turn's "you are running on" line.
     placement = _gpu_placement_from_ctx(ctx)
@@ -718,6 +728,8 @@ def _situation_cache_key(ctx: dict[str, Any], cfg: SituationSettings) -> str:
                f"|{placement.get('status')}")
     elif _harness_owns_runtime_line(ctx):
         key = f"{key}:runtime=harness"
+    if ctx.get("leave_names_out"):      # a game turn never gets a cached brief that holds names
+        key = f"{key}:no_names"
     # A read-only build (an Orion-authored unified turn, e.g. outreach) must
     # not share an entry with the user's own turns: a cache hit skips
     # _build_conversation_phase entirely, so an outreach-built entry would
@@ -797,6 +809,10 @@ def _cached_percept_outlived_gate(brief: Any, cached_age: float, cfg: SituationS
                 and cam.last_frame_age_seconds + cached_age > cam.live_window_seconds
             ):
                 return True
+        # "In view now: Juniper" is rewritten every minute: a cached one may not outlive that minute.
+        status = getattr(getattr(brief, "diagnostics", None), "provider_status", None) or {}
+        if "perception_who_row" in status and cached_age > _WHO_IS_HERE_CACHE_SEC:
+            return True
         cabinet = brief.cabinet
         if (
             cabinet.sound_available
@@ -881,7 +897,7 @@ async def build_situation_for_ctx(
     # would open an unprompted message with "is that you?" and burn the ask
     # her next real turn should get.
     perception_ctx = await _build_perception_context(
-        cfg, diagnostics, allow_identity_ask=_records_user_turn(ctx)
+        cfg, diagnostics, allow_identity_ask=_records_user_turn(ctx), face_names=not ctx.get("leave_names_out")
     )
     affect_ctx = await _build_affect_context(cfg, diagnostics)
     curiosity_ctx = await _build_curiosity_context(cfg, diagnostics)
@@ -928,6 +944,7 @@ async def build_situation_for_ctx(
         diagnostics=diagnostics,
     )
     fragment = _build_prompt_fragment(brief, cfg.prompt_max_chars)
+    _note_cut_face_names(brief, fragment)
 
     # The identity ask is a ONE-SHOT claim, so it must not be cached (review
     # finding, 2026-08-29). The cooldown is claimed exactly once in Redis, but
@@ -955,6 +972,16 @@ async def build_situation_for_ctx(
         else:
             _SITUATION_CACHE[cache_key] = (now, brief, fragment)
     return brief.model_dump(mode="json"), fragment.model_dump(mode="json")
+
+
+def _note_cut_face_names(brief: SituationBriefV1, fragment: SituationPromptFragmentV1) -> None:
+    """"names=2" counts rows read. When a full brief cut the line, the status says so: it does not prove the names arrived,
+    and a name whose entry was cut does not count as told (face_names_told, read by the temporal_self source name_told)."""
+    line = brief.perception.face_names
+    if line and line not in fragment.compact_text:
+        brief.diagnostics.provider_status["perception_face_names"] += " cut"
+        told = brief.diagnostics.face_names_told
+        brief.diagnostics.face_names_told = told[:arrived(line, [t.person_label for t in told], fragment.compact_text)]
 
 
 def _presence_from_ctx(ctx: dict[str, Any], cfg: SituationSettings, now: datetime) -> PresenceContextV1:
@@ -1038,71 +1065,6 @@ def _season_label(month: int) -> str:
     if month in {6, 7, 8}:
         return "summer"
     return "autumn"
-
-
-def classify_conversation_phase(
-    last_user_turn_at: datetime | None,
-    now_utc: datetime,
-    tz_name: str,
-) -> dict[str, Any]:
-    """The conversation wall clock: bucket the time since Juniper's last turn.
-
-    Pure function, shared by the live situation build and by the
-    ``conversation_phase`` stamp persisted on each chat turn (memory episode
-    boundary Fix 1), so both read the same clock with the same buckets.
-    Returns phase_change, continuity_mode, topic_staleness_risk,
-    response_adjustments, crossed_day and delta_user_seconds.
-    """
-    delta_user = int((now_utc - last_user_turn_at).total_seconds()) if last_user_turn_at else None
-    phase = "unknown"
-    continuity = "continue_directly"
-    risk = "none"
-    adjustments: list[str] = []
-    crossed_day = False
-    days_crossed = 0
-    if last_user_turn_at:
-        tz = ZoneInfo(tz_name)
-        days_crossed = (now_utc.astimezone(tz).date() - last_user_turn_at.astimezone(tz).date()).days
-        crossed_day = days_crossed != 0
-        if delta_user is not None and delta_user < 120:
-            phase = "same_breath"
-        elif delta_user < 20 * 60:
-            phase = "short_pause"
-        elif delta_user < 3 * 3600:
-            phase = "resumed_thread"
-            continuity = "lightly_resume"
-            risk = "low"
-        # long_gap runs to 48 h. It used to stop at 12 h, so every 12-48 h gap
-        # (the usual "talk again the next evening") fell through as "unknown"
-        # with continuity=continue_directly, and the crossed_day override
-        # below skips "unknown". Live 2026-10-20: a 45 h gap told the motor to
-        # continue directly, and Orion said "hope Lagoon was magical today"
-        # about a Lagoon day two days earlier.
-        elif delta_user < 48 * 3600:
-            phase = "long_gap"
-            continuity = "reorient"
-            risk = "medium"
-            adjustments.append("Reorient before acting on stale operational context.")
-        else:
-            phase = "stale_thread"
-            continuity = "revalidate_context"
-            risk = "high"
-            adjustments.append("Revalidate volatile assumptions and preflight checks.")
-        # Exactly one local midnight: a 33 h Sat-night -> Mon-morning gap is
-        # not "next day", so it stays long_gap.
-        if days_crossed == 1 and phase not in {"stale_thread", "unknown"}:
-            phase = "next_day"
-            continuity = "reorient"
-            risk = "medium"
-            adjustments.append("Crossed day boundary; lightly re-anchor timeline.")
-    return {
-        "phase_change": phase,
-        "continuity_mode": continuity,
-        "topic_staleness_risk": risk,
-        "response_adjustments": adjustments,
-        "crossed_day": crossed_day,
-        "delta_user_seconds": delta_user,
-    }
 
 
 def conversation_phase_stamp(
@@ -1738,6 +1700,9 @@ class _PresenceReading:
     # ANY age, so this is the only thing standing between a frozen row and
     # prose asserting "someone has been in view for 27 minutes" as current.
     row_fresh: bool = False
+    # The visit going on at that camera, with who and on what ground (orion/vision/room_visit.py).
+    # Only set beside a fresh present/recent row.
+    visit: Optional[RoomVisit] = None
 
 
 async def _resolve_presence_and_identity_ask(
@@ -1762,6 +1727,10 @@ async def _resolve_presence_and_identity_ask(
 
     * the read itself failed          -> no ask at all
     * fresh row, identity confirmed   -> stay silent, this is Juniper
+    * the visit's faces fit Juniper's labelled pictures (or an album match, or a name Juniper gave)
+      -> stay silent: the brief already says "Juniper (from the face)". "(probably)" does not count, nor
+      does a face that barely leads the next person (room_visit.CLEAR_LEAD),
+      and only the visit's own faces outweigh a live "this face is unmatched"
     * fresh row, identity_uncertain   -> `"unmatched_face"`
     * fresh row, someone present      -> `"identity_unread"`
     * anything else                   -> `"no_visual_confirmation"`
@@ -1822,8 +1791,32 @@ async def _resolve_presence_and_identity_ask(
     named_subject = bool(fresh and subject and subject not in ("unknown", "none"))
     confirmed = bool(fresh and presence and presence.get("identity_confirmed")) or named_subject
     someone_present = bool(fresh and presence and presence.get("state") == "present")
+    visit = None
+    if fresh and presence and presence.get("state") in ("present", "recent"):
+        visits = await asyncio.to_thread(fetch_room_visits)
+        visit = (visits or {}).get(str(stream_id))
+        # "unread" (no grant, no table), "no_fresh_row" (the visit's first minutes) and "writer_silent" (somebody
+        # has been there longer than a row may be old, so the writer stopped) all leave the line at "Someone".
+        if visit is not None:
+            who = visit.basis or "unknown_person"
+            # Hub keeps each turn's brief (cockpit_turn_sighting): which row, of which minute, the words came from.
+            diagnostics.provider_status["perception_who_row"] = visit.ref
+            diagnostics.provider_status["perception_who_people"] = "several" if visit.several else "one"
+            if visit.reading:   # and how near a tie it was: the row itself is rewritten a minute later
+                diagnostics.provider_status["perception_who_face"] = visit.reading
+            if visit.face_fit:
+                diagnostics.provider_status["perception_face_fit"] = visit.face_fit
+        elif visits is None:
+            who = "unread"
+        elif float(presence.get("since_sec") or 0.0) > VISIT_FRESH.total_seconds():
+            who = "writer_silent"
+            logger.warning("situation_room_visit_writer_silent stream=%s present_sec=%s", stream_id, presence.get("since_sec"))
+        else:
+            who = "no_fresh_row"
+        diagnostics.provider_status["perception_who"] = who
 
-    if confirmed:
+    if confirmed or (someone_present and visit is not None and visit.seen and not visit.several and not visit.near_tie
+                     and ((visit.basis == "face" and not visit.held) or not identity_uncertain)):
         reason = None
     elif identity_uncertain:
         reason = "unmatched_face"
@@ -1858,8 +1851,15 @@ async def _resolve_presence_and_identity_ask(
         # atomic call (review finding, 2026-08-26: a separate check-then-set
         # let two concurrent cortex-exec replicas both read "not in cooldown"
         # and both ask).
-        if await try_claim_identity_ask(key_scope, reason=reason, ttl_seconds=ttl):
+        # Both per-camera reasons ask the same "is that you?" and a sitting flips between them from turn to turn (a
+        # face that fits, then only "(probably)"; a live check that comes and goes). One slot, or it is asked twice.
+        slot = reason if reason == "no_visual_confirmation" else "unmatched_face"
+        if await try_claim_identity_ask(key_scope, reason=slot, ttl_seconds=ttl):
             identity_ask = reason
+
+    # Kept with the turn (cockpit_turn_sighting), so which reason drove an ask can be counted afterwards.
+    diagnostics.provider_status["perception_identity_ask"] = (
+        "none" if reason is None else f"{reason}:{'asked' if identity_ask else 'held_back'}")
 
     return _PresenceReading(
         stream_id=stream_id,
@@ -1870,6 +1870,7 @@ async def _resolve_presence_and_identity_ask(
         # consumer of this boolean reads the same thing it always did.
         identity_uncertain=(identity_ask == "unmatched_face"),
         identity_ask=identity_ask,
+        visit=visit,
     )
 
 
@@ -1936,6 +1937,7 @@ async def _build_perception_context(
     diagnostics: SituationDiagnosticsV1,
     *,
     allow_identity_ask: bool = True,
+    face_names: bool = True,
 ) -> PerceptionContextV1:
     """Room percept (below) plus the street summary, which is a different
     camera and so rides on every return path of the room read, stale or not."""
@@ -1948,7 +1950,18 @@ async def _build_perception_context(
     update: dict[str, Any] = {"cameras": cameras} if cameras else {}
     if cfg.street_stream_ids:
         update.update(await _build_street_fields(cfg, diagnostics, first_frames))
+    named = await asyncio.to_thread(_read_face_names, cfg) if face_names else FaceNames(status="left out")
+    diagnostics.provider_status["perception_face_names"] = named.status
+    if named.lines:
+        update["face_names"] = " ".join(named.lines)
+        diagnostics.face_names_told = [FaceNameToldV1(**row) for row in named.told]
     return room.model_copy(update=update) if update else room
+
+
+def _read_face_names(cfg: SituationSettings) -> FaceNames:
+    from .perception_reader import _get_engine
+
+    return fetch_face_names(_get_engine(), now=datetime.now(timezone.utc), tz=_tz_or_utc(cfg.timezone))
 
 
 def _tz_or_utc(name: str):
@@ -1956,6 +1969,12 @@ def _tz_or_utc(name: str):
         return ZoneInfo(name)
     except Exception:  # noqa: BLE001
         return timezone.utc
+
+
+def clear_situation_cache() -> None:
+    """The next turn builds a fresh brief. For a change Orion should not read minutes late (Hub's camera button)."""
+    with _LOCK:
+        _SITUATION_CACHE.clear()
 
 
 async def _build_camera_senses(
@@ -2047,6 +2066,7 @@ async def _build_room_perception_context(
         percept = await asyncio.to_thread(
             fetch_latest_percept,
             stream_ids=cfg.perception_stream_ids or [cfg.perception_stream_id],
+            fresh_sec=cfg.perception_max_age_seconds,
         )
     except Exception as exc:  # noqa: BLE001 -- provider contract is fail-open
         diagnostics.provider_status["perception"] = "error"
@@ -2057,6 +2077,19 @@ async def _build_room_perception_context(
             presence_identity_uncertain=reading.identity_uncertain,
             presence_identity_ask=reading.identity_ask,
         )
+
+    # Someone is there: what they are doing says more than "A person wearing clothing is observed". A named
+    # scene (grounded, a room question of Orion's own) still goes first.
+    state = (reading.presence or {}).get("state") if reading.row_fresh else None
+    if state in ("present", "recent") and reading.stream_id and not (percept or {}).get("named_scene"):
+        within = float(cfg.perception_max_age_seconds)
+        if reading.visit is not None and reading.visit.started_at is not None:
+            # From the same minutes as the name beside it, and never of whoever was there before this visit.
+            within = min(within, LOOK.total_seconds(),
+                         (datetime.now(timezone.utc) - reading.visit.started_at).total_seconds() + 60.0)
+        percept = await asyncio.to_thread(
+            fetch_newest_caption, reading.stream_id, fresh_sec=within
+        ) or percept
 
     if not percept or not percept.get("scene_summary"):
         diagnostics.provider_status["perception"] = "empty"
@@ -2070,6 +2103,13 @@ async def _build_room_perception_context(
     age = percept_age_seconds(percept.get("observed_at"))
     if age is None or age > cfg.perception_max_age_seconds:
         diagnostics.provider_status["perception"] = "stale"
+        # The read worked and the scene was too old. Without this line that looks
+        # the same in the prompt as a failed read (Orion, PR #5160 round 2).
+        logger.warning(
+            "situation_room_percept_stale age_sec=%s max_age_sec=%s",
+            None if age is None else int(age),
+            cfg.perception_max_age_seconds,
+        )
         # observed_at is carried even when stale so a debug surface can say how
         # old, but scene_summary is NOT -- a stale summary in the payload is a
         # stale summary one refactor away from reaching a prompt.
@@ -2109,7 +2149,8 @@ async def _build_room_perception_context(
         presence_state = presence.get("state")
         presence_since_sec = presence.get("since_sec")
         presence_subject = presence.get("subject")
-        fragment = presence_fragment(presence_state, presence_since_sec, subject=presence_subject)
+        fragment = presence_fragment(presence_state, presence_since_sec, subject=presence_subject,
+                                     visit=reading.visit)
         if fragment:
             scene_summary = f"{fragment} {scene_summary}"
             diagnostics.provider_status["perception_presence"] = presence_state or "unknown"
@@ -2139,6 +2180,9 @@ async def _build_room_perception_context(
 def _build_surface_context(ctx: dict[str, Any]) -> SurfaceContextV1:
     md = ctx.get("metadata") if isinstance(ctx.get("metadata"), dict) else {}
     surface = str((md.get("surface_context") or {}).get("surface") or "hub_desktop")
+    if surface not in get_args(SurfaceContextV1.model_fields["surface"].annotation):
+        # A page this build does not know (the game page sends "retro"). Refusing it would drop the whole brief.
+        surface = "unknown"
     input_modality = str((md.get("surface_context") or {}).get("input_modality") or "typed")
     return SurfaceContextV1(surface=surface, input_modality=input_modality)  # type: ignore[arg-type]
 
@@ -2415,7 +2459,7 @@ def _fetch_reverie_context(cfg: SituationSettings) -> ReverieContextV1:
 async def _build_reverie_context(
     cfg: SituationSettings, diagnostics: SituationDiagnosticsV1
 ) -> ReverieContextV1:
-    """Orion's most recent dream/reverie interpretations. SQL-only (see
+    """The newest questions Orion's quiet reveries left. SQL-only (see
     `ReverieContextV1`'s docstring for why the bus channels are not used),
     fail-open like every other provider here.
     """
@@ -2442,17 +2486,6 @@ async def _build_reverie_context(
 
 # A visual read older than this is described as a snapshot, never as live sight.
 _STALE_VISUAL_READ_SECONDS = 60.0
-
-
-def _recency_phrase(age_seconds: Optional[float]) -> str:
-    """"just now" / "N min ago" -- shared by every section below that reads
-    an observation's age (perception/affect/cabinet). Extracted (review
-    finding, 2026-08-31) after this exact one-liner turned up duplicated a
-    third time verbatim: a future change to the phrasing (e.g. an "hours
-    ago" tier, or the <1-minute boundary) previously had to be hunted down
-    and applied identically in three places."""
-    age_min = round((age_seconds or 0) / 60)
-    return "just now" if age_min < 1 else f"{age_min} min ago"
 
 
 def _runtime_line(runtime: RuntimeContextV1) -> Optional[str]:
@@ -2652,6 +2685,8 @@ def _build_prompt_fragment(brief: SituationBriefV1, max_chars: int) -> Situation
     # opens with what the camera is (_build_street_fields), so no prefix here.
     if brief.perception.street_summary:
         lines.append(brief.perception.street_summary)
+    if brief.perception.face_names:
+        lines.append(brief.perception.face_names)
     if brief.affect.available and brief.affect.summary:
         seen = _recency_phrase(brief.affect.observation_age_seconds)
         if brief.affect.backend == "vision" and brief.affect.subtitle_source != "caller":
@@ -2711,7 +2746,7 @@ def _build_prompt_fragment(brief: SituationBriefV1, max_chars: int) -> Situation
         )
     if brief.reverie.available and brief.reverie.snippets:
         seeds = "; ".join(f"\"{s.text}\"" for s in brief.reverie.snippets)
-        lines.append(f"Recent reverie/dream threads (background color, not memory to assert): {seeds}")
+        lines.append(f"Questions my quiet reveries left (open questions, not findings or memory to assert): {seeds}")
     relevance = [f"{a.kind}: {a.suggestion}" for a in brief.affordances if a.trigger_relevance == "active"]
     # Ordered most-important-first: whatever the budget cannot fit is
     # dropped from the END (see the append loop below). The affect guard
@@ -2746,7 +2781,25 @@ def _build_prompt_fragment(brief: SituationBriefV1, max_chars: int) -> Situation
         # what it is being asked to act on is how a warm clarifying question
         # turns into a confabulated one.
         ask = brief.perception.presence_identity_ask
-        if ask == "unmatched_face":
+        if ask != "no_visual_confirmation" and brief.diagnostics.provider_status.get("perception_who") == "face":
+            # The Room line says "Juniper (from the face)". The two texts below would deny that same line.
+            # Only what this turn measured is said, never a list of what it might be.
+            seen = brief.diagnostics.provider_status
+            why = [text for true, text in (
+                (seen.get("perception_face_fit") == "near_tie", "somebody else you know fits about as well"),
+                (seen.get("perception_face_fit") == "unmeasured", "there was no measure of how much better she fits than others you know"),
+                (str(seen.get("perception_who_face") or "").endswith(" held"), "the good look was a few minutes ago"),
+                (seen.get("perception_who_people") == "several", "more than one person was seen there"),
+                (ask == "unmatched_face", "the separate live face check did not recognize Juniper"),
+            ) if true]
+            ask_caution = (
+                "The face in view fits Juniper's pictures, but it does not settle who is there"
+                + (": " + "; ".join(why) if why else "") + ". If it "
+                "feels natural in this turn, ask ONE brief, warm clarifying question -- e.g. \"I think that's you, "
+                "Juniper -- is it?\" This has not been asked recently, so it is safe to ask now; do not repeat it "
+                "again this conversation once asked."
+            )
+        elif ask == "unmatched_face":
             ask_caution = (
                 "You don't recognize the person currently in view with confidence "
                 "(a camera identity check came back unsure, not a name match). If it "
@@ -2838,6 +2891,9 @@ def _build_prompt_fragment(brief: SituationBriefV1, max_chars: int) -> Situation
         if cost <= remaining:
             kept.append(caution)
             remaining -= cost
+    if len(kept) < len(cautions):  # never in silence: the last caution is the "not live" one
+        logger.warning("situation_cautions_dropped n=%d of=%d body_chars=%d cap=%d", len(cautions) - len(kept), len(cautions),
+                       len(body), max_chars)
     compact = body + ("".join("\n- " + c for c in kept) if kept else "")
     return SituationPromptFragmentV1(
         generated_at=brief.generated_at,

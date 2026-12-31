@@ -76,6 +76,11 @@ services:
     ports:
       - "${HOST_PORT}:6701"
 
+    # `runtime: nvidia` is what puts the GPU on systemd's device list for this
+    # container. Without it, the next `systemctl daemon-reload` on the host takes
+    # the GPU away while the container keeps running (issue #5345). Gate:
+    # tests/test_compose_gpu_runtime.py.
+    runtime: nvidia
     gpus: all
 
     networks:

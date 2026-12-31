@@ -54,8 +54,12 @@ from typing import Any, Iterable, Mapping
 # surprise_excess  mean excess surprise of scored forecasts (-ln p minus its calibrated
 #             calm point 0.95): rests at 0 by theory, positive = the world did what the
 #             forecast did not expect (node:prediction.*, 2026-11-11)
+# scene_change_excess  camera scene change, max(0, -ln p2 - 1) nats of a calibrated rank of the
+#             camera's own picture change: rests at 0 by theory, NOT a forecast miss
+#             (node:substrate.perception / perception_walkway, 2026-11-24, PE retire Patch 3)
 VALUE_KINDS: frozenset[str] = frozenset(
-    {"level", "trigger", "binary", "count", "bucket", "placeholder", "surprise_excess"}
+    {"level", "trigger", "binary", "count", "bucket", "placeholder", "surprise_excess",
+     "scene_change_excess"}
 )
 
 # per_tick         a reading every producer tick; long zero runs mean calm
@@ -100,17 +104,18 @@ POLARITIES: frozenset[str] = frozenset({"higher_is_better", "higher_is_worse"})
 #     numbers behind it.
 PROMPT_INVENTORY_URNS: frozenset[str] = frozenset(
     {
-        "metric://field_channel/orion-substrate-runtime/node:substrate.execution.prediction_error",
-        "metric://field_channel/orion-substrate-runtime/node:substrate.biometrics.prediction_error",
-        "metric://field_channel/orion-substrate-runtime/node:substrate.cabinet.prediction_error",
-        "metric://field_channel/orion-substrate-runtime/node:substrate.strain.prediction_error",
+        "metric://field_channel/orion-substrate-runtime/node:substrate.cabinet.alarm",
+        "metric://field_channel/orion-substrate-runtime/node:substrate.strain.alarm",
+        "metric://field_channel/orion-substrate-runtime/node:substrate.feeling.alarm",
         # Forecast surprise (2026-11-11): self-readings render it like any body signal.
         "metric://field_channel/orion-substrate-runtime/node:prediction.room.prediction_error",
         "metric://field_channel/orion-substrate-runtime/node:prediction.body.prediction_error",
         # Chat-turn surprise (2026-11-13), successor of node:substrate.chat.
         "metric://field_channel/orion-substrate-runtime/node:prediction.chat_turn.prediction_error",
+        # Family A joint surprise (2026-11-18), successor of node:substrate.biometrics. Body only:
+        # node:prediction.room_joint is a world source and reaches no self-readings prompt.
+        "metric://field_channel/orion-substrate-runtime/node:prediction.body_joint.prediction_error",
         "metric://inner_state/orion-field-digester/field_state.v1#queue_contention_score",
-        "metric://inner_state/orion-substrate-runtime/attention_broadcast_projection.v1#coalition_stability_score",
         "metric://inner_state/orion-cortex-exec/attention_salience_trace.v1#salience",
         # Self-signal outcome association (spec 2026-10-07 section E): the "tends to" clause.
         "metric://inner_state/orion-equilibrium-service/self_signal_outcome_association.v1#ratio",

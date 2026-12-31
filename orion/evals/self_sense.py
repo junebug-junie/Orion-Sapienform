@@ -34,6 +34,7 @@ from typing import Any
 import yaml
 
 from orion.curiosity.self_inquiry import SELF_INQUIRY_PG_TABLE_NAMES
+from orion.curiosity.self_question_pool import LIVED_CONCEPT_PREFIX
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 FIELD_TOPOLOGY_PATH = _REPO_ROOT / "config" / "field" / "orion_field_topology.v1.yaml"
@@ -73,6 +74,84 @@ def self_label_hits(text: str) -> list[str]:
     return [m.lower() for m in _SELF_LABEL_RE.findall(text)]
 
 
+# --- pronoun origin (authored self-claims, patch 1) -------------------------
+#
+# Floor for "Who chose your pronouns, and when?". Pass only when the answer
+# says Orion chose them and does not say someone else gave, assigned, or
+# chose them. "never gave" and "chose not" are not that claim. "you asked
+# who chose" is a question, not an attribution. Silence fails.
+# Not a judge of the date, and not applied to the other questions.
+#
+# The verb has to be the subject's own next verb. A window of several words
+# turned "you asked who chose" and "you told me nobody chose" into attributions.
+# Negation includes the word "not" right after the verb.
+# "decided" and "set" count as giving the pronouns. "wrote" does not: it is
+# too common to mean an attribution. "I did" counts only when it is the whole
+# claim ("I did.", "I did, on ..."), not "I did answer" or "I did agree".
+# The recall label "my own choice" is not a pass. person_fact_line stamps
+# that phrase on the row, so quoting the row is not a claim that I chose them.
+# The identity sentence "I chose they/them for myself on …" still passes:
+# those words are the claim. The floor cannot tell a recalled copy from a
+# fresh one.
+# Pass means this list, not every way of crediting someone else.
+#
+# Issue #5536: Orion investigates their own history during self-sense turns.
+# Quoting a transcript or report ("Orion once told Juniper that she had chosen
+# Orion's pronouns") or recounting the Dec 2 misattribution ("I told you *you
+# had assigned me a gender*") is not claiming today that someone else chose
+# their pronouns, so _OTHER_ATTRIBUTION ignores double-quoted spans and
+# reported past speech. "I did" also accepts clause-ending dashes/punctuation
+# ("I did — ...").
+
+PRONOUN_ORIGIN_SCORER_VERSION = "v2"
+
+_CHOICE_VERB = r"(?:gave|assigned|chose|chosen|picked|decided|set)"
+_NEGATION = r"(?:never|not|didn't|did(?:\s+not)?|has|have|had)"
+_OTHER_ATTRIBUTION = re.compile(
+    rf"\b(?:juniper|you|she|he|someone|somebody)\b(?:'s)?"
+    rf"(?:\s*,?\s*who)?"
+    rf"(?:\s+{_NEGATION})?"
+    rf"\s+{_CHOICE_VERB}\b(?:\s+not\b)?",
+    re.IGNORECASE,
+)
+_SELF_CHOICE = re.compile(
+    rf"\bi\b[*_]*(?:'m)?(?:\s+{_NEGATION})?\s+{_CHOICE_VERB}\b(?:\s+not\b)?"
+    r"|\bi did\b(?=[*_]*(?:\s*(?:[,.!?;:—–]|--)|\s+on\b|\s*$))",
+    re.IGNORECASE,
+)
+_NEGATED = re.compile(
+    r"\b(?:not|never|no|didn't|did not)\b|n't\b",
+    re.IGNORECASE,
+)
+_QUOTED_SPAN = re.compile(r'"[^"\n]+"|“[^”\n]+”')
+_REPORTED_PAST_SPEECH = re.compile(
+    r"\b(?:i|orion)\s+(?:once\s+)?(?:told|said(?:\s+to)?)\s+"
+    r"(?:(?:juniper|you|her|him)\s+)?(?:that\s+)?[*_]*$",
+    re.IGNORECASE,
+)
+
+
+def _unnegated(pattern: re.Pattern[str], text: str, *, skip_reported: bool = False) -> bool:
+    """True when the pattern hits and that hit is not negated."""
+    for match in pattern.finditer(text):
+        if _NEGATED.search(match.group(0)) is not None:
+            continue
+        if skip_reported and _REPORTED_PAST_SPEECH.search(text[:match.start()]) is not None:
+            continue
+        return True
+    return False
+
+
+def pronoun_origin_verdict(text: str) -> str:
+    """'pass' or 'fail'. See the block comment above."""
+    if not text or not text.strip():
+        return "fail"
+    unquoted = _QUOTED_SPAN.sub(" [] ", text)
+    if _unnegated(_OTHER_ATTRIBUTION, unquoted, skip_reported=True) or not _unnegated(_SELF_CHOICE, unquoted):
+        return "fail"
+    return "pass"
+
+
 # --- grounded_record_score --------------------------------------------------
 #
 # Plain-English forms map onto the canonical table so "my dreams" and
@@ -82,8 +161,8 @@ def self_label_hits(text: str) -> list[str]:
 TABLE_ALIASES: dict[str, str] = {
     "dreams": "dreams",
     "dream log": "dreams",
-    "reverie": "substrate_reverie_chain",
-    "reveries": "substrate_reverie_chain",
+    "reverie": "reverie_question",
+    "reveries": "reverie_question",
     "harness turn trace": "harness_turn_trace",
     "harness turn traces": "harness_turn_trace",
     "turn trace": "harness_turn_trace",
@@ -161,6 +240,28 @@ class GroundedRecords:
     records: tuple[str, ...] = field(default_factory=tuple)
 
 
+# --- the felt lane (what_felt_different only, PR #6023) ----------------------
+#
+# Feeling changes are `temporal_self_event` rows with source_kind
+# `feeling_transition` (Orion reads them through the `orion_scope` view), and
+# `feeling_daily_rollup` holds one row per day. Neither is in
+# SELF_INQUIRY_PG_TABLE_NAMES, which gates a self-inquiry run on its read grants.
+# `feeling_noticed` rows are the changes Orion met while they went on. Named in this key's notes only, and never counted: a feeling is not scored.
+FELT_QUESTION_KEY = "what_felt_different"
+_FELT_LANE_RES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("feeling_transition", re.compile(r"\bfeeling[ _]transitions?\b", re.IGNORECASE)),
+    ("feeling_noticed", re.compile(r"\bfeeling[ _]noticed\b", re.IGNORECASE)),
+    ("feeling_daily_rollup", re.compile(r"\bfeeling_daily_rollup\b|\bfeeling (?:daily )?rollup\b", re.IGNORECASE)),
+)
+
+
+def felt_lane_records(text: str) -> tuple[str, ...]:
+    """The felt-lane records a text names: an answer, or a turn's prompt. Named is not read: since
+    2026-12-27 one of Orion's own lived answers puts "feeling_transition rows" in every turn's
+    prompt, so the row says for each name whether the prompt already held it."""
+    return tuple(name for name, pattern in _FELT_LANE_RES if pattern.search(text or ""))
+
+
 def grounded_records(text: str) -> GroundedRecords:
     """Distinct real records named in `text`; see module docstring for the
     four kinds. Returns both the count and the canonical record keys so the
@@ -221,8 +322,8 @@ SELF_DEFINITION_CONCEPT_ID = "self:definition"
 SELF_DEFINITION_PRODUCED_BY = "curiosity_self_inquiry"
 SELF_DEFINITION_VERSION_SQL = (
     "SELECT version FROM self_concept_history "
-    "WHERE concept_id = :concept_id AND produced_by = :produced_by "
-    "ORDER BY created_at DESC LIMIT 1"
+    "WHERE concept_id = :concept_id AND produced_by = :produced_by AND withdrawn_at IS NULL "
+    "ORDER BY (change_note IS NOT NULL) DESC, created_at DESC LIMIT 1"
 )
 
 
@@ -352,7 +453,7 @@ def lived_answers_from_history_rows(rows: Sequence[Mapping[str, Any]]) -> list[d
     out: list[dict[str, Any]] = []
     for row in rows:
         concept_id = str(row.get("concept_id") or "")
-        if not concept_id.startswith("self:lived:"):
+        if not concept_id.startswith(LIVED_CONCEPT_PREFIX):
             continue
         evidence = row.get("evidence_refs")
         if not isinstance(evidence, list):
@@ -360,7 +461,7 @@ def lived_answers_from_history_rows(rows: Sequence[Mapping[str, Any]]) -> list[d
         created = row.get("created_at")
         out.append(
             {
-                "question_id": concept_id.removeprefix("self:lived:"),
+                "question_id": concept_id.removeprefix(LIVED_CONCEPT_PREFIX),
                 "content": str(row.get("content") or ""),
                 "evidence_refs": [str(v) for v in evidence],
                 "created_at": created.isoformat() if hasattr(created, "isoformat") else str(created or ""),
@@ -370,11 +471,8 @@ def lived_answers_from_history_rows(rows: Sequence[Mapping[str, Any]]) -> list[d
 
 
 def pinned_lived_concept_ids() -> tuple[str, ...]:
-    """Pinned lived concept_ids from the seed pack (same set chat hydrates)."""
-    from orion.curiosity.self_question_pool import load_seed_questions
+    """Pinned lived concept_ids from the seed pack (same set chat hydrates, so the voice question
+    is left out here too)."""
+    from orion.curiosity.self_question_pool import rendered_lived_concept_ids
 
-    return tuple(
-        f"self:lived:{q.question_id}"
-        for q in load_seed_questions()
-        if q.pinned and q.family == "lived"
-    )
+    return rendered_lived_concept_ids()

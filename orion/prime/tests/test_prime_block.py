@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from datetime import datetime, timedelta, timezone
 
 from orion.prime.block import (
@@ -131,6 +132,24 @@ def test_absent_cases_are_labelled_never_guessed():
     assert reason.status == "absent" and "Redis down" in reason.text
 
 
+def test_stale_and_absent_text_never_calls_prime_it():
+    """Issue #5242: Prime is Orion's own loop. Reads the rendered text of every way the block can be missing."""
+    redis = {
+        "no state": _FakeRedis(),
+        "unreadable": _FakeRedis({PRIME_STATE_KEY: "{not json"}),
+        "unknown tick": _FakeRedis({PRIME_STATE_KEY: _state().model_dump_json()}),
+        "redis down": _FakeRedis(exc=ConnectionError("down")),
+        "slow": _FakeRedis(delay=0.2),
+    }
+    blocks = {k: asyncio.run(fetch_prime_block(r, now=NOW, timeout_sec=0.05)) for k, r in redis.items()}
+    blocks["none"] = _render(None)
+    assert {b.status for b in blocks.values()} == {"absent"}
+    blocks["stale"] = _render(_state(), ticked_at=NOW - timedelta(minutes=11))
+    assert blocks["stale"].status == "stale"
+    for name, b in blocks.items():
+        assert not re.search(r"\b(it|its|itself|it's)\b", b.text, re.IGNORECASE), (name, b.text)
+
+
 def test_parse_prime_redis_handles_missing_and_garbage():
     assert parse_prime_redis(None, None)[2]
     assert "unreadable" in parse_prime_redis("{not json", None)[2]
@@ -185,11 +204,11 @@ def test_short_bodies_leave_their_room_to_the_long_first_concern():
     s = _state(concerns=[_concern("c1aaaaaaaaaaaaaa", "w" * 200, hours=1),
                          _concern("c2aaaaaaaaaaaaaa", "short", hours=1),
                          _concern("c3aaaaaaaaaaaaaa", "tiny", hours=1)], last_reading="ok")
-    b = _render(s)
+    b = _render(s, cap=600)
     assert "w" * 200 in b.text  # fits whole: 600 has room for it once the short ones take only theirs
     s2 = s.model_copy(update={"concerns": [s.concerns[0].model_copy(update={"text": "w" * 300}), *s.concerns[1:]]})
-    b2 = _render(s2)
-    assert len(b2.text) >= BLOCK_CAP - 2  # no wasted room: the long body was cut only to the cap
+    b2 = _render(s2, cap=600)
+    assert len(b2.text) >= 600 - 2  # no wasted room: the long body was cut only to the cap
     assert "short" in b2.text and "tiny" in b2.text and "ok [thought" in b2.text
 
 

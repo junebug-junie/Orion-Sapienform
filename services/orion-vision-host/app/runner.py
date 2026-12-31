@@ -16,19 +16,26 @@ from PIL import Image
 import torch
 
 from orion.vision.caption_echo import CAPTION_PROMPT, strip_echoed_prompt_prefix
+from orion.vision.stream_ids import NEVER_BROADCAST_STREAM_IDS
 
 from .artifacts import merge_result_inputs
 from .box_thresholds import apply_box_thresholds, resolve_box_thresholds
 from .caption_sanitize import sanitize_answer, sanitize_caption
+from .adaface_shadow import MODEL_ID as ADAFACE_MODEL_ID
+from .adaface_shadow import AdafaceShadow
 from .crop_embeddings import (
+    CROP_KEYS,
+    VECTOR_KEYS,
     ThumbRateLimiter,
     ThumbStore,
+    Whereabouts,
     attach_crop_embeddings,
     crop_faces,
     load_zones_fail_closed,
 )
 from .detections import cap_by_score, drop_undersized, nms
 from .gdino import detect_images
+from .gpu import spare_above_gate_mb
 from .tiling import (
     merge_tiled_detections,
     tile_layout,
@@ -49,6 +56,12 @@ from .when_guard import safe_when
 settings = Settings()
 
 _safe_when = safe_when
+
+
+def _files_results(request: Dict[str, Any]) -> bool:
+    """Is a debug copy of this result written to disk? Not for the body car: Orion can forget what it saw."""
+    return str(request.get("stream_id") or "").strip() not in NEVER_BROADCAST_STREAM_IDS
+
 
 _THUMB_STORE: ThumbStore | None = None
 _FACE_FRAMES: "FaceFrameStore | None" = None
@@ -80,6 +93,7 @@ _THUMB_LIMITER = ThumbRateLimiter(float(getattr(settings, "VISION_CROP_THUMB_MIN
 # Face thumbnails (the ask card's preferred picture) get their own budget, so
 # a face is not starved by the crop thumbnail of a parked car in the same frame.
 _FACE_THUMB_LIMITER = ThumbRateLimiter(float(getattr(settings, "VISION_CROP_THUMB_MIN_INTERVAL_SEC", 10.0)))
+_WHEREABOUTS = Whereabouts()
 
 
 def _thumb_store() -> ThumbStore | None:
@@ -272,6 +286,13 @@ class VisionRunner:
             enabled=bool(getattr(settings, "VISION_OSNET_SHADOW_ENABLED", True)),
             weights_path=str(getattr(settings, "VISION_OSNET_WEIGHTS_PATH", "") or ""),
         )
+        # Shadow face vector (app/adaface_shadow.py), same containment.
+        self.adaface = AdafaceShadow(
+            enabled=bool(getattr(settings, "VISION_ADAFACE_ENABLED", True)),
+            weights_path=str(getattr(settings, "VISION_ADAFACE_DIR", "") or ""),
+            spare_mb=lambda device: spare_above_gate_mb(
+                device, settings.VISION_VRAM_RESERVE_MB, settings.VISION_VRAM_HARD_FLOOR_MB),
+        )
 
     def _is_enabled(self, name: str) -> bool:
         return name in self.enabled
@@ -333,6 +354,8 @@ class VisionRunner:
             # Only where crop embeddings can run (a captioner-only host such as
             # the circe Qwen lane never loads it; the crop path loads lazily).
             self.osnet.warm(device)
+        if self.adaface.enabled and self._is_enabled("embed_image"):
+            self.adaface.warm(device)
         return warmed
 
     def model_status(self) -> Dict[str, Any]:
@@ -340,13 +363,14 @@ class VisionRunner:
 
         ``body_embedder``: per embedder slot, the requested id, the loaded id,
         and whether the loader fell back (SigLIP2 -> SigLIP v1 today).
-        ``osnet_shadow``: app/osnet_shadow.py's status.
+        ``osnet_shadow``, ``adaface_shadow``: app/osnet_shadow.py ShadowModel's status.
         """
         body = {
             f"{k.profile}@{k.device}": dict(v) for k, v in sorted(
                 self.models.embedder_status.items(), key=lambda kv: (kv[0].profile, kv[0].device))
         }
-        return {"body_embedder": body, "osnet_shadow": self.osnet.status()}
+        return {"body_embedder": body, "osnet_shadow": self.osnet.status(),
+                "adaface_shadow": self.adaface.status()}
 
     def _warm_profile_backend(self, p: ProfileDef, device: str) -> None:
         dtype = self._resolve_dtype(p)
@@ -650,10 +674,11 @@ class VisionRunner:
         seed = f"{request.get('image_path') or request.get('frame_path')}|{model_id}"
         h = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:16]
         out_path = self.artifacts_dir / "embeddings"
-        out_path.mkdir(parents=True, exist_ok=True)
-
         npy_path = out_path / f"{p.name}_{h}.npy"
-        np.save(str(npy_path), vec)
+        filed = _files_results(request)
+        if filed:
+            out_path.mkdir(parents=True, exist_ok=True)
+            np.save(str(npy_path), vec)
 
         ref = f"emb:{p.name}:{h}"
         return {
@@ -664,7 +689,7 @@ class VisionRunner:
             "device": device,
             "embedding": {
                 "ref": ref,
-                "path": str(npy_path),
+                "path": str(npy_path) if filed else "",
                 "dim": int(vec.shape[0]),
                 # 2026-08-19 (P2 wire-contract patch, orion/schemas/vision.py
                 # VisionEmbedding.vector): inlined so a bus consumer can score
@@ -711,6 +736,17 @@ class VisionRunner:
 
         match_threshold = float(p.params.get("match_threshold", 0.35))
         probable_threshold = float(p.params.get("probable_threshold", 0.55))
+        # Patch 0 junk floor (room-arrival design 2026-11-03 / issue #4537):
+        # drop texture "faces" before gallery scoring so possible/probable
+        # mean a real face again. Defaults match orion.vision.face_junk.
+        from orion.vision.face_junk import (
+            DEFAULT_MIN_DETECT_CONFIDENCE,
+            DEFAULT_MIN_SIDE_PX,
+            is_junk_face,
+        )
+
+        min_detect_confidence = float(p.params.get("min_detect_confidence", DEFAULT_MIN_DETECT_CONFIDENCE))
+        min_face_side_px = float(p.params.get("min_face_side_px", DEFAULT_MIN_SIDE_PX))
         # Reinterpreted from this profile's original design (a candidate
         # gallery size) -- the gallery is now capped at exactly one
         # enrolled subject by contract, so this instead bounds how many
@@ -728,6 +764,7 @@ class VisionRunner:
         faces = mtcnn.extract(img, boxes, None) if boxes is not None else None
         candidates: List[Dict[str, Any]] = []
         kept_boxes: List[List[float]] = []
+        junk_dropped = 0
 
         if faces is not None:
             # keep_all=True (model_manager.py's construction) always stacks
@@ -741,37 +778,61 @@ class VisionRunner:
             # crowded frame in favor of lower-confidence detections that
             # merely came first.
             order = sorted(range(len(probs)), key=lambda i: (probs[i] if probs[i] is not None else -1.0), reverse=True)
-            order = order[:max_faces]
-            faces = faces[order]
-            probs = [probs[i] for i in order]
-            kept_boxes = [[float(v) for v in boxes[i]] for i in order]
-            if device.startswith("cuda"):
-                # Must match the embedder's own resident dtype (now
-                # dtype-aware per the review finding above) -- a plain
-                # fp32 tensor against fp16 weights raises a dtype
-                # mismatch, unlike the fp32-only path this replaces.
-                model_dtype = next(model.parameters()).dtype
-                faces = faces.to(device=device, dtype=model_dtype)
-            with torch.inference_mode():
-                embeddings = model(faces)
-            embeddings_np = embeddings.detach().float().cpu().numpy()
-
-            for i in range(embeddings_np.shape[0]):
-                result = match_embedding(
-                    embeddings_np[i],
-                    gallery_embedding,
-                    subject=enrolled_subject,
-                    match_threshold=match_threshold,
-                    probable_threshold=probable_threshold,
-                )
+            # Apply the junk floor before the max_faces cut so a high-confidence
+            # real face is not displaced by earlier junk detections.
+            kept_order: List[int] = []
+            for i in order:
+                box = boxes[i] if boxes is not None else None
+                box_list = [float(v) for v in box] if box is not None else None
                 detect_prob = probs[i] if i < len(probs) else None
-                candidates.append(
-                    {
-                        **result,
-                        "detect_confidence": round(float(detect_prob), 4) if detect_prob is not None else None,
-                    }
-                )
-        else:
+                if is_junk_face(
+                    detect_confidence=None if detect_prob is None else float(detect_prob),
+                    box_xyxy=box_list,
+                    min_detect_confidence=min_detect_confidence,
+                    min_side_px=min_face_side_px,
+                ):
+                    junk_dropped += 1
+                    continue
+                kept_order.append(i)
+                if len(kept_order) >= max_faces:
+                    break
+            order = kept_order
+            if not order:
+                faces = None
+            else:
+                faces = faces[order]
+                probs = [probs[i] for i in order]
+                kept_boxes = [[float(v) for v in boxes[i]] for i in order]
+            if faces is not None:
+                if device.startswith("cuda"):
+                    # Must match the embedder's own resident dtype (now
+                    # dtype-aware per the review finding above) -- a plain
+                    # fp32 tensor against fp16 weights raises a dtype
+                    # mismatch, unlike the fp32-only path this replaces.
+                    model_dtype = next(model.parameters()).dtype
+                    faces = faces.to(device=device, dtype=model_dtype)
+                with torch.inference_mode():
+                    embeddings = model(faces)
+                embeddings_np = embeddings.detach().float().cpu().numpy()
+
+                for i in range(embeddings_np.shape[0]):
+                    result = match_embedding(
+                        embeddings_np[i],
+                        gallery_embedding,
+                        subject=enrolled_subject,
+                        match_threshold=match_threshold,
+                        probable_threshold=probable_threshold,
+                    )
+                    detect_prob = probs[i] if i < len(probs) else None
+                    candidates.append(
+                        {
+                            **result,
+                            "detect_confidence": round(float(detect_prob), 4) if detect_prob is not None else None,
+                        }
+                    )
+        if junk_dropped:
+            warnings.append(f"junk_faces_dropped:{junk_dropped}")
+        if faces is None and not candidates:
             warnings.append("no_face_detected")
 
         if candidates:
@@ -948,8 +1009,7 @@ class VisionRunner:
                 # whole-frame embedding. Strip any partial vectors.
                 logger.warning(f"[CROP] crop embeddings failed, detections kept: {exc}")
                 for o in objects:
-                    for k in ("embedding", "embedding_ref", "thumb_ref", "face_embedding", "face_score",
-                              "face_thumb_ref", "embedding_model_id", "osnet_embedding", "osnet_model_id"):
+                    for k in CROP_KEYS:
                         o.pop(k, None)
                 crop_stats = {"error": 1, "error_detail": str(exc)[:200]}
 
@@ -958,7 +1018,6 @@ class VisionRunner:
         h = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:16]
 
         out_path = self.artifacts_dir / "detections"
-        out_path.mkdir(parents=True, exist_ok=True)
         json_path = out_path / f"{p.name}_{h}.json"
 
         payload = {
@@ -973,10 +1032,13 @@ class VisionRunner:
             "undersized_dropped": undersized_dropped,
             # Crop vectors ride the bus inline (VisionObject.embedding); the
             # on-disk debug copy keeps the ref only, not a second vector store.
-            "objects": [{k: v for k, v in o.items() if k not in ("embedding", "face_embedding", "osnet_embedding")}
+            "objects": [{k: v for k, v in o.items() if k not in VECTOR_KEYS}
                         for o in objects],
         }
-        json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        filed = _files_results(request)
+        if filed:
+            out_path.mkdir(parents=True, exist_ok=True)
+            json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
         return {
             "configured": True,
@@ -986,7 +1048,7 @@ class VisionRunner:
             "device": device,
             "prompts": prompts,
             "objects": objects,
-            "artifact_path": str(json_path),
+            "artifact_path": str(json_path) if filed else "",
             # Boxes are in this image's pixel space; consumers that map a box
             # to a zone (orion-vision-window's crop observation) need both.
             "frame_width": int(img.width),
@@ -1034,9 +1096,10 @@ class VisionRunner:
             min_score = p.params.get("crop_embedding_min_score")
         min_score = float(box_th if min_score is None else min_score)
         thumb_store = _thumb_store()
-        face_fn = None
+        face_fn = adaface_fn = None
         if request.get("want_crop_faces") is True:
             face_fn = self._crop_face_fn(p, device)
+            adaface_fn = self.adaface.face_fn(device)
         return attach_crop_embeddings(
             objects,
             img,
@@ -1054,6 +1117,11 @@ class VisionRunner:
             body_model_id=body_model_id,
             osnet_fn=osnet_fn,
             osnet_model_id=OSNET_MODEL_ID,
+            adaface_fn=adaface_fn,
+            adaface_model_id=ADAFACE_MODEL_ID,
+            full_crop_fn=thumb_store.put_full if thumb_store is not None else None,
+            full_crop_streams=settings.full_crop_streams,
+            whereabouts=_WHEREABOUTS,
         )
 
     def _crop_face_fn(self, p: ProfileDef, device: str):

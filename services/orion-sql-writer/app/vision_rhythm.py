@@ -11,10 +11,14 @@ Subjects:
 
 - ``individual:<id>`` -- occurrences are sighting starts from the individuals
   reducer; "met" means a sighting overlapped the window.
-- ``label:<label>`` -- from ``vision_scene_inventory`` counts. An arrival is
-  the first window with count > 0 after at least ``arrival_gap_sec`` with no
-  positive window (a debounced 0 -> >0, so detector flicker is not an
-  arrival). "met" means the label was present in any census window inside.
+
+A car nobody has named is not a subject (2026-12-30): the camera cannot tell one
+car from another, and nine in ten graded predictions were about them, right no
+more often than a coin. What the street usually holds per part of the day is
+predicted by orion-prediction (``street_band_forecast``), which also took over
+the ``label:<label>`` subjects (vehicle, package, mail truck). Rows of either
+kind that were stated before that are still graded here, so no prediction is
+left open.
 
 Model: per (stream, subject, day_kind in weekday/weekend/any), a circular
 (wrapped Gaussian) kernel density over minute-of-day in the local timezone,
@@ -260,12 +264,18 @@ def coverage_fraction(
     return min(1.0, covered / (b - a))
 
 
-def score_window(*, occurred: bool, coverage: float, min_coverage: float = 0.8) -> str:
+def score_window(*, occurred: bool, coverage: float, min_coverage: float = 0.8,
+                 parked_in_window: bool = False) -> str:
     """met if it happened; missed only if the camera watched enough of the
-    window to have seen it; otherwise unscorable."""
+    window to have seen it; otherwise unscorable.
+
+    ``parked_in_window``: the subject was in view during the window, parked
+    (a stationary sighting). It did not arrive, and it was not absent: the
+    window cannot say whether the expected arrival happened, so it is
+    unscorable, never "did not come" (#3388: 12 of 127 misses on 2026-11-15)."""
     if occurred:
         return "met"
-    if coverage < min_coverage:
+    if parked_in_window or coverage < min_coverage:
         return "unscorable"
     return "missed"
 
@@ -343,9 +353,6 @@ class RhythmConfig:
     min_confidence: float = 0.5
     max_per_subject: int = 3
     score_lag_sec: float = 600.0
-    labels: Tuple[str, ...] = ("vehicle", "package", "mail truck")
-    label_streams: Tuple[str, ...] = ("walkway",)
-    arrival_gap_sec: float = 300.0
     local_tz: str = "America/Denver"
     min_coverage: float = 0.8
 
@@ -375,42 +382,28 @@ def _check_tables(conn) -> None:
             + " -- apply services/orion-sql-db/manual_migration_walkway_camera_v1.sql")
 
 
-def _label_arrivals(conn, stream_id: str, label: str, since: datetime, gap_sec: float) -> List[datetime]:
-    from sqlalchemy import text
-
-    rows = conn.execute(text("""
-        SELECT observed_at FROM (
-            SELECT observed_at, LAG(observed_at) OVER (ORDER BY observed_at) AS prev_pos
-            FROM vision_scene_inventory
-            WHERE stream_id = :s AND observed_at > :since
-              AND COALESCE((counts->>:label)::numeric, 0) > 0
-        ) q WHERE prev_pos IS NULL OR observed_at - prev_pos > make_interval(secs => :gap)
-        ORDER BY observed_at
-    """), {"s": stream_id, "since": since, "label": label, "gap": gap_sec}).fetchall()
-    return [r[0] for r in rows]
-
-
 def _load_subjects(conn, now: datetime, cfg: RhythmConfig) -> List[Subject]:
     from sqlalchemy import text
 
     from app.vision_individuals import individual_display_label
+    from orion.vision.zones import load_no_rhythm_streams
 
     since = now - timedelta(days=cfg.history_days)
+    no_rhythm = load_no_rhythm_streams()
     subjects: List[Subject] = []
     inds = conn.execute(text(
-        # Stationary fixtures (a prop that never moves) are not a rhythm.
+        # Stationary fixtures (a prop that never moves) are not a rhythm, and an unnamed car is
+        # not one known thing (module docstring).
         "SELECT individual_id, stream_id, kind, label FROM vision_individual "
-        "WHERE sighting_count >= :n AND NOT stationary"),
+        "WHERE sighting_count >= :n AND NOT stationary AND NOT (kind = 'vehicle' AND label IS NULL)"),
         {"n": cfg.min_occurrences}).fetchall()
     for iid, stream_id, kind, label in inds:
+        if stream_id in no_rhythm:
+            continue
         occ = [r[0] for r in conn.execute(text(
             "SELECT started_at FROM vision_individual_sighting WHERE individual_id=:i AND started_at >= :since "
             "AND NOT stationary ORDER BY started_at"), {"i": iid, "since": since}).fetchall()]
         subjects.append(Subject(stream_id, f"individual:{iid}", individual_display_label(label, kind, iid), tuple(occ)))
-    for stream_id in cfg.label_streams:
-        for label in cfg.labels:
-            occ = _label_arrivals(conn, stream_id, label, since, cfg.arrival_gap_sec)
-            subjects.append(Subject(stream_id, f"label:{label}", label, tuple(occ)))
     return subjects
 
 
@@ -439,6 +432,20 @@ def _occurred(conn, stream_id: str, subject_key: str, start: datetime, end: date
             "AND observed_at <= :b AND COALESCE((counts->>:l)::numeric, 0) > 0"),
             {"s": stream_id, "a": start, "b": end, "l": ref}).fetchone()
     return row[0] if row and row[0] else None
+
+
+def _parked_in_window(conn, subject_key: str, start: datetime, end: datetime) -> bool:
+    """True when the individual has a stationary (parked) sighting that
+    overlaps [start, end]. Label subjects have no sightings: always False."""
+    from sqlalchemy import text
+
+    kind, _, ref = subject_key.partition(":")
+    if kind != "individual":
+        return False
+    row = conn.execute(text(
+        "SELECT 1 FROM vision_individual_sighting WHERE individual_id=:i "
+        "AND started_at <= :b AND ended_at >= :a AND stationary LIMIT 1"), {"i": ref, "a": start, "b": end}).fetchone()
+    return row is not None
 
 
 def _census_coverage(conn, stream_id: str, start: datetime, end: datetime) -> float:
@@ -479,7 +486,7 @@ def run_one_rhythm_cycle(
     ts = now or datetime.now(timezone.utc)
     tz = ZoneInfo(cfg.local_tz)
     summary = {"subjects": 0, "fitted": 0, "emitted": 0, "met": 0, "missed": 0, "unscorable": 0,
-               "expect_keys": 0}
+               "parked_in_window": 0, "expect_keys": 0}
     engine = create_engine(postgres_uri, pool_pre_ping=True)
     lock_conn = None
     per_stream: Dict[str, List[Tuple[datetime, datetime, bool]]] = {}
@@ -505,9 +512,14 @@ def run_one_rhythm_cycle(
                     summary["deferred"] = summary.get("deferred", 0) + 1
                     continue
                 coverage = _census_coverage(conn, r.stream_id, r.window_start, r.window_end)
+                parked = arrived is None and _parked_in_window(conn, r.subject_key, r.window_start, r.window_end)
                 status = score_window(occurred=arrived is not None, coverage=coverage,
-                                      min_coverage=cfg.min_coverage)
+                                      min_coverage=cfg.min_coverage, parked_in_window=parked)
                 summary[status] += 1
+                if parked:
+                    summary["parked_in_window"] += 1
+                    logger.info("vision_rhythm_parked_in_window expectation_id=%s subject=%s status=%s",
+                                r.expectation_id, r.subject_key, status)
                 event_id = None
                 if status in ("met", "missed"):
                     event_id = f"rhythm-{r.expectation_id}"

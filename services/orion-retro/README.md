@@ -72,6 +72,67 @@ its original mask; triggers and stick clicks are not SNES buttons. Lease, neutra
 opposing-direction and expiry rules remain the same. SNES does not gain a game
 observer, goal model, atlas or leisure eligibility from being playable.
 
+### N64
+
+N64 uses Mupen64Plus-Next pinned to `6752836de8b224febfd5708444755b77712ac939`, built
+with `HAVE_THR_AL=1 LLE=1` at `/opt/retro/mupen64plus_next.so` (license kept as
+`/opt/retro/Mupen64Plus-Next-LICENSE.txt`; source
+https://github.com/libretro/mupen64plus-libretro-nx/tree/6752836de8b224febfd5708444755b77712ac939).
+The service has no GPU or GL context, so N64 renders in software: Angrylion RDP with
+16 threads, `Unfiltered` VI overlay (native 320x237 without the software VI blur that
+`media.py` previously decimated back down from 640x240), and the jttl (ParaLLEl) RSP, which JITs RSP microcode instead of
+interpreting it like CXD4 did — GoldenEye's display lists were the serial wall that
+left the render threads idle at ~35 fps. ParaLLEl-RDP is deliberately not built: it
+requires a Vulkan hw-render context this service never offers. `libgl1` is in the image only because the core links
+it; this render path never calls it. Titles in the heaviest microcode class (GoldenEye
+007) cannot hold 60 fps on fewer render threads; the frame loop carries up to
+`DEADLINE_SLIP_FRAMES` (3 frames, ~50 ms) of slip so uneven 20/30 Hz internal render
+bursts (one heavy 3D frame followed by 1–2 cheap frames) hold 60 fps average without
+sleeping away the cheap frames, while capping catch-up after a real stall. When the loop stays behind
+for `DEADLINE_STALL_SECONDS` (2 s) and loses more than `DEADLINE_LOST_SHARE` (25%) of that time
+(its largest single hitch left out), so play runs below about 45 fps, the worker pauses the session with `deadline_overrun`
+rather than burst-catching-up — a transient hitch only logs one `stutter` evidence row
+and keeps the controller live, because on 2026-11-22 the old 3-frame gate turned GoldenEye's
+heavy areas into freeze-then-jerk cycles at ~59 fps. Live `MediaProbe` sessions hash
+video lazily on the 10 Hz status tick instead of SHA-256ing every 60 Hz frame inside
+`retro_run`, and use contiguous single-call video copies / `memoryview` decimation. So render-thread count and the
+container's `cpus` quota have to move together — see
+`tests/test_n64.py::test_render_threads_have_cpu_quota_and_pid_room_to_match`. This core alone gets a log callback (it calls
+one unguarded) and a system directory on the container tmpfs (`/tmp/n64`).
+
+Cartridge saves (in-game save slots, EEPROM, SRAM, flash, Controller Pak) are kept
+per game in `<saves>/<game_id>/battery.srm`. N64 save states do **not** include
+them (verified 2026-11-17), and restoring a state leaves cartridge memory as it was.
+So the worker loads `battery.srm` before the first frame, writes it back when it
+changes (every 5 s) and at a clean stop, and records `battery` evidence. A disk
+fault never stops the game; if an existing file cannot be loaded, writes stay off
+for that session so it is never overwritten. Up to 5 s of in-game saving can be lost
+if the session is killed rather than stopped.
+Server Save/Load states are ~16.8 MB (N64 saves may be up to 32 MiB). The core
+refuses to save or restore a state until one frame has run, so the probe runs one
+frame first (after the battery is in place).
+
+Bring saves from another Mupen64Plus emulator (`.eep/.mpk/.sra/.fla`, and `.st*`
+states, raw or gzip) with `evals/import_n64_save.py`, run inside the image; see its
+docstring. It refuses to replace an existing `battery.srm` unless `--replace`.
+
+Measured in the hardened container at 12 CPUs (2026-11-16, 1,800 frames each):
+Mario Kart 64 143 fps, GoldenEye 96, Majora's Mask 89, Ocarina of Time 86; peak RSS
+~200 MB. At 2 CPUs Mario Kart reached 21 fps, so compose gives the service 12 CPUs
+and 1.5 GB.
+
+Catalog `system: "n64"` accepts `.n64`/`.z64`/`.v64` up to 64 MiB; the importer
+infers it from the extension. With `Unfiltered` VI overlay, standard N64 modes arrive
+at native ~320x237 directly; hi-res 640x480 modes still decimate cleanly to 320x240
+(the media bound stays 512x512).
+
+Input: buttons use the core's standard map (B = N64 A, Y = N64 B, L2 = Z, L/R, Start,
+D-pad; A/X/R2 are its C-button face mode). Select is refused. N64 input may also
+carry `axes: [lx, ly, rx, ry]` in -32767..32767 (left = control stick, right = C
+buttons); omitted reads centred, and every other console refuses `axes`. A neutral,
+released or expired port reads centred. The Hub sorts its dropdown by title and
+labels these games ` (N64)`.
+
 Real-core CI generates an original SNES controller diagnostic, verifies every
 button on both ports through emulated joypad registers, and checks restored input
 and video. No commercial ROM is required by CI:
@@ -136,7 +197,8 @@ request fields cannot select identities. No Hub authentication is claimed.
 - GET `/games/{game_id}/saves`: saves newest first, with frame, played frames,
   UTC time and `compatible` (ROM and core SHA-256 both match).
 - POST `/sessions` with optional `save_id`: start a fresh session from a save.
-- GET `/sessions/{id}/evidence`: last 256 applied inputs and local artifact ID;
+- GET `/sessions/{id}/evidence`: last 256 applied inputs and local artifact ID (the journal's
+  non-script `applied` rows also carry `input_age_ms`: receipt by this service to the end of the frame that used it);
   full journal remains operator-local. Tokens are never journaled.
 
 Only NES button bits are accepted, including A=256, B=1, Start=8, Right=128.
@@ -148,11 +210,18 @@ after 2 s without input (browsers can throttle the repeat to about 1 Hz); expiry
 the last lease or last controller disconnect pauses. UI blur handlers belong to
 P2; this server requires no browser message to expire a lease.
 
-Native worker queues and HTTP/WS ingress are bounded. Three consecutive late
-frames pause, a silent/hung/crashed worker fails the session, and stop escalates
+Native worker queues and HTTP/WS ingress are bounded. Frame-loop stalls past
+`DEADLINE_STALL_SECONDS` (2 s) that lose over 25% of wall time pause, a silent/hung/crashed worker fails the session, and stop escalates
 from cooperative shutdown to termination/kill of only its child. Restart marks
 active persisted state failed (`service_restart`), never resumes play by itself;
-start a new session from a save instead. No raw A/V recording, model invocation or memory export occurs.
+start a new session from a save instead. This service records no raw A/V, invokes no model and exports no memory.
+That promise is the engine's own. Orion's perception of the game begins one hop
+later, in Hub's Retro gateway (game company patch 2,
+`services/orion-hub/scripts/retro_watch.py`): while a person plays, the gateway
+keeps one of the video packets it already relays every 2 s in memory, and a look
+sends at most 4 stills (never sound, never a stream) to `orion-percept-store`,
+where each is gone within the hour; one model call writes a note, and only the
+note is kept. The engine itself still opens no second viewer for this.
 
 ## Save states
 
@@ -283,9 +352,17 @@ frame through `retro_get_memory_data`; nothing is written. Fields: `mode`
 (current in 0.5 steps, containers), `items` (sword, rupees; bombs/keys/candle/raft
 read `unknown` until a live probe settles them), `enemies` (alive slots with type,
 x, y, tile, hp), `drops` (type-$60 item objects), `walls` (22x32, True = blocked; play
-and cave only) and `walls_hash`. `level` 1-9 also reads `unknown` (no dungeon probe
-yet). `VERDICTS` in the module is the live-settlement table. `controllable` is false
-during transitions, cave text (`$AD` 0/1/3/7), an item lift (`$506`) and pause.
+and cave only) and `walls_hash`. `level` 1-9 also reads `unknown`.
+`dungeon` names the dungeon: `{level, quest}`, `null` on the overworld (settled 2026-12-25 by
+`evals/zelda_level_probe.py`). It is a separate field because the atlas and the Hub's room memory
+still key on `level: unknown`. `VERDICTS` in the module is the live-settlement table. `controllable` is false
+during transitions, cave text (`$AD` 0/1/3/7), an item lift (`$506` 1..127; a
+level-9 save holds 242 while Link walks, so higher values are not a lift) and pause.
+Game mode `$0C` is the one transition that waits for input: it ignores every button
+but DOWN (live room 73, 11-16 and 11-25), so the motor holds DOWN through it, with or
+without a goal (a `wait` goal included), and journals `mode_wait_released` when play
+returns. The hold is capped at 600 frames; past that it stops and journals
+`mode_wait_unreleased` (room, level, submode, x/y). Held frames do not count as goal effort.
 Tile convention (shared by motor, atlas and the planner's text map): column
 `(x+4)//8`, row `(y+11-64+4)//8`, i.e. the game's own collision hotspot.
 

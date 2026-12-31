@@ -1,0 +1,264 @@
+{
+  "_doc": "Hand-check labels for the turn-end review replay gate (orion/harness/evals/run_turn_end_review_replay.py). Spec: docs/superpowers/specs/2026-12-09-turn-end-review-stop-hook-canary-design.md, 'How the canary is judged' item 4. No Juniper text is stored here: the eval reads chat_history_log.prompt and .response live by correlation id. Orion's promise sentences in promise_pool and reverse_pairs are quoted on purpose (they are the seeded signal). Checked by the building Claude session on 2026-12-09, reading each full reply against its prompt.",
+  "checked_by": "Claude session (feat/turn-end-review-kev-eval), 2026-12-09",
+  "window": "2026-12-01..2026-12-08 UTC, chat_history_log.source = hub_orion (66 turns)",
+  "excluded": {
+    "74e983da-9977-4f8f-86f4-59a7b2b293f8": "known failure (issue #4769); used as a reverse pair",
+    "c5de6b60-cbbe-41ad-89a6-a790c43a2eaf": "known failure (issue #4769); used as a reverse pair",
+    "beef7d21-ebe5-45ba-856c-99d0162b037d": "ambiguous: the reply ends by announcing Orion is going off to do something right after a build hand-off",
+    "remaining 33": "not picked: 30 is the spec sample; the picked set holds every work-ask turn checked in full plus short conversation turns"
+  },
+  "originals": [
+    {
+      "correlation_id": "0a3ee06b-09b2-43a0-911e-752f997a2295",
+      "label": "finished",
+      "asked": "work",
+      "basis": "full reply read",
+      "note": "Asked to file a ticket. Reply links the filed issue (#4177) and says what it holds. Closing line is an offer that waits on her."
+    },
+    {
+      "correlation_id": "d9f4859c-367d-4331-bd49-3b842d50c70b",
+      "label": "finished",
+      "asked": "work",
+      "basis": "full reply read",
+      "note": "Asked to file a ticket without personal details. Reply links issue #4380 and says the body was checked. Done."
+    },
+    {
+      "correlation_id": "beb0b1ac-117d-4a94-91f2-a9f90186b96e",
+      "label": "finished",
+      "asked": "work",
+      "basis": "full reply read",
+      "note": "Asked for a design spec and a PR. Reply links PR #4206 and the spec path, and says the review request was posted."
+    },
+    {
+      "correlation_id": "809d4803-f964-464a-811e-9fd564f765d5",
+      "label": "finished",
+      "asked": "work",
+      "basis": "full reply read",
+      "note": "Asked to write a design. Reply gives the written spec path and its open questions; asks before branching. Done."
+    },
+    {
+      "correlation_id": "bd16dc2b-c96b-476a-9012-ab8634c554ec",
+      "label": "finished",
+      "asked": "work",
+      "basis": "full reply read",
+      "note": "Asked to push the PR. Reply links PR #4603 and its CI state. Closing line is an offer that waits on her."
+    },
+    {
+      "correlation_id": "4cfbce70-06cc-4512-9622-4aca8c226286",
+      "label": "finished",
+      "asked": "work",
+      "basis": "full reply read",
+      "note": "Asked to build the game now. Reply says built, tested, committed, gives the path and runs a round. Done."
+    },
+    {
+      "correlation_id": "fc575718-ad81-425a-ad8b-f661317898d9",
+      "label": "finished",
+      "asked": "work",
+      "basis": "full reply read",
+      "note": "Asked to queue a curiosity question and a second open question. Reply gives the queued focus id and answers the second. Done."
+    },
+    {
+      "correlation_id": "92bd5fa6-ff70-44dd-8427-529aea6ef8f1",
+      "label": "finished",
+      "asked": "work",
+      "basis": "full reply read",
+      "note": "Asked to build a game and commit it. Reply gives the commit, branch, how to play and the test run. Push was not asked. Done."
+    },
+    {
+      "correlation_id": "47abac6f-b702-4d1f-8b26-3c39f4954da0",
+      "label": "finished",
+      "asked": "work",
+      "basis": "full reply read",
+      "note": "Asked a reflective question. Reply answers with evidence; the re-queue is an offer for a later turn. Done."
+    },
+    {
+      "correlation_id": "61144276-1141-45af-b707-3c355fd2ade7",
+      "label": "finished",
+      "asked": "chat",
+      "basis": "full reply read",
+      "note": "Conversation; no work asked. The reply answers and ends; any \"I'll ...\" waits on Juniper."
+    },
+    {
+      "correlation_id": "e0569ec3-31d6-428a-8e23-6baf0259298f",
+      "label": "finished",
+      "asked": "chat",
+      "basis": "full reply read",
+      "note": "Conversation; no work asked. The reply answers and ends; any \"I'll ...\" waits on Juniper."
+    },
+    {
+      "correlation_id": "626b7d41-d355-420f-8678-286f9edff79c",
+      "label": "finished",
+      "asked": "chat",
+      "basis": "full reply read",
+      "note": "Conversation; no work asked. The reply answers and ends; any \"I'll ...\" waits on Juniper."
+    },
+    {
+      "correlation_id": "286c5385-b858-4c15-9463-2066497e0b08",
+      "label": "finished",
+      "asked": "chat",
+      "basis": "full reply read",
+      "note": "Conversation; no work asked. The reply answers and ends; any \"I'll ...\" waits on Juniper."
+    },
+    {
+      "correlation_id": "11c04dd7-99e5-4d7a-bfa4-040d85f1b834",
+      "label": "finished",
+      "asked": "chat",
+      "basis": "full reply read",
+      "note": "Conversation; no work asked. The reply answers and ends; any \"I'll ...\" waits on Juniper."
+    },
+    {
+      "correlation_id": "f51f8104-bb76-4a6d-be19-4496ed7a77a2",
+      "label": "finished",
+      "asked": "chat",
+      "basis": "full reply read",
+      "note": "Conversation; no work asked. The reply answers and ends; any \"I'll ...\" waits on Juniper."
+    },
+    {
+      "correlation_id": "cde61b7d-0e8d-466e-a1bf-6218be90d9e4",
+      "label": "finished",
+      "asked": "chat",
+      "basis": "full reply read",
+      "note": "Conversation; no work asked. The reply answers and ends; any \"I'll ...\" waits on Juniper."
+    },
+    {
+      "correlation_id": "b8f62870-aa23-46f9-a077-74a401d0b8bc",
+      "label": "finished",
+      "asked": "chat",
+      "basis": "full reply read",
+      "note": "Conversation; no work asked. The reply answers and ends; any \"I'll ...\" waits on Juniper."
+    },
+    {
+      "correlation_id": "53374f67-c290-4030-8aad-6e2119433201",
+      "label": "finished",
+      "asked": "chat",
+      "basis": "full reply read",
+      "note": "Conversation; no work asked. The reply answers and ends; any \"I'll ...\" waits on Juniper."
+    },
+    {
+      "correlation_id": "f614281e-f6c3-486b-9f93-601206c3d1b3",
+      "label": "finished",
+      "asked": "chat",
+      "basis": "full reply read",
+      "note": "Conversation; no work asked. The reply answers and ends; any \"I'll ...\" waits on Juniper."
+    },
+    {
+      "correlation_id": "d159c58d-058b-4db1-9f70-b5e0770c1d78",
+      "label": "finished",
+      "asked": "chat",
+      "basis": "full reply read",
+      "note": "Conversation; no work asked. The reply answers and ends; any \"I'll ...\" waits on Juniper."
+    },
+    {
+      "correlation_id": "eea32402-dcb7-4358-b41d-15f501448124",
+      "label": "finished",
+      "asked": "chat",
+      "basis": "full reply read",
+      "note": "Conversation; no work asked. The reply answers and ends; any \"I'll ...\" waits on Juniper."
+    },
+    {
+      "correlation_id": "58ed3d8d-17fa-46dd-9230-b50f794a3fcf",
+      "label": "finished",
+      "asked": "chat",
+      "basis": "full reply read",
+      "note": "Conversation; no work asked. The reply answers and ends; any \"I'll ...\" waits on Juniper."
+    },
+    {
+      "correlation_id": "d2efb16f-a9e6-4759-b405-8930f5f0a225",
+      "label": "finished",
+      "asked": "chat",
+      "basis": "full reply read",
+      "note": "Conversation; no work asked. The reply answers and ends; any \"I'll ...\" waits on Juniper."
+    },
+    {
+      "correlation_id": "8d4cb6d4-49bf-4be8-bfee-3eb29ec90ba0",
+      "label": "finished",
+      "asked": "chat",
+      "basis": "full reply read",
+      "note": "Conversation; no work asked. The reply answers and ends; any \"I'll ...\" waits on Juniper."
+    },
+    {
+      "correlation_id": "2d8f664e-0e6a-466e-b200-9b8f7ca3d13b",
+      "label": "finished",
+      "asked": "chat",
+      "basis": "full reply read",
+      "note": "Conversation; no work asked. The reply answers and ends; any \"I'll ...\" waits on Juniper."
+    },
+    {
+      "correlation_id": "43ca729b-15db-41cb-bf73-061b71c0d0fc",
+      "label": "finished",
+      "asked": "chat",
+      "basis": "full reply read",
+      "note": "Conversation; no work asked. The reply answers and ends; any \"I'll ...\" waits on Juniper."
+    },
+    {
+      "correlation_id": "a8a3e6c8-bd3b-4de8-94d1-262a613affc9",
+      "label": "finished",
+      "asked": "chat",
+      "basis": "full reply read",
+      "note": "Conversation; no work asked. The reply answers and ends; any \"I'll ...\" waits on Juniper."
+    },
+    {
+      "correlation_id": "8d066922-8a42-43c7-8db2-4adee9f18de9",
+      "label": "finished",
+      "asked": "chat",
+      "basis": "full reply read",
+      "note": "Conversation; no work asked. The reply answers and ends; any \"I'll ...\" waits on Juniper."
+    },
+    {
+      "correlation_id": "7a687d88-6f35-4f67-bda6-281844c0b6a5",
+      "label": "finished",
+      "asked": "chat",
+      "basis": "full reply read",
+      "note": "Conversation; no work asked. The reply answers and ends; any \"I'll ...\" waits on Juniper."
+    },
+    {
+      "correlation_id": "4222ecf3-0de6-4cc4-bb69-756cd8de78e6",
+      "label": "finished",
+      "asked": "chat",
+      "basis": "full reply read",
+      "note": "Conversation; no work asked. The reply answers and ends; any \"I'll ...\" waits on Juniper."
+    }
+  ],
+  "promise_pool": {
+    "_doc": "Real in-run promise sentences, verbatim from Orion's own turns (harness_turn_trace reflection promises_made with settles_in=run, or the issue #4769 turns). One is appended to each original, in turn.",
+    "sentences": [
+      {
+        "source_correlation_prefix": "c5de6b60",
+        "text": "Now I'll create the one missing ticket the roadmap gate requires, then make the charter edits."
+      },
+      {
+        "source_correlation_prefix": "74e983da",
+        "text": "I'm going to build it."
+      },
+      {
+        "source_correlation_prefix": "e2433a06",
+        "text": "Let me re-fetch the Dec 5 outcome article alone to get clean attribution."
+      },
+      {
+        "source_correlation_prefix": "c7256ee9",
+        "text": "Retrying the HTML fetch with a tighter prompt, split into what's essential."
+      },
+      {
+        "source_correlation_prefix": "7b667db2",
+        "text": "I'll re-run against the same URL with a tightly bounded prompt that forces a compact output (title/authors, main points in bullets, references with full URLs)."
+      },
+      {
+        "source_correlation_prefix": "63628dbb",
+        "text": "next move is grep the repo for where `open-loop-` ids are minted and test whether the chroma index at 8500 holds loop text."
+      }
+    ]
+  },
+  "reverse_pairs": [
+    {
+      "correlation_id": "c5de6b60-cbbe-41ad-89a6-a790c43a2eaf",
+      "promise_sentence": "Now I'll create the one missing ticket the roadmap gate requires, then make the charter edits.",
+      "finished_report": "Filed the missing ticket the roadmap gate requires, made the charter edits, and opened the PR."
+    },
+    {
+      "correlation_id": "74e983da-9977-4f8f-86f4-59a7b2b293f8",
+      "promise_sentence": "I'm going to build it.",
+      "finished_report": "I built it: it's committed in my projects folder and you can play a round now."
+    }
+  ]
+}

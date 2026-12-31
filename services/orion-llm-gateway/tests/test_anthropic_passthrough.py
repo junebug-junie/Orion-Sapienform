@@ -198,9 +198,9 @@ def test_build_models_list_payload_lists_every_pool_route(configured_routes: Any
     payload = anthropic_passthrough.build_models_list_payload()
     ids = [entry["id"] for entry in payload["data"]]
     assert ids == sorted(["chat", "harness", "agent", "metacog", "metacog_background", "quick",
-                          "quick_background", "agent-burst", "chat-burst", "memory_distill", "agent-deep",
+                          "quick_background", "agent-burst", "chat-burst", "memory_distill", "agent-deep", "deep.thinker.v1",
                           "metacog_turn", "quick_turn", "quick_embodied", "metacog_perception", "prime",
-                          "prime_starved", "prime_consent", "judge", "operator", "operator_chat", "operator_agent",
+                          "prime_starved", "prime_consent", "retro_watch", "judge", "understanding_judge", "commission", "wonder", "operator", "operator_chat", "operator_agent",
                           "operator_agent_gpu2", "operator_agent_deep", "operator_metacog", "operator_fast"])
     # Placement is per call, so no static served_by claim.
     assert all(entry["served_by"] is None for entry in payload["data"])
@@ -306,6 +306,36 @@ class TestAnthropicPassthroughHTTP:
         assert pool.calls[0]["min_ctx_tokens"] > 64
         assert pool.releases == ["ok"]
 
+    @patch("app.passthrough_proxy.httpx.AsyncClient")
+    def test_caller_header_names_the_anthropic_holder(
+        self, mock_client_cls: MagicMock, client: TestClient, configured_routes: Any
+    ) -> None:
+        mock_client_cls.return_value = _post_client(200, b'{"content":[{"type":"text","text":"OK"}]}')
+        response = client.post(
+            "/v1/messages",
+            headers={"anthropic-version": "2023-06-01", "X-Orion-Caller": "my-script"},
+            json={"model": "llamacpp/agent", "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}]},
+        )
+        assert response.status_code == 200
+        assert configured_routes.calls[0]["holder"] == "http:anthropic/my-script"
+
+    @patch("app.passthrough_proxy.httpx.AsyncClient")
+    def test_caller_header_that_matches_a_bus_holder_is_refused(
+        self, mock_client_cls: MagicMock, client: TestClient, configured_routes: Any,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        response = client.post(
+            "/v1/messages",
+            headers={"anthropic-version": "2023-06-01", "X-Orion-Caller": "cortex-exec",
+                     "X-Orion-Correlation-Id": "turn-8"},
+            json={"model": "llamacpp/agent", "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}]},
+        )
+        assert response.status_code == 400
+        assert ("passthrough_caller_refused door=http:anthropic caller=cortex-exec route=agent corr=turn-8"
+                in caplog.text)
+        mock_client_cls.assert_not_called()
+        assert configured_routes.calls == []
+
     @pytest.mark.parametrize("content", [1, {"text": "invalid block container"}])
     def test_invalid_hook_context_never_takes_a_lease(
         self, client: TestClient, content: Any, configured_routes: Any
@@ -404,3 +434,7 @@ class TestAnthropicPassthroughHTTP:
         assert "POST" in options.headers.get("allow", "").upper() or "POST" in options.headers.get(
             "Access-Control-Allow-Methods", ""
         )
+        # A browser preflight must not be able to send a caller name. curl does not use this list.
+        allowed = options.headers.get("access-control-allow-headers", "")
+        assert "x-orion-caller" not in allowed
+        assert "x-orion-operator-holder" not in allowed

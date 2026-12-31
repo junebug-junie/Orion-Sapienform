@@ -45,10 +45,16 @@ ObservationMode = Literal["watch", "inspect", "summarize", "ignore"]
 # prunes both node ids (RETIRED_PSEUDO_NODES), so neither can come back as a
 # host novelty target through select_host_targets either.
 # node:substrate.chat left 2026-11-13 (retire step 6; pruned by the digester too).
-PREDICTION_ERROR_NATIVE_TARGETS: dict[str, str] = {
-    "node:substrate.biometrics": "node_biometrics",
-    "node:substrate.execution": "execution_trajectory",
-}
+# node:substrate.biometrics left 2026-11-18 (retire step 6, #3575; pruned too). Its
+# successors are not native targets: node:prediction.body_joint is a body signal (no
+# goal, same as node:prediction.body), node:prediction.room_joint a world source that
+# authors goals through the attended-world rule (goal_provenance._goal_eligible_node).
+# node:substrate.execution left 2026-11-24 (retire step 6, #3576; pruned too), the
+# last entry. The map is now EMPTY: no body signal is a native target, so the
+# precision path scores nothing and every goal comes from an attended world source.
+# Its successors are not native targets either: node:prediction.chat_turn is
+# absent between turns, node:prediction.body_joint is a body signal with no goal.
+PREDICTION_ERROR_NATIVE_TARGETS: dict[str, str] = {}
 
 # Same discipline as scripts/analysis/measure_precision_weighted_salience_probe.py's
 # QUALIFYING_MIN_ROWS: below this many real samples, a variance/precision
@@ -393,8 +399,14 @@ def select_host_targets(
     docstring for the full scoring contract and its disclosed scope
     (novelty only, magnitude/dwell not applied here).
     """
+    from orion.substrate.prediction_error_freshness import is_retired_prediction_error_node
+
+    # A retired PE node (e.g. node:substrate.execution, 2026-11-24, #3576) is not a host either,
+    # even before the field digester prunes its lingering vector (review 2026-11-24).
     host_vectors = {
-        tid: v for tid, v in field.node_vectors.items() if tid not in PREDICTION_ERROR_NATIVE_TARGETS
+        tid: v
+        for tid, v in field.node_vectors.items()
+        if tid not in PREDICTION_ERROR_NATIVE_TARGETS and not is_retired_prediction_error_node(tid)
     }
     return _novelty_targets(
         field,
@@ -508,6 +520,14 @@ def field_target_source_kind(target: FieldAttentionTargetV1) -> str | None:
     return None
 
 
+def _percentile_basis(source_id: str) -> str:
+    """What the shown percentile is measured against (#3917: a forecast-surprise node is banded on
+    its calm theory, not its own 7 days)."""
+    from orion.substrate.calm_band import band_rule, has_calm_band
+
+    return f"of calm theory ({band_rule(source_id)})" if has_calm_band(source_id) else "of own 7d"
+
+
 def world_first_targets(
     field: FieldStateV1,
     policy: FieldAttentionPolicyV1,
@@ -529,6 +549,7 @@ def world_first_targets(
     from orion.attention.world_first import (
         SOURCE_KIND_REF_PREFIX,
         WORLD_CHAT_SOURCE_ID,
+        WORLD_PLAY_SOURCE_ID,
         rank_candidates,
         yield_reading_to_chat,
     )
@@ -542,7 +563,9 @@ def world_first_targets(
         # Faded by event age for event-written sources (verdict.salience).
         salience = clamp01(verdict.salience) if verdict.eligible else 0.0
         value = float(mag.value)
-        is_chat = cand.source_id == WORLD_CHAT_SOURCE_ID
+        # Chat and play (game company patch 4) are not field nodes and their value is a count, not a
+        # prediction error: no pressure, no channel reading.
+        is_chat = cand.source_id in (WORLD_CHAT_SOURCE_ID, WORLD_PLAY_SOURCE_ID)
         target = FieldAttentionTargetV1(
             target_id=cand.source_id,
             # chat is not a field node; "channel" also keeps it out of
@@ -558,7 +581,7 @@ def world_first_targets(
                 f"{WORLD_FIRST_ATTENDED_REASON if verdict.eligible else 'world-first: not attended'}"
                 f" -- {verdict.reason}; {cand.label}; value {value:.4f}, "
                 f"percentile {mag.percentile_now if mag.percentile_now is not None else 'n/a'} "
-                f"of own 7d (n={mag.n_readings_7d}), band {verdict.band}, trend {mag.trend}"
+                f"{_percentile_basis(cand.source_id)} (n={mag.n_readings_7d}), band {verdict.band}, trend {mag.trend}"
             ],
             evidence_refs=[
                 f"{SOURCE_KIND_REF_PREFIX}{cand.source_kind}",

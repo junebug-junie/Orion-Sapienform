@@ -571,13 +571,18 @@ async def list_chat_messages(
     status: Optional[str] = None,
     session_id: Optional[str] = None,
     tag: Optional[str] = None,
+    before: Optional[str] = None,
+    before_id: Optional[str] = None,
     x_orion_notify_token: Optional[str] = Header(default=None, alias="X-Orion-Notify-Token"),
 ) -> List[ChatMessageState]:
     _check_token(x_orion_notify_token)
-    return await _proxy_get(
-        "/chat/messages",
-        params={"limit": limit, "status": status, "session_id": session_id, "tag": tag},
-    )
+    params = {"limit": limit, "status": status, "session_id": session_id, "tag": tag}
+    # Sent only when set: httpx writes None as `before=`, which sql-writer refuses as a bad date.
+    if before:
+        params["before"] = before
+    if before_id:
+        params["before_id"] = before_id
+    return await _proxy_get("/chat/messages", params=params)
 
 
 @app.get("/notifications")
@@ -639,10 +644,9 @@ async def _init_bus() -> OrionBusAsync | None:
 # receiving.
 #
 # Safe to change, with one correction to an earlier claim in this file: it is
-# NOT true that "nothing filters on the stored column" -- services/
-# orion-notify-digest/app/digest.py:124,135 filter `status == "throttled"` and
-# `== "deduped"`. Neither value was ever written and neither is written here, so
-# those counters are unaffected, but the justification was wrong as stated. What
+# NOT true that "nothing filters on the stored column" -- the retired
+# orion-notify-digest filtered `status == "throttled"` / `"deduped"`, and the daily
+# organ roundup (orion/dig/organs.py) counts requests by status. What
 # IS true is the part that matters for paging: the attention view derives its own
 # status from `attention_acked_at` (api_notify.py::_attention_to_schema), so
 # `/attention?status=pending` -- which health_monitor._has_open_alert depends on

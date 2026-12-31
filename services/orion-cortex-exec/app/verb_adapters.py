@@ -40,6 +40,12 @@ from .router import PlanRouter
 from . import orch_paths
 from .self_study_analysis import run_self_study_analysis
 from .settings import settings
+from .disk_health import (  # noqa: F401
+    _normalize_nvme_smart_log,
+    _normalize_smartctl_device,
+    other_snapshot_names,
+    read_disk_health_snapshot,
+)
 from .workflow_journal_exec import maybe_publish_workflow_journal_write
 from .executor import _truncate_list
 
@@ -113,6 +119,10 @@ class LegacyPlanVerb(BaseVerb[PlanExecutionRequest, LegacyPlanOutput]):
         if "personality_file" in plan_metadata:
             # Preserve personality declaration from verb profile metadata all the way into execution ctx.
             ctx_payload["personality_file"] = plan_metadata.get("personality_file")
+        if payload.gpu_lease is not None:
+            ctx_payload["gpu_lease"] = payload.gpu_lease.model_dump(mode="json")
+        if payload.gateway_pool_wait_sec is not None:
+            ctx_payload["gateway_pool_wait_sec"] = float(payload.gateway_pool_wait_sec)
         recall_cfg = ctx_payload.get("recall")
         if not isinstance(recall_cfg, dict):
             recall_cfg = {}
@@ -807,91 +817,6 @@ def _derive_active_nodes(mesh_snapshot: Dict[str, Any], node_scope: List[str] | 
     return out
 
 
-def _normalize_smartctl_device(*, node_name: str, device: str, payload: Dict[str, Any], exit_status: int) -> Dict[str, Any]:
-    smart_status = payload.get("smart_status") if isinstance(payload.get("smart_status"), dict) else {}
-    model_name = payload.get("model_name") or payload.get("model_family") or payload.get("product")
-    serial_number = payload.get("serial_number")
-    temp = payload.get("temperature") if isinstance(payload.get("temperature"), dict) else {}
-    ata = payload.get("ata_smart_attributes") if isinstance(payload.get("ata_smart_attributes"), dict) else {}
-    table = ata.get("table") if isinstance(ata.get("table"), list) else []
-    attrs = {str(item.get("name") or "").lower(): item for item in table if isinstance(item, dict)}
-    protocol = str(payload.get("device", {}).get("protocol") or payload.get("device", {}).get("type") or "unknown").lower()
-    nvme = payload.get("nvme_smart_health_information_log") if isinstance(payload.get("nvme_smart_health_information_log"), dict) else {}
-    return {
-        "node_name": node_name,
-        "device": device,
-        "protocol": protocol,
-        "model": model_name,
-        "serial": serial_number,
-        "health_passed": smart_status.get("passed"),
-        "overall_health": "passed" if smart_status.get("passed") else ("failed" if smart_status else "unknown"),
-        "temperature_c": _safe_float(temp.get("current") or nvme.get("temperature")),
-        "power_on_hours": _safe_int((payload.get("power_on_time") or {}).get("hours")),
-        "critical_warning": nvme.get("critical_warning"),
-        "percentage_used": _safe_int(nvme.get("percentage_used")),
-        "media_errors": _safe_int(nvme.get("media_errors")),
-        "available_spare": _safe_int(nvme.get("available_spare")),
-        "reallocated_sectors": _safe_int((attrs.get("reallocated_sector_ct") or {}).get("raw", {}).get("value")),
-        "pending_sectors": _safe_int((attrs.get("current_pending_sector") or {}).get("raw", {}).get("value")),
-        "raw_exit_status": exit_status,
-        "parse_warnings": [],
-        "observed_at_utc": _utc_now_iso(),
-    }
-
-
-def _discover_local_block_devices(*, max_devices: int = 12) -> List[str]:
-    """
-    Whole-disk device paths (e.g. /dev/nvme0n1, /dev/sda) from /sys/block.
-    Skips partitions and non-disk entries when possible.
-    """
-    root = Path("/sys/block")
-    if not root.is_dir():
-        return []
-    out: List[str] = []
-    for p in sorted(root.iterdir()):
-        name = p.name
-        if name.startswith(("loop", "dm-", "sr", "zd", "md", "ram", "fd")):
-            continue
-        if re.fullmatch(r"nvme\d+n\d+p\d+", name):
-            continue
-        if re.fullmatch(r"sd[a-z]+\d+", name):
-            continue
-        if not (
-            re.fullmatch(r"nvme\d+n\d+", name)
-            or re.fullmatch(r"sd[a-z]+", name)
-            or re.fullmatch(r"vd[a-z]+", name)
-        ):
-            continue
-        devp = Path("/dev") / name
-        if devp.exists():
-            out.append(str(devp))
-        if len(out) >= max_devices:
-            break
-    return out
-
-
-def _normalize_nvme_smart_log(*, node_name: str, device: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-    return {
-        "node_name": node_name,
-        "device": device,
-        "protocol": "nvme",
-        "model": payload.get("model_number"),
-        "serial": payload.get("serial_number"),
-        "health_passed": None,
-        "overall_health": "unknown",
-        "temperature_c": _safe_float(payload.get("temperature")),
-        "power_on_hours": _safe_int(payload.get("power_on_hours")),
-        "critical_warning": payload.get("critical_warning"),
-        "percentage_used": _safe_int(payload.get("percentage_used")),
-        "media_errors": _safe_int(payload.get("media_errors")),
-        "available_spare": _safe_int(payload.get("available_spare")),
-        "reallocated_sectors": None,
-        "pending_sectors": None,
-        "raw_exit_status": 0,
-        "parse_warnings": [],
-        "observed_at_utc": _utc_now_iso(),
-    }
-
 
 def _parse_skill_utc(value: object) -> datetime | None:
     """ISO timestamp (skill arg or GitHub field) -> aware UTC datetime, else None."""
@@ -1132,6 +1057,302 @@ class PhysiologyStateVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
                   "generated_at": report.get("generated_at"), "missing": report.get("missing") or [], "text": text}
         return SkillVerbOutput(ok=True, status="success", final_text=text,
                                metadata={"skill_name": name, "skill_result": result}), []
+
+
+@verb("skills.body.inspect.v1")
+class BodyInspectVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
+    """Orion's car body read (body car Phase 3 spec §3.4): Hub GET /api/physical-body/state
+    passed through unchanged, plus the latest orion-body frame pointer with look=true.
+    final_text is the deterministic one-line summary (orion/embodiment/body_inspect.py).
+    Hub unreachable -> status hub_unreachable, ok False; never a cached live."""
+
+    input_model = PlanExecutionRequest
+    output_model = SkillVerbOutput
+
+    async def execute(self, ctx: VerbContext, payload: PlanExecutionRequest) -> Tuple[SkillVerbOutput, List[VerbEffectV1]]:
+        from orion.embodiment import body_inspect as bi
+
+        name = "skills.body.inspect.v1"
+        args = _skill_args(payload)
+        result = await asyncio.to_thread(
+            bi.inspect, hub_base_url=str(settings.body_inspect_hub_url),
+            look=bi.parse_look(args.get("look")), timeout_sec=float(settings.body_inspect_timeout_sec))
+        if result["status"] == "hub_unreachable":
+            return SkillVerbOutput(ok=False, status="unavailable", final_text=result["summary"],
+                                   metadata={"skill_name": name, "skill_result": result},
+                                   error={"message": result.get("reason") or "hub_unreachable"}), []
+        return SkillVerbOutput(ok=True, status="success", final_text=result["summary"],
+                               metadata={"skill_name": name, "skill_result": result}), []
+
+
+@verb("skills.body.traverse.v1")
+class BodyTraverseVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
+    """Orion asks its car for ONE bounded move (body car Phase 6 spec 6.2). All the logic is in
+    orion/embodiment/body_traverse.py: origin check (chat turn with Juniper only), the four argument
+    words, the Hub body state read, one PhysicalBodyActionRequestV1 on the bus, and the wait for the Pi's
+    outcome. No model call, no now read, no retry. ok is True only for a completed move; a refusal or
+    outcome_unknown is ok False, so the step is never a false green."""
+
+    input_model = PlanExecutionRequest
+    output_model = SkillVerbOutput
+
+    async def execute(self, ctx: VerbContext, payload: PlanExecutionRequest) -> Tuple[SkillVerbOutput, List[VerbEffectV1]]:
+        from orion.embodiment import body_traverse as bt
+
+        origin = payload.context.get("turn_origin") if isinstance(payload.context, dict) else None
+        correlation_id = str(ctx.meta.get("correlation_id") or payload.args.request_id or uuid4())
+        bus = ctx.meta.get("bus")
+        result = await bt.traverse(
+            args=_skill_args(payload), origin=origin, bus=bus,
+            source=_actions_source(ctx.meta.get("source")) if bus is not None else None,
+            correlation_id=correlation_id, hub_base_url=str(settings.body_inspect_hub_url),
+            timeout_sec=float(settings.body_inspect_timeout_sec))
+        # why is Orion's own text: it stays in the request and the stored row, not in this log line.
+        logger.info("body_traverse corr_id=%s action_id=%s sent=%s status=%s reason=%s", correlation_id,
+                    result.get("action_id"), result.get("sent"), result.get("status"), result.get("reason"))
+        metadata = {"skill_name": bt.SKILL, "skill_result": result}
+        if result["status"] == "completed":
+            return SkillVerbOutput(ok=True, status="success", final_text=result["summary"], metadata=metadata), []
+        status = "unknown" if result["status"] == bt.OUTCOME_UNKNOWN else (
+            "refused" if not result["sent"] or result["status"] == "rejected" else "failed")
+        return SkillVerbOutput(ok=False, status=status, final_text=result["summary"], metadata=metadata,
+                               error={"message": f"{result['status']}:{result['reason']}"}), []
+
+
+@verb("skills.body.roam.v1")
+class BodyRoamVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
+    """Orion starts, stops or re-aims a free roam of their car. All the logic is in
+    orion/embodiment/body_roam_verb.py: origin check (a chat turn with Juniper or Orion's own run), the
+    argument words, the Hub body state read (a live roam window), one PhysicalBodyRoamRequestV1 on the bus,
+    and the wait for the Pi's answer. No model call, no retry. ok is True only when the Pi accepted; a
+    refusal or outcome_unknown is ok False, so the step is never a false green."""
+
+    input_model = PlanExecutionRequest
+    output_model = SkillVerbOutput
+
+    async def execute(self, ctx: VerbContext, payload: PlanExecutionRequest) -> Tuple[SkillVerbOutput, List[VerbEffectV1]]:
+        from orion.embodiment import body_roam_verb as br
+
+        origin = payload.context.get("turn_origin") if isinstance(payload.context, dict) else None
+        correlation_id = str(ctx.meta.get("correlation_id") or payload.args.request_id or uuid4())
+        bus = ctx.meta.get("bus")
+        result = await br.roam(
+            args=_skill_args(payload), origin=origin, bus=bus,
+            source=_actions_source(ctx.meta.get("source")) if bus is not None else None,
+            correlation_id=correlation_id, hub_base_url=str(settings.body_inspect_hub_url),
+            timeout_sec=float(settings.body_inspect_timeout_sec))
+        # intent and why are Orion's own text: they stay in the request and the result, not in this log line.
+        logger.info("body_roam corr_id=%s request_id=%s op=%s sent=%s status=%s why_code=%s", correlation_id,
+                    result.get("request_id"), result.get("op"), result.get("sent"), result.get("status"),
+                    result.get("why_code"))
+        metadata = {"skill_name": br.SKILL, "skill_result": result}
+        if result["status"] == br.ACCEPTED:
+            return SkillVerbOutput(ok=True, status="success", final_text=result["summary"], metadata=metadata), []
+        status = "unknown" if result["status"] == br.OUTCOME_UNKNOWN else "refused"
+        return SkillVerbOutput(ok=False, status=status, final_text=result["summary"], metadata=metadata,
+                               error={"message": f"{result['status']}:{result['why_code']}"}), []
+
+
+@verb("skills.body.place.v1")
+class BodyPlaceVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
+    """Orion forgets a place their car remembers, refuses it for good, or takes a refusal back. All the logic is in
+    orion/embodiment/body_place_verb.py: origin check (the roam verb's), the argument words, one BodyPlaceRequestV1 on
+    the bus, and the wait for the planner's answer. No model call, no retry. ok is True for a preview and for a
+    finished act; a refusal, no answer or outcome_unknown is ok False."""
+
+    input_model = PlanExecutionRequest
+    output_model = SkillVerbOutput
+
+    async def execute(self, ctx: VerbContext, payload: PlanExecutionRequest) -> Tuple[SkillVerbOutput, List[VerbEffectV1]]:
+        from orion.embodiment import body_place_verb as bp
+
+        origin = payload.context.get("turn_origin") if isinstance(payload.context, dict) else None
+        correlation_id = str(ctx.meta.get("correlation_id") or payload.args.request_id or uuid4())
+        bus = ctx.meta.get("bus")
+        result = await bp.place(
+            args=_skill_args(payload), origin=origin, bus=bus,
+            source=_actions_source(ctx.meta.get("source")) if bus is not None else None, correlation_id=correlation_id)
+        # The place and the code stay out of the log.
+        logger.info("body_place corr_id=%s request_id=%s op=%s sent=%s status=%s why_code=%s", correlation_id,
+                    result.get("request_id"), result.get("op"), result.get("sent"), result.get("status"),
+                    result.get("why_code"))
+        metadata = {"skill_name": bp.SKILL, "skill_result": result}
+        if result["status"] in (bp.PREVIEW, bp.DONE):
+            return SkillVerbOutput(ok=True, status="success", final_text=result["summary"], metadata=metadata), []
+        status = {bp.OUTCOME_UNKNOWN: "unknown", bp.NO_ANSWER: "unavailable"}.get(result["status"], "refused")
+        return SkillVerbOutput(ok=False, status=status, final_text=result["summary"], metadata=metadata,
+                               error={"message": f"{result['status']}:{result['why_code']}"}), []
+
+
+@verb("skills.mesh.rest.v1")
+class MeshRestVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
+    """Juniper puts circe or hecate to rest, or wakes it. All the logic is in orion/rest_mode/act.py: origin check
+    (Juniper only), the two arguments, one write of the rest record. No model call, no power action."""
+
+    input_model = PlanExecutionRequest
+    output_model = SkillVerbOutput
+
+    async def execute(self, ctx: VerbContext, payload: PlanExecutionRequest) -> Tuple[SkillVerbOutput, List[VerbEffectV1]]:
+        from orion.rest_mode import act
+
+        origin = payload.context.get("turn_origin") if isinstance(payload.context, dict) else None
+        correlation_id = str(ctx.meta.get("correlation_id") or payload.args.request_id or uuid4())
+        bus = ctx.meta.get("bus")
+        result = await act.mark(args=_skill_args(payload), origin=origin, correlation_id=correlation_id,
+                                redis_of=(lambda: bus.redis) if getattr(bus, "enabled", False) else None)
+        logger.info("mesh_rest corr_id=%s host=%s action=%s status=%s reason=%s", correlation_id, result.get("host"),
+                    result.get("action"), result["status"], result["reason"])
+        metadata = {"skill_name": act.SKILL, "skill_result": result}
+        if result["status"] in ("marked", "unchanged"):
+            return SkillVerbOutput(ok=True, status="success", final_text=result["summary"], metadata=metadata), []
+        return SkillVerbOutput(ok=False, status=result["status"], final_text=result["summary"], metadata=metadata,
+                               error={"message": f"{result['status']}:{result['reason']}"}), []
+
+
+@verb("skills.exploration.commission_look.v1")
+class CommissionLookVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
+    """A thought of Prime asks an explorer to look somewhere. All the logic is in orion/exploration/commission_look.py: the origin check
+    (orion-mind's Prime loop only), the one argument, one HTTP call to orion-mind, which alone writes the agenda. No model call."""
+
+    input_model = PlanExecutionRequest
+    output_model = SkillVerbOutput
+
+    async def execute(self, ctx: VerbContext, payload: PlanExecutionRequest) -> Tuple[SkillVerbOutput, List[VerbEffectV1]]:
+        from orion.exploration import commission_look
+
+        origin = payload.context.get("turn_origin") if isinstance(payload.context, dict) else None
+        result = await asyncio.to_thread(
+            commission_look.forward, args=_skill_args(payload), origin=origin, mind_url=str(settings.commission_look_mind_url),
+            timeout_sec=float(settings.commission_look_timeout_sec))
+        logger.info("commission_look request=%s status=%s reason=%s", result["request_id"], result["status"], result["reason"])
+        metadata = {"skill_name": commission_look.SKILL, "skill_result": result}
+        if result["status"] == "admitted":
+            return SkillVerbOutput(ok=True, status="success", final_text=result["summary"], metadata=metadata), []
+        return SkillVerbOutput(ok=False, status=result["status"], final_text=result["summary"], metadata=metadata,
+                               error={"message": f"{result['status']}:{result['reason']}"}), []
+
+
+@verb("skills.perception.prime_look.v1")
+class PrimeLookVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
+    """A thought of Prime asks a camera one question. All the logic is in orion/prime/look_verb.py: the origin check (orion-mind's Prime
+    loop only), the one argument, one HTTP call to orion-vision-council, which has the pictures and asks the model."""
+
+    input_model = PlanExecutionRequest
+    output_model = SkillVerbOutput
+
+    async def execute(self, ctx: VerbContext, payload: PlanExecutionRequest) -> Tuple[SkillVerbOutput, List[VerbEffectV1]]:
+        from orion.prime import look_verb
+
+        origin = payload.context.get("turn_origin") if isinstance(payload.context, dict) else None
+        result = await asyncio.to_thread(look_verb.forward, args=_skill_args(payload), origin=origin,
+                                         council_url=str(settings.prime_look_council_url))
+        look_id = (result["look"] or {}).get("look_id")
+        logger.info("prime_look look=%s status=%s reason=%s", look_id, result["status"], result["reason"])
+        metadata = {"skill_name": look_verb.SKILL, "skill_result": result}
+        if result["status"] in ("answered", "cannot_tell"):
+            return SkillVerbOutput(ok=True, status="success", final_text=result["summary"], metadata=metadata), []
+        return SkillVerbOutput(ok=False, status=result["status"], final_text=result["summary"], metadata=metadata,
+                               error={"message": f"{result['status']}:{result['reason']}"}), []
+
+
+@verb("skills.exploration.commission_work.v1")
+class CommissionWorkVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
+    """A thought of Prime asks for an investigation or a review. All the logic is in orion/exploration/commission_work.py: the origin check
+    (orion-mind's Prime loop only), the one argument, one HTTP call to orion-durable-runs, which starts the run or refuses it."""
+
+    input_model = PlanExecutionRequest
+    output_model = SkillVerbOutput
+
+    async def execute(self, ctx: VerbContext, payload: PlanExecutionRequest) -> Tuple[SkillVerbOutput, List[VerbEffectV1]]:
+        from orion.exploration import commission_work
+
+        origin = payload.context.get("turn_origin") if isinstance(payload.context, dict) else None
+        result = await asyncio.to_thread(
+            commission_work.forward, args=_skill_args(payload), origin=origin, runs_url=str(settings.commission_work_runs_url),
+            timeout_sec=float(settings.commission_work_timeout_sec))
+        logger.info("commission_work request=%s status=%s reason=%s", result["request_id"], result["status"], result["reason"])
+        metadata = {"skill_name": commission_work.SKILL, "skill_result": result}
+        if result["status"] == "admitted":
+            return SkillVerbOutput(ok=True, status="success", final_text=result["summary"], metadata=metadata), []
+        return SkillVerbOutput(ok=False, status=result["status"], final_text=result["summary"], metadata=metadata,
+                               error={"message": f"{result['status']}:{result['reason']}"}), []
+
+
+@verb("skills.pursuit.v1")
+class PursuitVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
+    """Orion opens a pursuit, says what is next, or picks one up; Juniper stops one. All the logic is in orion/pursuit/verb.py: the origin check,
+    the one argument, one HTTP call to orion-durable-runs. ok is True only when the choice was stored."""
+
+    input_model = PlanExecutionRequest
+    output_model = SkillVerbOutput
+
+    async def execute(self, ctx: VerbContext, payload: PlanExecutionRequest) -> Tuple[SkillVerbOutput, List[VerbEffectV1]]:
+        from orion.pursuit import verb as pursuit_verb
+
+        origin = payload.context.get("turn_origin") if isinstance(payload.context, dict) else None
+        result = await asyncio.to_thread(
+            pursuit_verb.forward, args=_skill_args(payload), origin=origin, runs_url=str(settings.commission_work_runs_url),
+            timeout_sec=float(settings.commission_work_timeout_sec))
+        # The reason and the words are Orion's or Juniper's: they stay in the result, not in this log line.
+        logger.info("pursuit_verb corr_id=%s status=%s pursuit=%s", ctx.meta.get("correlation_id"), result["status"],
+                    (result["answer"] or {}).get("pursuit_id"))
+        metadata = {"skill_name": result["skill_name"], "skill_result": result}
+        if result["status"] == pursuit_verb.STORED:
+            return SkillVerbOutput(ok=True, status="success", final_text=result["summary"], metadata=metadata), []
+        return SkillVerbOutput(ok=False, status="unknown" if result["status"] == pursuit_verb.UNKNOWN else "refused", final_text=result["summary"],
+                               metadata=metadata, error={"message": f"{result['status']}:{result['reason']}"}), []
+
+
+@verb("skills.integration.measure.v1")
+class IntegrationMeasureVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
+    """Starts one integration.measure run in orion-durable-runs through cortex-orch's durable front door, and returns its id. No model call.
+
+    The answer says the run is registered, or why not. It never says how the measurement went: that comes later."""
+
+    input_model = PlanExecutionRequest
+    output_model = SkillVerbOutput
+
+    async def execute(self, ctx: VerbContext, payload: PlanExecutionRequest) -> Tuple[SkillVerbOutput, List[VerbEffectV1]]:
+        from orion.schemas.durable_run import DurableRunRequestV1
+        from orion.schemas.integration_measure import (
+            INTEGRATION_MEASURE_SKILL, INTEGRATION_MEASURE_WORKFLOW, IntegrationMeasureRunBriefV1, last_window_end, run_id_for,
+        )
+        from orion.schemas.resource_admission import ResourceRequirementV1
+
+        from .durable_kickoff import receipt_mismatch, submit_durable_run
+
+        def said(status: str, reason: str | None = None, **found: Any) -> Tuple[SkillVerbOutput, List[VerbEffectV1]]:
+            ok = status == "accepted"
+            (logger.info if ok else logger.warning)("integration_measure_verb status=%s run=%s reason=%s", status, found.get("run_id"), reason)
+            return _skill_result_output(skill_name=INTEGRATION_MEASURE_SKILL, result={"status": status, "reason": reason, **found},
+                                        ok=ok, status="success" if ok else status, error=None if ok else {"message": f"{status}:{reason}"}), []
+
+        args, latest = _skill_args(payload), last_window_end(datetime.now(timezone.utc))
+        if set(args) - {"window_end"}:
+            return said("refused", "bad_arguments: it takes window_end and nothing else")
+        try:
+            brief = IntegrationMeasureRunBriefV1(integration_measure=INTEGRATION_MEASURE_WORKFLOW, window_end=args.get("window_end") or latest)
+        except ValueError as exc:
+            return said("refused", f"bad_arguments: {str(exc)[:300]}")
+        found = {"run_id": run_id_for(brief.window_end), "window_end": brief.window_end.isoformat()}
+        if brief.window_end > latest:
+            return said("refused", "the window is not over, or its last rows are still arriving", **found)
+        bus = ctx.meta.get("bus")
+        if bus is None:
+            return said("unavailable", "missing_bus", **found)
+        # Everything but requested_at follows from the window, so the same window asked for twice is the same request to the run store.
+        # The front door requires a lane name (pr.review_brief sends the same one). The run asks the GPU pool for nothing.
+        request = DurableRunRequestV1(
+            run_id=found["run_id"], workflow=INTEGRATION_MEASURE_WORKFLOW, correlation_id=found["run_id"], brief=brief,
+            admission=ResourceRequirementV1(resource="llm.route.agent", preferred_lane="agent", priority="background"))
+        reply = await submit_durable_run(
+            bus=bus, source=_actions_source(ctx.meta.get("source")), request=request,
+            request_channel=orch_paths.CORTEX_ORCH_REQUEST_CHANNEL,
+            reply_channel=f"orion:cortex:result:integration-measure-kickoff:{found['run_id']}:{uuid4().hex[:8]}",
+            envelope_correlation_id=orch_paths._as_envelope_correlation_id(found["run_id"]),
+            session_id="integration-measure", user_message=INTEGRATION_MEASURE_WORKFLOW)
+        mismatch = receipt_mismatch(reply, request)
+        return said("unavailable", mismatch, **found) if mismatch is not None else said("accepted", **found)
 
 
 @verb("skills.biometrics.raw_recent.v1")
@@ -1536,57 +1757,46 @@ class TailscaleMeshStatusVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
 
 @verb("skills.storage.disk_health_snapshot.v1")
 class DiskHealthSnapshotVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
+    """Disk health from the host's snapshot file, normalized here.
+
+    The host runs smartctl/nvme on a timer (scripts/ops/orion_disk_health_snapshot.py,
+    deploy/systemd/orion-disk-health-snapshot.timer) and writes <dir>/<node>.json. This container reads
+    it through a read-only bind, so it needs no privileged mode (safe-sandbox spec D4, 2026-12-03).
+    A missing snapshot answers available=False; an old one marks every device "snapshot_stale".
+    """
+
     input_model = PlanExecutionRequest
     output_model = SkillVerbOutput
 
     async def execute(self, ctx: VerbContext, payload: PlanExecutionRequest) -> Tuple[SkillVerbOutput, List[VerbEffectV1]]:
         skill_args = _skill_args(payload)
-        if isinstance(skill_args.get("devices"), list) and skill_args.get("devices"):
-            devices = [str(d).strip() for d in skill_args["devices"] if str(d).strip()]
-        else:
-            discovered = _discover_local_block_devices()
-            devices = discovered if discovered else ["/dev/sda", "/dev/nvme0n1"]
-        if not devices:
-            devices = ["/dev/sda", "/dev/nvme0n1"]
         node_name = str(skill_args.get("node_name") or settings.node_name)
-        timeout_sec = float(settings.skills_mesh_ops_timeout_sec or settings.skills_command_timeout_sec)
-        smartctl_binary = str(settings.smartctl_path or "smartctl").strip() or "smartctl"
-        nvme_binary = str(settings.nvme_path or "nvme").strip() or "nvme"
-        runner = SafeCommandRunner(allowed_commands={smartctl_binary, nvme_binary}, timeout_sec=timeout_sec)
-        items: List[Dict[str, Any]] = []
-        for device in devices:
-            dev = str(device or "").strip()
-            if not dev:
-                continue
-            try:
-                proc = await asyncio.to_thread(runner.run, [smartctl_binary, "--json", "-a", dev])
-            except FileNotFoundError:
-                items.append({"node_name": node_name, "device": dev, "overall_health": "unsupported", "raw_exit_status": None, "parse_warnings": ["smartctl_not_installed"], "observed_at_utc": _utc_now_iso()})
-                continue
-            except Exception as exc:
-                items.append({"node_name": node_name, "device": dev, "overall_health": "failed", "raw_exit_status": None, "parse_warnings": [str(exc)], "observed_at_utc": _utc_now_iso()})
-                continue
-            try:
-                payload_json = json.loads(proc.stdout or "{}")
-            except Exception:
-                items.append({"node_name": node_name, "device": dev, "overall_health": "failed", "raw_exit_status": proc.returncode, "parse_warnings": ["smartctl_json_parse_failed"], "observed_at_utc": _utc_now_iso()})
-                continue
-            normalized = _normalize_smartctl_device(node_name=node_name, device=dev, payload=payload_json, exit_status=proc.returncode)
-            if "nvme" in str(normalized.get("protocol") or "").lower():
-                try:
-                    nvme_proc = await asyncio.to_thread(runner.run, [nvme_binary, "smart-log", dev, "--output-format=json"])
-                    if nvme_proc.returncode == 0:
-                        normalized.update(_normalize_nvme_smart_log(node_name=node_name, device=dev, payload=json.loads(nvme_proc.stdout or "{}")))
-                except Exception:
-                    normalized["parse_warnings"] = list(normalized.get("parse_warnings") or []) + ["nvme_smart_log_unavailable"]
-            items.append(normalized)
-        summary = {
-            "healthy": sum(1 for item in items if item.get("overall_health") in {"passed", "healthy"}),
-            "warning": sum(1 for item in items if item.get("overall_health") in {"warning", "unknown"}),
-            "failed": sum(1 for item in items if item.get("overall_health") in {"failed"}),
-            "unsupported": sum(1 for item in items if item.get("overall_health") in {"unsupported"}),
-        }
-        result = {"node_name": node_name, "observed_at_utc": _utc_now_iso(), "devices": items, "summary": summary}
+        wanted = None
+        if isinstance(skill_args.get("devices"), list) and skill_args.get("devices"):
+            wanted = {str(d).strip() for d in skill_args["devices"] if str(d).strip()}
+        folder = Path(settings.disk_health_snapshot_dir)
+        # This process only has the snapshots on this host. Asking for another node must not
+        # come back as "the disk is missing" when the timer was never installed there.
+        if node_name != settings.node_name and not (folder / f"{node_name}.json").is_file():
+            result = {
+                "node_name": node_name, "available": False,
+                "reason": "disk_health_not_collected_on_this_node",
+                "executor_node": settings.node_name,
+                "other_snapshots": other_snapshot_names(folder, node_name),
+                "snapshot_path": str(folder / f"{node_name}.json"),
+                "devices": [], "summary": {"healthy": 0, "warning": 0, "failed": 0, "unsupported": 0},
+            }
+        else:
+            result = read_disk_health_snapshot(
+                folder,
+                node_name=node_name,
+                max_age_sec=float(settings.disk_health_snapshot_max_age_sec),
+                wanted=wanted,
+            )
+            result["executor_node"] = settings.node_name
+        if result.get("available") is False:
+            return _skill_result_output(skill_name="skills.storage.disk_health_snapshot.v1", result=result, ok=False,
+                                        status="unavailable", error={"message": result["reason"]}), []
         return _skill_result_output(skill_name="skills.storage.disk_health_snapshot.v1", result=result), []
 
 
@@ -2620,6 +2830,11 @@ class MeshOpsRoundVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
                     None if mesh_snapshot.ok else "mesh_presence_failed",
                     None if (not include_pr_digest or pr_result.get("available", True)) else "pr_digest_unavailable",
                     None if (not include_docker_housekeeping or docker_result.get("status") not in {"failed", "blocked"}) else f"docker_{docker_result.get('status')}",
+                    *[
+                        f"disk_health:{node.get('node_name')}:{node.get('reason')}"
+                        for node in disk_result["nodes"]
+                        if isinstance(node, dict) and node.get("available") is False
+                    ],
                 ]
                 if item
             ],

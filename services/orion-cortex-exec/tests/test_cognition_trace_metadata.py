@@ -9,6 +9,20 @@ def _build_trace_metadata(res: PlanExecutionResult, *, req_extra: dict | None = 
     return build_cognition_trace_metadata(res, req_extra=req_extra or {}, ctx=ctx)
 
 
+def test_a_reply_the_model_did_not_finish_is_marked_on_the_trace() -> None:
+    """The step stays "success", so without the mark a scene the council threw away reads as a finished thought."""
+    def trace(finish_reason: str) -> dict:
+        block = {"content": '{"scene_summary": "a de', "raw": {"choices": [{"finish_reason": finish_reason}]}}
+        step = StepExecutionResult(status="success", verb_name="vision_council_interpret", step_name="s", order=0,
+                                   result={"LLMGatewayService": block}, latency_ms=1)
+        return _build_trace_metadata(PlanExecutionResult(
+            verb_name="vision_council_interpret", status="success", mode="brain", steps=[step], final_text=block["content"]))
+
+    cut, whole = trace("length"), trace("stop")
+    assert cut["status"] == "success" and cut["cut_short"] is True
+    assert whole["cut_short"] is False
+
+
 def test_metadata_includes_routing_and_presence_flags() -> None:
     res = PlanExecutionResult(
         verb_name="chat_general",
@@ -97,6 +111,35 @@ def test_metadata_includes_repair_pressure_contract_from_ctx() -> None:
     assert meta["repair_pressure_level_label"] == "MEDIUM"
     assert meta["repair_pressure_changed_behavior"] == "concrete_bias"
     assert meta["substrate_effect_summary"]["evidence_count"] == 7
+
+
+def test_metadata_keeps_only_a_valid_otel_trace_id() -> None:
+    from app.main import build_cognition_trace_metadata
+
+    res = PlanExecutionResult(
+        verb_name="chat_general",
+        status="success",
+        mode="brain",
+        steps=[],
+        final_text="hi",
+    )
+    tid = "ab" * 16
+    meta = build_cognition_trace_metadata(
+        res,
+        envelope_trace={
+            "otel_trace_id": tid,
+            "otel_span_id": "12" * 8,
+            "degraded": True,
+            "trace_id": "not-the-otel-id",
+        },
+    )
+    assert meta["otel_trace_id"] == tid
+    assert "otel_span_id" not in meta
+    assert "degraded" not in meta
+    assert "not-the-otel-id" not in meta.values()
+
+    bare = build_cognition_trace_metadata(res, envelope_trace={"otel_trace_id": "nope"})
+    assert "otel_trace_id" not in bare
 
 
 def test_metadata_repair_pressure_absent_when_not_attached() -> None:

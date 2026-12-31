@@ -38,6 +38,12 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   unit:
     name: Self-signal outcome association — reducer, rollup, clause, write path, replay eval
@@ -45,9 +51,15 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: |
+            services/orion-equilibrium-service/requirements.txt
+            services/orion-thought/requirements.txt
+            services/orion-sql-writer/requirements.txt
+            requirements-dev.txt
       - name: Install deps
         run: |
           python -m pip install --upgrade pip
@@ -55,6 +67,15 @@ jobs:
           python -m pip install -r services/orion-thought/requirements.txt
           python -m pip install -r services/orion-sql-writer/requirements.txt
           python -m pip install -r requirements-dev.txt
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-equilibrium-service/requirements.txt
+            services/orion-thought/requirements.txt
+            services/orion-sql-writer/requirements.txt
+            requirements-dev.txt
       - name: Pure reducer + self-reading clause
         run: |
           PYTHONPATH=. python -m pytest -q -p no:cacheprovider \

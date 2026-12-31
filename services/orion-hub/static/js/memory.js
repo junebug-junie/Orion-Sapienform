@@ -874,20 +874,24 @@
               }
             }
           }
-          graphSetOut({ ok: true, created, card_ids: data.card_ids || [] }, false);
+          const unresolved = Array.isArray(data.unresolved) ? data.unresolved : [];
+          graphSetOut({ ok: true, created, card_ids: data.card_ids || [], unresolved }, false);
           const titles = created.map((c) => c.title).filter(Boolean);
+          const missed = unresolved.length
+            ? ` ${unresolved.length} feeling link(s) were not written.`
+            : "";
           if (approvedConsolidationDraftId && data.consolidation_draft_marked === false) {
             setStatus(
               statusEl,
-              "Graph approved but consolidation draft inbox was not updated — check logs.",
+              "Graph approved but consolidation draft inbox was not updated — check logs." + missed,
               true,
             );
           } else {
             setStatus(
               statusEl,
-              titles.length
+              (titles.length
                 ? `Approved ${titles.length} active card(s): ${titles.slice(0, 2).join(" · ")}${titles.length > 2 ? " …" : ""}`
-                : "Graph approved.",
+                : "Graph approved.") + missed,
               false,
             );
           }

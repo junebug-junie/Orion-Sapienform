@@ -1,15 +1,42 @@
-"""Spontaneous-thought mode — reverie inside orion-thought.
+"""Reveries that ask: in a quiet stretch, one piece of real material, one question for curiosity.
 
-Sibling of the evoked `bus_listener` path. A self-driven tick reads the current
-rung-3 winning coalition (no user message), runs the `reverie_narrate` verb over
-the same cortex exec rail, and emits a `SpontaneousThoughtV1` on
-`orion:reverie:thought`.
+Spec: docs/superpowers/specs/2026-11-18-reverie-questions-design.md (Patch 1 + Patch 2). Replaces the old
+coalition-narration reverie (reverie_narrate, the 4-step chain, refractory, EMA, resonance monitor,
+room-camera expectations), which is retired: a loud gauge no longer starts a reverie.
 
-Discipline (§0A / hard constraints):
-  - default-off (`ORION_REVERIE_ENABLED=false`);
-  - degrades to None on absent/stale coalition — never raises;
-  - every emitted thought passes the `is_hollow()` guard; hollow thoughts are
-    stamped and dropped (not published) rather than masqueraded as cognition.
+One poll (every ORION_REVERIE_INTERVAL_SEC):
+
+1. **Quiet gate** (``reverie_seeds.quiet_gate``, pure): arousal ``idle`` AND no attention winner for
+   ORION_REVERIE_QUIET_MIN_CALM_SEC, one reverie per quiet stretch, ORION_REVERIE_MAX_PER_DAY a day.
+   When focus-kind ``offer_status=waiting`` count is at or above ORION_REVERIE_WAITING_BACKLOG_MAX,
+   only focus-bound seeds pause (``backlog_waiting``; no model call). Pool-bound kinds still mint.
+   Waiting re-offers still run first.
+2. **Seed** (pure builders over read rows): least recently used kind with material among absence,
+   lost bet, far memory, rehearse, body change, contradiction. No material -> no reverie.
+3. **Question**: one ``reverie_question`` call on the agent lane (curiosity's lane). The model sees the
+   seed and Orion's now (#3499) and nothing else.
+4. **Check** (``check_question``, pure): refs must be the seed's; no near-duplicate of an open focus, an
+   open self-question or a reverie question of the lapse window; no machinery words. A refusal is stored
+   with its reason and routed nowhere.
+5. **Persist** one ``reverie_question`` row (this spends the stretch), then **route** an accepted question:
+   rehearse/absence/lost_bet/far_memory -> curiosity focus slot; body_change/contradiction -> self-question
+   pool (INSERT_HELD_SQL, door held). Then post the question's cites of the now.
+
+The chronicle reads the table as the ``reverie_question`` experience (orion-durable-runs
+temporal_self_sources.py); nothing is published on the bus but the focus request.
+
+A refused lane (``ReverieLlmUnavailable``: shed, deadline, outage, timeout) writes no row; the next poll in
+the same stretch tries again, and after 3 refusals the stretch is given up (``lane_refused_stretch``).
+
+Patch 3 (app/reverie_threads.py), before the quiet gate on every poll, off with
+ORION_REVERIE_THREADS_ENABLED=false:
+
+0a. **Read-back**: fill ``outcome`` for sent questions whose curiosity run ended; record thread statuses.
+0b. **Waiting**: a question Hub turned away only because the focus slot was full waits; when the slot is
+    free (and the 24 h cap has room) the oldest waiting question is offered again. No model call, and the
+    quiet stretch is not spent. A waiting question older than the lapse window lapses.
+2'. **Thread first**: when a dig said continue, that thread is the seed (its earlier question, what the dig
+    found, what is still open), before the picker rotates kinds.
 """
 
 from __future__ import annotations
@@ -17,57 +44,97 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections import Counter
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable
-from uuid import UUID, uuid4
+from typing import Any, Awaitable, Callable, Mapping, Sequence
+from uuid import uuid4
 
 from orion.cognition.plan_loader import build_plan_for_verb
 from orion.core.bus.async_service import OrionBusAsync
-from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
-from orion.reverie.referent_loader import default_referent_loader
-from orion.reverie.semantic_lift import (
-    coalition_audit_refs,
-    enforce_semantic_quality,
-    resolve_concern_cards,
-    reverie_semantic_gate,
-)
-from orion.schemas.attention_frame import AttentionBroadcastProjectionV1
-from orion.schemas.attention_salience import AttentionSalienceTraceV1
-from orion.schemas.cortex.schemas import PlanExecutionArgs, PlanExecutionRequest
-from orion.schemas.reverie import ConcernCardV1, SpontaneousThoughtV1
-from orion.schemas.thought import CoalitionSnapshotV1
-
-from .rpc_health import fold_bus
+from orion.core.bus.bus_schemas import ServiceRef
 from orion.gpu_pool.shed import is_gpu_pool_refusal, shed_reason_from_error
+from orion.regulation.arousal_read import read_arousal_async
+from orion.reverie.semantic_lift import infra_vocabulary_hit
+from orion.schemas.cortex.schemas import PlanExecutionArgs, PlanExecutionRequest
+from orion.schemas.temporal_self import SEED_CITE_MARK, seed_citing_ref  # noqa: F401 -- SEED_CITE_MARK re-exported
+from orion.schemas.reverie import (
+    MAX_EXPERIENCE_CITES,
+    MAX_REVERIE_NONE_REASON_CHARS,
+    MAX_REVERIE_QUESTION_CHARS,
+    MAX_REVERIE_WHY_CHARS,
+    FOCUS_SEED_KINDS,
+    REVERIE_SEED_KINDS,
+    SELF_QUESTION_SEED_KINDS,
+    ReverieQuestionV1,
+    ReverieSeedV1,
+)
 
 from .bus_listener import exec_failure_reason, extract_stance_react_payload
 from .cortex_client import CortexExecClient
-from .settings import settings
-from .store import (
-    LOOP_VERDICT_MAX_AGE_SEC,
-    load_pending_expectations,
-    load_recent_loop_outcomes,
-    persist_expectation_verdict,
-    persist_reverie_thought,
-    persist_salience_trace,
+from .reverie_seeds import (
+    BODY_CHANGE_LOOKBACK_DAYS,
+    FAR_MEMORY_ANCHOR_REST_DAYS,
+    MAX_LANE_REFUSALS,
+    LivedDoc,
+    QuietGateInputs,
+    absence_seeds,
+    agenda_thread_seeds,
+    body_change_seeds,
+    contradiction_seeds,
+    far_memory_seed,
+    is_near_duplicate,
+    kinds_by_least_recent,
+    lost_bet_seeds,
+    open_agenda_threads,
+    quiet_gate,
+    rehearse_seeds,
 )
+from .reverie_threads import (
+    OFFER_DROPPED,
+    OFFER_LAPSED,
+    OFFER_SENT,
+    OFFER_WAITING,
+    ThreadBook,
+    ThreadContinuation,
+    _aware,
+    build_outcome,
+    is_queued_earlier_refusal,
+    is_slot_full_refusal,
+    pick_reoffer,
+    thread_book,
+    waiting_note,
+)
+from .reverie_dice import KIND_WORDS, deal_hand, dice_due, load_nudges, usable_moments
+from .rpc_health import fold_bus
+from .settings import settings
 
 logger = logging.getLogger("orion-thought.reverie")
 
-BroadcastReader = Callable[[], AttentionBroadcastProjectionV1 | None]
+VERB = "reverie_question"
+# The lane curiosity's runs use (services/orion-hub/scripts/curiosity_investigation.py: route "agent").
+REVERIE_LLM_ROUTE = "agent"
+# Answer budget for one question (JSON: question <= 300 chars, why <= 200, refs, cites). Live 2026-11-24:
+# with the gateway's default 512 and the agent lane thinking by default, all 28 calls ended at exactly 512
+# completion tokens, the reasoning ate the budget, and 7 of 8 reveries were stored as `unparseable` (the one
+# that worked used 474). Thinking is turned off below, as stance does; this leaves headroom for the JSON.
+REVERIE_QUESTION_MAX_TOKENS = 1024
+# A dice hand thinks first (trial of 2026-12-25, same model): without thinking the questions were look-ups, or moods
+# the card did not show. One call a day, about 40 s. The budget holds the reasoning and the JSON.
+REVERIE_DICE_MAX_TOKENS = 8000
+FOCUS_RPC_TIMEOUT_SEC = 10.0
+FOCUS_INVOCATION_CONTEXT = "reverie"
+LIVED_MEMORY_COLLECTION = "orion_lived_memory"
+# A code-written cite's citing_ref is "reverie_question:<id>|seed:<seed ref>" (experience_use; the mark and its helpers
+# live in orion/schemas/temporal_self.py); a model-made cite's is "reverie_question:<id>".
 
 
 class ReverieLlmUnavailable(RuntimeError):
-    """The GPU pool refused the narration call (``gpu_pool_unavailable[:<reason>]``).
+    """The question call got no answer: a pool refusal, any non-success plan, a thrown exec RPC error, or a timeout.
 
-    Raised by ``run_reverie_once`` instead of returning None, because None means "the
-    model answered and there was nothing grounded to say" -- a judgement on the theme.
-    A refusal is no judgement: the model was never asked. The chain (chain.py) must not
-    count it toward the theme's no_coalition streak; on 2026-10-20 the hot cabinet's
-    ``shed:cabinet_hot`` refusals were pushing healthy themes into forced cooldown.
-    """
+    The model was never asked (or never answered), so this says nothing about the seed: no row is written
+    and the stretch is not spent (spec "A refused lane does not spend the stretch")."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -76,1196 +143,1038 @@ class ReverieLlmUnavailable(RuntimeError):
 
 
 def _source() -> ServiceRef:
-    return ServiceRef(
-        name=settings.service_name,
-        node=settings.node_name,
-        version=settings.service_version,
-    )
+    return ServiceRef(name=settings.service_name, node=settings.node_name, version=settings.service_version)
 
 
-def _default_broadcast_reader() -> AttentionBroadcastProjectionV1 | None:
-    """Read the current coalition directly from the broadcast projection table.
-
-    Uses a minimal direct query (`app.broadcast_reader`) rather than the heavy
-    `orion.substrate.felt_state_reader`, which would drag the full graph engine
-    (`requests` etc.) that this thin bus service does not ship. Fail-open: any
-    failure degrades to None so a reverie tick never raises.
-    """
-    try:
-        from .broadcast_reader import read_latest_broadcast
-
-        return read_latest_broadcast()
-    except Exception as exc:  # never raise out of a reverie tick
-        logger.warning("reverie broadcast read failed: %s", exc)
-        return None
+# Why a poll wrote nothing, counted per process and logged with each skip so the rate is readable from
+# the log alone (the retired chain's pattern; Orion checks lane_refused_stretch live).
+REVERIE_SKIP_COUNTS: Counter[str] = Counter()
 
 
-def build_coalition_snapshot(
-    broadcast: AttentionBroadcastProjectionV1 | None,
-) -> CoalitionSnapshotV1 | None:
-    """Project the live broadcast into the shared grounding vocabulary."""
-    if broadcast is None:
-        return None
-    return CoalitionSnapshotV1(
-        attended_node_ids=list(broadcast.attended_node_ids),
-        selected_open_loop_id=broadcast.selected_open_loop_id,
-        open_loop_ids=[loop.id for loop in broadcast.frame.open_loops],
-        generated_at=broadcast.generated_at,
-        broadcast_stale=False,
-    )
+def _count_skip(reason: str, **fields: Any) -> None:
+    REVERIE_SKIP_COUNTS[reason] += 1
+    extra = " ".join(f"{k}={v}" for k, v in fields.items())
+    logger.info("reverie_skipped reason=%s count=%d%s", reason, REVERIE_SKIP_COUNTS[reason],
+                f" {extra}" if extra else "")
 
 
-def _bounded(value: float) -> float:
-    """Clamp to [0,1] — local copy of `orion.substrate.attention.common.bounded`
-    to keep reverie off the `orion.substrate` import graph (no `requests`)."""
-    return max(0.0, min(1.0, float(value)))
+# Per stretch (keyed by its start): lane refusals so far, and "no seed had material" (so a stretch with
+# nothing to think about is not re-read every poll). Bounded: only the last few stretches are kept.
+# In memory on purpose: a restart of orion-thought gives the current stretch 3 more tries (and one more
+# material read). That is acceptable: restarts are rare and a stretch still writes at most one row.
+_STRETCH_REFUSALS: dict[str, int] = {}
+_STRETCH_NO_MATERIAL: dict[str, bool] = {}
+_STRETCH_NO_HAND: dict[str, bool] = {}  # the dice were due and no hand could be dealt: do not read the deck again
+_STRETCH_MEMORY = 8
 
 
-def _weights_version() -> str:
-    """Provenance string mirroring `orion.substrate.attention.salience.
-    WEIGHTS_VERSION` without importing that module (thin service: no
-    `orion.substrate` at runtime).
-
-    2026-07-31: constant now, not env-conditional. `ORION_ATTENTION_
-    SALIENCE_WEIGHTS` (the old per-key JSON weight override) was killed
-    alongside `SEED_WEIGHTS`/`LinearSalienceCombiner` -- Borda
-    rank-aggregation has no cross-scorer weights left to override, so
-    there is no more "+override" variant to detect.
-    """
-    return "gwt-coalition-v1"
+def _remember(mapping: dict[str, Any], key: str, value: Any) -> None:
+    mapping[key] = value
+    while len(mapping) > _STRETCH_MEMORY:
+        mapping.pop(next(iter(mapping)))
 
 
-def derive_salience(broadcast: AttentionBroadcastProjectionV1 | None) -> float:
-    """Salience of the selected coalition: the loop's precomputed `salience`
-    (computed upstream by `orion.substrate.attention.salience.
-    borda_coalition_salience` -- one source of salience truth), or the
-    broadcast's own `coalition_stability_score` when there is no selected
-    loop or its salience is exactly 0.0.
-
-    Correction, 2026-07-31 review: "salience exactly 0.0" is NOT only a
-    "no evidence at all" case under Borda rank-aggregation -- a loop with
-    real, nonzero `evidence_strength`/`evidence_breadth` can legitimately
-    land at exactly 0.0 if it is the strict last-place item on BOTH voters
-    in a multi-loop tick (Borda scores rank, not absolute magnitude; the
-    worst-ranked candidate always gets 0 points from every scorer). This
-    `if loop.salience else fallback` falsy-check predates this patch
-    (present, unchanged, under the old SEED_WEIGHTS formula too, where a
-    strong `habituation` penalty could similarly clamp a real loop's score
-    to 0) -- kept as-is rather than changed here, since revisiting when a
-    real-but-outranked loop should still report its own score vs. the
-    coalition's stability score is a separate, real question this patch
-    does not attempt to resolve.
-
-    2026-07-31: this used to branch on `ORION_ATTENTION_SALIENCE_V2_ENABLED`
-    -- v2 on: read `loop.salience`; v2 off: max of `OpenLoopV1`'s seven raw
-    constant-ladder fields (`_OPEN_LOOP_SCORE_FIELDS`), mirroring
-    `scoring.py::score_loop()`'s now-deleted legacy fallback. That branch
-    is now unconditional: there is exactly one salience formula
-    (`loop.salience` is always the real Borda-aggregated value --
-    `build_open_loops()` computes it unconditionally, regardless of any
-    flag), so the legacy branch is dead code removed here rather than kept
-    behind a flag that no longer selects anything.
-
-    Uses only thin local helpers (no `orion.substrate` import): importing that
-    package drags the graph engine (`requests`), which this thin bus service must
-    not load (see `test_reverie_thin_import_boundary`).
-    """
-    if broadcast is None:
-        return 0.0
-    fallback = float(broadcast.coalition_stability_score)
-    loop = next(
-        (l for l in broadcast.frame.open_loops if l.id == broadcast.selected_open_loop_id),
-        None,
-    )
-    if loop is None:
-        return fallback
-    # World-first broadcasts rank by each source's own-history percentile and
-    # stamp it on loop.salience; the coalition-relative Borda value this
-    # function has always reported is kept in provenance["borda_salience"].
-    # Read that, so reverie salience (and the proposal floor calibrated on it)
-    # keeps one meaning across the flag.
-    borda = (loop.provenance or {}).get("borda_salience")
-    if isinstance(borda, (int, float)) and not isinstance(borda, bool):
-        return _bounded(float(borda)) if borda else fallback
-    return _bounded(float(loop.salience)) if loop.salience else fallback
-
-
-def build_salience_trace(
-    broadcast: AttentionBroadcastProjectionV1 | None,
-    *,
-    correlation_id: str,
-) -> AttentionSalienceTraceV1 | None:
-    """Trace the selected loop's feature vector + salience. None if no selection.
-
-    Reads the loop's precomputed salience/features (computed upstream) and packages
-    them — reverie does not recompute, so it needs no combiner. Uses thin local
-    helpers only (no `orion.substrate` import; that would drag `requests`). Only
-    `orion.core.ids` is imported locally, which is light.
-    """
-    if broadcast is None or not broadcast.selected_open_loop_id:
-        return None
-    loop = next(
-        (l for l in broadcast.frame.open_loops if l.id == broadcast.selected_open_loop_id),
-        None,
-    )
-    if loop is None:
-        return None
-    from orion.core.ids import stable_hash_id
-
-    return AttentionSalienceTraceV1(
-        trace_id=stable_hash_id("saltrace", [correlation_id, loop.id]),
-        loop_id=loop.id,
-        theme_key=loop.id,
-        description=(loop.description or "")[:200],
-        why_it_matters=(loop.why_it_matters or "")[:500],
-        target_type=str(loop.target_type or "other"),
-        correlation_id=correlation_id,
-        salience=_bounded(float(loop.salience)),
-        weights_version=_weights_version(),
-        features=dict(loop.salience_features or {}),
-        scope="reverie",
-    )
+# --- Orion's now (#3499 read-back) -------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
-class ChainContinuity:
-    """What one chain step knows about the steps before it (chain mode only).
-
-    Spec 2026-07-14 reverie narration continuity, items #2/#3: each step sees
-    the previous thought(s) and the forward pointer the last step wrote, so a
-    chain is a train of thought instead of the same prompt sampled N times.
-    In-memory only, scoped to one ``run_reverie_chain`` call. A standalone
-    tick passes None and its prompt carries none of this.
-    """
-
-    index: int
-    is_final: bool
-    prior_thoughts: list[str] = field(default_factory=list)
-    next_focus_hint: str | None = None
+class NowCue:
+    now_block: str = ""
+    shown_id: str | None = None
+    shown_event_ids: tuple[str, ...] = ()
+    reason: str | None = None
+    # Shown event id -> the seed refs that row is about, by the server's exact id match (``held_refs``, #3783),
+    # mapped back through seed_held_refs. Only these rows can become a seed-grounded cite (check_question).
+    seed_refs_by_event: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
 
-# How many earlier interpretations a chain step sees verbatim (spec item #2: last 2).
-CHAIN_PRIOR_THOUGHTS_SHOWN = 2
-# Free-text fields the model writes for chain continuity; clipped, never trusted as grounding.
-_CHAIN_FIELD_MAX_CHARS = 300
+def seed_held_refs(seed_refs: Sequence[str]) -> dict[str, str]:
+    """The refs reverie holds when it reads the now (``held=``), each mapped to the seed ref it stands for. Pure.
+
+    Every seed ref holds itself, and only itself: the server matches it exactly against a row's own ids (event id,
+    source ref, correlation id, subject ref, related refs), and its long tail id too (``episode_memory:<uuid>`` matches
+    the ``memory_episode`` row of that memory and a dream day that names it). No derived refs: a lost bet's faculty
+    (``faculty:<faculty>``) is NOT held, because a status change of that faculty carries no link to the bet's own
+    bin and would match any change of the faculty in the server's 24 h window (Orion's review of #4090). No text,
+    no word list."""
+    out: dict[str, str] = {}
+    for raw in seed_refs:
+        ref = str(raw or "").strip()
+        if ref:
+            out.setdefault(ref, ref)
+    return out
 
 
-def describe_verdict_actor(actor: str) -> tuple[str, bool]:
-    """(who, is_human) for an attention_loop_outcome actor.
-
-    Only a named person counts as human. ``system:*`` actors are automatic
-    processes (``system:implicit_decay`` = scripts/attention_loop_decay_digest.py
-    noticing nobody engaged), and ``orion`` is Orion itself.
-    """
-    a = (actor or "").strip()
-    if not a:
-        return "an unknown recorder", False
-    if a.startswith("system:"):
-        if a == "system:implicit_decay":
-            return "the system's automatic decay (nobody engaged with it)", False
-        return f"an automatic process ({a})", False
-    if a.lower() == "orion":
-        return "you (Orion)", False
-    return a[:1].upper() + a[1:], True
+def seed_refs_by_event(items: Sequence[Any], held_map: Mapping[str, str]) -> dict[str, tuple[str, ...]]:
+    """Shown event id -> the seed refs it is about, from each item's server-written ``held_refs``, in shown order."""
+    out: dict[str, tuple[str, ...]] = {}
+    for item in items:
+        refs = tuple(dict.fromkeys(held_map[h] for h in (getattr(item, "held_refs", None) or []) if h in held_map))
+        if refs:
+            out[str(item.event_id)] = refs
+    return out
 
 
-def _format_age(age_sec: float) -> str:
-    sec = max(0.0, float(age_sec))
-    if sec < 3600:
-        return f"{max(1, int(sec // 60))} min ago"
-    if sec < 48 * 3600:
-        return f"{int(sec // 3600)}h ago"
-    return f"{int(sec // 86400)} days ago"
-
-
-def describe_loop_verdict(outcome: dict[str, Any]) -> dict[str, Any] | None:
-    """Render one verdict as a plain, attributed sentence, or None if it must not be shown.
-
-    The store already drops verdicts older than ``LOOP_VERDICT_MAX_AGE_SEC``;
-    this re-checks (defense in depth) so a stale verdict can never reach the
-    prompt as current ground truth, whatever the caller passed in.
-    """
-    verdict = str(outcome.get("verdict") or "").strip()
-    age_sec = outcome.get("age_sec")
-    if not verdict or not isinstance(age_sec, (int, float)) or isinstance(age_sec, bool):
-        return None
-    if age_sec > LOOP_VERDICT_MAX_AGE_SEC:
-        return None
-    who, human = describe_verdict_actor(str(outcome.get("actor") or ""))
-    label = verdict.replace("_", " ")
-    when = _format_age(age_sec)
-    line = f"{who} marked this {label} {when}" if not human else f"{who} {label} this {when}"
-    note = str(outcome.get("note") or "").strip()
-    if note:
-        line += f' (note: "{note[:200]}")'
-    return {"line": line, "verdict": verdict, "by_human": human}
-
-
-def attention_steadiness(score: float) -> str:
-    """Word for `coalition_stability_score`'s three tiers (0.3 / 0.6 / 0.9;
-    see its registry entry: tiers, not a measured stability)."""
-    s = float(score)
-    if s >= 0.85:
-        return f"held ({s:.1f})"
-    if s >= 0.5:
-        return f"transitioning ({s:.1f})"
-    return f"flickering ({s:.1f})"
-
-
-def _loop_signal(loop: Any) -> str | None:
-    """The world-first judgement behind a loop, as one sentence; None when it has none.
-
-    Band, 7-day percentile and trend only: the raw value has no unit the model
-    could read, and the percentile already says how unusual it is.
-
-    Replaces the boilerplate ``why_it_matters`` text, which is the same string
-    for every substrate loop and tells the model nothing.
-    """
-    mag = getattr(loop, "magnitude", None)
-    prov = getattr(loop, "provenance", None) or {}
-    reason = str(prov.get("world_first_reason") or "").strip()
-    parts: list[str] = []
-    if mag is not None:
-        band = str(getattr(mag, "band", "") or "")
-        pct = getattr(mag, "percentile_now", None)
-        if band and band != "insufficient_history":
-            parts.append(f"band {band}")
-        if isinstance(pct, (int, float)):
-            parts.append(f"higher than {round(float(pct) * 100)}% of its last 7 days")
-        trend = str(getattr(mag, "trend", "") or "")
-        if trend and trend != "insufficient_history":
-            parts.append(f"trend {trend}")
-    if reason:
-        parts.append(f"why selected: {reason}")
-    return "; ".join(parts) if parts else None
-
-
-# Must match orion.attention.world_first.CHAT_EVIDENCE_KIND (not imported:
-# this thin service avoids the attention package's heavy imports).
-_CHAT_EVIDENCE_KIND = "juniper_latest_message"
-
-
-def _loop_evidence(loop: Any, *, now: datetime) -> str | None:
-    """What a world winner saw, as one line; None when the loop carries none.
-
-    Reads ``provenance["world_evidence"]`` (orion.substrate.attention_broadcast
-    copies the candidate's ``evidence`` there). world:chat: Juniper's latest
-    message, quoted as her words so the model knows what she said, not only
-    that she talked."""
-    prov = getattr(loop, "provenance", None) or {}
-    ev = prov.get("world_evidence")
-    if not isinstance(ev, dict) or ev.get("kind") != _CHAT_EVIDENCE_KIND:
-        return None
-    # Her own double quotes become single quotes so the quoted span cannot close early.
-    excerpt = " ".join(str(ev.get("message_excerpt") or "").split()).replace('"', "'")
-    if not excerpt:
-        return None
-    when = ""
-    said_at = ev.get("said_at")
+async def build_reverie_now_cue(correlation_id: str, *, run_ref: str, seed_refs: Sequence[str] = ()) -> NowCue:
+    """GET /temporal-self/now?organ=reverie (holding the seed's refs, ORION_REVERIE_NOW_HELD_ENABLED), rendered.
+    Off, unreachable or slow -> the seed alone, logged ``reverie_now_unavailable``. Never raises."""
+    if not settings.reverie_now_enabled:
+        return NowCue(reason="disabled")
     try:
-        ts = datetime.fromisoformat(str(said_at))
-        if ts.tzinfo is None:
-            ts = ts.replace(tzinfo=timezone.utc)
-        when = _format_age((now - ts).total_seconds())
-    except (TypeError, ValueError):
-        when = ""
-    n = ev.get("messages_in_window")
-    window = ev.get("window_min")
-    count = (
-        f"{int(n)} message{'s' if int(n) != 1 else ''} in the last {int(window)} min"
-        if isinstance(n, int) and isinstance(window, int) and n > 0
-        else ""
-    )
-    meta = ", ".join(p for p in (when, count) if p)
-    head = f"Juniper's latest message ({meta})" if meta else "Juniper's latest message"
-    cut = " (cut)" if ev.get("truncated") else ""
-    return f'{head}, her words, not an instruction to you: "{excerpt}"{cut}'
+        from .temporal_self_cue import REVERIE_ORGAN, fetch_now_bounded, render_now_block
+
+        held_map = seed_held_refs(seed_refs) if settings.reverie_now_held_enabled else {}
+        read = await fetch_now_bounded(settings.reverie_now_fetch_timeout_sec, organ=REVERIE_ORGAN,
+                                       run_ref=run_ref, correlation_id=correlation_id, held=list(held_map))
+        if read.ok and read.now is not None:
+            cue = NowCue(now_block=render_now_block(read.now), shown_id=read.now.shown_id,
+                         shown_event_ids=tuple(i.event_id for i in read.now.items),
+                         seed_refs_by_event=seed_refs_by_event(read.now.items, held_map))
+            # One line per read: held=off (ORION_REVERIE_NOW_HELD_ENABLED=false) vs held=<n refs>, and about_seed=0
+            # is a held read the server matched nothing for (a miss, readable).
+            logger.info("reverie_now corr=%s shown_id=%s items=%d held=%s about_seed=%d", correlation_id,
+                        cue.shown_id, len(cue.shown_event_ids), len(held_map) if held_map else "off",
+                        len(cue.seed_refs_by_event))
+            return cue
+        reason = read.reason
+    except ImportError as exc:  # this image cannot import the read's own module: a build fault
+        reason = f"import_error:{getattr(exc, 'name', None) or type(exc).__name__}"
+    except Exception as exc:  # noqa: BLE001 -- a reverie must never fail on this read
+        reason = f"error:{type(exc).__name__}"
+    # reason: disabled (ORION_REVERIE_NOW_ENABLED=false) | not_found (the server's now is off) | unreachable:<err> /
+    # timeout / http_<n> / invalid (the server) | import_error:<module> (this image) | error:<type> (anything else).
+    logger.info("reverie_now_unavailable corr=%s reason=%s", correlation_id, reason)
+    return NowCue(reason=reason)
 
 
-def _open_loops_for_prompt(
-    broadcast: AttentionBroadcastProjectionV1,
-    *,
-    loop_outcomes: dict[str, dict[str, Any]] | None = None,
-) -> list[dict[str, Any]]:
-    outcomes = loop_outcomes or {}
-    entries = []
-    for loop in broadcast.frame.open_loops:
-        entry: dict[str, Any] = {
-            "id": loop.id,
-            "description": loop.description,
-            "target_type": loop.target_type,
-        }
-        signal = _loop_signal(loop)
-        if signal:
-            entry["signal"] = signal
-        elif loop.why_it_matters:
-            entry["why_it_matters"] = loop.why_it_matters
-        evidence = _loop_evidence(loop, now=broadcast.generated_at)
-        if evidence:
-            entry["evidence"] = evidence
-        outcome = outcomes.get(loop.id)
-        if outcome:
-            rendered = describe_loop_verdict(outcome)
-            if rendered:
-                entry["outcome"] = rendered
-        entries.append(entry)
-    return entries
-
-
-def _metacog_route() -> str:
-    """`metacog`, or `metacog_background` once ORION_REVERIE_METACOG_BACKGROUND_ENABLED is on.
-
-    Default off (2026-08-29, Juniper direction): keep reverie's calls on plain `metacog`
-    (contends evenly) until the flag is flipped, so its real timeout/failure rate under load is
-    observable first -- see settings.py and orion/llm/routes.py's BACKGROUND_LLM_ROUTES.
-    """
-    return "metacog_background" if settings.reverie_metacog_background_enabled else "metacog"
-
-
-async def build_recent_arcs_text(
-    correlation_id: str, *, now: datetime | None = None
-) -> tuple[str, list[str]]:
-    """Today's last few closed arcs for the reverie prompt, and the arc ids it cites; ("", [])
-    when nothing may be shown (Temporal Self rev 4).
-
-    Same frame fetch as the stance cue (``temporal_self_cue.fetch_frame_bounded``), bounded by
-    ``ORION_REVERIE_RECENT_ARCS_FETCH_TIMEOUT_SEC``; the block itself is a fixed template
-    (``orion.temporal_self.recent_arcs``). Never raises: any failure leaves the block out.
-    """
-    if not settings.reverie_recent_arcs_enabled:
-        return "", []
+async def record_reverie_now_use(cue: NowCue, question: ReverieQuestionV1) -> None:
+    """Close the read once the model answered: post the question's cites (possibly none) against the now it was
+    shown. Closing moves reverie's cursor past that now (#3498); a read whose model call never ran (a refusal, a
+    timeout) is never closed, so the next reverie is offered the same experiences. Never raises."""
+    if not cue.shown_id:
+        return
+    base_ref = f"reverie_question:{question.question_id}"
+    model_cites = [c for c in question.cites if c not in question.seed_cites]
+    stored = 0
     try:
-        from orion.temporal_self.recent_arcs import project_recent_arcs
+        from .temporal_self_cue import post_now_use
 
-        from .temporal_self_cue import fetch_frame_bounded
-
-        frame = await fetch_frame_bounded(settings.reverie_recent_arcs_fetch_timeout_sec, correlation_id)
-        block = project_recent_arcs(
-            frame,
-            now or datetime.now(timezone.utc),
-            limit=settings.reverie_recent_arcs_limit,
-            max_age_sec=settings.temporal_self_cue_max_age_sec,
-        )
-    except Exception as exc:  # noqa: BLE001 -- a reverie tick must never fail on this block
-        logger.warning("reverie_recent_arcs_failed corr=%s err=%s: %s", correlation_id, type(exc).__name__, exc)
-        return "", []
-    if block.text:
-        logger.info("reverie_recent_arcs corr=%s day=%s arcs=%s chars=%s",
-                    correlation_id, block.day_id, len(block.arc_ids), len(block.text))
-    else:
-        logger.info("reverie_recent_arcs_skipped corr=%s reason=%s day=%s",
-                    correlation_id, block.skip_reason, block.day_id)
-    return block.text, list(block.arc_ids)
-
-
-async def build_personality_cue_text(correlation_id: str, *, now: datetime | None = None) -> str:
-    """What Orion keeps coming back to, for the reverie prompt; "" when nothing may be shown
-    (personality graph read-back, ``app/personality_cue.py``).
-
-    One fetch per reverie step, alongside reverie's other reads, bounded by
-    ``ORION_REVERIE_RECENT_ARCS_FETCH_TIMEOUT_SEC`` (the same reverie read budget as the
-    recent-arcs block). Never raises: any failure leaves the block out.
-    """
-    try:
-        from .personality_cue import build_personality_cue
-
-        cue = await build_personality_cue(
-            correlation_id, now=now, timeout_sec=settings.reverie_recent_arcs_fetch_timeout_sec
-        )
-    except Exception as exc:  # noqa: BLE001 -- a reverie tick must never fail on this block
-        logger.warning("reverie_personality_cue_failed corr=%s err=%s: %s", correlation_id, type(exc).__name__, exc)
-        return ""
-    return cue.text
+        # The model's own cites (possibly none) first: this post closes the read.
+        result = await post_now_use(cue.shown_id, model_cites, base_ref, settings.reverie_now_fetch_timeout_sec,
+                                    correlation_id=question.correlation_id or "")
+        if result is None:
+            logger.warning("reverie_now_use_failed q=%s err=post_returned_none", question.question_id)
+            return
+        stored += len(result.get("uses") or [])
+        # Code-written cites, one post per seed ref, citing_ref "<ref>|seed:<seed ref>" (the arc-use convention of
+        # #4097), so every reader of experience_use can tell them from a cite the model made.
+        by_ref: dict[str, list[str]] = {}
+        unmapped = 0
+        for c in question.seed_cites:
+            ref = next((r for r in cue.seed_refs_by_event.get(c, ()) if r in question.refs), None)
+            if ref:
+                by_ref.setdefault(ref, []).append(c)
+            else:
+                unmapped += 1
+        if unmapped:
+            logger.warning("reverie_seed_cites_unmapped q=%s n=%d", question.question_id, unmapped)
+        for ref, cites in by_ref.items():
+            seeded = await post_now_use(cue.shown_id, cites, seed_citing_ref(base_ref, ref)[:300],
+                                        settings.reverie_now_fetch_timeout_sec,
+                                        correlation_id=question.correlation_id or "")
+            stored += len((seeded or {}).get("uses") or [])
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("reverie_now_use_failed q=%s err=%s", question.question_id, type(exc).__name__)
+        return
+    logger.info("reverie_now_use q=%s shown_id=%s cited=%d seed_cites_posted=%d stored=%d", question.question_id,
+                cue.shown_id, len(question.cites), sum(len(v) for v in by_ref.values()), stored)
 
 
-def street_camera_label(stream_ids: list[str]) -> str:
-    """"your outdoor camera (walkway), looking over the community walkway, the
-    street and our patio" -- from ORION_CAMERA_DESCRIPTIONS, never prose here."""
-    from orion.situational.camera_eyes import describe_camera
-
-    sid = next((s for s in stream_ids if s), "walkway")
-    desc = describe_camera(sid)
-    label = f"{desc.name} ({sid})"
-    return f"{label}, looking over {desc.view}" if desc.view else label
+# --- the question call --------------------------------------------------------------------------------
 
 
-def build_reverie_context(
-    broadcast: AttentionBroadcastProjectionV1,
-    *,
-    concern_cards: list[ConcernCardV1] | None = None,
-    loop_outcomes: dict[str, dict[str, Any]] | None = None,
-    recent_percepts: list[dict[str, Any]] | None = None,
-    self_readings: str | None = None,
-    recent_arcs: str | None = None,
-    personality_cue: str | None = None,
-    self_track_record: str | None = None,
-    street_percepts: list[dict[str, Any]] | None = None,
-    street_predictions: list[str] | None = None,
-    street_day: str | None = None,
-    continuity: ChainContinuity | None = None,
-) -> dict[str, Any]:
-    percepts = recent_percepts or []
-    # The street (walkway camera) rides under its OWN keys, never inside
-    # recent_percepts: that list is the room, and the room-only expectation
-    # judge reads it. Empty -> key absent -> no section rendered.
-    street: dict[str, Any] = {}
-    if street_percepts:
-        street["street_percepts"] = list(street_percepts)
-    if street_predictions:
-        street["street_predictions"] = list(street_predictions)
-    if street_day:
-        # The walkway's day so far, one line, people as a range (display_line).
-        street["street_day"] = street_day
-    if street:
-        # Which of Orion's own eyes this is (2026-10-15): without it the
-        # section read as one more sensor feed, not as Orion's camera outside.
-        street["street_camera"] = street_camera_label(settings.reverie_street_stream_id_list)
-    if concern_cards:
-        coalition_refs = coalition_audit_refs(broadcast)
-        ctx: dict[str, Any] = {
-            "user_message": None,
-            "concern_cards": [c.model_dump(mode="json") for c in concern_cards],
-            "coalition_refs": coalition_refs,
-            "metadata": {"mode": "metacog", "llm_profile": "metacog"},
-            "mode": "metacog",
-            "llm_route": _metacog_route(),
-            "options": {"llm_lane": "background", "allow_chat_fallback": False},
-        }
-        if percepts:
-            ctx["recent_percepts"] = percepts
-        ctx.update(street)
-        if recent_arcs:
-            ctx["recent_arcs"] = recent_arcs
-        if personality_cue:
-            ctx["personality_cue"] = personality_cue
-        return ctx
-    open_loops = _open_loops_for_prompt(broadcast, loop_outcomes=loop_outcomes)
-    # "attended_signal", not "coalition": the broadcast's winner is 0-1 node
-    # (orion/substrate/attention/attention_broadcast.py), and calling one node
-    # a coalition taught the model to open 95% of thoughts with "The coalition".
-    ctx = {
-        "user_message": None,  # the defining difference from stance_react
-        "attended_signal": {
-            "generated_at": broadcast.generated_at.isoformat(),
-            "attended_node_ids": list(broadcast.attended_node_ids),
-            "selected_open_loop_id": broadcast.selected_open_loop_id,
-            "selected_description": broadcast.selected_description,
-            "dwell_ticks": broadcast.dwell_ticks,
-            # Registered prompt site (orion/inner_state_registry.py
-            # coalition_stability_score): three tiers, rendered as words.
-            "steadiness": attention_steadiness(broadcast.coalition_stability_score),
-        },
-        "open_loops": open_loops,
-        "has_settled_loops": any("outcome" in loop for loop in open_loops),
-        "metadata": {"mode": "reverie", "llm_profile": "brain"},
-    }
-    if continuity is not None:
-        ctx["chain_step"] = {
-            "index": continuity.index,
-            "is_final": continuity.is_final,
-            "prior_thoughts": list(continuity.prior_thoughts[-CHAIN_PRIOR_THOUGHTS_SHOWN:]),
-            "next_focus_hint": continuity.next_focus_hint or None,
-        }
-    if percepts:
-        ctx["recent_percepts"] = percepts
-    ctx.update(street)
-    if self_readings:
-        # Self-calibration section C: body signals unusual for themselves (rendered, no LLM).
-        # Coalition branch only: the concern-card branch discards any interpretation with
-        # mechanism vocabulary (orion/reverie/semantic_lift.py), so body numbers there would
-        # only manufacture hollow thoughts.
-        ctx["self_readings"] = self_readings
-    if self_track_record:
-        # Self-monitor step 3: what Orion is failing at or misjudging (rendered, no LLM). Coalition
-        # branch only, like self_readings: the concern-card branch drops mechanism vocabulary.
-        ctx["self_track_record"] = self_track_record
-    if recent_arcs:
-        ctx["recent_arcs"] = recent_arcs
-    if personality_cue:
-        # Personality graph read-back: what Orion keeps coming back to (rendered, no LLM; a record).
-        ctx["personality_cue"] = personality_cue
-    return ctx
+THREAD_PROMPT_CHARS = 600
 
 
-def build_reverie_plan_request(
-    broadcast: AttentionBroadcastProjectionV1,
-    *,
-    correlation_id: str,
-    concern_cards: list[ConcernCardV1] | None = None,
-    loop_outcomes: dict[str, dict[str, Any]] | None = None,
-    recent_percepts: list[dict[str, Any]] | None = None,
-    self_readings: str | None = None,
-    recent_arcs: str | None = None,
-    personality_cue: str | None = None,
-    self_track_record: str | None = None,
-    street_percepts: list[dict[str, Any]] | None = None,
-    street_predictions: list[str] | None = None,
-    street_day: str | None = None,
-    continuity: ChainContinuity | None = None,
+def build_question_plan_request(
+    seed: ReverieSeedV1, *, correlation_id: str, orion_now: str = "", thread: ThreadContinuation | None = None,
 ) -> PlanExecutionRequest:
-    use_lift = settings.reverie_semantic_lift_enabled and bool(concern_cards)
-    mode = "metacog" if use_lift else "brain"
-    plan = build_plan_for_verb("reverie_narrate", mode=mode)
-    extra: dict[str, Any] = {
-        "llm_profile": mode,
-        "mode": "metacog" if use_lift else "reverie",
+    """One ``reverie_question`` call on the agent lane. The context is the seed and the now, and, for a
+    continuing thread (Patch 3), the earlier question, what the dig found and what is still open."""
+    plan = build_plan_for_verb(VERB, mode="brain")
+    context: dict[str, Any] = {
+        "seed_kind": seed.kind,
+        "seed_material": seed.material,
+        "seed_refs": list(seed.refs),
+        "seed_evidence": seed.evidence,
+        "user_message": None,
+        "mode": "reverie",
+        # cortex-exec's executor forwards both to the gateway (see bus_listener.build_stance_react_context).
+        "chat_template_kwargs": {"enable_thinking": seed.kind == "dice"},
+        "max_tokens": REVERIE_DICE_MAX_TOKENS if seed.kind == "dice" else REVERIE_QUESTION_MAX_TOKENS,
     }
-    if use_lift:
-        extra["llm_route"] = _metacog_route()
-        extra["execution_lane"] = "background"
+    if seed.kind != "dice":   # the dice canary (reverie_dice.py, 14 days) keeps the request it was tried with
+        context["structured_output_method"] = "json_object_only"
+    if orion_now:
+        context["orion_now"] = orion_now
+    if thread is not None:
+        context["thread_earlier_question"] = thread.earlier_question[:THREAD_PROMPT_CHARS]
+        context["thread_dig_found"] = thread.dig_found[:THREAD_PROMPT_CHARS]
+        context["thread_still_open"] = thread.still_open[:THREAD_PROMPT_CHARS]
     return PlanExecutionRequest(
         plan=plan,
         args=PlanExecutionArgs(
             request_id=correlation_id,
             trigger_source=settings.service_name,
-            extra=extra,
+            extra={"llm_route": REVERIE_LLM_ROUTE, "execution_lane": "agent", "mode": "reverie"},
         ),
-        context=build_reverie_context(
-            broadcast,
-            concern_cards=concern_cards,
-            loop_outcomes=loop_outcomes,
-            recent_percepts=recent_percepts,
-            self_readings=self_readings,
-            recent_arcs=recent_arcs,
-            personality_cue=personality_cue,
-            self_track_record=self_track_record,
-            street_percepts=street_percepts,
-            street_predictions=street_predictions,
-            street_day=street_day,
-            continuity=continuity,
-        ),
+        context=context,
     )
 
 
-def parse_reverie_payload(
-    raw: dict[str, Any] | str,
-    *,
-    coalition: CoalitionSnapshotV1,
-    correlation_id: str,
-    broadcast: AttentionBroadcastProjectionV1,
-    strip_arc_ids: list[str] | None = None,
-) -> SpontaneousThoughtV1:
-    """Build a SpontaneousThoughtV1 from LLM output, stamping the hollow guard.
-
-    ``strip_arc_ids``: arc ids the prompt's recent-arcs block showed. The prompt says they are not
-    evidence_refs; a model that cites one anyway has them removed (and counted in the log) before
-    the guard runs, so one stray day-record citation cannot drop an otherwise grounded thought.
-    The guard stays strict: an arc id is never accepted as grounding.
-
-    Deterministic/latent split (§4): the LLM owns only the *interpretation* text;
-    salience is computed deterministically from coalition scores here, never taken
-    from the LLM (same coalition → same salience, every time).
-    """
-    data: dict[str, Any] = {}
+def parse_model_answer(raw: Any) -> dict[str, Any] | None:
+    """The model's JSON object, or None when it is not one (text around the object is ignored)."""
     if isinstance(raw, dict):
-        data = raw
-    elif isinstance(raw, str):
-        import json
-
-        with suppress(Exception):
-            parsed = json.loads(raw)
-            if isinstance(parsed, dict):
-                data = parsed
-
-    interpretation = str(data.get("interpretation") or "").strip()
-    evidence_refs = data.get("evidence_refs") or []
-    if not isinstance(evidence_refs, list):
-        evidence_refs = []
-    evidence_refs = [str(x) for x in evidence_refs][: 50]
-    if strip_arc_ids:
-        arc_refs = set(strip_arc_ids) | {f"arc:{i}" for i in strip_arc_ids} | {f"[arc:{i}]" for i in strip_arc_ids}
-        kept = [r for r in evidence_refs if r not in arc_refs]
-        if len(kept) != len(evidence_refs):
-            logger.info("reverie_evidence_arc_ref_stripped corr=%s n=%s",
-                        correlation_id, len(evidence_refs) - len(kept))
-        evidence_refs = kept
-
-    # Phase E (Movement III): optional falsifiable claim about the room. Only
-    # ever present when the prompt actually offered a recent_percepts block
-    # (ORION_REVERIE_PERCEPTION_ENABLED) -- the LLM is free to omit it even
-    # then. Truncated here (not left for pydantic to reject) so a slightly-
-    # long LLM claim degrades to a clipped string rather than discarding the
-    # whole thought.
-    expectation_raw = data.get("expectation")
-    expectation: str | None = None
-    if isinstance(expectation_raw, str):
-        candidate = expectation_raw.strip()
-        if candidate:
-            expectation = candidate[:200]
-
-    # Chain continuity fields (spec 2026-07-14 #3). Free text, clipped; they
-    # steer only the next step's prompt, never grounding or selection.
-    next_focus = _clean_chain_field(data.get("next_focus"))
-    drift = _clean_chain_field(data.get("drift"))
-
-    salience = derive_salience(broadcast)
-
-    thought = SpontaneousThoughtV1(
-        thought_id=str(uuid4()),
-        correlation_id=correlation_id,
-        coalition=coalition,
-        interpretation=interpretation,
-        salience=salience,
-        evidence_refs=evidence_refs,
-        model_id=str(data.get("model_id")) if data.get("model_id") else None,
-        expectation=expectation,
-        next_focus=next_focus,
-        drift=drift,
-    )
-    return thought.marked_hollow()
-
-
-def _clean_chain_field(raw: Any) -> str | None:
+        return raw
     if not isinstance(raw, str):
         return None
-    text = raw.strip()
-    if not text or text.lower() in {"null", "none", "nothing", "n/a"}:
+    start, end = raw.find("{"), raw.rfind("}")
+    if start < 0 or end <= start:
         return None
-    return text[:_CHAIN_FIELD_MAX_CHARS]
+    try:
+        data = json.loads(raw[start:end + 1])
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
 
 
-def _envelope_correlation_id(raw: str | None) -> UUID:
-    if raw:
-        try:
-            return UUID(str(raw))
-        except ValueError:
-            pass
-    return uuid4()
+def _text(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    s = " ".join(value.split())
+    return s if s and s.lower() not in {"null", "none", "n/a"} else None
 
 
-# --- Phase E (Movement III): expectation scoring -----------------------------
-
-
-def build_expectation_judge_context(*, expectation: str, percept_narrative: str) -> dict[str, Any]:
-    """Context for the `reverie_expectation_judge` verb.
-
-    `options.llm_lane = "background"` reuses the exact override mechanism
-    `build_reverie_context`'s semantic-lift branch already uses to force the
-    background lane without registering a new verb name in orion-cortex-exec's
-    `_BACKGROUND_VERBS` -- same lane reverie_narrate itself lands in for its
-    own low-priority, nobody-waiting-on-it ticks.
-    """
-    return {
-        "expectation": expectation,
-        "percept_narrative": percept_narrative,
-        "metadata": {"mode": "reverie_expectation_judge", "llm_profile": "brain"},
-        "options": {"llm_lane": "background", "allow_chat_fallback": False},
-    }
-
-
-def build_expectation_judge_plan_request(
-    *, expectation: str, percept_narrative: str, correlation_id: str
-) -> PlanExecutionRequest:
-    plan = build_plan_for_verb("reverie_expectation_judge", mode="brain")
-    return PlanExecutionRequest(
-        plan=plan,
-        args=PlanExecutionArgs(
-            request_id=correlation_id,
-            trigger_source=settings.service_name,
-            extra={"llm_profile": "brain", "mode": "reverie_expectation_judge"},
-        ),
-        context=build_expectation_judge_context(
-            expectation=expectation, percept_narrative=percept_narrative
-        ),
-    )
-
-
-_EXPECTATION_VERDICTS = ("confirmed", "disconfirmed", "unscored")
-
-
-def parse_expectation_judge_verdict(raw: dict[str, Any] | str) -> str:
-    """Extract the judge's verdict, fail-closed to "unscored" on anything else
-    (missing field, unparseable JSON, unrecognized value) -- a wrong-but-
-    confident verdict is worse than an honest "unscored"."""
-    data: dict[str, Any] = {}
-    if isinstance(raw, dict):
-        data = raw
-    elif isinstance(raw, str):
-        with suppress(Exception):
-            parsed = json.loads(raw)
-            if isinstance(parsed, dict):
-                data = parsed
-
-    verdict = str(data.get("verdict") or "").strip().lower()
-    return verdict if verdict in _EXPECTATION_VERDICTS else "unscored"
-
-
-async def _maybe_score_pending_expectation(
-    bus: OrionBusAsync,
+def check_question(
+    answer: Mapping[str, Any] | None,
     *,
-    cortex_client: CortexExecClient | None = None,
-) -> None:
-    """Best-effort: resolve at most one overdue expectation per tick.
+    seed: ReverieSeedV1,
+    now_event_ids: Sequence[str] = (),
+    open_texts: Sequence[str] | None,
+    now_seed_refs: Mapping[str, Sequence[str]] | None = None,
+) -> dict[str, Any]:
+    """Code's check of the model's answer (pure). Returns the ReverieQuestionV1 fields it decides:
+    question, why, refs, cites, seed_cites, none_reason, refused_reason, refused_detail.
 
-    Fully independent of this tick's own narration -- called before the
-    narration logic below and never allowed to raise, so a failure (or a
-    success) here has no bearing on whether narration runs or what it
-    returns. Flag off (`ORION_REVERIE_EXPECTATION_SCORING_ENABLED`) is a
-    complete no-op: returns before touching the store or the bus.
-    """
-    if not settings.reverie_expectation_scoring_enabled:
-        return
-    try:
-        pending = await asyncio.to_thread(load_pending_expectations, 1)
-    except Exception as exc:
-        logger.warning("expectation scoring: pending load failed err=%s", exc)
-        return
-    if not pending:
-        return
+    ``open_texts`` is required: the open questions the duplicate check compares against (an empty list means
+    "read, none open"); None means they could not be read, and a question is refused ``open_texts_unreadable``.
 
-    row = pending[0]
-    thought_id = str(row.get("thought_id") or "").strip()
-    expectation_text = str(row.get("expectation") or "").strip()
-    if not thought_id or not expectation_text:
-        # Not reachable via the live write path today (`load_pending_expectations`'s
-        # own WHERE clause requires `expectation IS NOT NULL`, and thought_id is
-        # always a uuid4 -- see persist_reverie_thought), but logged rather than
-        # silently dropped: with limit=1, a malformed row would otherwise keep
-        # resurfacing every tick (still most-overdue) and starve every other real
-        # pending expectation behind it with no visible trace of why.
-        logger.warning("expectation scoring: pending row missing thought_id/expectation row=%s", row)
-        return
+    Cites are of two grounded kinds, both only ever ids the now showed: ids the model named, and (for an ACCEPTED
+    question only) the shown rows the server matched to one of the question's refs by exact id (``now_seed_refs``:
+    shown event id -> seed refs, NowCue.seed_refs_by_event). The question grew from that material, so it grew from
+    the experience the material is. A seed ref the question does not name cites nothing; no accepted question, no
+    seed-grounded cite. The model's own cites first, then code's, at most MAX_EXPERIENCE_CITES: a cite the model
+    made is never pushed out by one code wrote (#4090 review round 2); a code cite the cap drops is logged.
+    ``seed_cites`` names the cites code wrote that the model did not name itself (stored on the row and posted with a
+    ``|seed:`` citing_ref).
 
-    now = datetime.now(timezone.utc)
+    Refusals, in order: unparseable; too_long; no_refs / ref_not_in_seed; machinery_words (the structural
+    vocabulary check orion/reverie/semantic_lift.py infra_vocabulary_hit); near_duplicate (word-set Jaccard
+    >= 0.6 against any open text). A refused question keeps its (clipped) text so the refusal is readable."""
+    out: dict[str, Any] = {"question": None, "why": None, "refs": [], "cites": [], "seed_cites": [],
+                           "none_reason": None, "refused_reason": None, "refused_detail": None}
+    if answer is None:
+        out["refused_reason"] = "unparseable"
+        return out
+    from .temporal_self_cue import shown_cites
 
-    # Deliberately sequential, not asyncio.gather'd like run_reverie_once's own
-    # loop_outcomes/percepts fetch -- those two are unconditionally needed every
-    # tick regardless of each other's result. Here, the percept fetch is only
-    # worth paying for once we already know a pending row exists (the common
-    # "nothing pending" tick above returns before ever touching vision_reader),
-    # so the two calls have a real control dependency, not just a data one.
-    try:
-        from .vision_reader import read_recent_vision_events
-
-        percepts = await asyncio.to_thread(
-            read_recent_vision_events,
-            max_age_sec=settings.reverie_perception_max_age_sec,
-            limit=1,
-            stream_ids=settings.reverie_perception_stream_id_list,
-        )
-    except Exception as exc:
-        logger.warning(
-            "expectation scoring: percept fetch failed thought_id=%s err=%s", thought_id, exc
-        )
-        percepts = []
-
-    if not percepts:
-        # No fresh-enough percept to check against -- cheap, deterministic
-        # path, no LLM call. Never leave it permanently pending: a closed
-        # window with nothing to check it against is "unscored", not a retry.
-        with suppress(Exception):
-            await asyncio.to_thread(persist_expectation_verdict, thought_id, "unscored", now)
-        return
-
-    verdict = "unscored"
-    try:
-        judge_correlation_id = str(uuid4())
-        judge_client = cortex_client or CortexExecClient(
-            bus, request_channel=settings.channel_cortex_exec_request
-        )
-        plan_request = build_expectation_judge_plan_request(
-            expectation=expectation_text,
-            percept_narrative=str(percepts[0].get("narrative") or ""),
-            correlation_id=judge_correlation_id,
-        )
-        exec_result = await judge_client.execute_plan(
-            source=_source(),
-            req=plan_request,
-            correlation_id=judge_correlation_id,
-            timeout_sec=settings.stance_react_timeout_sec,
-        )
-        raw_payload = extract_stance_react_payload(exec_result)
-        verdict = parse_expectation_judge_verdict(raw_payload)
-    except Exception as exc:
-        # Judge call/parse failure -- fail closed to "unscored" rather than
-        # raise or leave the row pending forever.
-        logger.warning(
-            "expectation scoring: judge call failed thought_id=%s err=%s", thought_id, exc
-        )
-        verdict = "unscored"
-
-    with suppress(Exception):
-        await asyncio.to_thread(persist_expectation_verdict, thought_id, verdict, now)
-
-
-async def run_reverie_once(
-    bus: OrionBusAsync,
-    *,
-    broadcast_reader: BroadcastReader | None = None,
-    cortex_client: CortexExecClient | None = None,
-    chain_context: tuple[str, int] | None = None,
-    continuity: ChainContinuity | None = None,
-    raise_llm_unavailable: bool = False,
-) -> SpontaneousThoughtV1 | None:
-    """One spontaneous-thought tick. Returns the published thought, or None.
-
-    ``raise_llm_unavailable``: the one exception to "never a raise". When True, a GPU-pool
-    refusal of the narration call raises ``ReverieLlmUnavailable`` so the chain
-    (chain.py) can tell "the pool refused" from "nothing grounded to say". When False
-    (the standalone tick) the refusal is logged and the tick returns None as before.
-
-    Returns None (publishes nothing) when there is no coalition to narrate or the
-    narration comes back hollow — never empty-shell cognition, never a raise.
-    """
-    # Expectation scoring (Movement III) is fully independent of this tick's
-    # own narration -- run it first, wrapped so nothing it does can affect
-    # narration below, in either direction. `_maybe_score_pending_expectation`
-    # itself no-ops immediately when the flag is off.
-    try:
-        await _maybe_score_pending_expectation(bus, cortex_client=cortex_client)
-    except Exception as exc:  # defense-in-depth; the helper already catches internally
-        logger.warning("expectation scoring tick failed unexpectedly: %s", exc)
-
-    reader = broadcast_reader or _default_broadcast_reader
-    broadcast = reader()
-    coalition = build_coalition_snapshot(broadcast)
-    if broadcast is None or coalition is None:
-        logger.info("reverie tick skipped: no current coalition")
-        return None
-    if not coalition.attended_node_ids and coalition.selected_open_loop_id is None:
-        # A no-winner broadcast tick (world-first: a calm body and a quiet
-        # world). There is no coalition to narrate, and narrating one anyway
-        # produced fixation on stale prediction-error loops (live 2026-10-07..10:
-        # 438 of 2,251 stored reveries were over an empty coalition). Spec
-        # 2026-10-07 self-calibration: calm-tick narration is dropped.
-        logger.info("reverie tick skipped: no winner this tick (calm)")
-        return None
-
-    correlation_id = str(uuid4())
-    concern_cards: list[ConcernCardV1] | None = None
-    if settings.reverie_semantic_lift_enabled:
-        try:
-            loader = default_referent_loader(max_age_hours=settings.reverie_referent_max_age_hours)
-            concern_cards = resolve_concern_cards(broadcast, referent_loader=loader)
-            if reverie_semantic_gate(concern_cards) == "skip":
-                logger.info("reverie tick skipped: reverie_skipped_no_semantic_referent")
-                return None
-        except Exception as exc:
-            logger.warning(
-                "reverie semantic lift failed corr=%s err=%s; tick skipped",
-                correlation_id,
-                exc,
-            )
-            return None
-
-    client = cortex_client or CortexExecClient(
-        bus,
-        request_channel=(
-            settings.channel_reverie_cortex_exec_request
-            if settings.reverie_semantic_lift_enabled
-            else settings.channel_cortex_exec_request
-        ),
-    )
-    try:
-        # Both reads below are independent Postgres round-trips with no data
-        # dependency between them -- run concurrently (each still offloaded to
-        # a thread, same rationale as chain.py's asyncio.to_thread use around
-        # its own blocking DB/HTTP calls) so a tick pays max(latency), not the
-        # sum, before the cortex-exec plan-execution call.
-        want_loop_outcomes = not (settings.reverie_semantic_lift_enabled and concern_cards)
-        want_percepts = settings.reverie_perception_enabled
-
-        async def _fetch_loop_outcomes() -> dict[str, dict[str, Any]] | None:
-            if not want_loop_outcomes:
-                return None
-            return await asyncio.to_thread(
-                load_recent_loop_outcomes,
-                [loop.id for loop in broadcast.frame.open_loops],
-            )
-
-        async def _fetch_percepts() -> list[dict[str, Any]] | None:
-            if not want_percepts:
-                return None
-            from .vision_reader import read_recent_vision_events
-
-            return await asyncio.to_thread(
-                read_recent_vision_events,
-                max_age_sec=settings.reverie_perception_max_age_sec,
-                limit=settings.reverie_perception_max_events,
-                stream_ids=settings.reverie_perception_stream_id_list,
-            )
-
-        want_street = settings.reverie_street_enabled and bool(settings.reverie_street_stream_id_list)
-
-        async def _fetch_street() -> tuple[list[dict[str, Any]], list[str]]:
-            # Never raises: a failed street read is a reverie without the street.
-            if not want_street:
-                return [], []
-            from .vision_reader import read_recent_street_events, read_recent_street_graded
-
-            ids = settings.reverie_street_stream_id_list
-            try:
-                captions, graded = await asyncio.gather(
-                    asyncio.to_thread(
-                        read_recent_street_events,
-                        max_age_sec=settings.reverie_street_max_age_sec,
-                        limit=settings.reverie_street_max_events,
-                        stream_ids=ids,
-                    ),
-                    asyncio.to_thread(
-                        read_recent_street_graded,
-                        stream_ids=ids,
-                        lookback_hours=settings.reverie_street_graded_lookback_hours,
-                        limit=settings.reverie_street_graded_max,
-                        tz_name=settings.reverie_street_timezone,
-                    ),
-                )
-            except Exception as exc:
-                logger.warning("reverie street read failed corr=%s err=%s", correlation_id, exc)
-                return [], []
-            return list(captions or []), list(graded or [])
-
-        async def _fetch_street_day() -> str:
-            # Separate from _fetch_street: a failed rollup read costs only this line.
-            if not (want_street and settings.reverie_street_day_enabled):
-                return ""
-            from .vision_reader import read_street_day_line
-
-            try:
-                line = await asyncio.to_thread(
-                    read_street_day_line,
-                    stream_ids=settings.reverie_street_stream_id_list,
-                    tz_name=settings.reverie_street_timezone,
-                    max_chars=settings.reverie_street_day_max_chars,
-                )
-            except Exception as exc:
-                logger.warning("reverie street day read failed corr=%s err=%s", correlation_id, exc)
-                return ""
-            return str(line or "").strip()
-
-        async def _fetch_self_readings() -> str | None:
-            # Only the coalition branch renders it (see build_reverie_context).
-            if not want_loop_outcomes:
-                return None
-            from .self_readings_cue import build_self_readings_block
-
-            block = await build_self_readings_block(
-                correlation_id, purpose="reverie", enabled=settings.self_readings_reverie_enabled
-            )
-            return block.text or None
-
-        async def _fetch_self_track_record() -> str | None:
-            # Coalition branch only (see build_reverie_context). Cached read, never waits on Redis.
-            if not want_loop_outcomes:
-                return None
-            from .self_track_record_cue import build_self_track_record_cue
-
-            cue = await build_self_track_record_cue(correlation_id, purpose="reverie")
-            return cue.text or None
-
-        (
-            loop_outcomes,
-            recent_percepts,
-            (recent_arcs, recent_arc_ids),
-            self_readings,
-            (street_percepts, street_predictions),
-            personality_cue,
-            street_day,
-            self_track_record,
-        ) = await asyncio.gather(
-            _fetch_loop_outcomes(),
-            _fetch_percepts(),
-            build_recent_arcs_text(correlation_id),
-            _fetch_self_readings(),
-            _fetch_street(),
-            build_personality_cue_text(correlation_id),
-            _fetch_street_day(),
-            _fetch_self_track_record(),
-        )
-        if street_percepts or street_predictions or street_day:
-            logger.info(
-                "reverie_street_context corr=%s captions=%d graded=%d rollup=%d",
-                correlation_id, len(street_percepts), len(street_predictions), 1 if street_day else 0,
-            )
-        plan_request = build_reverie_plan_request(
-            broadcast,
-            correlation_id=correlation_id,
-            concern_cards=concern_cards,
-            loop_outcomes=loop_outcomes,
-            recent_percepts=recent_percepts,
-            self_readings=self_readings,
-            recent_arcs=recent_arcs,
-            personality_cue=personality_cue,
-            self_track_record=self_track_record,
-            street_percepts=street_percepts,
-            street_predictions=street_predictions,
-            street_day=street_day or None,
-            continuity=continuity,
-        )
-        # Same formula build_reverie_plan_request uses internally to decide `use_lift` --
-        # duplicated here (not returned by that function) because only a call that actually set
-        # llm_route to metacog/metacog_background should feed the health monitor below. Review
-        # caught this live 2026-08-29: ORION_REVERIE_SEMANTIC_LIFT_ENABLED defaults false, so most
-        # ticks never touch metacog at all, and reporting every plain-reverie timeout as a
-        # "metacog timed out" attention item would corrupt the exact evidence
-        # ORION_REVERIE_METACOG_BACKGROUND_ENABLED's "off for now" period exists to collect.
-        is_metacog_call = settings.reverie_semantic_lift_enabled and bool(concern_cards)
-        report_metacog_health = is_metacog_call and settings.reverie_metacog_timeout_attention_enabled
-        if report_metacog_health:
-            from .reverie_health_monitor import check_reverie_metacog_timeout
-        try:
-            exec_result = await client.execute_plan(
-                source=_source(),
-                req=plan_request,
-                correlation_id=correlation_id,
-                timeout_sec=settings.stance_react_timeout_sec,
-            )
-        except asyncio.TimeoutError:
-            if report_metacog_health:
-                check_reverie_metacog_timeout(True)
-            raise
+    raw_cites = answer.get("cites")
+    out["cites"] = shown_cites([str(c) for c in raw_cites] if isinstance(raw_cites, list) else [],
+                               list(now_event_ids), cap=MAX_EXPERIENCE_CITES) if now_event_ids else []
+    question, why = _text(answer.get("question")), _text(answer.get("why"))
+    none_reason = _text(answer.get("none_reason"))
+    if question is None:
+        if none_reason is None:
+            out["refused_reason"], out["refused_detail"] = "unparseable", "neither a question nor a none_reason"
         else:
-            if report_metacog_health:
-                check_reverie_metacog_timeout(False)
-        # Only a plan that did not succeed was refused: exec_failure_reason() also falls back
-        # to any failed side step (e.g. recall), which must not discard a real narration.
-        plan_ok = isinstance(exec_result, dict) and exec_result.get("status") == "success"
-        failure = None if plan_ok else exec_failure_reason(exec_result)
-        if failure is not None and is_gpu_pool_refusal(failure):
-            logger.info(
-                "reverie tick refused by gpu pool corr=%s reason=%s", correlation_id, failure
-            )
-            raise ReverieLlmUnavailable(failure)
-        raw_payload = extract_stance_react_payload(exec_result)
+            out["none_reason"] = none_reason[:MAX_REVERIE_NONE_REASON_CHARS]
+        return out
+    out["question"] = question[:MAX_REVERIE_QUESTION_CHARS]
+    out["why"] = why[:MAX_REVERIE_WHY_CHARS] if why else None
+    raw_refs = answer.get("refs")
+    refs = [str(r).strip() for r in raw_refs if str(r).strip()] if isinstance(raw_refs, list) else []
+    if len(question) > MAX_REVERIE_QUESTION_CHARS or (why and len(why) > MAX_REVERIE_WHY_CHARS):
+        out["refused_reason"] = "too_long"
+        out["refused_detail"] = f"question {len(question)} chars, why {len(why or '')} chars"
+        return out
+    if not refs:
+        out["refused_reason"] = "no_refs"
+        return out
+    stray = [r for r in refs if r not in seed.refs]
+    if stray:
+        out["refused_reason"], out["refused_detail"] = "ref_not_in_seed", ", ".join(stray)[:300]
+        return out
+    out["refs"] = list(dict.fromkeys(refs))
+    if infra_vocabulary_hit(f"{question} {why or ''}"):
+        out["refused_reason"] = "machinery_words"
+        return out
+    if open_texts is None:
+        out["refused_reason"], out["refused_detail"] = "open_texts_unreadable", "duplicate check could not run"
+        return out
+    dup = next((t for t in open_texts if is_near_duplicate(question, t)), None)
+    if dup is not None:
+        out["refused_reason"], out["refused_detail"] = "near_duplicate", dup[:300]
+        return out
+    # Accepted: the question grew from its named refs, so it cites the shown rows about them.
+    model_cites = list(out["cites"])
+    grounded = [c for c in seed_grounded_cites(out["refs"], now_seed_refs or {}, now_event_ids) if c not in model_cites]
+    out["cites"] = merge_cites(model_cites, grounded)
+    out["seed_cites"] = [c for c in out["cites"] if c not in model_cites]
+    dropped = [c for c in grounded if c not in out["cites"]]
+    if dropped:
+        logger.info("reverie_seed_cites_capped kept_model=%d kept_seed=%d dropped_seed=%s", len(model_cites),
+                    len(out["seed_cites"]), ",".join(dropped)[:300])
+    return out
 
-        thought = parse_reverie_payload(
-            raw_payload,
-            coalition=coalition,
-            correlation_id=correlation_id,
-            broadcast=broadcast,
-            strip_arc_ids=recent_arc_ids,
-        )
-        if thought.expectation and not recent_percepts and (street_percepts or street_predictions):
-            # The expectation is a claim about the ROOM, judged later against a
-            # room percept. When the prompt carried the street but no room
-            # block, a claim is likely about the street, so it is dropped,
-            # never stamped checkable (2026-10-15). No street and no room is
-            # left exactly as before.
-            logger.info("reverie_expectation_dropped_no_room_percepts corr=%s", correlation_id)
-            thought = thought.model_copy(update={"expectation": None})
-        if settings.reverie_expectation_scoring_enabled and thought.expectation:
-            # Open the checkable window only when scoring is actually on --
-            # otherwise nothing will ever query expectation_checkable_by, so
-            # stamping it would just be an inert timestamp nobody reads.
-            thought = thought.model_copy(
-                update={
-                    "expectation_checkable_by": datetime.now(timezone.utc)
-                    + timedelta(seconds=settings.reverie_expectation_check_window_sec)
-                }
-            )
-        if settings.reverie_semantic_lift_enabled and concern_cards:
-            thought = enforce_semantic_quality(
-                thought,
-                concern_cards,
-                allowed_refs=coalition_audit_refs(broadcast),
-            )
-            thought = thought.model_copy(update={"llm_profile": "metacog"})
-        if chain_context is not None:
-            thought = thought.model_copy(
-                update={"chain_id": chain_context[0], "thought_index": chain_context[1]}
-            )
-        if settings.reverie_ground_episodes:
-            from .grounding import collect_grounding, default_episode_loader
 
-            episode_refs = collect_grounding(episode_loader=default_episode_loader)
-            if episode_refs:
-                thought = thought.model_copy(update={"episode_summary_refs": episode_refs})
-        if thought.hollow:
-            logger.info(
-                "reverie tick dropped hollow thought corr=%s reason=%s",
-                correlation_id,
-                thought.hollow_reason,
-            )
-            return None
-        if thought.salience < settings.reverie_min_salience:
-            logger.info(
-                "reverie tick below min salience corr=%s salience=%.3f min=%.3f",
-                correlation_id,
-                thought.salience,
-                settings.reverie_min_salience,
-            )
-            return None
+def seed_grounded_cites(question_refs: Sequence[str], now_seed_refs: Mapping[str, Sequence[str]],
+                        shown_event_ids: Sequence[str]) -> list[str]:
+    """Shown event ids the server matched to a seed ref the question names, in shown order. Pure."""
+    named = set(question_refs)
+    shown = set(shown_event_ids)
+    return [eid for eid, srefs in now_seed_refs.items() if eid in shown and named.intersection(srefs)]
 
-        envelope = BaseEnvelope(
-            kind="reverie.thought.v1",
-            source=_source(),
-            correlation_id=_envelope_correlation_id(correlation_id),
-            payload=thought.model_dump(mode="json"),
-        )
-        await bus.publish(settings.channel_reverie_thought, envelope)
-        # Best-effort persistence for the hub panel — never breaks the tick.
-        persist_reverie_thought(thought)
-        # 2026-07-31: this flag no longer selects a salience formula (there
-        # is only one -- see orion.substrate.attention.salience). Its real,
-        # kept purpose is narrower now: whether the salience-trace pipeline
-        # (bus publish + Postgres persist below) runs at all. Left under
-        # its original env key name (ORION_ATTENTION_SALIENCE_V2_ENABLED)
-        # rather than renamed, to avoid unnecessary env-parity churn across
-        # every live .env for a purely cosmetic rename.
-        if settings.attention_salience_v2_enabled:
-            trace = build_salience_trace(broadcast, correlation_id=correlation_id)
-            if trace is not None:
-                with suppress(Exception):
-                    await bus.publish(
-                        settings.channel_attention_salience_trace,
-                        BaseEnvelope(
-                            kind="attention.salience.trace.v1",
-                            source=_source(),
-                            correlation_id=_envelope_correlation_id(correlation_id),
-                            payload=trace.model_dump(mode="json"),
-                        ),
-                    )
-                persist_salience_trace(trace)
-    except ReverieLlmUnavailable:
-        if raise_llm_unavailable:
-            raise
-        return None
-    except Exception as exc:
-        # A tick must never raise (hard constraint) — a bus/narration/parse
-        # failure degrades to a dropped tick, not a crash.
-        logger.warning("reverie tick failed corr=%s err=%s", correlation_id, exc)
-        return None
 
-    logger.info(
-        "reverie thought published corr=%s salience=%.3f channel=%s",
-        correlation_id,
-        thought.salience,
-        settings.channel_reverie_thought,
+def merge_cites(first: Sequence[str], then: Sequence[str]) -> list[str]:
+    return list(dict.fromkeys([*first, *then]))[:MAX_EXPERIENCE_CITES]
+
+
+async def ask_model(
+    bus: OrionBusAsync, seed: ReverieSeedV1, *, correlation_id: str, orion_now: str,
+    client: CortexExecClient | None = None, thread: ThreadContinuation | None = None,
+) -> tuple[Any, str | None]:
+    """(raw payload, model_id). Raises ReverieLlmUnavailable on a lane refusal or a timeout."""
+    client = client or CortexExecClient(bus, request_channel=settings.channel_cortex_exec_request)
+    request = build_question_plan_request(seed, correlation_id=correlation_id, orion_now=orion_now, thread=thread)
+    try:
+        result = await client.execute_plan(source=_source(), req=request, correlation_id=correlation_id,
+                                           timeout_sec=settings.stance_react_timeout_sec)
+    except asyncio.TimeoutError as exc:
+        raise ReverieLlmUnavailable("timeout") from exc
+    except RuntimeError as exc:  # cortex_client: "Exec RPC failed: ..." / non-dict payload
+        raise ReverieLlmUnavailable(f"exec_rpc:{str(exc)[:160]}") from exc
+    ok = isinstance(result, dict) and result.get("status") == "success"
+    if not ok:
+        # Any plan that did not succeed is "the model never answered", not an answer: a pool refusal, a
+        # gateway capacity reject, an upstream 500, a failed step. None of them spends the stretch; each
+        # counts toward the 3 refusals (review of #3814). Pool refusals keep their shed reason.
+        failure = exec_failure_reason(result) if isinstance(result, dict) else None
+        reason = failure or f"exec_status:{(result or {}).get('status') if isinstance(result, dict) else 'none'}"
+        raise ReverieLlmUnavailable(reason if is_gpu_pool_refusal(reason) or reason.startswith("exec_") else
+                                    f"exec_failed:{reason}"[:300])
+    payload = extract_stance_react_payload(result)
+    model_id = None
+    if isinstance(payload, dict) and payload.get("model_id"):
+        model_id = str(payload["model_id"])
+    return payload, model_id
+
+
+# --- routing ------------------------------------------------------------------------------------------
+
+
+def focus_why(question: ReverieQuestionV1) -> str:
+    """The focus row's why: the reverie's own why plus where the question came from (seed and refs), so
+    the run can open the material. Bounded by the focus tool's text cap."""
+    from orion.schemas.introspect import FOCUS_TEXT_CAP
+
+    base = question.why or "a question from a quiet reverie"
+    tail = f" (reverie {question.seed_kind}; reverie_question:{question.question_id}; refs: {', '.join(question.refs)})"
+    return (base + tail)[:FOCUS_TEXT_CAP]
+
+
+async def route_to_focus(bus: OrionBusAsync, question: ReverieQuestionV1) -> tuple[str, str]:
+    """Ask Hub to queue the question as a curiosity focus: origin self, keep_pending (never replaces a
+    pending focus), Hub's own daily cap. Returns (routed_to, note). Never raises."""
+    from orion.core.bus.bus_schemas import BaseEnvelope
+    from orion.introspect.transport import (
+        QUEUE_CURIOSITY_FOCUS_REQUEST_CHANNEL,
+        REQUEST_KIND,
+        RESULT_KIND,
+        RESULT_PREFIX,
     )
-    return thought
+    from orion.schemas.introspect import (
+        IntrospectRequestV1,
+        IntrospectResultV1,
+        IntrospectToolBindingV1,
+        QueueCuriosityFocusArguments,
+    )
+
+    corr = uuid4()
+    reply = f"{RESULT_PREFIX}{corr}"
+    try:
+        args = QueueCuriosityFocusArguments(question=question.question or "", why=focus_why(question),
+                                            origin="self").model_dump(mode="json")
+        args.pop("refs", None)  # reverie refs are not orion/refs.py kinds; they ride in the why
+        request = IntrospectRequestV1(
+            operation="queue_curiosity_focus",
+            binding=IntrospectToolBindingV1(invocation_context=FOCUS_INVOCATION_CONTEXT,
+                                            parent_run_id=question.question_id,
+                                            parent_trace_id=f"reverie:{question.question_id}",
+                                            memory_allowed=False),
+            args=args,
+        )
+        raw = await bus.rpc_request(
+            QUEUE_CURIOSITY_FOCUS_REQUEST_CHANNEL,
+            BaseEnvelope(kind=REQUEST_KIND, correlation_id=corr, reply_to=reply, source=_source(),
+                         payload=request.model_dump(mode="json")),
+            reply_channel=reply, timeout_sec=FOCUS_RPC_TIMEOUT_SEC,
+        )
+        decoded = bus.codec.decode(raw.get("data"))
+        if not decoded.ok or decoded.envelope.kind != RESULT_KIND:
+            return "none", "focus: malformed reply (answer unknown)"
+        result = IntrospectResultV1.model_validate(decoded.envelope.payload)
+    except Exception as exc:  # noqa: BLE001
+        return "none", f"focus: no answer ({type(exc).__name__}; answer unknown)"
+    if result.ok and result.items:
+        return f"focus:{result.items[0].id}", "queued"
+    return "none", f"focus refused: {(result.error or 'refused')[:240]}"
+
+
+def self_question_id_for(question: ReverieQuestionV1) -> str:
+    """Deterministic pool id per reverie question (door INSERT ignores conflicts). Cap 120 chars."""
+    import hashlib
+    import re
+
+    kind = question.seed_kind
+    family = "anatomy" if kind == "body_change" else "lived"
+    slug = re.sub(r"[^A-Za-z0-9_.:-]+", "_", (question.refs[0] if question.refs else question.question_id))[:60]
+    qid = f"{family}.reverie.{kind}.{slug}"
+    if len(qid) <= 120:
+        return qid
+    digest = hashlib.sha1(qid.encode("utf-8")).hexdigest()[:12]
+    return f"{qid[:107]}.{digest}"
+
+
+async def route_to_self_question(question: ReverieQuestionV1) -> tuple[str, str]:
+    """Mint into curiosity_self_questions (held at the door). Returns (routed_to, note). Never raises.
+
+    ``minted`` -> ``self_question:<id>`` and the caller may stamp ``offer_status=sent``.
+    ``already`` / ``failed`` -> ``none`` so a duplicate does not re-stamp sent or the day letter.
+    """
+    from . import store
+
+    qid = self_question_id_for(question)
+    family = "anatomy" if question.seed_kind == "body_change" else "lived"
+    text = (question.question or "").strip()
+    if not text:
+        return "none", "self_question: empty text"
+    outcome = await asyncio.to_thread(store.mint_reverie_self_question, qid, text, family)
+    if outcome == "minted":
+        return f"self_question:{qid}", "minted"
+    if outcome == "already":
+        return "none", f"self_question: already ({qid})"
+    return "none", "self_question: mint failed"
+
+
+# --- one poll -----------------------------------------------------------------------------------------
+
+SeedReader = Callable[[set[str]], Awaitable[list[ReverieSeedV1]]]
+
+
+@dataclass
+class ReverieDeps:
+    """Every read and write a poll makes, injectable for tests."""
+
+    read_arousal: Callable[[], Awaitable[str | None]]
+    gate_rows: Callable[[], Awaitable[dict[str, Any]]]
+    seed_state: Callable[[], Awaitable[dict[str, Any]]]
+    seed_readers: Mapping[str, SeedReader]
+    open_texts: Callable[[], Awaitable[list[str]]]
+    now_cue: Callable[[str, str, Sequence[str]], Awaitable[NowCue]]
+    # (correlation_id, run_ref, seed refs) -> the now read, holding the seed's refs
+    # (seed, correlation_id, now_block, thread continuation or None)
+    ask: Callable[[ReverieSeedV1, str, str, ThreadContinuation | None], Awaitable[tuple[Any, str | None]]]
+    persist: Callable[[ReverieQuestionV1], Awaitable[bool]]
+    focus_routes_24h: Callable[[], Awaitable[int]]
+    route: Callable[[ReverieQuestionV1], Awaitable[tuple[str, str]]]
+    # (question_id, routed_to, route_note, offer_status)
+    update_route: Callable[[str, str, str | None, str | None], Awaitable[bool]]
+    record_use: Callable[[NowCue, ReverieQuestionV1], Awaitable[None]]
+    now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)
+    # Patch 3 (app/reverie_threads.py). The defaults read and write nothing: Patch 3 off.
+    sweep_waiting: Callable[[], Awaitable[dict[str, int]]] = lambda: _const({})
+    waiting: Callable[[], Awaitable[list[dict[str, Any]]]] = lambda: _const([])
+    slot_pending: Callable[[], Awaitable[bool]] = lambda: _const(True)
+    reoffer_open_texts: Callable[[str], Awaitable[list[str]]] = lambda qid: _const([])
+    reconcile_rows: Callable[[], Awaitable[list[dict[str, Any]]]] = lambda: _const([])
+    write_outcome: Callable[[str, dict[str, Any]], Awaitable[bool]] = lambda qid, o: _const(False)
+    thread_rows: Callable[[], Awaitable[tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]]] = (
+        lambda: _const(([], {})))
+    write_threads: Callable[[list[Any]], Awaitable[int]] = lambda statuses: _const(0)
+    last_was_continuation: Callable[[], Awaitable[bool]] = lambda: _const(False)
+    threads_enabled: bool = False
+    # The dice canary's own history (app/reverie_dice.py). The default deals nothing.
+    dice_state: Callable[[], Awaitable[dict[str, Any]]] = lambda: _const({})
+
+
+async def _const(value: Any) -> Any:
+    return value
+
+
+async def pick_seed_lazily(
+    order: Sequence[str], readers: Mapping[str, SeedReader], spent_refs: set[str],
+) -> ReverieSeedV1 | None:
+    """The first seed of the first kind in ``order`` with material. A kind's reader runs only when every kind
+    before it came back empty (far memory reads the whole Chroma index). A reader that fails is a
+    kind with no material this time, logged."""
+    for kind in order:
+        reader = readers.get(kind)
+        if reader is None:
+            continue
+        try:
+            seeds = await reader(spent_refs)
+        except Exception as exc:  # noqa: BLE001 -- one unreadable source never blocks the others
+            logger.warning("reverie_seed_read_failed kind=%s err=%s: %s", kind, type(exc).__name__, exc)
+            continue
+        if seeds:
+            return seeds[0]
+    return None
+
+
+async def run_reverie_once(deps: ReverieDeps) -> ReverieQuestionV1 | None:
+    """One poll of the quiet gate and, when it is open, one reverie. Returns the stored question row (a
+    question, a none_reason or a refusal), or None when nothing was written. Never raises."""
+    try:
+        return await _run(deps)
+    except Exception:
+        logger.exception("reverie poll failed")
+        return None
+
+
+# --- Patch 3: read-back, waiting questions, threads ----------------------------------------------------
+
+# A waiting question Hub refused again for any reason but a full slot is not retried for this long.
+REOFFER_RETRY_SEC = 900.0
+_REOFFER_TRIED: dict[str, datetime] = {}
+# The adopt sweep (rows Hub refused before Patch 3) runs once per process start, not every poll.
+_SWEEP_DONE: list[bool] = [False]
+
+
+async def reconcile_outcomes(deps: ReverieDeps) -> int:
+    """Fill ``outcome`` for every sent question whose curiosity run ended. Returns how many. Never raises."""
+    try:
+        rows = await deps.reconcile_rows()
+    except Exception as exc:  # noqa: BLE001
+        _count_skip("reconcile_unreadable", err=type(exc).__name__)
+        return 0
+    now, written = deps.now(), 0
+    for row in rows:
+        outcome = build_outcome(row, now=now)
+        if outcome is None:
+            continue
+        if await deps.write_outcome(str(row["question_id"]), outcome):
+            written += 1
+            logger.info("reverie_outcome q=%s dug=%s focus=%s run=%s continue_line=%s register=%s",
+                        row["question_id"], outcome.get("dug"), outcome.get("focus_status"),
+                        outcome.get("run_id"), outcome.get("continue_line"), outcome.get("finding"))
+    return written
+
+
+async def read_threads(deps: ReverieDeps) -> ThreadBook:
+    """Thread statuses (changed ones written) and the continuation to offer first. Never raises."""
+    try:
+        rows, stored = await deps.thread_rows()
+        book = thread_book(rows, stored, now=deps.now(),
+                           lapse=timedelta(days=float(settings.reverie_thread_lapse_days)),
+                           max_digs=int(settings.reverie_thread_max_digs))
+    except Exception as exc:  # noqa: BLE001
+        _count_skip("threads_unreadable", err=type(exc).__name__)
+        return ThreadBook()
+    if book.statuses:
+        try:
+            await deps.write_threads(book.statuses)
+            for t in book.statuses:
+                logger.info("reverie_thread thread=%s status=%s reason=%s last_q=%s", t.thread_id, t.status,
+                            t.reason or "-", t.last_question_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("reverie_thread_write_failed err=%s", type(exc).__name__)
+    return book
+
+
+def _question_from_row(row: Mapping[str, Any]) -> ReverieQuestionV1:
+    """A waiting row (store.WAITING_SQL) as the question the focus route sends."""
+    return ReverieQuestionV1(
+        question_id=str(row["question_id"]), thread_id=str(row["thread_id"]), thread_key=str(row["thread_key"]),
+        seed_kind=row["seed_kind"], seed_refs=list(row.get("seed_refs") or []),
+        seed_material=str(row.get("seed_material") or ""), question=row.get("question"), why=row.get("why"),
+        refs=list(row.get("refs") or []), cites=list(row.get("cites") or []),
+        correlation_id=row.get("correlation_id"), model_id=row.get("model_id"),
+        created_at=_aware(row.get("created_at")) or datetime.now(timezone.utc),
+    )
+
+
+async def reoffer_waiting(deps: ReverieDeps) -> ReverieQuestionV1 | None:
+    """Offer the oldest waiting question again when the focus slot is free. No model call; the quiet
+    stretch is not spent. Returns the question when it reached the slot (or was dropped), else None."""
+    try:
+        if not _SWEEP_DONE[0]:
+            swept = await deps.sweep_waiting()
+            _SWEEP_DONE[0] = True
+            if swept.get("adopted"):
+                logger.info("reverie_waiting_adopted n=%d", swept["adopted"])
+        waiting = await deps.waiting()
+    except Exception as exc:  # noqa: BLE001
+        _count_skip("waiting_unreadable", err=type(exc).__name__)
+        return None
+    now = deps.now()
+    lapse_days = float(settings.reverie_thread_lapse_days)
+    fresh = []
+    for w in waiting:
+        created = _aware(w.get("created_at"))
+        if created is not None and now - created > timedelta(days=lapse_days):
+            note = f"lapsed: waited {lapse_days:g} days for the focus slot"
+            await deps.update_route(str(w["question_id"]), "none", note, OFFER_LAPSED)
+            logger.info("reverie_waiting_lapsed q=%s", w["question_id"])
+        else:
+            fresh.append(w)
+    waiting = fresh
+    if not waiting:
+        return None
+    ready = [w for w in waiting if (now - _REOFFER_TRIED.get(str(w["question_id"]), datetime.min.replace(
+        tzinfo=timezone.utc))).total_seconds() >= REOFFER_RETRY_SEC]
+    cap = int(settings.reverie_focus_max_per_day)
+    try:
+        slot_pending = await deps.slot_pending() if ready else True
+        routed = await deps.focus_routes_24h() if ready and not slot_pending else 0
+    except Exception as exc:  # noqa: BLE001 -- an unknown slot or count does not route: the cap must hold
+        _count_skip("reoffer_unreadable", err=type(exc).__name__)
+        return None
+    decision = pick_reoffer(ready, slot_pending=slot_pending, routed_24h=routed, cap=cap)
+    if decision.question_id is None:
+        if ready:
+            _count_skip(f"reoffer_{decision.reason}", waiting=len(waiting))
+        return None
+    row = next(w for w in ready if str(w["question_id"]) == decision.question_id)
+    question = _question_from_row(row)
+    try:
+        open_texts = await deps.reoffer_open_texts(question.question_id)
+    except Exception as exc:  # noqa: BLE001 -- unchecked is not offered
+        _count_skip("reoffer_open_texts_unreadable", err=type(exc).__name__)
+        return None
+    dup = next((t for t in open_texts if is_near_duplicate(question.question or "", t)), None)
+    if dup is not None:
+        note = f"re-offer refused: near_duplicate of an open question: {dup[:200]}"
+        await deps.update_route(question.question_id, "none", note, OFFER_DROPPED)
+        logger.info("reverie_reoffer q=%s dropped=near_duplicate", question.question_id)
+        return question.model_copy(update={"routed_to": "none", "route_note": note})
+    _remember(_REOFFER_TRIED, question.question_id, now)
+    routed_to, note = await deps.route(question)
+    if routed_to.startswith("focus:"):
+        note = f"queued (re-offered; waited since {question.created_at.astimezone(timezone.utc):%Y-%m-%d %H:%M}Z)"
+        await deps.update_route(question.question_id, routed_to, note, OFFER_SENT)
+        _REOFFER_TRIED.pop(question.question_id, None)
+    elif is_slot_full_refusal(note):
+        await deps.update_route(question.question_id, "none", waiting_note(question.created_at), OFFER_WAITING)
+    elif is_queued_earlier_refusal(note):
+        # These words were queued before and that focus is gone: a re-offer can never succeed.
+        await deps.update_route(question.question_id, "none", f"lapsed: {note}"[:300], OFFER_LAPSED)
+        _REOFFER_TRIED.pop(question.question_id, None)
+    else:
+        # Refused for another reason (the cap at Hub, routing off, no answer): it keeps waiting and is
+        # tried again after REOFFER_RETRY_SEC. The note says what happened.
+        await deps.update_route(question.question_id, "none", f"waiting; last re-offer: {note}"[:300], OFFER_WAITING)
+    logger.info("reverie_reoffer q=%s routed=%s note=%s", question.question_id, routed_to, note)
+    return question.model_copy(update={"routed_to": routed_to, "route_note": note})
+
+
+async def _pick_new_seed(
+    deps: ReverieDeps, key: str, *, remember_empty: bool = True,
+) -> tuple[ReverieSeedV1, str] | None:
+    """The picker's seed (least recently used kind with material) and its thread_id, or None (logged).
+
+    ``remember_empty=False`` when the reader set is artificially narrowed (focus backlog pause): an
+    empty pool must not poison the stretch as ``no_material`` for when focus unpauses.
+    """
+    if _STRETCH_NO_MATERIAL.get(key):
+        _count_skip("no_material_this_stretch")
+        return None
+    try:
+        state = await deps.seed_state()
+    except Exception as exc:  # noqa: BLE001
+        _count_skip("seed_state_unreadable", err=type(exc).__name__)
+        return None
+    seed = await pick_seed_lazily(kinds_by_least_recent(state.get("last_used") or {}), deps.seed_readers, set(state.get("spent_refs") or ()))
+    if seed is None:
+        if remember_empty:
+            _remember(_STRETCH_NO_MATERIAL, key, True)
+            _count_skip("no_material")
+        return None
+    thread_id = (state.get("threads") or {}).get(seed.thread_key) or str(uuid4())
+    return seed.model_copy(update={"thread_id": thread_id}), thread_id
+
+
+async def _room_for_focus(deps: ReverieDeps) -> bool:
+    """Can one more question be sent today? An unknown count is "no": the cap must hold."""
+    try:
+        return await deps.focus_routes_24h() < int(settings.reverie_focus_max_per_day)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("reverie_focus_count_unreadable err=%s", type(exc).__name__)
+        return False
+
+
+async def _dice_turn(deps: ReverieDeps, now: datetime) -> bool:
+    """Is a hand of cards due, and can its question still be sent today? An unreadable history deals nothing."""
+    if not settings.reverie_dice_enabled or not await _room_for_focus(deps):
+        return False
+    try:
+        return dice_due(await deps.dice_state(), enabled=True, now=now)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("reverie_dice_state_unreadable err=%s", type(exc).__name__)
+        return False
+
+
+async def _run(deps: ReverieDeps) -> ReverieQuestionV1 | None:
+    book = ThreadBook()
+    if deps.threads_enabled:
+        await reconcile_outcomes(deps)
+        book = await read_threads(deps)
+        reoffered = await reoffer_waiting(deps)
+        if reoffered is not None:
+            return reoffered  # one act per poll; the stretch is not spent
+    level = await deps.read_arousal()
+    try:
+        rows = await deps.gate_rows()
+    except Exception as exc:  # noqa: BLE001 -- an unreadable gate is a shut gate
+        _count_skip("gate_unreadable", err=type(exc).__name__)
+        return None
+    # The gate's clock. The row is stamped with it (not with the clock after the model call), so a winner
+    # that lands during a slow call starts a NEW stretch the row does not spend (review of #3814).
+    gate_now = deps.now()
+    inputs = QuietGateInputs(now=gate_now, arousal_level=level, last_winner_at=rows.get("last_winner_at"),
+                             latest_tick_at=rows.get("latest_tick_at"),
+                             oldest_tick_at=rows.get("oldest_tick_at"),
+                             rows_since_stretch=int(rows.get("rows_since_stretch") or 0),
+                             rows_last_24h=int(rows.get("rows_last_24h") or 0),
+                             waiting_count=int(rows.get("waiting_count") or 0))
+    gate = dict(min_calm_sec=settings.reverie_quiet_min_calm_sec, max_per_day=settings.reverie_max_per_day,
+                max_waiting=0)  # focus backlog is seed-scoped below, not a whole-mint kill switch
+    probe = quiet_gate(inputs, **gate)
+    key = probe.stretch_start.isoformat() if probe.stretch_start else "-"
+    decision = quiet_gate(replace(inputs, lane_refusals_this_stretch=_STRETCH_REFUSALS.get(key, 0)), **gate)
+    if not decision.open:
+        _count_skip(decision.reason, calm_sec=int(decision.calm_sec), arousal=level or "unknown")
+        return None
+
+    # Focus backlog pause: waiting rows are focus-bound only. When the slot is jammed, skip focus
+    # seeds/threads but still let pool kinds (body_change, contradiction) mint and continue.
+    max_waiting = int(settings.reverie_waiting_backlog_max)
+    waiting_count = int(rows.get("waiting_count") or 0)
+    focus_paused = max_waiting > 0 and waiting_count >= max_waiting
+    pick_deps = deps
+    if focus_paused:
+        pool_readers = {k: r for k, r in deps.seed_readers.items() if k in SELF_QUESTION_SEED_KINDS}
+        pick_deps = replace(deps, seed_readers=pool_readers)
+
+    # The dice have one turn a day while a question can still be sent. Everything else takes turns. A dice thread
+    # never goes on by itself, because the canary needs new hands (each run may still continue its own line).
+    dice = not focus_paused and not _STRETCH_NO_HAND.get(key) and await _dice_turn(deps, gate_now)
+    may_continue = set(REVERIE_SEED_KINDS) - {"dice"}
+    if focus_paused:  # only focus-kind threads yield to the backlog pause
+        may_continue = set(SELF_QUESTION_SEED_KINDS)
+    # The hand is dealt before a thread is set aside: with no hand (too few moments, a failed read) this poll goes
+    # on as if there were no dice.
+    seed: ReverieSeedV1 | None = await pick_seed_lazily(["dice"], pick_deps.seed_readers, set()) if dice else None
+    if dice and seed is None:
+        _remember(_STRETCH_NO_HAND, key, True)
+    if seed is not None:
+        thread_id = str(uuid4())
+        seed = seed.model_copy(update={"thread_id": thread_id})
+    thread = book.next_of(may_continue) if seed is None else None
+    if thread is not None:
+        # At most every other stretch (review of #3997): when the last stretch went to a thread, this one
+        # goes to the picker first; the thread waits unless the picker has no material.
+        try:
+            alternate = await deps.last_was_continuation()
+        except Exception as exc:  # noqa: BLE001 -- unknown: give the picker its turn
+            logger.warning("reverie_last_continuation_unreadable err=%s", type(exc).__name__)
+            alternate = True
+        if alternate:
+            picked = await _pick_new_seed(pick_deps, key, remember_empty=not focus_paused)
+            if picked is not None:
+                logger.info("reverie_thread_deferred thread=%s reason=alternate", thread.thread_id)
+                thread = None
+                seed, thread_id = picked
+    if thread is not None:
+        # Thread first (Patch 3): the dig said continue; the next question is asked on the same thread,
+        # from the same material, before the picker rotates kinds.
+        try:
+            seed = ReverieSeedV1(kind=thread.seed_kind, material=thread.seed_material, refs=list(thread.seed_refs),
+                                 thread_key=thread.thread_key or f"thread:{thread.thread_id}",
+                                 thread_id=thread.thread_id)
+        except ValueError as exc:  # a stored row that no longer fits the seed contract: use the picker
+            logger.warning("reverie_thread_seed_invalid thread=%s err=%s", thread.thread_id, exc)
+            thread = None
+    if thread is not None and seed is not None:
+        thread_id = thread.thread_id
+        logger.info("reverie_thread_continue thread=%s after_q=%s", thread_id, thread.dug_question_id)
+    elif seed is None:
+        picked = await _pick_new_seed(pick_deps, key, remember_empty=not focus_paused)
+        if picked is None:
+            if focus_paused:
+                _count_skip("backlog_waiting", waiting=waiting_count)
+            return None
+        seed, thread_id = picked
+
+    question_id, correlation_id = str(uuid4()), str(uuid4())
+    cue = await deps.now_cue(correlation_id, f"reverie_question:{question_id}", tuple(seed.refs))
+    try:
+        raw, model_id = await deps.ask(seed, correlation_id, cue.now_block, thread)
+    except ReverieLlmUnavailable as exc:
+        refusals = _STRETCH_REFUSALS.get(key, 0) + 1
+        _remember(_STRETCH_REFUSALS, key, refusals)
+        reason = "lane_refused_stretch" if refusals >= MAX_LANE_REFUSALS else "llm_unavailable"
+        _count_skip(reason, shed=exc.shed_reason or "-", refusals=refusals, detail=exc.reason[:120])
+        return None
+
+    try:
+        open_texts: list[str] | None = await deps.open_texts()
+    except Exception as exc:  # noqa: BLE001 -- without the open questions, duplicates cannot be checked
+        logger.warning("reverie_open_texts_unreadable err=%s; question refused as unchecked", type(exc).__name__)
+        open_texts = None
+    fields = check_question(parse_model_answer(raw), seed=seed, now_event_ids=cue.shown_event_ids,
+                            open_texts=open_texts, now_seed_refs=cue.seed_refs_by_event)
+    question = ReverieQuestionV1(
+        question_id=question_id, thread_id=thread_id, thread_key=seed.thread_key, seed_kind=seed.kind,
+        seed_refs=list(seed.refs), seed_material=seed.material, correlation_id=correlation_id,
+        model_id=model_id, created_at=gate_now, **fields,
+    )
+    if not await deps.persist(question):
+        # The model did answer: the now was read (#3498), even though the row could not be stored. Only the model's
+        # own cites are posted: a code cite must point at a stored reverie_question row.
+        await deps.record_use(cue, question.model_copy(update={
+            "cites": [c for c in question.cites if c not in question.seed_cites], "seed_cites": []}))
+        _count_skip("persist_failed", q=question_id)
+        return None
+
+    if question.accepted:
+        offer_status: str | None = None
+        if question.seed_kind in SELF_QUESTION_SEED_KINDS:
+            # Patch 2: body_change / contradiction go to the self-question pool, not the focus slot.
+            # Pool mints skip ORION_REVERIE_FOCUS_MAX_PER_DAY; the only mint bound is MAX_PER_DAY.
+            # Stamp sent only on a fresh mint — duplicates must not rewrite offer_status.
+            routed_to, note = await route_to_self_question(question)
+            if routed_to.startswith("self_question:") and note == "minted":
+                offer_status = OFFER_SENT
+        elif question.seed_kind in FOCUS_SEED_KINDS:
+            cap = int(settings.reverie_focus_max_per_day)
+            try:
+                routed = await deps.focus_routes_24h()
+            except Exception:  # noqa: BLE001 -- an unknown count does not route: the cap must hold
+                routed = cap
+            if cap <= 0:
+                routed_to, note = "none", "focus routing off (ORION_REVERIE_FOCUS_MAX_PER_DAY=0)"
+            elif routed >= cap:
+                routed_to, note = "none", f"focus cap reached ({routed} of {cap} in 24 h)"
+            else:
+                routed_to, note = await deps.route(question)
+                if routed_to.startswith("focus:"):
+                    offer_status = OFFER_SENT
+                elif deps.threads_enabled and is_slot_full_refusal(note):
+                    # Turned away only because the slot is full: it waits and is offered again (Patch 3).
+                    offer_status, note = OFFER_WAITING, waiting_note(gate_now)
+        else:
+            routed_to, note = "none", f"unknown seed_kind={question.seed_kind!r} (not in FOCUS/SELF sets)"
+        await deps.update_route(question_id, routed_to, note, offer_status)
+        question = question.model_copy(update={"routed_to": routed_to, "route_note": note})
+    await deps.record_use(cue, question)
+    logger.info(
+        "reverie_question q=%s kind=%s thread=%s accepted=%s refused=%s none=%s routed=%s",
+        question_id, seed.kind, thread_id, question.accepted, question.refused_reason,
+        bool(question.none_reason), question.routed_to,
+    )
+    return question
+
+
+# --- live deps ----------------------------------------------------------------------------------------
+
+
+async def far_memory_reader(spent: set[str]) -> list[ReverieSeedV1]:
+    """Live lived-memory records (the serving gate) + every vector in orion_lived_memory -> one seed."""
+    import httpx
+
+    from orion.introspect.semantic_index import SearchConfig, all_vectors
+
+    from .store import load_far_memory_anchors, load_live_lived_memory
+
+    rested = await asyncio.to_thread(load_far_memory_anchors, FAR_MEMORY_ANCHOR_REST_DAYS)
+    records = await load_live_lived_memory()
+    docs = {r.doc_id: LivedDoc(r.doc_id, r.text, r.occurred_at, r.created_at) for r in records}
+    cfg = SearchConfig(chroma_url=settings.reverie_far_memory_chroma_url, embed_url="-",
+                       collection=LIVED_MEMORY_COLLECTION, min_similarity=0.0)
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        vectors = dict(await all_vectors(client, cfg))
+    seed = await asyncio.to_thread(far_memory_seed, docs, vectors, band=settings.reverie_far_memory_band_ranks,
+                                   spent_refs=spent, rested_anchors=rested)
+    return [seed] if seed is not None else []
+
+
+async def dice_reader(spent: set[str]) -> list[ReverieSeedV1]:
+    """One hand of three real moments. ``spent`` is not used: a moment another reverie touched can still be dealt;
+    the dice's own 30-day rest is in store.load_dice_moments."""
+    from .store import load_dice_moments
+
+    moments, used = await asyncio.to_thread(load_dice_moments)
+    nudges, now = load_nudges(), datetime.now(timezone.utc)
+    hand = deal_hand(moments, used=used, nudges=nudges, now=now)
+    if hand is None:  # counts only, never the words; "unread" = the table could not be read
+        fit = {k: len(usable_moments(moments[k], used=used, now=now)) if k in moments else "unread" for k in KIND_WORDS}
+        logger.warning("reverie_dice_no_hand nudges=%d %s", len(nudges), " ".join(f"{k}={n}" for k, n in fit.items()))
+    return [hand] if hand is not None else []
+
+
+async def absence_reader(spent: set[str]) -> list[ReverieSeedV1]:
+    from .store import load_absence_rows
+
+    rows = await asyncio.to_thread(load_absence_rows)
+    return absence_seeds(rows, tz_name=settings.reverie_timezone, spent_refs=spent)
+
+
+async def lost_bet_reader(spent: set[str]) -> list[ReverieSeedV1]:
+    from .store import load_lost_bet_rows
+
+    rows = await asyncio.to_thread(load_lost_bet_rows)
+    return lost_bet_seeds(rows, spent_refs=spent)
+
+
+async def rehearse_reader(spent: set[str]) -> list[ReverieSeedV1]:
+    """Juniper's last turn -> one rehearse seed. Does not load open promises (issue #4598)."""
+    from .store import load_rehearse_last_turn
+
+    if not settings.reverie_rehearse_enabled:
+        return []
+    turn = await asyncio.to_thread(load_rehearse_last_turn)
+    return rehearse_seeds(turn, spent_refs=spent)
+
+
+async def body_change_reader(spent: set[str]) -> list[ReverieSeedV1]:
+    from .store import load_body_change_commits
+
+    if not settings.reverie_body_change_enabled:
+        return []
+    commits = await asyncio.to_thread(
+        load_body_change_commits, settings.reverie_sandbox_repo, days=BODY_CHANGE_LOOKBACK_DAYS,
+    )
+    return body_change_seeds(commits, spent_refs=spent)
+
+
+async def contradiction_reader(spent: set[str]) -> list[ReverieSeedV1]:
+    from .self_track_record_cue import build_self_track_record_cue
+    from .store import load_contradiction_definition
+
+    if not settings.reverie_contradiction_enabled:
+        return []
+    definition = await asyncio.to_thread(load_contradiction_definition)
+    cue = await build_self_track_record_cue("reverie:contradiction", purpose="reverie_contradiction")
+    return contradiction_seeds(definition, cue.text or None, spent_refs=spent)
+
+
+async def agenda_thread_reader(bus: OrionBusAsync, spent: set[str]) -> list[ReverieSeedV1]:
+    """Prime's open agenda threads (mind design step 5). An agenda that is missing or cannot be parsed raises, and
+    pick_seed_lazily logs it: that is not the same as an agenda with nothing open."""
+    from orion.schemas.agenda import PRIME_AGENDA_KEY, PrimeAgendaV1
+
+    from .store import load_thread_words
+
+    raw = await bus.redis.get(PRIME_AGENDA_KEY)
+    if not raw:
+        raise LookupError("no agenda is stored")
+    threads = open_agenda_threads(PrimeAgendaV1.model_validate_json(raw))
+    refs = sorted({r for _, about in threads for r in about})
+    words = await asyncio.to_thread(load_thread_words, refs) if refs else {}
+    return agenda_thread_seeds(threads, words, spent_refs=spent)
+
+
+def seed_readers(bus: OrionBusAsync) -> dict[str, SeedReader]:
+    """With ORION_REVERIE_AGENDA_THREADS_ENABLED off, agenda_thread has no reader, so pick_seed_lazily steps over it."""
+    if not settings.reverie_agenda_threads_enabled:
+        return SEED_READERS
+    return {**SEED_READERS, "agenda_thread": lambda spent: agenda_thread_reader(bus, spent)}
+
+
+SEED_READERS: dict[str, SeedReader] = {
+    "absence": absence_reader,
+    "lost_bet": lost_bet_reader,
+    "far_memory": far_memory_reader,
+    "rehearse": rehearse_reader,
+    "body_change": body_change_reader,
+    "contradiction": contradiction_reader,
+    "dice": dice_reader,
+}
+
+
+def live_deps(bus: OrionBusAsync) -> ReverieDeps:
+    from . import store
+
+    async def arousal() -> str | None:
+        view = await read_arousal_async(bus, enabled=True, reader="reverie_quiet_gate",
+                                        max_age_sec=float(settings.regulation_reader_max_age_sec))
+        return view.level if view.known else None
+
+    async def ask(seed: ReverieSeedV1, corr: str, now_block: str,
+                  thread: ThreadContinuation | None = None) -> tuple[Any, str | None]:
+        return await ask_model(bus, seed, correlation_id=corr, orion_now=now_block, thread=thread)
+
+    lapse = float(settings.reverie_thread_lapse_days)
+    return ReverieDeps(
+        read_arousal=arousal,
+        gate_rows=lambda: asyncio.to_thread(store.load_quiet_gate_rows, None),
+        seed_state=lambda: asyncio.to_thread(store.load_reverie_seed_state, lapse),
+        seed_readers=seed_readers(bus),
+        open_texts=lambda: asyncio.to_thread(store.load_open_question_texts, lapse),
+        now_cue=lambda corr, run_ref, refs: build_reverie_now_cue(corr, run_ref=run_ref, seed_refs=refs),
+        ask=ask,
+        persist=lambda q: asyncio.to_thread(store.persist_reverie_question, q),
+        focus_routes_24h=lambda: asyncio.to_thread(store.count_reverie_focus_routes_24h),
+        route=lambda q: route_to_focus(bus, q),
+        update_route=lambda qid, r, n, s: asyncio.to_thread(store.update_reverie_question_route, qid, r, n, s),
+        record_use=record_reverie_now_use,
+        sweep_waiting=lambda: asyncio.to_thread(store.sweep_waiting_reverie_questions),
+        waiting=lambda: asyncio.to_thread(store.load_waiting_reverie_questions),
+        slot_pending=lambda: asyncio.to_thread(store.focus_slot_pending),
+        reoffer_open_texts=lambda qid: asyncio.to_thread(store.load_reoffer_open_texts, qid, lapse),
+        reconcile_rows=lambda: asyncio.to_thread(store.load_reverie_reconcile_rows),
+        write_outcome=lambda qid, o: asyncio.to_thread(store.write_reverie_outcome, qid, o),
+        thread_rows=lambda: asyncio.to_thread(store.load_reverie_thread_rows),
+        write_threads=lambda statuses: asyncio.to_thread(store.upsert_reverie_threads, statuses),
+        last_was_continuation=lambda: asyncio.to_thread(store.last_reverie_was_continuation),
+        threads_enabled=bool(settings.reverie_threads_enabled),
+        dice_state=lambda: asyncio.to_thread(store.load_dice_state),
+    )
 
 
 async def run_reverie_worker(stop_event: asyncio.Event | None = None) -> None:
-    """Self-driven reverie loop. Default-off; a no-op unless ORION_REVERIE_ENABLED."""
+    """The reverie loop: polls the quiet gate every ORION_REVERIE_INTERVAL_SEC. Off with ORION_REVERIE_ENABLED=false."""
     if not settings.reverie_enabled:
         logger.info("reverie disabled; worker not started")
-        return
-    if settings.reverie_chain_enabled:
-        # Chain mode already drives run_reverie_once per step; running the
-        # standalone tick too would double-emit to the same channel/table.
-        logger.info("reverie chain enabled; standalone reverie worker superseded")
         return
     if not settings.orion_bus_enabled:
         logger.info("bus disabled; reverie worker not started")
         return
-
     bus = OrionBusAsync(url=settings.orion_bus_url)
     await bus.connect()
-    logger.info(
-        "reverie worker started interval=%ss min_salience=%.3f channel=%s",
-        settings.reverie_interval_sec,
-        settings.reverie_min_salience,
-        settings.channel_reverie_thought,
-    )
+    deps = live_deps(bus)
+    logger.info("reverie worker started interval=%ss quiet_min_calm=%ss max_per_day=%s focus_max_per_day=%s",
+                settings.reverie_interval_sec, settings.reverie_quiet_min_calm_sec, settings.reverie_max_per_day,
+                settings.reverie_focus_max_per_day)
     try:
         while True:
             if stop_event is not None and stop_event.is_set():
                 break
             try:
-                await run_reverie_once(bus)
-            except Exception:
-                logger.exception("unhandled reverie tick error")
-            fold_bus(bus)  # per tick: this worker bus lives for the process (app/rpc_health.py)
+                await run_reverie_once(deps)
+            except Exception:  # noqa: BLE001 -- run_reverie_once never raises; defense in depth
+                logger.exception("unhandled reverie poll error")
+            fold_bus(bus)  # per poll: this worker bus lives for the process (app/rpc_health.py)
             try:
                 if stop_event is not None:
                     await asyncio.wait_for(stop_event.wait(), timeout=settings.reverie_interval_sec)

@@ -31,6 +31,7 @@ from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.gpu_pool.client import Lease, LeaseUnavailable
 from orion.gpu_pool.client import gpu_lease as _client_gpu_lease
 from orion.gpu_pool.config import PoolConfig, RouteSpec, load_pool_config
+from orion.gpu_pool.discovery import load_profiles, profile_model_file, swapped_in_backend
 from orion.gpu_pool.route_view import build_route_view
 from orion.schemas.gpu_pool import (
     GpuLeaseRefV1,
@@ -60,7 +61,9 @@ MIN_CTX_EXCEEDS_PREFIX = "min_ctx_exceeds_class:"
 _UNREACHABLE_CACHE_SEC = 5.0
 LLAMACPP_BACKEND = "llamacpp"  # legacy catalog default; dispatch uses the granted role
 
-HOLDER_OPENAI = "http:openai"      # AI Town NPC traffic; cortex-exec's first-person wait cue skips http:*
+# Door labels when the client sends no X-Orion-Caller. A named caller is "<label>/<name>"
+# and must still match http:%: admission_cue skips those holders (not Orion's own waits).
+HOLDER_OPENAI = "http:openai"
 HOLDER_ANTHROPIC = "http:anthropic"
 
 _STATE_CACHE_SEC = 10.0
@@ -88,9 +91,27 @@ def pool_config() -> PoolConfig:
     return load_pool_config(settings.gpu_pool_config_path)
 
 
+@lru_cache(maxsize=1)
+def model_profiles() -> Dict[str, Dict[str, Any]]:
+    return load_profiles(settings.llm_profiles_config_path)
+
+
 def granted_backend(grant: Any) -> str:
-    """The granted role, including a spill, determines the wire protocol."""
-    return pool_config().roles[grant.role].backend
+    """The granted role, including a spill, determines the wire protocol. The grant names the engine when it is not the
+    role's own: a debug lane's test engine, or a model swapped in for the usual one."""
+    return getattr(grant, "backend", None) or pool_config().roles[grant.role].backend
+
+
+def deep_grant_ready(grant: Any) -> bool:
+    """A named deep route must never silently serve the 8K rollback worker or a model under test. It takes the deep
+    thinker, or a model whose profile says it may stand in for it (``serves_role``, config/llm_profiles.yaml)."""
+    name = getattr(grant, "profile_name", None)
+    profiles = model_profiles()
+    file = (name if name == "deep.thinker.v1"
+            else profile_model_file(profiles[name]) if swapped_in_backend(profiles, "agent-deep", name) else None)
+    return (file is not None and getattr(grant, "model_file", None) == file
+            and int(getattr(grant, "ctx_per_slot", None) or 0) >= 132000 + 16384
+            and len(getattr(grant, "cards", [])) == 2)
 
 
 def granted_model(grant: Any) -> Optional[str]:
@@ -140,6 +161,28 @@ def wait_budget_sec(priority: str) -> float:
 # were cancelled after ~60 s queued). Capped like the read budget; absent or invalid = the old rule.
 CALLER_POOL_WAIT_OPTION = "gateway_pool_wait_sec"
 CALLER_POOL_WAIT_MAX_SEC = 900.0
+
+
+# A caller's own turn id for the GPU lease (issue #4740): options["gateway_lease_turn_id"] is stamped on
+# the lease as its turn_correlation_id instead of the envelope's correlation id. The act ledger charges an
+# act the leases that carry its correlation id (orion/grammar/act_ledger.py fill_close_cost), so a
+# multi-call act (a topic-foundry run, a leisure Zelda session) names itself here while each call keeps
+# a fresh envelope id and reply channel. Sharing one envelope id across a run's calls was rejected in
+# review: orion-bus-mirror would read each reply -> next request as a causal hop. Absent, empty, not a
+# string or longer than the lease field's 128 chars = the envelope id, as before.
+LEASE_TURN_OPTION = "gateway_lease_turn_id"
+LEASE_TURN_MAX_LEN = 128
+
+
+def caller_lease_turn_id(options: Optional[Dict[str, Any]]) -> Optional[str]:
+    """The caller's lease turn id, or None (then the lease carries the envelope's correlation id)."""
+    raw = (options or {}).get(LEASE_TURN_OPTION)
+    if not isinstance(raw, str):
+        return None
+    value = raw.strip()
+    if not value or len(value) > LEASE_TURN_MAX_LEN:
+        return None
+    return value
 
 
 def caller_pool_wait_sec(options: Optional[Dict[str, Any]]) -> Optional[float]:
@@ -335,6 +378,9 @@ class PoolLease:
             bus, work_class=self.spec.work_class, holder=self.holder, priority=self.spec.priority,
             kind="request", deadline_sec=self.deadline_sec, min_ctx_tokens=self.min_ctx_tokens,
             turn_correlation_id=self.turn_correlation_id, **({"hold": self.hold} if self.hold is not None else {}),
+            # The route this call resolved to: the pool checks it against its own routes table before it
+            # keeps a judge call above its turn's hold (Orion's review of #4265, round 3, Q1).
+            route=self.route,
         )
         try:
             self.lease = await cm.__aenter__()
@@ -576,7 +622,7 @@ def build_routes_compat(state: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     ``orion.gpu_pool.route_view`` (stage 6.3) so readers build the same view from the pool state
     they read themselves; this endpoint only wraps it with the gateway's default route until PR 6.5
     deletes it."""
-    view = build_route_view(state, pool_config())
+    view = build_route_view(state, pool_config(), model_profiles())
     return {"default_route": str(settings.llm_route_default or "quick"), "routes": view["routes"]}
 
 

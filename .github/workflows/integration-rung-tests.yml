@@ -1,0 +1,100 @@
+name: Integration test (organs)
+
+# The parts list and the rules of the integration test are frozen by a test (issue #3296). Without this
+# job nothing in CI would notice a change to them.
+
+on:
+  pull_request:
+    paths:
+      - "orion/substrate/integration_rung*.py"
+      - "orion/substrate/demon.py"
+      - "orion/substrate/born_machine.py"
+      - "orion/substrate/integration_measure.py"
+      - "orion/schemas/integration_measure.py"
+      - "orion/substrate/tests/test_integration_*.py"
+      - "tests/test_integration_measure_shadow.py"
+      - "orion/blind_registry.py"           # names the measure's draws; the shadow test lists who may name it
+      - "tests/test_choice_sitting_hold.py"
+      - "orion/dig/organs.py"               # the letter's roundup, one of the surfaces that test reads
+      - "orion/temporal_self/now.py"        # the shadow test reads the four lists that keep the measure out of Orion's now
+      - "orion/temporal_self/catchup.py"
+      - "orion/temporal_self/sources.py"
+      - "orion/sky_trail/hops.py"
+      - "services/orion-explorer/app/readers.py"
+      - "config/attention_win_test.json"
+      - "config/integration/organs.yaml"
+      - "config/rhythm/clocks.yaml"
+      - "orion/rhythm/*.py"
+      - "orion/rhythm/tests/test_registry.py"
+      - "orion/schemas/temporal_self.py"
+      - "scripts/integration_rung_*.py"
+      - "scripts/integration_pairs_probe.py"
+      - "scripts/demon_network_replay.py"
+      - "scripts/orion_sql_read.py"
+      - ".github/workflows/integration-rung-tests.yml"
+  push:
+    branches: [main]
+    paths:
+      - "orion/substrate/integration_rung*.py"
+      - "orion/substrate/demon.py"
+      - "orion/substrate/born_machine.py"
+      - "orion/substrate/integration_measure.py"
+      - "orion/schemas/integration_measure.py"
+      - "orion/substrate/tests/test_integration_*.py"
+      - "tests/test_integration_measure_shadow.py"
+      - "orion/blind_registry.py"           # names the measure's draws; the shadow test lists who may name it
+      - "tests/test_choice_sitting_hold.py"
+      - "orion/dig/organs.py"               # the letter's roundup, one of the surfaces that test reads
+      - "orion/temporal_self/now.py"        # the shadow test reads the four lists that keep the measure out of Orion's now
+      - "orion/temporal_self/catchup.py"
+      - "orion/temporal_self/sources.py"
+      - "orion/sky_trail/hops.py"
+      - "services/orion-explorer/app/readers.py"
+      - "config/attention_win_test.json"
+      - "config/integration/organs.yaml"
+      - "config/rhythm/clocks.yaml"
+      - "orion/rhythm/*.py"
+      - "orion/rhythm/tests/test_registry.py"
+      - "orion/schemas/temporal_self.py"
+      - "scripts/integration_rung_*.py"
+      - "scripts/integration_pairs_probe.py"
+      - "scripts/demon_network_replay.py"
+      - "scripts/orion_sql_read.py"
+      - ".github/workflows/integration-rung-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: services/orion-heartbeat/requirements.txt
+      - name: Install
+        run: python -m pip install -r services/orion-heartbeat/requirements.txt pytest pytest-asyncio httpx
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: services/orion-heartbeat/requirements.txt
+      - name: Integration test  # the demon files have their own job, field-demon-tests
+        env:
+          OPENBLAS_NUM_THREADS: "1"
+        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/substrate/tests/test_integration_rung.py orion/substrate/tests/test_integration_rung_load.py orion/substrate/tests/test_integration_measure.py orion/substrate/tests/test_integration_pairs_probe.py
+      - name: The weekly measure stays out of Orion's now, and nothing else reads it
+        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider tests/test_integration_measure_shadow.py tests/test_choice_sitting_hold.py
+      - name: The census list of clocks keeps its own rules
+        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/rhythm/tests/test_registry.py

@@ -68,6 +68,15 @@ MAX_CONSECUTIVE_FAILURES = 3
 FAILURE_RETRY_SEC = 5.0
 DAY_SEC = 86400.0
 START_TIMEOUT_SEC = 10.0
+# A loaded save whose game never reaches controllable play gets no decision offer from Retro, so
+# nothing presses a button and the game stays frozen (live 2026-11-16..23: a save taken mid
+# room-exit, mode 0x0C, waited for DOWN through 8 sessions; #3774). Retro offers within seconds of
+# control, so a run with no offer by this time ends and, when Link is not controllable, marks the save.
+NO_OFFER_SEC = 60.0
+NO_OFFER_GRACE_SEC = 10.0
+# At session end, the policy has stopped: a scroll finishes on its own within a second, a frozen
+# exit never does. Wait this long for controllable play before saving; otherwise skip the save.
+SAVE_SETTLE_SEC = 3.0
 ACTIVE_STATES = ('starting', 'running', 'paused')
 # Retro's GET /sessions/{sid} serves a snapshot the worker refreshes about every 0.1 s
 # (services/orion-retro/app/worker.py status, app/session.py monitor), but the scripted-start
@@ -232,7 +241,17 @@ class LeisureDeps:
     experience: Any = None                        # scripts.retro_experience.ZeldaExperience; None = no bets
 
 
-def default_deps(config) -> LeisureDeps:
+def planner_for(config, act_id: Optional[str] = None) -> Callable[..., Awaitable[dict]]:
+    """plan_zelda bound to this session's play act (issue #4740): every planner call leases the GPU
+    under the act's correlation id (``lease_turn_id``), so the act ledger charges the ``hub.retro_leisure``
+    act its planner leases' slot-seconds and watt-hours. No act id (a session nobody opened an act for):
+    the calls stand alone, as before."""
+    if not act_id:
+        return lambda *a, **k: retro_planner.plan_zelda(config, *a, **k)
+    return lambda *a, **k: retro_planner.plan_zelda(config, *a, lease_turn_id=act_id, **k)
+
+
+def default_deps(config, *, act_id: Optional[str] = None) -> LeisureDeps:
     from scripts.retro_presence import store_for
     store = store_for(config)
     if store is None:
@@ -241,7 +260,7 @@ def default_deps(config) -> LeisureDeps:
     from scripts.retro_experience import ZeldaExperience
     return LeisureDeps(store=store, retro=RetroClient(config),
                        regulation=lambda: read_regulation(store.redis, max_age_sec=max_age),
-                       plan=lambda *a, **k: retro_planner.plan_zelda(config, *a, **k),
+                       plan=planner_for(config, act_id),
                        experience=ZeldaExperience.from_config(config))
 
 
@@ -363,6 +382,8 @@ class _Run:
     epoch: Optional[int] = None
     lineage_id: Optional[str] = None
     loaded_save_id: Optional[str] = None
+    offered: bool = False                       # Retro offered at least one decision this run
+    unplayable_skipped: int = 0                 # compatible saves skipped as unplayable at start
     planned: int = 0
     rejections: int = 0
     sheds: int = 0
@@ -417,6 +438,35 @@ def _policy(session: dict, run: _Run) -> Optional[dict]:
     return None
 
 
+def _link_controllable(session: Any) -> Optional[bool]:
+    """Retro's latest Zelda observation: True when Link is controllable (play or cave; observe.py sets
+    it only there), False when the game is positively observed and Link is not, None when Retro could
+    not read the game (status 'unknown', or no observation). Retro offers decisions only on True
+    (navigate.py observe_frame)."""
+    zelda = session.get('zelda') if isinstance(session, dict) else None
+    obs = zelda.get('observation') if isinstance(zelda, dict) else None
+    link = obs.get('link') if isinstance(obs, dict) else None
+    if not isinstance(link, dict) or obs.get('status') != 'observed':
+        return None
+    return link.get('controllable') is True
+
+
+def _controllable(session: Any) -> bool:
+    """The only state a save may capture."""
+    return _link_controllable(session) is True
+
+
+async def _settled_for_save(deps: 'LeisureDeps', run: '_Run') -> bool:
+    deadline = deps.clock() + SAVE_SETTLE_SEC
+    while True:
+        status, session = await _call(deps, 'save_settle', 'GET', f'sessions/{run.session_id}')
+        if status == 200 and _controllable(session):
+            return True
+        if deps.clock() >= deadline:
+            return False
+        await deps.sleep(POLL_SEC)
+
+
 def _count_verdicts(history: Any) -> dict:
     out = {'met': 0, 'refuted': 0, 'unknown': 0}
     for h in history or []:
@@ -434,7 +484,7 @@ async def run_leisure_session(config, *, act_id: Optional[str] = None,
     s = _settings(config)
     if not s['enabled']:
         return LeisureOutcome(started=False, refusal='disabled')
-    deps = deps or default_deps(config)
+    deps = deps or default_deps(config, act_id=act_id)
     if _running_here:
         await _journal(deps, 'refused', reason='leisure_already_running', act_id=act_id)
         return LeisureOutcome(started=False, refusal='leisure_already_running')
@@ -475,7 +525,10 @@ async def _start_game(deps: LeisureDeps, run: _Run) -> Optional[str]:
             return refusal
     status, saves = await deps.retro.call('GET', f'games/{run.game_id}/saves')
     if status == 200 and isinstance(saves, list):
+        unplayable = await deps.store.unplayable_saves()
         compatible = [x for x in saves if isinstance(x, dict) and x.get('compatible')]
+        run.unplayable_skipped = sum(1 for x in compatible if x.get('save_id') in unplayable)
+        compatible = [x for x in compatible if x.get('save_id') not in unplayable]
         run.loaded_save_id = compatible[0]['save_id'] if compatible else None
     elif status not in (200, 409):   # 409 saves_unavailable: play fresh, no lineage carry-over
         return f'retro_saves_unreadable:{status}'
@@ -550,7 +603,9 @@ async def _stop_orphan(deps: LeisureDeps, run: _Run) -> Optional[str]:
     # Keep what that run played: save first when it placed goals (a run with none may sit on a
     # title screen, which must not become the newest save; see _finish).
     save_id = save_error = None
-    if row.get('decisions'):
+    if row.get('decisions') and not _controllable(session):
+        save_error = 'skipped:not_controllable'
+    elif row.get('decisions'):
         s_status, saved = await deps.retro.call('POST', f'sessions/{sid}/save', {})
         if s_status == 200 and isinstance(saved, dict):
             save_id = (saved.get('saved') or {}).get('save_id')
@@ -612,7 +667,8 @@ async def _run(config, deps: LeisureDeps, s: dict, run: _Run, ledger: list, lock
         await asyncio.shield(_finish(deps, run, 'ledger_unwritable', mode=NORMAL, ledger=None))
         return LeisureOutcome(started=False, refusal='ledger_unwritable')
     await _journal(deps, 'started', leisure_id=run.leisure_id, session_id=run.session_id,
-                   lineage_id=run.lineage_id, loaded_save_id=run.loaded_save_id)
+                   lineage_id=run.lineage_id, loaded_save_id=run.loaded_save_id,
+                   unplayable_skipped=run.unplayable_skipped)
     used_before = _used_sec(LeisureGateInputs(
         now=run.started_at, enabled=True, retro_enabled=True, game_id=run.game_id, allowed_games=(),
         session_max_sec=s['session_max_sec'], daily_max_sec=s['daily_max_sec'], min_gap_sec=0,
@@ -713,6 +769,23 @@ async def _loop(config, deps: LeisureDeps, s: dict, run: _Run, lock_ttl: int,
                     return ended, NORMAL
             decision = cognition.get('attempt')
             decision_id = decision.get('decision_id') if isinstance(decision, dict) else None
+            run.offered = run.offered or bool(decision_id)
+            control = _link_controllable(session)
+            # Link just became controllable: the offer may trail the 0.1 s status snapshot.
+            if not run.offered and elapsed >= NO_OFFER_SEC and not (
+                    control is True and elapsed < NO_OFFER_SEC + NO_OFFER_GRACE_SEC):
+                # Blame the save only when the frozen state is positively observed. An unreadable
+                # game (Retro cannot decode RAM) would otherwise mark every save in the lineage.
+                frozen = control is False and session.get('state') == 'running'
+                if frozen and run.loaded_save_id:
+                    try:
+                        await deps.store.mark_unplayable_save(run.loaded_save_id)
+                    except Exception:  # noqa: BLE001 -- the watchdog still ends the run
+                        logger.warning('retro_leisure_mark_unplayable_failed', exc_info=True)
+                await _journal(deps, 'no_decision_offered', session_id=run.session_id,
+                               loaded_save_id=run.loaded_save_id, save_marked_unplayable=frozen and bool(run.loaded_save_id),
+                               observation=((session.get('zelda') or {}).get('observation') or {}))
+                return 'no_decision_offered', NORMAL
             run.rooms.observe(run.session_id, decision)   # every offer counts, planned or not
             if (plan_task is None and decision_id and decision_id != run.planned_decision
                     and deps.clock() >= run.next_plan_at):
@@ -848,6 +921,9 @@ async def _finish(deps: LeisureDeps, run: _Run, reason: str, *, mode: str,
                 # Saving here would make that screen the newest save, and the next session would
                 # load it and stall the same way (live 2026-10-23: a frame-10 title save).
                 save_error = 'skipped:no_goal_played'
+            elif reason != 'retro_session_ended' and not await _settled_for_save(deps, run):
+                # Never make a frozen screen the newest save: the next run would load it and stall.
+                save_error = 'skipped:not_controllable'
             elif reason != 'retro_session_ended':
                 status, saved = await _call(deps, 'save', 'POST', f'sessions/{run.session_id}/save', {})
                 if status == 200 and isinstance(saved, dict):

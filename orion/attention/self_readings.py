@@ -45,6 +45,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Iterable, Mapping
 
 from orion.attention.pe_history_cache import NodePeHistoryCache
+from orion.prediction.signal_history_sql import glossary_channel_for
 from orion.attention.world_first import (
     MEASUREMENT_VALUE_KINDS,
     PREDICTION_NODE_PREFIX,
@@ -57,6 +58,7 @@ from orion.attention.world_first import (
     source_kind_for_node,
 )
 from orion.schemas.attention_candidate import AttentionCandidateV1
+from orion.substrate.calm_band import has_calm_band
 from orion.schemas.self_reading import (
     SELF_READINGS_MAX_CHARS,
     SelfReadingsBlockV1,
@@ -72,7 +74,7 @@ TRIGGER_RATE_WINDOW = timedelta(hours=1)
 # Fewer real firings than this in 7 days: "more than usual" has nothing to stand on.
 TRIGGER_MIN_FIRES_7D = 5
 
-_PERCENTILE_KINDS = frozenset({"level", "count", "surprise_excess"})
+_PERCENTILE_KINDS = frozenset({"level", "count", "surprise_excess", "scene_change_excess"})
 _RATE_KINDS = frozenset({"trigger", "binary"})
 # Same set world-first attention judges by; everything else (placeholder, bucket,
 # or no glossary entry at all) is never read as a size.
@@ -91,8 +93,6 @@ def node_prediction_error_is_measurement(node_id: str) -> bool:
 # is decided by the glossary's prompt_sites, and an unlisted node falls back to its short name.
 # Units go on the reading (schema), not in the line: the line's scale is the 0-10 score.
 _WORDS: dict[str, tuple[str, str]] = {
-    "node:substrate.biometrics": ("how much my machines' load readings are moving", "share of a 0.30 swing"),
-    "node:substrate.execution": ("surprise in how my task execution is going", "clipped z / 3"),
     "node:substrate.cabinet": ("my cabinet's warming alarm", "firings in the last hour"),
     "node:substrate.strain": ("news that I am under strain (heat or a GPU backlog)", "news events in the last hour"),
     "node:prediction.room": ("how much my office's temperature is surprising my own forecast",
@@ -101,7 +101,72 @@ _WORDS: dict[str, tuple[str, str]] = {
                              "surprise z-score / 3, last 30 min"),
     "node:prediction.chat_turn": ("how much my recent chat turns surprised my own bets about them",
                                   "surprise z-score / 3, last 30 min"),
+    # Successor of node:substrate.biometrics (2026-11-18, #3575). The room joint is a world
+    # source, so self-readings (body only) never render it.
+    "node:prediction.body_joint": ("how much my machines, cabinet and closet together are surprising my own forecast",
+                                   "joint surprise z-score / 3, last 30 min"),
 }
+
+# --- Dated marker: what the prediction-error lane holds now (PE retire Patch 3) ---------------
+# For 14 days after the cutover the block carries one line telling Orion that the two cameras and
+# the three alarms left its prediction-error lane (design rev 4, "Dated marker for Orion"). The node
+# list is generated from the glossary (every node-qualified ``channel: prediction_error`` entry with
+# a measurement value_kind), so it cannot drift from what the readers actually treat as a
+# prediction error. After the window it drops; the glossary keeps each node's "until" note.
+PE_LANE_CUTOVER_DATE = datetime(2026, 11, 24, tzinfo=timezone.utc)
+PE_LANE_MARKER_DAYS = 14
+# Display order for the names; membership comes from the glossary.
+_PE_LANE_ORDER = ("room", "body", "room_joint", "body_joint", "chat_turn", "street_rhythm")
+
+
+def prediction_error_lane_nodes() -> list[str]:
+    """Node ids whose glossary entry is a measured prediction error (the lane after cutover).
+    An unreadable glossary yields []."""
+    try:
+        from orion.field.channel_glossary import load_glossary
+
+        entries = load_glossary()["entries"]
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("self_readings_glossary_unreadable err=%s", exc)
+        return []
+    out: list[str] = []
+    for entry in entries:
+        if not entry.node or entry.channel != "prediction_error":
+            continue
+        if dict(entry.semantics).get("value_kind") not in MEASUREMENT_VALUE_KINDS:
+            continue
+        if entry.node not in out:
+            out.append(entry.node)
+    return out
+
+
+def _lane_name(node_id: str) -> str:
+    for prefix in ("node:prediction.", SUBSTRATE_NODE_PREFIX, "node:"):
+        if node_id.startswith(prefix):
+            return node_id[len(prefix):]
+    return node_id
+
+
+def pe_lane_marker_line(now: datetime) -> str | None:
+    """The dated marker line while it is due (cutover .. cutover + 14 days), else None."""
+    now = _aware(now)
+    if not (PE_LANE_CUTOVER_DATE <= now < PE_LANE_CUTOVER_DATE + timedelta(days=PE_LANE_MARKER_DAYS)):
+        return None
+    from orion.schemas.attention_candidate import SHADOW_NODE_IDS
+
+    nodes = prediction_error_lane_nodes()
+    if not nodes:
+        return None
+    rank = {name: i for i, name in enumerate(_PE_LANE_ORDER)}
+    nodes.sort(key=lambda n: (rank.get(_lane_name(n), len(rank)), _lane_name(n)))
+    # A shadow node is recorded but not yet attended: say so, so the line does not promise Orion a
+    # signal its attention cannot see yet.
+    names = [_lane_name(n) + (" (recorded, not yet attended)" if n in SHADOW_NODE_IDS else "") for n in nodes]
+    return (
+        f"Since {PE_LANE_CUTOVER_DATE:%Y-%m-%d}, my prediction-error lane holds only forecast misses "
+        f"({', '.join(names)}). Camera change and alarms are separate signals now."
+    )
+
 
 _STATE_WORDS = {
     "no_reading": "no reading",
@@ -147,7 +212,7 @@ def short_name(node_id: str) -> str:
 
 
 def prompt_reaching_nodes() -> list[str]:
-    """Body nodes whose glossary prediction_error entry declares this module's prompt site.
+    """Body nodes whose glossary entry (prediction_error, or alarm) declares this module's prompt site.
 
     An unreadable glossary yields [] (render nothing) and is not cached."""
     global _NODES_CACHE
@@ -162,7 +227,9 @@ def prompt_reaching_nodes() -> list[str]:
         return []
     out: list[str] = []
     for entry in entries:
-        if entry.channel != "prediction_error" or not entry.node:
+        # Each node is described under its own channel: prediction_error, or alarm for the
+        # three alarms (PE retire Patch 2).
+        if not entry.node or entry.channel != glossary_channel_for(entry.node):
             continue
         sem = dict(entry.semantics)
         sites = sem.get("prompt_sites") or ()
@@ -337,14 +404,18 @@ def _reading(cache, node_id, mags, current, now, *, sustain: bool = True) -> Sel
 
     ref_kind = "alarm" if is_alarm_node(node_id) else "pe"
     ref = f"{ref_kind}:{name}@{_z(ref_ts)}" if ref_ts is not None else ""
+    # An alarm's rows live in substrate_node_signal_history (PE retire Patch 2).
+    from orion.prediction.signal_history_sql import history_table_for
+
+    table = history_table_for(node_id)
     if observed_at is None:
         source_ref = ""
     elif is_rate:
         start = now - TRIGGER_RATE_WINDOW
-        source_ref = (f"{HISTORY_TABLE}:{node_id} off->on transitions with observed_at in "
+        source_ref = (f"{table}:{node_id} off->on transitions with observed_at in "
                       f"({start.isoformat()}, {now.isoformat()}]; last write {_aware(observed_at).isoformat()}")
     else:
-        source_ref = f"{HISTORY_TABLE}:{node_id}@{_aware(observed_at).isoformat()}"
+        source_ref = f"{table}:{node_id}@{_aware(observed_at).isoformat()}"
     reading = SelfReadingV1(
         source_id=node_id,
         label=label,
@@ -378,6 +449,10 @@ def _base_line(r: SelfReadingV1) -> str:
         n = int(r.value)
         return (f"{r.label}: {r.score_0_10}/10 for me (went off {n} time{'s' if n != 1 else ''} in the "
                 f"last hour; more than in {pct}% of my hours this week{trend}) [{r.ref}]")
+    if has_calm_band(r.source_id):
+        # #3917: this node's percentile is against its calm theory, not its own week.
+        return (f"{r.label}: {r.score_0_10}/10 for me (now {r.value:.2f}; higher than "
+                f"{pct}% of calm, well-predicted stretches{trend}) [{r.ref}]")
     return (f"{r.label}: {r.score_0_10}/10 for me (now {r.value:.2f}; higher than "
             f"{pct}% of my last 7 days{trend}) [{r.ref}]")
 
@@ -395,8 +470,23 @@ def render_self_readings(
     readings: list[SelfReadingV1], *, now: datetime,
     max_shown: int = MAX_SHOWN, max_chars: int = SELF_READINGS_MAX_CHARS,
 ) -> SelfReadingsBlockV1:
-    """The block stance_react / reverie see. ``text`` is "" unless a reading is unusual."""
-    now = _aware(now)
+    """The block stance_react / reverie see. ``text`` is "" unless a reading is unusual, except
+    that for 14 days after the PE lane cutover it carries the dated marker line
+    (``pe_lane_marker_line``) whatever the readings say."""
+    block = _render_readings(readings, now=_aware(now), max_shown=max_shown, max_chars=max_chars)
+    marker = pe_lane_marker_line(now)
+    if not marker:
+        return block
+    text = f"{block.text}\n{marker}" if block.text else marker
+    if len(text) > max_chars:
+        # The readings win: a marker that does not fit is left out, never a cut reading.
+        return block
+    return block.model_copy(update={"text": text})
+
+
+def _render_readings(
+    readings: list[SelfReadingV1], *, now: datetime, max_shown: int, max_chars: int,
+) -> SelfReadingsBlockV1:
     if not readings:
         return SelfReadingsBlockV1(rendered_at=now, skip_reason="no_history")
     unusual = sorted(

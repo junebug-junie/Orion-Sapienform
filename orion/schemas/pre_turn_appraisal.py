@@ -20,6 +20,19 @@ class TurnWindowMessageV1(BaseModel):
     # into the harness RECENT CONVERSATION block (orion/harness/prefix.py) so
     # the motor can tell order and elapsed time apart.
     at: datetime | None = None
+    # True when this line came from one of Juniper's other browser sessions
+    # (the cross-chat blend, 2026-12-13-hub-cross-chat-blend design). The Hub
+    # marks it; build_turn_window copies it; format_recent_turns renders the
+    # words "other chat" and changes the block header. Declared here because
+    # this model forbids unknown fields. None means "not marked" -- never
+    # invented.
+    other_chat: bool | None = None
+    # Hub runs one chat turn per compute lane at once (Hub scripts/turn_lanes.py). True on
+    # Juniper's message while another of Orion's turns is still answering it, so this turn
+    # knows an answer is on its way. Rendered by format_recent_turns.
+    still_answering: bool | None = None
+    # On a reply that landed after other messages: how the message it answers starts.
+    answers: str | None = None
 
     @model_serializer(mode="wrap")
     def _omit_unknown_at(self, handler):  # type: ignore[no-untyped-def]
@@ -27,9 +40,17 @@ class TurnWindowMessageV1(BaseModel):
         # `at` when it is None keeps payloads that carry no timestamp (every
         # pre-turn appraisal request) byte-identical to before this field
         # existed, so an un-rebuilt consumer never sees a key it would reject.
+        # Same rule for other_chat: omitted when false/None, so an
+        # un-rebuilt consumer never sees the new key at all.
         data = handler(self)
-        if isinstance(data, dict) and data.get("at") is None:
-            data.pop("at", None)
+        if isinstance(data, dict):
+            if data.get("at") is None:
+                data.pop("at", None)
+            if not data.get("other_chat"):
+                data.pop("other_chat", None)
+            for key in ("still_answering", "answers"):
+                if not data.get(key):
+                    data.pop(key, None)
         return data
 
 

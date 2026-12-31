@@ -1,0 +1,11 @@
+# GPU hosts (circe, atlas, hecate). Installed by scripts/ops/gpu_driver_apt_hold.py install
+# (runbook docs/runbooks/2026-12-05-gpu-driver-apt-hold.md).
+# Prints CRITICAL to journald when /var/run/reboot-required is set for NVIDIA/kernel packages
+# (or nvidia-smi is broken / NVRM vs userspace mismatch). Never reboots.
+[Unit]
+Description=Orion: check GPU host for pending NVIDIA/kernel reboot
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/orion-gpu-driver-apt-hold check

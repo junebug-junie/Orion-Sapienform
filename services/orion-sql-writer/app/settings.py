@@ -10,6 +10,15 @@ import logging
 logger = logging.getLogger("sql-writer.settings")
 
 DEFAULT_ROUTE_MAP: dict[str, str] = {
+    "town.sim.scene.resolved.v1": "TownSimSceneSQL",
+    "town.sim.prediction.scored.v1": "TownSimPredictionSQL",
+    # Body car Phase 4 (app/physical_body_persist.py): outcome -> embodied_action,
+    # state with change_kind -> embodied_body_event, then a stored ack to the Pi.
+    "physical_body.outcome.v1": "EmbodiedActionSQL",
+    "physical_body.state.v1": "EmbodiedBodyEventSQL",
+    # Free roam (app/body_roam_persist.py): a stored stretch of driving (acked to the Pi), and a planner decision.
+    "physical_body.roam_segment.v1": "EmbodiedRoamSegmentSQL",
+    "body_roam.decision.v1": "BodyRoamDecisionSQL",
     "collapse.mirror": "CollapseMirror",
     "collapse.mirror.entry.v2": "CollapseMirror",
     "metacog.entry.v1": "MetacogEntry",
@@ -46,7 +55,13 @@ DEFAULT_ROUTE_MAP: dict[str, str] = {
     "energy.importer.status.v1": "EnergyImporterStatusSQL",
     "biometrics.induction.v1": "BiometricsInductionSQL",
     "causal.geometry.snapshot.v1": "CausalGeometrySnapshotSQL",
+    "causal.geometry.snapshot.v2": "CausalGeometrySnapshotV2SQL",
+    "causal.geometry.structure.v1": "WholeBodyStructureSQL",
     "bus.traffic.rollup.v1": "BusTrafficRollupSQL",
+    "bus.tract.batch.v1": "BusTractSQL",
+    "mind.atlas.batch.v1": "MindAtlasWindowSQL",
+    "heartbeat.seat.rollup.v1": "HeartbeatSeatRollupSQL",
+    "memory.field_goals.proposed.v1": "FieldGoalEpisodeSQL",
     "spark.telemetry": "SparkTelemetrySQL",
     "spark.state.snapshot.v1": "SparkTelemetrySQL",
     "cognition.trace": "CognitionTraceSQL",
@@ -74,6 +89,19 @@ DEFAULT_ROUTE_MAP: dict[str, str] = {
     "physiology.state.v1": "PhysiologyStateSQL",
     # Body economy Patch C1: one row per shadow bid decision (durable-runs POST /physiology/bid).
     "physiology.want.decision.v1": "WantLedgerSQL",
+    # Docker door record mirror (safe-sandbox A2) + live host_reach census (D3).
+    "docker.door.call.v1": "OrionDockerCallSQL",
+    "harness.run.step.v1": "OrionTurnStepSQL",
+    "host.reach.census.v1": "OrionHostReachCensusSQL",
+    # One row per substrate ladder watch run (host cron), for Orion to read.
+    "ladder.watch.run.v1": "LadderWatchRunSQL",
+    "orion.project.v1": "OrionProjectSQL",
+    "orion.project_idea.v1": "OrionProjectIdeaSQL",
+    "orion.project_choice.v1": "OrionProjectChoiceSQL",
+    # Orion's wants (issue #4693): dig want, insert-only orion_want_event.
+    "orion.want.v1": "OrionWantEventSQL",
+    # Orion's word on one touch of a want they hold (life of a want, 2026-12-24): insert-only orion_want_touch_mark.
+    "orion.want.touch_mark.v1": "OrionWantTouchMarkSQL",
     # Per-call token ledger (2026-10-29): one row per LLM call (llm-gateway, harness relay).
     "llm.call.usage.v1": "LlmCallUsageSQL",
     # Claude's tools in Hub chat (Patch 1b): one row per phase of each tool call (governor broker).
@@ -81,7 +109,6 @@ DEFAULT_ROUTE_MAP: dict[str, str] = {
     "transport_baseline.hourly.v1": "TransportBaselineHourlySQL",
     "self_signal.hour.v1": "SelfSignalHourSQL",
     "self_signal.outcome_association.v1": "SelfSignalOutcomeAssociationSQL",
-    "field_channel_anomaly.score.v1": "FieldChannelAnomalyScoreSQL",
     "chat_stance.belief.write.v1": "ChatStanceBeliefLogSQL",
     "self_concept.history.write.v1": "SelfConceptHistorySQL",
     "personality.naming.v1": "DispositionNamingSQL",
@@ -144,6 +171,20 @@ class Settings(BaseSettings):
     orion_bus_enabled: bool = Field(True, alias="ORION_BUS_ENABLED")
     orion_bus_enforce_catalog: bool = Field(False, alias="ORION_BUS_ENFORCE_CATALOG")
     orion_bus_url: str = Field("redis://100.92.216.81:6379/0", alias="ORION_BUS_URL")
+    # #3920: gpu_pool_events is written from the durable stream the pool XADDs every event to, read
+    # through a consumer group (app/durable_stream_intake.py). Pub/sub kept nothing while this service
+    # restarted, so every rebuild lost ~20 s of pool events. ON: the pub/sub subscription to
+    # orion:gpu_pool:event is dropped (one source, no double intake). OFF: back to pub/sub.
+    gpu_pool_event_stream_enabled: bool = Field(True, alias="SQL_WRITER_GPU_POOL_EVENT_STREAM_ENABLED")
+    gpu_pool_event_stream_key: str = Field("orion:stream:gpu_pool:event", alias="SQL_WRITER_GPU_POOL_EVENT_STREAM_KEY")
+    gpu_pool_event_stream_group: str = Field("cg:sql-writer", alias="SQL_WRITER_GPU_POOL_EVENT_STREAM_GROUP")
+    gpu_pool_event_stream_dlq: str = Field("orion:stream:gpu_pool:event:dlq",
+                                           alias="SQL_WRITER_GPU_POOL_EVENT_STREAM_DLQ")
+    # An entry that cannot be written (row AND bus_fallback_log write failed: Postgres down) is
+    # retried until it is this old, then dead-lettered. By age, so a long Postgres outage is waited
+    # out, not dead-lettered; 12 h sits inside the stream's ~1 day MAXLEN horizon.
+    gpu_pool_event_stream_dlq_after_sec: float = Field(43200.0, gt=0,
+                                                       alias="SQL_WRITER_GPU_POOL_EVENT_STREAM_DLQ_AFTER_SEC")
 
     # Chassis
     heartbeat_interval_sec: float = Field(10.0, alias="ORION_HEARTBEAT_INTERVAL_SEC")
@@ -212,7 +253,8 @@ class Settings(BaseSettings):
             "orion:curiosity:peer:brief",
             "orion:curiosity:supervisor:reading",
             "orion:durable:run:state",
-            "orion:gpu_pool:event",
+            # orion:gpu_pool:event is NOT here: it is read from its durable stream (#3920,
+            # gpu_pool_event_stream_* below). Pub/sub only when that stream intake is off.
             "orion:gpu_pool:state",
             "orion:physiology:state",
             "orion:physiology:want:decision",
@@ -221,7 +263,6 @@ class Settings(BaseSettings):
             "orion:equilibrium:transport_baseline:hourly",
             "orion:equilibrium:self_signal:hour",
             "orion:equilibrium:self_signal:outcome_association",
-            "orion:field_channel:anomaly_score",
             "orion:chat_stance:belief:write",
             "orion:self_concept:history:write",
             "orion:personality:naming",
@@ -255,12 +296,24 @@ class Settings(BaseSettings):
             "orion:chat:history:spark_meta:patch",
             "orion:autonomy:action:outcome",
             "orion:causal_geometry:snapshot",
+            "orion:causal_geometry:structure",
             "orion:bus:traffic:rollup",
+            "orion:bus:tract",
+            "orion:mind_atlas:batch",
+            "orion:heartbeat:seat:rollup",
+            "orion:memory:goals:proposed",
             "orion:substrate:dev_economics_ledger",
-            "orion:substrate:doc_semantic_drift","orion:substrate:juniper_affective_state",
+            "orion:substrate:doc_semantic_drift",
+            "orion:substrate:juniper_affective_state",
             "orion:affectgpt:assessment",
             "orion:vision:crops:sql-write",
             "orion:vision:unresolved:sql-write",
+            "orion:town:sim:scene:resolved",
+            "orion:town:sim:prediction:scored",
+            "orion:physical_body:outcome",
+            "orion:physical_body:state",
+            "orion:physical_body:roam:segment",
+            "orion:body_roam:decision",
         ],
         alias="SQL_WRITER_SUBSCRIBE_CHANNELS"
     )
@@ -345,8 +398,9 @@ class Settings(BaseSettings):
     grammar_events_retention_days: int = Field(3, alias="GRAMMAR_EVENTS_RETENTION_DAYS")
     # batch_size 5000->1000, max_batches 20->100 (2026-08-19, live-verified): with the
     # new created_at index, the SELECT half of the batched DELETE is fast (~13ms for
-    # 5000 rows), but the DELETE itself still needs one primary-key-index lookup per
-    # matched row to actually remove it -- on grammar_events (8 indexes, 16GB, poorly
+    # 5000 rows), but the DELETE itself then needed one primary-key-index lookup per
+    # matched row to actually remove it (gone since 2026-12-30: rows are deleted by address,
+    # and the new cost per row is not measured yet) -- on grammar_events (8 indexes, 16GB, poorly
     # cached at this scale) that's real random I/O, observed at ~4.1ms/row under load
     # (EXPLAIN ANALYZE: a real 5000-row DELETE took 20.6s, well past the 10s grammar
     # statement timeout). 1000 rows/batch leaves real margin under that timeout; 100
@@ -514,6 +568,10 @@ class Settings(BaseSettings):
     # loop above posts no second want for a card that bid. shadow: the behaviour before 4b (open first, shadow
     # want after). The daily ask caps stay a hard ceiling either way.
     orion_physiology_bid_camera_asks: str = Field("on", alias="ORION_PHYSIOLOGY_BID_CAMERA_ASKS")
+    # Issue #3381 (app/ask_bind.py): a held camera ask opens anyway when its rule (face, sighting, vehicle, ...) has
+    # under 2% of the family's asks opened over the rolling week, so a rule ranked below the family mean keeps being
+    # graded instead of starving. false: a held ask stays held (the behaviour before #3381).
+    orion_camera_ask_rule_floor_enabled: bool = Field(True, alias="ORION_CAMERA_ASK_RULE_FLOOR_ENABLED")
     # Re-identification line: body cosine to the nearest same-kind centroid
     # (any time, anywhere) needed to count as the same individual. 0.90 since
     # 2026-10-16 (docs/superpowers/specs/2026-10-16-vision-body-match-proposal.md):
@@ -548,6 +606,13 @@ class Settings(BaseSettings):
     # office camera (cam0) stays out: a person at a desk sits still for hours.
     # Same rule as orion-vision-window's WINDOW_STATIONARY_STREAMS. Empty = none.
     vision_stationary_streams: str = Field("walkway,doorbell", alias="VISION_STATIONARY_STREAMS")
+    # Room cameras (2026-11-24, #3614): their own, longer hold; a gap always
+    # ends a run and a crop with a face starts a new one, so Juniper sitting
+    # still never leaves her seat marked as a prop. Live 11-15..16 a pile of
+    # office boxes read as a person in one box for 4-5 h; real people held one
+    # box for at most 22 min. Same keys as orion-vision-window. Empty = none.
+    vision_stationary_room_streams: str = Field("cam0", alias="VISION_STATIONARY_ROOM_STREAMS")
+    vision_stationary_room_min_sec: float = Field(7200.0, alias="VISION_STATIONARY_ROOM_MIN_SEC")
     # Two observations of one individual this close together are one sighting.
     vision_individuals_merge_gap_sec: float = Field(60.0, alias="VISION_INDIVIDUALS_MERGE_GAP_SEC")
     # Rows read per stream per tick; the cursor carries the rest to the next tick.
@@ -588,11 +653,31 @@ class Settings(BaseSettings):
     # age Juniper gave (child / adult) when the cluster's stored vectors confidently
     # read as the other band. Removes candidates only; off on cameras with a prior.
     vision_person_age_veto_enabled: bool = Field(True, alias="VISION_PERSON_AGE_VETO_ENABLED")
+    # Stroller / dog next to the person drops a guess its album says is unlikely
+    # (docs/superpowers/specs/2026-11-24-walkway-clue-evidence-design.md, patch 3).
+    vision_person_clue_veto_enabled: bool = Field(True, alias="VISION_PERSON_CLUE_VETO_ENABLED")
+    # Somebody in street clothes is not asked about as a person who wears a work uniform in their album, and
+    # the other way round (orion/vision/uniform_read.py). Drops or weakens a guess only; never names anyone.
+    vision_person_uniform_veto_enabled: bool = Field(True, alias="VISION_PERSON_UNIFORM_VETO_ENABLED")
+    # Each picture Juniper confirmed is the named person (a "same" picture verdict,
+    # e.g. "Yes, that's X" on a walkway story card) teaches the person model as a
+    # positive example, even when its group looks like two people. False = only
+    # whole named groups teach positives; existing picture_same rows are revoked.
+    vision_person_picture_same_positives: bool = Field(True, alias="VISION_PERSON_PICTURE_SAME_POSITIVES")
     # The person model runs inside the individuals tick at most this often.
     vision_person_model_interval_sec: float = Field(600.0, alias="VISION_PERSON_MODEL_INTERVAL_SEC")
     # Comma list of crop labels the retention prune never deletes (labelled
     # examples for person learning). "0" or empty = prune every label.
     vision_crop_retention_keep_labels: str = Field("person", alias="VISION_CROP_RETENTION_KEEP_LABELS")
+    # Deleting saved pictures (issue #5753; app/vision_saved_delete.py). false = Hub's Delete button says it
+    # is off, and nothing expires.
+    vision_saved_pictures_delete_enabled: bool = Field(True, alias="VISION_SAVED_PICTURES_DELETE_ENABLED")
+    # How long orion-vision-host may take to confirm one batch of files (at most 500). No answer = nothing
+    # deleted from the database.
+    vision_picture_files_delete_timeout_sec: float = Field(30.0, gt=0.0, alias="VISION_PICTURE_FILES_DELETE_TIMEOUT_SEC")
+    # Saved pictures of people nobody named, by camera: "carbon=30" deletes them after 30 days. A camera
+    # that is not listed keeps them (Juniper 2026-10-20). Named = a label, or a live example for the crop.
+    vision_unnamed_person_expiry_days: str = Field("carbon=30", alias="VISION_UNNAMED_PERSON_EXPIRY_DAYS")
     vision_sighting_retention_days: float = Field(90.0, alias="VISION_SIGHTING_RETENTION_DAYS")
     # Zone head counts (the patio; config/vision_zones.yaml presence: true):
     # "present" if a non-stationary box was seen in the zone within this many
@@ -666,7 +751,7 @@ class Settings(BaseSettings):
     vision_office_sessions_enabled: bool = Field(True, alias="VISION_OFFICE_SESSIONS_ENABLED")
     vision_office_sessions_interval_sec: float = Field(60.0, ge=0.0, alias="VISION_OFFICE_SESSIONS_INTERVAL_SEC")
     # Room streams that get sessions (comma-separated presence ids).
-    vision_office_sessions_streams: str = Field("cam0", alias="VISION_OFFICE_SESSIONS_STREAMS")
+    vision_office_sessions_streams: str = Field("cam0,carbon", alias="VISION_OFFICE_SESSIONS_STREAMS")
     # A visit becomes final this long after it ended: longer than VISION_PERSON_MODEL_INTERVAL_SEC,
     # so the person model has guessed every record before "who" is fixed.
     vision_office_sessions_settle_sec: float = Field(660.0, ge=0.0, alias="VISION_OFFICE_SESSIONS_SETTLE_SEC")
@@ -783,12 +868,6 @@ class Settings(BaseSettings):
     # A window the camera watched for less than this fraction of is graded
     # unscorable, not missed.
     vision_rhythm_min_coverage: float = Field(0.8, alias="VISION_RHYTHM_MIN_COVERAGE")
-    # Label subjects (from vision_scene_inventory counts). An arrival is the
-    # first window with count > 0 after at least VISION_RHYTHM_ARRIVAL_GAP_SEC
-    # without one -- a debounced 0 -> >0, so detector flicker is not an arrival.
-    vision_rhythm_labels: str = Field("vehicle,package,mail truck", alias="VISION_RHYTHM_LABELS")
-    vision_rhythm_label_streams: str = Field("walkway", alias="VISION_RHYTHM_LABEL_STREAMS")
-    vision_rhythm_arrival_gap_sec: float = Field(300.0, alias="VISION_RHYTHM_ARRIVAL_GAP_SEC")
     # The expect key (orion:vision:expect:<stream>) is refreshed on its own,
     # cheap clock -- the open-window query and SET/DEL only, no fitting -- so
     # steering starts within this many seconds of a window opening rather
@@ -833,7 +912,8 @@ class Settings(BaseSettings):
     )
     # Per-cycle caps, deliberately much smaller than the startup caps above. Sized from the
     # measured cost of a delete on these tables (~4.1 ms/row on grammar_events: one
-    # primary-key lookup per row across 8 indexes, poorly cached at this scale).
+    # primary-key lookup per row across 8 indexes, poorly cached at this scale). That lookup
+    # is gone since 2026-12-30, so the sums below are from before; measure before retuning.
     #
     #   12,000 rows/cycle (3 batches x 1000 x 4 tables)
     #   effective period ~109s, NOT 60s: the loop sleeps `interval` and THEN works, so the
@@ -925,6 +1005,10 @@ class Settings(BaseSettings):
     # Act downstream use (app/act_downstream_use.py, body economy weight source (a)): per act,
     # was its output cited by a later decision within 72 h. 0 disables (no rows, no weights).
     act_downstream_use_interval_sec: float = Field(900.0, alias="ACT_DOWNSTREAM_USE_INTERVAL_SEC")
+    # Goal episode verdicts (act consequence bets Patch 2, #3953; app/field_goal_verdict.py): once every act that
+    # served a goal episode settled, write completed / failed / void and the target's failure discount on the
+    # field_goal_episode row. 0 disables (no verdicts; the goal producer then reads no discount).
+    field_goal_verdict_interval_sec: float = Field(60.0, alias="FIELD_GOAL_VERDICT_INTERVAL_SEC")
     # Rung 3 (thinking architecture, "bind the winner to action"): stamp an act's workspace_ref with
     # the world-first winner it answers (orion/grammar/act_ledger.py ACT_ANSWERS_WORKSPACE_REFS) and,
     # at close, write Orion's own non-final `acted` verdict on that loop (attention_loop_outcome,
@@ -934,14 +1018,65 @@ class Settings(BaseSettings):
     # wh_gpu_by_host / usd / heat_c_by_host / basis on close from the act's GPU leases, per-card watts
     # and the host's chassis watts (orion/grammar/act_energy_fill.py).
     sql_writer_act_energy_cost_enabled: bool = Field(True, alias="SQL_WRITER_ACT_ENERGY_COST_ENABLED")
+    # Outreach act predicted = Juniper's reply base rate for that time of day (orion/grammar/reply_base_rate.py).
+    sql_writer_act_reply_base_rate_enabled: bool = Field(True, alias="SQL_WRITER_ACT_REPLY_BASE_RATE_ENABLED")
+    # Body car SHADOW (Phase 4 spec section 4.4): graded traverse closes update act:traverse only when on. Shipped off
+    # by the parent spec's lock (orion/grammar/act_ledger.py configure_body_traverse_posterior).
+    orion_body_traverse_posterior: bool = Field(False, alias="ORION_BODY_TRAVERSE_POSTERIOR")
+    # How old the newest broadcast row may be when a car act stamps the session hold.
+    # A stored ceiling. The bind does not compute a median. Default 360 covers the
+    # slow broadcast gaps in issue #3456 and still refuses a log that has been dead for hours.
+    attention_world_body_stamp_max_age_sec: float = Field(
+        360.0, gt=0, alias="ATTENTION_WORLD_BODY_STAMP_MAX_AGE_SEC"
+    )
+
+    @property
+    def route_map_degraded(self) -> bool:
+        """True when the env route map was unreadable and the defaults are in use.
+
+        Boot coverage checks must not inspect ``route_map`` alone in that case:
+        they would pass against defaults while every live override is gone.
+        """
+        self.route_map  # ensure parse + warn ran once
+        return bool(getattr(self, "_route_map_degraded", False))
 
     @property
     def route_map(self) -> dict[str, str]:
+        raw = self.sql_writer_route_map_json
         try:
-            overrides = json.loads(self.sql_writer_route_map_json)
+            overrides = json.loads(raw)
         except Exception:
-            overrides = {}
+            self._mark_route_map_degraded(
+                "sql_writer_route_map_unreadable using DEFAULT_ROUTE_MAP only len=%s",
+                len(raw),
+            )
+            return dict(DEFAULT_ROUTE_MAP)
+        if not isinstance(overrides, dict):
+            self._mark_route_map_degraded(
+                "sql_writer_route_map_not_object using DEFAULT_ROUTE_MAP only type=%s",
+                type(overrides).__name__,
+            )
+            return dict(DEFAULT_ROUTE_MAP)
+        object.__setattr__(self, "_route_map_degraded", False)
         return {**DEFAULT_ROUTE_MAP, **overrides}
+
+    def _mark_route_map_degraded(self, message: str, *args: object) -> None:
+        """Log a bad route map once and flag boot/health as degraded.
+
+        ``route_map`` runs on every envelope. A warning per envelope would
+        hide the line. This does not raise: a mangled map must not take the
+        writer down. The same choice is in ``app/route_coverage.py``.
+        """
+        object.__setattr__(self, "_route_map_degraded", True)
+        if getattr(self, "_route_map_warned", False):
+            return
+        object.__setattr__(self, "_route_map_warned", True)
+        logger.warning(message, *args)
+
+    @property
+    def effective_stream_channels(self) -> list[str]:
+        """Redis Streams this writer reads through a consumer group (not pub/sub). #3920."""
+        return [self.gpu_pool_event_stream_key] if self.gpu_pool_event_stream_enabled else []
 
     @property
     def effective_subscribe_channels(self) -> list[str]:
@@ -1064,8 +1199,12 @@ class Settings(BaseSettings):
         # route with no feature toggle; SQL_WRITER_SUBSCRIBE_CHANNELS replaces).
         if "orion:durable:run:state" not in channels:
             channels.append("orion:durable:run:state")
-        # Same guarantee, same reason (gpu_pool.event.v1 is a code-default route).
-        if "orion:gpu_pool:event" not in channels:
+        # gpu_pool.event.v1 is a code-default route. With the durable stream intake on (#3920) the
+        # pub/sub channel is REMOVED even when a stale operator .env still lists it: two intakes
+        # would only race the same rows. Off: the old guarantee, pub/sub is always subscribed.
+        if self.gpu_pool_event_stream_enabled:
+            channels = [c for c in channels if c != "orion:gpu_pool:event"]
+        elif "orion:gpu_pool:event" not in channels:
             channels.append("orion:gpu_pool:event")
         if "orion:gpu_pool:state" not in channels:
             channels.append("orion:gpu_pool:state")
@@ -1077,10 +1216,53 @@ class Settings(BaseSettings):
         # without the channel want_ledger stays empty while /physiology/bid looks healthy).
         if "orion:physiology:want:decision" not in channels:
             channels.append("orion:physiology:want:decision")
+        # Docker door record mirror + turn steps (safe-sandbox A2). SQL_WRITER_SUBSCRIBE_CHANNELS
+        # replaces rather than merges, so force-append for a stale operator .env.
+        if "orion:record:docker_call" not in channels:
+            channels.append("orion:record:docker_call")
+        if "orion:harness:run:step" not in channels:
+            channels.append("orion:harness:run:step")
+        if "orion:record:host_reach_census" not in channels:
+            channels.append("orion:record:host_reach_census")
+        if "orion:record:ladder_watch_run" not in channels:
+            channels.append("orion:record:ladder_watch_run")
+        if "orion:dig:project" not in channels:
+            channels.append("orion:dig:project")
+        for project_channel in ("orion:dig:project_idea", "orion:dig:project_choice"):
+            if project_channel not in channels:
+                channels.append(project_channel)
+        # Same guarantee, same reason (body car Phase 4: physical_body.* are code-default routes;
+        # without the channels the Pi outbox never gets a stored ack and republishes forever).
+        # Free roam (2026-12-25): the same guarantee for roam segments (the Pi waits for the ack) and decisions.
+        for body_channel in ("orion:physical_body:outcome", "orion:physical_body:state",
+                             "orion:physical_body:roam:segment", "orion:body_roam:decision"):
+            if body_channel not in channels:
+                channels.append(body_channel)
+        # Living memory: a stale .env still stores what a reply used, what Orion holds and which marks they voided.
+        for living_memory_channel in ("orion:memory:use_reading", "orion:dig:memory_hold", "orion:dig:memory_mark_void"):
+            if living_memory_channel not in channels:
+                channels.append(living_memory_channel)
+        if "orion:dig:want" not in channels:
+            channels.append("orion:dig:want")
+        if "orion:dig:want:touch" not in channels:
+            channels.append("orion:dig:want:touch")
         # Same guarantee, same reason (llm.call.usage.v1 is a code-default route; without the
         # channel llm_call_usage stays empty while the gateway publishes).
         if "orion:llm:call:usage" not in channels:
             channels.append("orion:llm:call:usage")
+        # Same guarantee, same reason (memory.field_goals.proposed.v1 is a code-default route,
+        # #3924; without the channel field_goal_episode stays empty while the attention
+        # runtime keeps proposing goals).
+        if "orion:memory:goals:proposed" not in channels:
+            channels.append("orion:memory:goals:proposed")
+        # Thought-path batches (mind atlas Patch 1, PR #4942). The env list
+        # replaces this default, so a stale operator .env still subscribes.
+        if "orion:bus:tract" not in channels:
+            channels.append("orion:bus:tract")
+        # Mind atlas windows, 5-minute contacts, and path enrichment (Patch 2,
+        # PR #4942). The env list replaces this default, so a stale .env still subscribes.
+        if "orion:mind_atlas:batch" not in channels:
+            channels.append("orion:mind_atlas:batch")
         # Same guarantee, same reason (claude.tool.call.v1 is a code-default route; without the channel
         # claude_tool_call_log stays empty while the broker publishes and Hub's audit reads nothing).
         if "orion:claude:tool:audit" not in channels:
@@ -1097,11 +1279,6 @@ class Settings(BaseSettings):
         ):
             if self_signal_channel not in channels:
                 channels.append(self_signal_channel)
-        # Same guarantee, same reason (field_channel_anomaly.score.v1 is a
-        # code-default route; the full score distribution is the calibration
-        # data for the telemetry_anomaly trigger threshold).
-        if "orion:field_channel:anomaly_score" not in channels:
-            channels.append("orion:field_channel:anomaly_score")
         # Same guarantee, same reason: walkway camera routes are code
         # defaults with no feature toggle.
         for walkway_channel in ("orion:vision:crops:sql-write", "orion:vision:unresolved:sql-write"):
@@ -1162,8 +1339,8 @@ class Settings(BaseSettings):
 
     # DB
     # Ensure default matches prod environment (Postgres), not SQLite.
-    postgres_uri: str = Field("postgresql://postgres:postgres@orion-athena-sql-db:5432/conjourney", alias="POSTGRES_URI")
-    database_url: str = Field("postgresql://postgres:postgres@orion-athena-sql-db:5432/conjourney", alias="DATABASE_URL")
+    postgres_uri: str = Field("postgresql://orion_sql_writer:@orion-athena-sql-db:5432/conjourney", alias="POSTGRES_URI")
+    database_url: str = Field("postgresql://orion_sql_writer:@orion-athena-sql-db:5432/conjourney", alias="DATABASE_URL")
 
     class Config:
         env_file = ".env"

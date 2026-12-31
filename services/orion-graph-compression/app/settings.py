@@ -29,14 +29,10 @@ class Settings(BaseSettings):
     channel_substrate_mutation_pressure: str = Field(
         "orion:substrate:mutation:pressure", alias="CHANNEL_SUBSTRATE_MUTATION_PRESSURE"
     )
-    llm_gateway_bus_channel: str = Field(
-        "orion:exec:request:LLMGatewayService", alias="LLM_GATEWAY_BUS_CHANNEL"
-    )
-    enable_llm_summaries: bool = Field(True, alias="ENABLE_LLM_SUMMARIES")
 
     # Postgres
     postgres_uri: str = Field(
-        "postgresql://postgres:postgres@orion-athena-sql-db:5432/conjourney",
+        "postgresql://orion_graph_compression:@orion-athena-sql-db:5432/conjourney",
         alias="POSTGRES_URI",
     )
 
@@ -66,8 +62,6 @@ class Settings(BaseSettings):
     # Worker tuning
     compression_poll_interval_sec: float = Field(300.0, alias="COMPRESSION_POLL_INTERVAL_SEC")
     compression_batch_size: int = Field(10, alias="COMPRESSION_BATCH_SIZE")
-    compression_max_tokens_per_summary: int = Field(200, alias="COMPRESSION_MAX_TOKENS_PER_SUMMARY")
-    compression_llm_budget_per_tick: int = Field(5000, alias="COMPRESSION_LLM_BUDGET_PER_TICK")
     compression_max_age_sec: int = Field(86400, alias="COMPRESSION_MAX_AGE_SEC")
     enable_compression_runtime: bool = Field(True, alias="ENABLE_COMPRESSION_RUNTIME")
     compression_policy_path: str = Field(

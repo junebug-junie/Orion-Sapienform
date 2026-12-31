@@ -23,6 +23,9 @@ into an episode over time:
               episode, never advances the calm clock, and resets it. An episode
               that stays unknown for ``silent_close_sec`` closes as
               ``went_silent`` -- explicitly NOT a recovery.
+- **retired** the signal's node was retired (``close_retired``): its episode
+              closes on the next poll with ``close_reason="retired"``, never
+              opens again, and is not a recovery either.
 
 Hysteresis (both directions, read from 7 days of live history -- PR report):
 
@@ -99,7 +102,14 @@ def evidence_ref(signal_id: str, observed_at: float | None) -> str | None:
     persisted history row via its primary key."""
     if observed_at is None:
         return None
-    return f"{SOURCE_TABLE}:{signal_id}@{_iso(observed_at)}"
+    return f"{source_table_for(signal_id)}:{signal_id}@{_iso(observed_at)}"
+
+
+def source_table_for(signal_id: str) -> str:
+    """The alarms' rows live in substrate_node_signal_history (PE retire Patch 2), same PK."""
+    from orion.prediction.signal_history_sql import history_table_for
+
+    return history_table_for(signal_id)
 
 
 @dataclass(frozen=True)
@@ -212,7 +222,7 @@ class EpisodeEvent:
     phase: Literal["open", "close"]
     episode: SignalEpisodeV1
     observation: SignalObservation
-    close_reason: str | None = None  # calm | faded | went_silent
+    close_reason: str | None = None  # calm | faded | went_silent | retired
     closed_at: float | None = None
 
     @property
@@ -382,6 +392,22 @@ def step_signal(
     return ep, None
 
 
+def close_retired(
+    episode: SignalEpisodeV1 | None, obs: SignalObservation
+) -> EpisodeEvent | None:
+    """The signal's node was retired (``prediction_error_freshness.
+    RETIRED_PREDICTION_ERROR_NODE_IDS``): end its episode now, on this poll.
+
+    Not ``went_silent`` (that waits ``silent_close_sec`` and reads as "the
+    signal stopped talking"), and not a recovery: the instrument was removed.
+    A confirmed, non-silent episode gets a ``retired`` close row; a pending or
+    silent one is dropped without a row, the same as any other close. The
+    caller drops the episode from state either way."""
+    if episode is None or not episode.confirmed or episode.silent:
+        return None
+    return EpisodeEvent("close", episode, obs, "retired", obs.at)
+
+
 def mark_open_published(episode: SignalEpisodeV1) -> SignalEpisodeV1:
     return replace(episode, open_published=True)
 
@@ -440,7 +466,7 @@ def episode_upstream(event: EpisodeEvent) -> dict[str, Any]:
         "p50_7d": obs.p50_7d,
         "p90_7d": obs.p90_7d,
         "trend": obs.trend,
-        "source_table": SOURCE_TABLE,
+        "source_table": source_table_for(ep.signal_id),
         "evidence_refs": refs,
         "evidence_ref_count": len(refs),
     }

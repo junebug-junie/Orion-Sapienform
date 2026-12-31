@@ -14,7 +14,7 @@ def test_compression_region_v1_round_trip():
         scope="episodic",
         kind="community",
         summary="A cluster of memory fragments about workflow design.",
-        summary_kind="llm",
+        summary_kind="structural",
         salience=0.72,
         trust_tier="verified",
         exemplar_ids=["http://conjourney.net/chat/turn/1"],
@@ -65,7 +65,7 @@ def test_materialized_v1_round_trip():
         kind="community",
         salience=0.72,
         trust_tier="verified",
-        summary_kind="llm",
+        summary_kind="structural",
         compression_version="1.0.0",
         ts=time.time(),
     )

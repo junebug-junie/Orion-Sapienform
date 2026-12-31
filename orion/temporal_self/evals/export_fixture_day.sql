@@ -21,9 +21,32 @@ SELECT json_build_object('k','broadcast','log_id',log_id,'generated_at',generate
          WHERE l->>'id' = projection_json->>'selected_open_loop_id' LIMIT 1))
 FROM substrate_attention_broadcast_log WHERE generated_at >= :start AND generated_at < :end;
 
-SELECT json_build_object('k','chat_turn','id',id,'correlation_id',correlation_id,'session_id',session_id,
+-- attach is {sha256, state} only, and only when both are text of the allowed
+-- shape. A missing picture is omitted (not null). A caption in the object is
+-- not selected. One object: the attach key is added with ||, so a new column
+-- goes in once. The state words are ATTACH_STATES (orion/temporal_self/attach_states.py).
+-- attachments is the pictures Orion put on the message for Juniper: an origin in PICTURE_ORIGINS
+-- (orion/schemas/introspect.py) with a 64-hex sha256, those two keys only. Her own uploads and every written description stay out.
+SELECT jsonb_build_object('k','chat_turn','id',id,'correlation_id',correlation_id,'session_id',session_id,
   'source',source,'created_at',created_at,'has_prompt',btrim(coalesce(prompt,'')) <> '',
   'unsolicited',coalesce((client_meta->>'unsolicited')::boolean, false))
+  || CASE
+    WHEN jsonb_typeof(client_meta->'attach'->'sha256') = 'string'
+     AND jsonb_typeof(client_meta->'attach'->'state') = 'string'
+     AND (client_meta->'attach'->>'sha256') ~ '^[0-9a-fA-F]{64}$'
+     AND lower(client_meta->'attach'->>'state') IN ('live', 'reposted', 'repost_refused', 'missing')
+    THEN jsonb_build_object('attach', jsonb_build_object(
+      'sha256', lower(client_meta->'attach'->>'sha256'),
+      'state', lower(client_meta->'attach'->>'state')))
+    ELSE '{}'::jsonb
+  END
+  || COALESCE((
+    SELECT jsonb_build_object('attachments', jsonb_agg(
+      jsonb_build_object('origin', x.a->>'origin', 'sha256', lower(x.a->>'sha256')) ORDER BY x.n))
+    FROM jsonb_array_elements(CASE WHEN jsonb_typeof(client_meta->'attachments') = 'array'
+      THEN client_meta->'attachments' ELSE '[]'::jsonb END) WITH ORDINALITY AS x(a, n)
+    WHERE x.a->>'origin' IN ('daydream', 'dream', 'asked', 'file') AND x.a->>'sha256' ~ '^[0-9a-fA-F]{64}$'
+    HAVING count(*) > 0), '{}'::jsonb)
 FROM chat_history_log WHERE created_at >= (:start)::timestamptz AT TIME ZONE 'UTC' AND created_at < (:end)::timestamptz AT TIME ZONE 'UTC';
 
 SELECT json_build_object('k','curiosity_run','run_id',d.run_id,'turn_started_at',d.turn_started_at,
@@ -63,7 +86,9 @@ SELECT json_build_object('k','gpu_wait','event_id',event_id,'generated_at',gener
   'holder',holder,'priority',priority,'work_class',work_class,'waited_ms',waited_ms,'turn_correlation_id',turn_correlation_id)
 FROM gpu_pool_events WHERE generated_at >= :start AND generated_at < :end
   AND priority = 'background' AND holder NOT LIKE 'http:%'
-  AND (event = 'unavailable' OR (event = 'granted' AND waited_ms >= 500));
+  AND (event = 'unavailable' OR (event = 'granted' AND waited_ms >= 500))
+  AND NOT EXISTS (SELECT 1 FROM gpu_pool_events ha WHERE ha.lease_id = gpu_pool_events.lease_id
+                  AND ha.event = 'admitted' AND ha.detail->>'hold_lease_id' IS NOT NULL);
 
 SELECT json_build_object('k','dream_cycle','cycle_id',cycle_id,'trigger',trigger,'status',status,
   'started_at',started_at,'ended_at',ended_at,'pressure',pressure,'replay_count',replay_count,
@@ -113,8 +138,8 @@ SELECT json_build_object('k','vision_percept','event_id',event_id,'stream_id',st
 FROM vision_events WHERE created_at >= :start AND created_at < :end AND jsonb_array_length(entities::jsonb) > 0;
 
 SELECT json_build_object('k','memory_episode','memory_id',memory_id,'episode_id',episode_id,'purpose',purpose,
-  'occurred_at',occurred_at)
-FROM episode_memory WHERE occurred_at >= :start AND occurred_at < :end;
+  'occurred_at',occurred_at,'created_at',created_at)
+FROM episode_memory WHERE created_at >= :start AND created_at < :end AND occurred_at IS NOT NULL;
 
 -- Seam S1 (needs manual_migration_vision_presence_transition_v1.sql). Label only when confirmed.
 SELECT json_build_object('k','presence_transition','transition_id',transition_id,'presence_id',presence_id,

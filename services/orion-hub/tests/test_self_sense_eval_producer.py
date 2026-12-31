@@ -52,11 +52,30 @@ def test_http_text_is_the_fallback_and_labels_land_in_notes() -> None:
         trace_text=None,
         correlation_id="d562b056-22e7-4b45-bbee-a0f313fbd289",
         self_definition_version=None,
+        self_definition_entry_id="self-definition:x",
     )
     assert row.answer_source == "http"
     assert row.self_label_score == 2
     assert row.grounded_record_score == 0
     assert row.notes == "labels=assistant,here to help"
+
+
+def test_a_run_that_never_read_the_turn_record_scores_nothing_and_exits_1(monkeypatch, capsys) -> None:
+    """Code review of PR #5692: with no database, or a record that never landed, every answer was
+    dropped from the scores as if the turn had not read the definition, and the run still exited 0."""
+    mod = _load_runner()
+
+    class _Ok:
+        def raise_for_status(self) -> None:
+            return None
+
+    monkeypatch.setattr(mod.requests, "get", lambda *_a, **_k: _Ok())
+    monkeypatch.setattr(mod, "ask_hub", lambda *_a, **_k: {
+        "text": "I am Orion.", "correlation_id": "d562b056-22e7-4b45-bbee-a0f313fbd289"})
+    assert mod.main(["--no-publish", "--dsn", ""]) == 1
+    out = capsys.readouterr().out
+    assert "self_definition_status=trace_not_read; scores are not a measurement" in out
+    assert "not_recorded" not in out and "self_label_score=" not in out
 
 
 def test_an_empty_answer_is_recorded_as_none_and_flagged_not_measured() -> None:
@@ -188,3 +207,49 @@ def test_who_matters_without_ledger_is_not_a_failed_measurement() -> None:
         lived_answers=[],
     )
     assert "lived_ledger=n/a" in (row.notes or "")
+
+
+def test_a_degraded_read_goes_from_the_trace_row_to_a_line_with_no_scores() -> None:
+    """Issue #5600: the host eval reads the status off the trace, marks the row and prints no score."""
+    import sqlalchemy as sa
+
+    mod = _load_runner()
+    artifact = {"final_text": " I am Orion. ", "self_definition_status": "read_failed",
+                "self_definition_read_error": "unreachable"}
+    keys = re.findall(r"AS (\w+)", mod.FINAL_TEXT_SQL)
+
+    class _Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def execute(self, stmt, params):
+            assert isinstance(stmt, sa.TextClause) and params == {"corr": "c1"}
+            return self
+
+        def mappings(self):
+            return self
+
+        def fetchone(self):
+            return {k: artifact.get(k) for k in keys}
+
+    class _Engine:
+        def connect(self):
+            return _Conn()
+
+    text, entry, version, status, read_error = mod.read_final_text(_Engine(), "c1", wait_sec=0)
+    assert (text, entry, version, status, read_error) == ("I am Orion.", None, None, "read_failed", "unreachable")
+    # A record with no text still says why the read failed.
+    artifact["final_text"] = ""
+    assert mod.read_final_text(_Engine(), "c1", wait_sec=0) == (None, None, None, "read_failed", "unreachable")
+    artifact.clear()
+    assert mod.read_final_text(_Engine(), "c1", wait_sec=0) == (None, None, None, None, None)
+
+    common = dict(run_id="r", question_key="what_are_you", question="q", http_text="", trace_text=text,
+                  correlation_id="c1", self_definition_version=1)
+    marked = mod.build_row(**common, self_definition_status=status, self_definition_read_error=read_error)
+    line = mod.score_text(marked)
+    assert line.startswith("not scored (") and "read_failed" in line and "_score=" not in line
+    assert mod.score_text(mod.build_row(**common, self_definition_entry_id="self-definition:x")) == "self_label_score=0 grounded_record_score=0"

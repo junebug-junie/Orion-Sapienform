@@ -1,6 +1,6 @@
 # orion-graph-compression
 
-Offline service that federates Fuseki graph data, clusters it with Leiden community detection, summarizes regions via the LLM Gateway bus RPC, and writes cached `CompressionRegionV1` artifacts to `orion:compressions` for downstream recall.
+Offline service that federates Fuseki graph data, clusters it with Leiden community detection, describes each region in one structural line (counts and sample node names, no model), and writes cached `CompressionRegionV1` artifacts to `orion:compressions` for downstream recall.
 
 ## Architecture
 
@@ -9,13 +9,20 @@ Offline service that federates Fuseki graph data, clusters it with Leiden commun
 Redis stream, empty `stale_queue`/`compression_artifacts`/`compression_jobs`
 tables, SPARQL federator pointed at a Fuseki container that no longer
 exists). `orion:graph:compression:stale` (explicit staleness marks from other
-services) is the only remaining trigger, and as of this writing nothing in
-the repo publishes to it either -- this worker currently has no live trigger
-path. See `orion/bus/channels.yaml`'s `orion:rdf:enqueue` entry for the full
-writeup.
+services) is the only remaining trigger. The listener runs under the shared
+`run_subscription` loop (resubscribe with backoff). Each mark is checked
+against `CompressionStalenessMarkV1`. A mark without `reason`,
+`source_service` or `ts` is logged as `stale_mark_rejected` and dropped.
+A valid mark logs `stale_mark_received` with its sender and goes to
+`stale_queue`. A mark with no scope makes the next tick re-cluster both
+scopes. Nothing in the repo publishes that channel yet, so a mark still has
+to come from outside before `stale_queue` grows (issue #4623).
+`scripts/publish_stale_mark.py` publishes one mark by hand (a live bus
+write). See
+`orion/bus/channels.yaml`'s `orion:rdf:enqueue` entry for the retired path.
 
 ```
-orion:graph:compression:stale (bus, explicit marks -- currently no producers)
+orion:graph:compression:stale (bus, explicit marks -- listener attaches; no producer yet)
         │
         ▼
 stale_listener.py   ──► stale_queue (Postgres)
@@ -34,7 +41,7 @@ stale_listener.py   ──► stale_queue (Postgres)
                          │
                  region_builder.py
                          │
-                  summarizer.py (LLM Gateway RPC, structural fallback)
+                  summarizer.py (one structural line, no model)
                          │
                     writer.py
                          │
@@ -153,7 +160,6 @@ the mechanism that exists if/when it's flipped on.
 | `ENABLE_COMPRESSION_RUNTIME` | `true` | Gate to disable worker entirely |
 | `COMPRESSION_POLL_INTERVAL_SEC` | `300` | Worker poll interval |
 | `COMPRESSION_BATCH_SIZE` | `10` | Stale queue drain batch size |
-| `COMPRESSION_LLM_BUDGET_PER_TICK` | `5000` | Token budget per tick (future LLM path) |
 | `POSTGRES_URI` | — | Postgres for artifact index + stale queue |
 | `RDF_STORE_QUERY_URL` | — | Fuseki SPARQL query endpoint |
 | `RDF_STORE_UPDATE_URL` | — | Fuseki SPARQL update endpoint |
@@ -180,10 +186,10 @@ The Dockerfile builds from the repo root context so the shared `orion/` package 
 PYTHONPATH=services/orion-graph-compression:. pytest services/orion-graph-compression/tests/ -v
 ```
 
-25 tests covering: schema round-trips, Postgres store operations, federator SPARQL generation, Leiden clustering, region builder stable IDs, Fuseki SPARQL UPDATE generation, grammar substrate hook emission, and worker degraded-mode behaviour.
+Covers: schema round-trips, Postgres store operations, federator SPARQL generation, Leiden clustering, region builder stable IDs, Fuseki SPARQL UPDATE generation, grammar substrate hook emission, and worker degraded-mode behaviour.
 
 ## Postgres Tables
 
 - `stale_queue` — work queue; rows drain per tick and are deleted after processing
-- `compression_artifacts` — idempotent artifact index (region_id PK, ON CONFLICT upsert)
+- `compression_artifacts` — idempotent artifact index (region_id PK, ON CONFLICT upsert). `summary_kind` is always `structural`; model-written summaries were retired 2026-12-23 (issue #4650)
 - `compression_jobs` — optional job audit log

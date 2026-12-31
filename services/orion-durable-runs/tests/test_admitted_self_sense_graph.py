@@ -1,4 +1,4 @@
-"""Admitted self_sense_eval graph: wait for the pool's hold, ask the four questions under it,
+"""Admitted self_sense_eval graph: wait for the pool's hold, ask each question under it,
 publish score rows, finish -- never the curiosity harness/journal path.
 """
 
@@ -126,11 +126,11 @@ def test_admitted_self_sense_waits_then_asks_all_four_and_publishes():
         world.grant()
         result = await world.graph(saver).ainvoke(Command(resume=True), CFG)
         assert result["status"] == "completed"
-        assert len(world.turn_calls) == 4
-        assert { _QUESTION_BY_TEXT[c.prompt] for c in world.turn_calls } == {
-            "what_are_you", "last_day_unasked", "cannot_do_now", "who_matters"
+        assert len(world.turn_calls) == len(SELF_SENSE_QUESTIONS)
+        assert {_QUESTION_BY_TEXT[c.prompt] for c in world.turn_calls} == {
+            key for key, _ in SELF_SENSE_QUESTIONS
         }
-        assert len(world.published) == 4
+        assert len(world.published) == len(SELF_SENSE_QUESTIONS)
         # Every question attached to the run's hold; the hold's role is never a route label.
         assert all(c.gpu_lease is not None and c.gpu_lease.model_dump() == REF for c in world.turn_calls)
         assert all(c.assigned_lane is None for c in world.turn_calls)
@@ -234,7 +234,7 @@ def test_admitted_run_with_every_answer_empty_fails_with_the_turns_error():
         world, saver = FailWorld(), InMemorySaver()
         world.grant()
         result = await asyncio.wait_for(world.graph(saver).ainvoke(initial(), CFG), 2)
-        assert len(world.turn_calls) == 4
+        assert len(world.turn_calls) == len(SELF_SENSE_QUESTIONS)
         assert result["status"] == "failed"
         assert result["last_error"] == f"self_sense_no_answers: {err}"
         assert world.published == []
@@ -306,10 +306,10 @@ def test_a_node_timeout_goes_retrying_keeps_answers_and_resumes_at_the_next_ques
         assert world.releases == ["attempt_failed"] and world.published == []
 
         done = await asyncio.wait_for(_resume_after_backoff(world, saver), 2)
-        assert done["status"] == "completed" and len(world.published) == 4
-        # The first question was asked once; the resume asked only the three still unanswered.
+        assert done["status"] == "completed" and len(world.published) == len(SELF_SENSE_QUESTIONS)
+        # The first question was asked once; the resume asked only the ones still unanswered.
         asked = [_QUESTION_BY_TEXT[c.prompt] for c in world.turn_calls]
-        assert asked.count(first_key) == 1 and len(asked) == 4
+        assert asked.count(first_key) == 1 and len(asked) == len(SELF_SENSE_QUESTIONS)
         assert world.releases == ["attempt_failed", "completed"]
 
     asyncio.run(scenario())
@@ -320,8 +320,10 @@ def test_each_question_gets_its_share_of_the_budget_not_the_whole_budget():
         world, saver = FlakyWorld(TimeoutError(), fail_calls=set()), InMemorySaver()
         world.grant()
         await asyncio.wait_for(world.graph(saver).ainvoke(initial(), CFG), 2)
-        share = 600.0 / len(SELF_SENSE_QUESTIONS)
-        assert [e["node_timeout_sec"] for e in world.executes] == [share] * 4
+        # Issue #5417: the budget splits over at most four questions, so a fifth
+        # does not shrink every share.
+        share = 600.0 / min(4, len(SELF_SENSE_QUESTIONS))
+        assert [e["node_timeout_sec"] for e in world.executes] == [share] * len(SELF_SENSE_QUESTIONS)
         # Hub's turn limit sits inside the node's slice, so Hub answers before the timer cancels it.
         assert all(c.timeout_sec < share for c in world.turn_calls)
         # Every question turn ran under the id logged for its step.
@@ -345,16 +347,18 @@ def test_a_deterministic_error_gives_up_that_question_at_once_and_the_run_goes_o
 
         world.grant()
         done = await asyncio.wait_for(world.graph(saver).ainvoke(Command(resume=True), CFG), 2)
-        assert done["status"] == "completed" and len(world.executes) == 4
-        assert len(world.published) == 4 and len(world.turn_calls) == 3
+        assert done["status"] == "completed" and len(world.executes) == len(SELF_SENSE_QUESTIONS)
+        assert len(world.published) == len(SELF_SENSE_QUESTIONS)
+        assert len(world.turn_calls) == len(SELF_SENSE_QUESTIONS) - 1
 
     asyncio.run(scenario())
 
 
 def test_a_deterministic_error_on_every_question_fails_without_a_retry_loop():
     async def scenario():
-        world, saver = FlakyWorld(ValueError("brief malformed"), fail_calls={1, 2, 3, 4}), InMemorySaver()
-        for _ in range(4):
+        n = len(SELF_SENSE_QUESTIONS)
+        world, saver = FlakyWorld(ValueError("brief malformed"), fail_calls=set(range(1, n + 1))), InMemorySaver()
+        for _ in range(n):
             world.grant()
             snap = await world.graph(saver).aget_state(CFG)
             await asyncio.wait_for(world.graph(saver).ainvoke(initial() if not snap.values else Command(resume=True),
@@ -362,7 +366,7 @@ def test_a_deterministic_error_on_every_question_fails_without_a_retry_loop():
         result = (await world.graph(saver).aget_state(CFG)).values
         assert result["status"] == "failed" and result["last_error"].startswith("self_sense_no_answers")
         assert "deterministic: ValueError: brief malformed" in result["last_error"]
-        assert len(world.executes) == 4 and world.turn_calls == [] and world.published == []
+        assert len(world.executes) == len(SELF_SENSE_QUESTIONS) and world.turn_calls == [] and world.published == []
         assert (await world.graph(saver).aget_state(CFG)).next == ()
 
     asyncio.run(scenario())
@@ -379,11 +383,11 @@ def test_a_question_that_spends_its_retries_is_recorded_and_the_rest_are_publish
         world.grant()
         done = await asyncio.wait_for(world.graph(saver).ainvoke(Command(resume=True), CFG), 2)
         second_key = SELF_SENSE_QUESTIONS[1][0]
-        assert done["status"] == "completed" and len(world.published) == 4
+        assert done["status"] == "completed" and len(world.published) == len(SELF_SENSE_QUESTIONS)
         assert done["answers"][second_key]["error"].startswith("TimeoutError")
         assert done["answers"][second_key]["attempts"] == 2 and done["answers"][second_key]["text"] == ""
-        # Questions 1, 3, 4 were each asked once; question 2 never got a turn back.
-        assert len(world.turn_calls) == 3
+        # Every question except the one that never returned a turn was asked once.
+        assert len(world.turn_calls) == len(SELF_SENSE_QUESTIONS) - 1
 
     asyncio.run(scenario())
 
@@ -398,7 +402,7 @@ def test_the_question_turn_id_derives_from_the_checkpoint():
         await asyncio.wait_for(world.graph(saver).ainvoke(initial(), CFG), 2)
         first_key = SELF_SENSE_QUESTIONS[0][0]
         assert world.turn_calls[0].correlation_id == question_turn_id({"run_id": "ss-001", "hold_seq": 1}, first_key)
-        assert len({c.correlation_id for c in world.turn_calls}) == 4
+        assert len({c.correlation_id for c in world.turn_calls}) == len(SELF_SENSE_QUESTIONS)
         # A replay of the same question (a failed attempt, a fence, a take-back) gets a new id.
         base = {"run_id": "ss-001", "hold_seq": 1}
         ids = {question_turn_id({**base, **change}, first_key)
@@ -420,10 +424,267 @@ def test_near_the_deadline_the_rest_are_skipped_and_the_answers_in_hand_are_publ
         state["admission"] = {**state["admission"], "deadline_at": (world.now + timedelta(seconds=share * 0.9)).isoformat()}
         done = await asyncio.wait_for(world.graph(saver).ainvoke(state, CFG), 2)
         first, second = SELF_SENSE_QUESTIONS[0][0], SELF_SENSE_QUESTIONS[1][0]
-        assert done["status"] == "completed" and len(world.published) == 4
+        assert done["status"] == "completed" and len(world.published) == len(SELF_SENSE_QUESTIONS)
         assert done["answers"][first]["text"] and done["answers"][second]["error"].startswith("retry_skipped")
         assert all(done["answers"][k]["error"].startswith("skipped_insufficient_time")
                    for k, _ in SELF_SENSE_QUESTIONS[2:])
         assert done.get("last_error") is None and len(world.turn_calls) == 1
+
+    asyncio.run(scenario())
+
+
+def test_a_question_cut_short_by_the_deadline_says_so_on_its_row(monkeypatch):
+    """Live 2026-12-28 (run 20261228T161451Z-486ad2): the last questions got 9 s and 1 s of a 2,210 s
+    share, and their rows said only that the answer was empty. A turn that fails with time to spare
+    keeps its own error. Hub stops a held turn early on purpose, and that is still the cut: the numbers
+    are at HUB_EARLY_STOP_SEC."""
+    import app.self_sense_graph as ssg
+
+    keys = [k for k, _ in SELF_SENSE_QUESTIONS]
+    elapsed = {keys[0]: 5.0, keys[1]: 1640.0, keys[-1]: 1.0}   # limits given: 1970 s, 1970 s, 1 s
+    share = 8840.0 / 4
+
+    async def fake_timed_turn(run_turn, request):
+        result = await run_turn(request)
+        key = _QUESTION_BY_TEXT[request.prompt]
+        if key in elapsed:
+            result = result.model_copy(update={"text": "", "ok": False, "error": "no_final_frame"})
+        return result, {"harness_elapsed_sec": elapsed.get(key, 1.0)}
+
+    monkeypatch.setattr(ssg, "timed_turn", fake_timed_turn)
+
+    class LateWorld(FlakyWorld):
+        async def turn(self, req):
+            result = await super().turn(req)
+            if len(self.turn_calls) == len(SELF_SENSE_QUESTIONS) - 1:
+                self.now = self.deadline - timedelta(seconds=31)   # 1 s of turn time for the last one
+            return result
+
+    async def scenario():
+        world, saver = LateWorld(TimeoutError(), fail_calls=set()), InMemorySaver()
+        world.grant()
+        world.deadline = world.now + timedelta(seconds=2000)   # under one share from the start
+        state = initial()
+        state["brief"]["timeout_sec"] = 8840.0
+        state["admission"] = {**state["admission"], "deadline_at": world.deadline.isoformat()}
+        done = await asyncio.wait_for(world.graph(saver).ainvoke(state, CFG), 5)
+        assert done["status"] == "completed"
+        notes = {r.question_key: r.notes for r in world.published}
+        assert done["answers"][keys[0]]["error"] == "no_final_frame" and "workflow_deadline" not in notes[keys[0]]
+        cut = f"question_interrupted=workflow_deadline: %ds of a {share:.0f}s share left: no_final_frame"
+        assert cut % 1970 in notes[keys[1]] and cut % 1 in notes[keys[-1]]
+
+    asyncio.run(scenario())
+
+
+def test_workflow_deadline_mid_run_publishes_answers_in_hand_and_skips_the_rest():
+    """Issue #5491: hitting WorkflowDeadline on question 3 of 5 publishes questions 1 and 2
+    and marks 3..5 skipped instead of throwing away checkpointed answers."""
+    from app.admitted_graph import WorkflowDeadline
+
+    class DeadlineWorld(FlakyWorld):
+        def __init__(self):
+            super().__init__(WorkflowDeadline("workflow_deadline"), fail_calls={3}, max_attempts=3)
+            self.guard_calls = []
+
+        async def guard(self, state):
+            self.guard_calls.append(state["admission"].get("deadline_at"))
+            deadline = state["admission"].get("deadline_at")
+            if deadline and self.now >= datetime.fromisoformat(deadline):
+                raise WorkflowDeadline("workflow_deadline")
+            return state.get("lease")
+
+        def graph(self, saver):
+            return build_admitted_self_sense_graph(
+                Deps(run_turn=self.turn, publish_rows=self.publish_rows),
+                AdmissionDeps(self.register, self.lease, self.execute, self.release, self.event,
+                              now=lambda: self.now, max_attempts=self.max_attempts, guard=self.guard),
+                saver,
+            )
+
+    async def scenario():
+        world, saver = DeadlineWorld(), InMemorySaver()
+        world.grant()
+        state = initial()
+        # Deadline already passed: publish's guard would raise WorkflowDeadline if not bypassed.
+        state["admission"] = {**state["admission"], "deadline_at": (world.now - timedelta(seconds=1)).isoformat()}
+        done = await asyncio.wait_for(world.graph(saver).ainvoke(state, CFG), 2)
+        keys = [k for k, _ in SELF_SENSE_QUESTIONS]
+        assert done["status"] == "completed"
+        assert done.get("last_error") is None
+        assert len(world.published) == len(SELF_SENSE_QUESTIONS)
+        by_key = {row.question_key: row for row in world.published}
+        assert by_key[keys[0]].answer_text == f"answer:{keys[0]}"
+        assert by_key[keys[1]].answer_text == f"answer:{keys[1]}"
+        assert by_key[keys[2]].answer_text == ""
+        assert done["answers"][keys[2]]["error"] == "workflow_deadline"
+        assert "question_interrupted=workflow_deadline" in (by_key[keys[2]].notes or "")
+        for k in keys[3:]:
+            assert by_key[k].answer_text == ""
+            assert done["answers"][k]["error"] == "skipped_insufficient_time: workflow_deadline"
+            assert "question_not_asked=skipped_insufficient_time: workflow_deadline" in (by_key[k].notes or "")
+        assert "pronoun_origin=" not in (by_key["who_chose_pronouns"].notes or "")
+        assert world.releases == ["workflow_deadline"]
+        assert world.guard_calls == [None]
+
+    asyncio.run(scenario())
+
+
+def test_workflow_deadline_before_any_answer_still_fails_without_publishing():
+    from app.admitted_graph import WorkflowDeadline
+
+    async def scenario():
+        world, saver = FlakyWorld(WorkflowDeadline("workflow_deadline"), fail_calls={1}), InMemorySaver()
+        world.grant()
+        done = await asyncio.wait_for(world.graph(saver).ainvoke(initial(), CFG), 2)
+        assert done["status"] == "failed"
+        assert done["last_error"] == "workflow_deadline"
+        assert world.published == []
+        assert world.releases == ["workflow_deadline"]
+
+    asyncio.run(scenario())
+
+
+def test_workflow_deadline_after_only_empty_answers_fails_without_publishing():
+    from app.admitted_graph import WorkflowDeadline
+
+    class EmptyFirstWorld(FlakyWorld):
+        async def turn(self, req):
+            self.turn_calls.append(req)
+            return CuriosityTurnResultV1(run_id=req.run_id, correlation_id=req.correlation_id, text="   ", ok=True)
+
+    async def scenario():
+        world, saver = EmptyFirstWorld(WorkflowDeadline("workflow_deadline"), fail_calls={2}), InMemorySaver()
+        world.grant()
+        done = await asyncio.wait_for(world.graph(saver).ainvoke(initial(), CFG), 2)
+        assert done["status"] == "failed"
+        assert done["last_error"] == "workflow_deadline"
+        assert world.published == []
+        assert world.releases == ["workflow_deadline"]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("checkpoint_after_publish_lost", [False, True])
+def test_driver_resumes_self_sense_publish_past_deadline(checkpoint_after_publish_lost):
+    """Issue #5491: if a worker restarts at snap.next == ('publish',) past deadline_at,
+    AdmissionRuntime._drive finishes publishing instead of failing the run. The same when it stopped with publish's
+    results saved and the checkpoint after it not (issue #5801): next is empty, publish is still in tasks."""
+    from types import SimpleNamespace
+
+    from app.admission_runtime import AdmissionRuntime, SELF_SENSE_WORKFLOW
+    from app.graph import Deps as CuriosityDeps
+
+    now = datetime(2026, 9, 22, 12, 0, tzinfo=timezone.utc)
+    published = []
+    terminals = []
+
+    class FakeStore:
+        async def get_run(self, run_id):
+            return {"run_id": run_id, "workflow": SELF_SENSE_WORKFLOW, "control": None, "status": "running",
+                    "request": {"workflow": SELF_SENSE_WORKFLOW, "admission": {"resource": "llm.route.agent"}}}
+
+        async def touch(self, run_id):
+            pass
+
+        async def update_status(self, *args, **kwargs):
+            pass
+
+        async def record_event(self, *args, **kwargs):
+            pass
+
+    class FakeRunner:
+        def __init__(self):
+            self._checkpointer = InMemorySaver()
+
+        def _curiosity_deps(self):
+            async def noop(*_a, **_k):
+                return {}
+            return CuriosityDeps(noop, noop, noop, noop)
+
+        def _self_sense_deps(self):
+            async def turn(req):
+                raise AssertionError("publish resume must not ask more questions")
+
+            async def publish_rows(rows):
+                published.extend(rows)
+                return len(rows), 0
+
+            return Deps(run_turn=turn, publish_rows=publish_rows)
+
+    async def scenario():
+        settings = SimpleNamespace(
+            service_name="orion-durable-runs", lease_heartbeat_sec=15, admission_tick_sec=1,
+            retry_max_attempts=1, hold_max_takebacks=12, retry_base_sec=1, retry_max_sec=1,
+            state_channel="orion:durable:state", resume_max_failures=3, resume_min_failure_span_sec=0,
+        )
+        rt = AdmissionRuntime(settings, FakeRunner(), pool=None, store=FakeStore(),
+                              holds=SimpleNamespace(hold_ttl_sec=90))
+        rt.now = lambda: now
+
+        async def record_terminal(run_id, status, state, workflow=None):
+            terminals.append((run_id, status, state.get("published")))
+
+        from contextlib import asynccontextmanager
+
+        @asynccontextmanager
+        async def always_claim(_run_id):
+            yield True
+
+        rt.claim = always_claim
+        rt._terminal = record_terminal
+        graph = rt._graph_for(SELF_SENSE_WORKFLOW)
+        keys = [k for k, _ in SELF_SENSE_QUESTIONS]
+        state = {
+            **initial(),
+            "admission": {"resource": "llm.route.agent",
+                          "deadline_at": (now - timedelta(seconds=10)).isoformat()},
+            "status": "running",
+            "answers": {
+                keys[0]: {"text": f"answer:{keys[0]}", "debug": {}, "correlation_id": "11111111-1111-1111-1111-111111111111"},
+                **{k: {"text": "", "debug": {}, "error": "skipped_insufficient_time: workflow_deadline"} for k in keys[1:]},
+            },
+        }
+        # Checkpoint right after ask_questions so snap.next == ("publish",).
+        await graph.aupdate_state(CFG, state, as_node="ask_questions")
+        assert (await graph.aget_state(CFG)).next == ("publish",)
+        if checkpoint_after_publish_lost:
+            await graph.ainvoke(None, CFG, interrupt_after=["publish"])
+            newest = (await graph.aget_state(CFG)).config["configurable"]
+            saved = rt.runner._checkpointer.storage[newest["thread_id"]][newest["checkpoint_ns"]]
+            del saved[newest["checkpoint_id"]]
+            snap = await graph.aget_state(CFG)
+            assert snap.next == () and [t.name for t in snap.tasks] == ["publish"]
+        await rt._drive({"run_id": "ss-001", "workflow": SELF_SENSE_WORKFLOW, "control": None, "status": "running"})
+        assert len(published) == len(SELF_SENSE_QUESTIONS)
+        assert terminals == [("ss-001", "completed", len(SELF_SENSE_QUESTIONS))]
+
+    asyncio.run(scenario())
+
+
+def test_publish_still_honors_operator_control_past_deadline():
+    from app.admitted_graph import RunControlPending, WorkflowDeadline
+
+    class ControlWorld(FlakyWorld):
+        def __init__(self):
+            super().__init__(WorkflowDeadline("workflow_deadline"), fail_calls={3}, max_attempts=3)
+
+        async def guard(self, state):
+            raise RunControlPending("cancelled")
+
+        def graph(self, saver):
+            return build_admitted_self_sense_graph(
+                Deps(run_turn=self.turn, publish_rows=self.publish_rows),
+                AdmissionDeps(self.register, self.lease, self.execute, self.release, self.event,
+                              now=lambda: self.now, max_attempts=self.max_attempts, guard=self.guard),
+                saver,
+            )
+
+    async def scenario():
+        world, saver = ControlWorld(), InMemorySaver()
+        world.grant()
+        with pytest.raises(RunControlPending, match="cancelled"):
+            await asyncio.wait_for(world.graph(saver).ainvoke(initial(), CFG), 2)
+        assert world.published == []
 
     asyncio.run(scenario())

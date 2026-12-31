@@ -20,6 +20,9 @@ from tests.test_runtime import CFG, CLEAR_GUARDS, LIVE, PROFILES, SEAT_WAIT, Clo
 
 ACTUATE = "orion:gpu_pool:actuate:request"
 SEAT = "agent-gpu2"
+# H7 off (owner_gap_wait_sec 0): an owner using a borrowing hold's gap still recalls it. The owner-recall
+# mechanics tests below pin that path; test_owner_shares_a_borrowed_holds_gap_without_recalling_it pins H7.
+PRE_H7 = CFG.model_copy(update={"defaults": CFG.defaults.model_copy(update={"owner_gap_wait_sec": 0})})
 LIVE2 = {**LIVE, SEAT: ("qwen3.8-27b-udq4kxl-v100-32gb-circe-agent-flex", "Qwen3.8-27B-UD-Q4_K_XL.gguf", 1, 131072)}
 
 
@@ -84,7 +87,7 @@ async def step(rt, clock, sec, beat=(), every=30):
 
 def hold(rid=None, **kw):
     return GpuLeaseRequestV1(verb="acquire", work_class="agent", holder=f"durable-runs:{rid or 'r'}",
-                             request_id=rid, kind="hold", priority="background", retryable=True, **kw)
+                             request_id=rid, kind="hold", retryable=True, **{"priority": "background", **kw})
 
 
 def attach(h, rid, generation=None, **kw):
@@ -177,7 +180,7 @@ def test_gap_sharing_is_by_priority():
 
 def test_recall_gives_the_hold_grace_then_aborts_and_requeues_the_same_lease():
     async def go():
-        rt, clock = make()
+        rt, clock = make(cfg=PRE_H7)
         await boot(rt)
         await rt.control(GpuPoolControlV1(verb="lend", card="gpu0"))
         home = await rt.acquire(hold("run-home:1"))
@@ -508,9 +511,28 @@ def test_max_hold_recall_past_its_grace_requeues_the_hold_in_place_without_spend
     run(go())
 
 
-def test_three_owner_recalls_past_grace_never_dead_letter_a_hold():
+def test_owner_shares_a_borrowed_holds_gap_without_recalling_it():
+    """H7 end to end: a system-priority chat call (orion-mind) runs in the gap of a system hold that
+    borrows lent gpu0, and the hold keeps its seat (live 12-07: 22 round-up holds recalled)."""
     async def go():
         rt, clock = make()
+        await boot(rt)
+        await rt.control(GpuPoolControlV1(verb="lend", card="gpu0"))
+        home = await rt.acquire(hold("run-home:1"))
+        borrowed = await rt.acquire(hold("run-b:1", priority="system"))
+        assert borrowed.grant.role == "chat"
+        owner = await rt.acquire(acq("chat", priority="system", deadline_at=clock() + timedelta(hours=1)))
+        assert owner.status == "granted" and owner.grant.role == "chat"
+        beat = await rt.heartbeat(borrowed.lease_id)
+        assert beat.status == "granted"
+        await step(rt, clock, 30, beat=[home.lease_id, borrowed.lease_id, owner.lease_id])
+        assert (await rt.store.lease(borrowed.lease_id))["status"] == "granted"
+    run(go())
+
+
+def test_three_owner_recalls_past_grace_never_dead_letter_a_hold():
+    async def go():
+        rt, clock = make(cfg=PRE_H7)
         await boot(rt)
         await rt.control(GpuPoolControlV1(verb="lend", card="gpu0"))
         home = await rt.acquire(hold("run-home:1"))

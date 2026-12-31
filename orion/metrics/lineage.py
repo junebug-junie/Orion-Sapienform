@@ -405,19 +405,15 @@ SUBSTRATE_RUNTIME = "orion-substrate-runtime"
 # a closed, small enumeration, so a static table here is complete, not an
 # approximation of something larger. Producer is the service that actually
 # COMPUTES the region's value inside assemble_brain_frame()
-# (services/orion-substrate-runtime/app/brain_frame_producer.py), which for
-# 4 of the 5 dimensions is the same service that owns the whole brain-frame
-# tick. `field_anomaly` is the one exception: its true producer is
-# orion-field-digester's mood-arc encoder (app/anomaly_scorer.py), relayed
-# onto the bus and merely cached/assembled by substrate-runtime -- see its
-# `upstream` link to the real bus_channel node in resolve_brain_regions()
-# below.
+# (services/orion-substrate-runtime/app/brain_frame_producer.py) -- the same
+# service that owns the whole brain-frame tick, for all 4 dimensions.
+# `field_anomaly` (orion-field-digester's mood-arc encoder, relayed over
+# orion:field_channel:anomaly_score) retired 2026-12-02 (#4310).
 _BRAIN_REGION_PRODUCERS: dict[str, str] = {
     "node_kind": SUBSTRATE_RUNTIME,
     "lane": SUBSTRATE_RUNTIME,
     "lattice_layer": SUBSTRATE_RUNTIME,
     "honesty_metrics": SUBSTRATE_RUNTIME,
-    "field_anomaly": FIELD_DIGESTER,
 }
 
 
@@ -428,7 +424,7 @@ def resolve_brain_regions() -> list[MetricNode]:
     field channels, inner-state signals, organ signals, and bus channels,
     but nothing named which service backs an EKG *region* -- the Self tab's
     Self-Observability panel had no way to answer "what produced this bar"
-    for any of its dimensions (6 until 2026-10-07, 5 since).
+    for any of its dimensions (6 until 2026-10-07, 5 until 2026-12-02, 4 since).
 
     `declared_consumers` names `orion-hub` (resolves to `services/orion-hub/`
     via the bare-service-name form `_resolve_consumer_path()` already
@@ -442,10 +438,6 @@ def resolve_brain_regions() -> list[MetricNode]:
     nodes: list[MetricNode] = []
     for dimension, producer in _BRAIN_REGION_PRODUCERS.items():
         upstream: tuple[str, ...] = ()
-        if dimension == "field_anomaly":
-            upstream = (
-                _urn("bus_channel", FIELD_DIGESTER, "orion:field_channel:anomaly_score"),
-            )
         nodes.append(
             MetricNode(
                 urn=_urn("brain_region", producer, dimension),
@@ -459,6 +451,38 @@ def resolve_brain_regions() -> list[MetricNode]:
             )
         )
     return nodes
+
+
+# --------------------------------------------------------------------------
+# whole-body coupling (causal geometry Layer 2, issue #5681)
+# --------------------------------------------------------------------------
+
+
+def resolve_coupling() -> list[MetricNode]:
+    """The two hourly numbers on WholeBodyStructureV1. Their text is built from the constants the
+    producer computes with, so a changed channel rule changes the lock."""
+    from orion.metrics.coupling_rules import coupling_definitions
+
+    return [
+        MetricNode(
+            urn=_urn("coupling", FIELD_DIGESTER, "whole_body_structure", name),
+            surface="coupling",
+            producer_service=FIELD_DIGESTER,
+            name=name,
+            metric_field=name,
+            registry_source="orion/metrics/coupling_rules.py",
+            schema_id="WholeBodyStructureV1",
+            meaning=meaning,
+            declared_consumers=("orion-hub",),
+            notes="Hub causal geometry page; stored hourly in whole_body_structure_hourly. gate_verdict on a row is a fixed trust "
+            "level from the 2026-11-24 replay, scored before any channel was left out; it is not graded per row (issue #4870)",
+            value_kind="level",
+            rest="z near 0: no more coupling than channels shifted apart in time. observed itself never rests at 0.",
+            sparsity="per_tick",
+            absent_means="too few usable channels or rows, or one side empty: the row's notes say why. No row: the cycle failed or has not run.",
+        )
+        for name, meaning in coupling_definitions().items()
+    ]
 
 
 # --------------------------------------------------------------------------
@@ -513,6 +537,7 @@ def build_graph() -> MetricGraph:
         resolve_organ_signals,
         resolve_bus_channels,
         resolve_brain_regions,
+        resolve_coupling,
     ):
         for node in resolver():
             graph.nodes.setdefault(node.urn, node)

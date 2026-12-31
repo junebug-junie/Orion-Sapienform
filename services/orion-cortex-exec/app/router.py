@@ -14,9 +14,11 @@ from .executor import (
     _forward_llm_uncertainty_metadata,
     brain_reply_context_skipped,
     call_step_services,
+    gateway_error_step_failure,
     prepare_brain_reply_context,
     prepare_chat_quick_reply_context,
     run_recall_step,
+    town_chat_turn,
 )
 from .grounding_capsule import assemble_stance_grounding
 from .pcr_chat_memory import CONTINUITY_PROFILE, run_pcr_phase0_and_1, run_pcr_phase3
@@ -92,6 +94,8 @@ def _structured_output_expected(verb_name: str | None) -> bool:
         "memory_graph_suggest",
         "stance_react",
         "harness_finalize_reflect",
+        "quick_ack",
+        "quick_mutter",
         "substrate.inspect",
         "substrate.summarize",
         "substrate.observe",
@@ -447,6 +451,33 @@ def _is_runtime_skill_verb(verb_name: str | None) -> bool:
 
 def _should_fail_empty_runtime_skill_output(*, overall_status: str, verb_name: str | None, final_text: str | None) -> bool:
     return overall_status == "success" and _is_runtime_skill_verb(verb_name) and not str(final_text or "").strip()
+
+
+def _empty_structured_output_reason(steps: List[StepExecutionResult], final_text_diag: Dict[str, Any]) -> str:
+    """Why a structured verb ended with nothing usable, for ``PlanExecutionResult.error``.
+
+    The gateway answers a context overflow with ``raw.error`` AND an "[Error: ...]" text.
+    ``gateway_error_step_failure`` never fails a step that has text, so the step reads as
+    success, the text is refused here as non-JSON, and the cause was lost: every failed
+    walkway_grade act of 2026-12-22..29 said only "empty_runtime_terminal_output". Here the
+    text is already known to be unusable, so the gateway's own name for the failure is right.
+
+    Only the last gateway reply can be the cause, and only when its text is the gateway's own
+    "[Error: ...]" or nothing. Prose the model wrote is an unparseable answer, whatever
+    ``raw.error`` says, and an earlier call's error is not why the last one was refused.
+    """
+    replies = [p for step in steps for p in (step.result or {}).values()
+               if isinstance(p, dict) and isinstance(p.get("raw"), dict)]
+    if replies:
+        last = replies[-1]
+        texts = [str(last.get(key) or "").strip() for key in ("content", "text")]
+        if all(not text or text.startswith("[Error:") for text in texts):
+            named = gateway_error_step_failure({**last, "content": "", "text": ""})
+            if named:
+                return named
+    if final_text_diag.get("structured_output_rejected"):
+        return f"structured_output_unparseable:finish_reason={final_text_diag.get('provider_finish_reason') or 'unknown'}"
+    return "empty_runtime_terminal_output"
 
 
 def _should_fail_empty_structured_verb_output(
@@ -1119,12 +1150,15 @@ class PlanRunner:
         inline_recall = has_inline_recall(plan.steps)
         should_recall = bool(recall_policy["run_recall"])
         recall_reason = str(recall_policy["reason"])
+        # Town chat throws the digest away. Do not pay for the recall that builds it.
+        town_chat = town_chat_turn(ctx, plan.verb_name)
         use_pcr_pre_recall = (
             settings.chat_pcr_enabled
             and str(plan.verb_name or "").strip().lower()
             in ("chat_general", "chat_quick", "stance_react")
             and should_recall
             and not inline_recall
+            and not town_chat
         )
 
         if use_pcr_pre_recall:
@@ -1175,7 +1209,7 @@ class PlanRunner:
                 recall_debug.setdefault("profile_source", "pcr")
                 recall_debug.setdefault("profile_override_source", recall_policy.get("profile_override_source"))
                 recall_debug.setdefault("recall_gating_reason", recall_policy.get("recall_gating_reason"))
-        elif should_recall and not inline_recall:
+        elif should_recall and not inline_recall and not town_chat:
             logger.info(
                 "Recall resolved profile=%s source=%s gating=%s recall_gating_reason=%s",
                 selected_profile,
@@ -1536,6 +1570,7 @@ class PlanRunner:
                 correlation_id,
                 plan.verb_name,
             )
+        empty_output_reason = "empty_runtime_terminal_output"
         if _should_fail_empty_structured_verb_output(
             overall_status=overall_status,
             verb_name=plan.verb_name,
@@ -1543,6 +1578,7 @@ class PlanRunner:
             final_text_diag=final_text_diag,
         ):
             overall_status = "fail"
+            empty_output_reason = _empty_structured_output_reason(step_results, final_text_diag)
             preview = str(final_text_diag.get("structured_rejection_preview") or "")[:240]
             logger.error(
                 "===MEMGRAPH_SUGGEST_TRACE=== structured_empty_terminal_output corr_id=%s verb=%s "
@@ -1720,7 +1756,7 @@ class PlanRunner:
             recall_debug=recall_debug,
             metacog_traces=metacog_traces,
             metadata=metadata,
-            error=None if overall_status == "success" else (step_results[-1].error or "empty_runtime_terminal_output"),
+            error=None if overall_status == "success" else (step_results[-1].error or empty_output_reason),
         )
 
 

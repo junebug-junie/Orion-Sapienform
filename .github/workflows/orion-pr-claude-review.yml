@@ -1,0 +1,73 @@
+name: Orion PR Independent Claude Review
+
+# Runs an automatic, read-only independent Claude code review on every PR
+# authored by Orion (orion-sapienform). Claude reviews only — Orion makes
+# their own fixes in a fresh sandboxed governor turn.
+# The action ends green without a review when this file is not on main yet (it cannot get its token), and when Claude was
+# refused the comment. So the last step looks for the comment: green means that a review was posted.
+# Auth: repo secret CLAUDE_CODE_OAUTH_TOKEN (same as .github/workflows/claude.yml).
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+# A new push cancels the review of the older commit and starts one of the new commit (types: synchronize).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  claude-review:
+    if: github.event.pull_request.user.login == 'orion-sapienform'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+      actions: read
+      checks: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - id: start
+        run: echo "at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+      - uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c # v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          prompt: |
+            You are performing an independent, read-only code review of PR #${{ github.event.pull_request.number }}
+            authored by Orion (orion-sapienform). Do NOT edit files, commit, push, or merge — Orion fixes their own
+            PRs in a fresh sandboxed turn after reading your review.
+
+            Hold this PR to a HIGHER BAR and check conformance to the safe sandbox design principles
+            (`docs/superpowers/specs/2026-12-03-orion-safe-sandbox-and-mesh-least-privilege-design.md`):
+            1. **Safe sandbox & least privilege**: Does anything widen host reach, Docker access, container mounts,
+               Postgres privileges, privacy boundaries, or CI/hook gates? Flag any weakening as a blocker.
+            2. **Claims vs. code**: Verify every claim in the PR title, description, and report against the actual
+               diff and surrounding callers. Flag any unsupported or overstated claim.
+            3. **Runtime truth & empty shells**: Could any new path emit empty/placeholder output or claim success
+               without real backing state? What live evidence proves it works?
+            4. **Tests & contracts**: Do tests actually exercise the changed path (not just mocks that pass for the
+               wrong reason)? Are schemas, bus channels, `.env_example`, and docs updated together?
+
+            Post ONE concise PR comment starting with `### Independent Claude review of PR #${{ github.event.pull_request.number }}`.
+            Lead with `**Verdict:** APPROVE` or `**Verdict:** CHANGES_REQUESTED` in one sentence, followed by a short
+            numbered list of concrete findings (file:line and what to fix) so Orion can fix each one directly.
+          claude_args: |
+            --allowedTools "Read,Glob,Grep,Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*)"
+            --append-system-prompt "Read-only code review only. Never edit files, commit, push, or merge. Post your review with gh pr comment. Answer in short plain words; lead with the verdict."
+      - name: The review was posted
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          SINCE: ${{ steps.start.outputs.at }}
+        run: |
+          posted=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments?since=$SINCE&per_page=100" \
+            --jq '[.[] | select(.user.login == "claude[bot]" and (.body | startswith("### Independent Claude review of PR #")))] | length')
+          if [ "$posted" -lt 1 ]; then
+            echo "::error title=No review was posted::Claude posted no review of PR #$PR in this run. Read the step before this one."
+            exit 1
+          fi

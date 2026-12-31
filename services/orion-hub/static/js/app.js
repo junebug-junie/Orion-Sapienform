@@ -78,6 +78,7 @@ let analyser;
 let animationFrameId;
 let audioQueue = [];
 let isPlayingAudio = false;
+let playingCorr = null; // the reply the playing clip belongs to
 // Releases `isPlayingAudio` if a clip never fires `onended`. Without this the
 // flag is a one-way latch: it is set before playAudio() and cleared ONLY in
 // src.onended, so any playback that starts but never ends -- suspended
@@ -87,14 +88,40 @@ let isPlayingAudio = false;
 // presents as "the text is there but Orion never speaks", with no error
 // anywhere. Confirmed as the shape of a live report, 2026-09-02.
 let audioWatchdogId = null;
+// The waiting pulse, the chime before the voice, and when a reply may start (voice-cues.js).
+const voicePulse = window.OrionVoiceCues.createWaitingPulse({ getContext: () => audioContext });
+const speechGate = window.OrionVoiceCues.createSpeechGate();
+let speechHoldTimer = null;
+// The chime before any reply (continuer.js). It plays through playAudio, so it can never sound over a reply.
+let continuer = null;
+// Orion's quick lines (quick-ack.js): when one may sound.
+let asides = null;
+// The id Hub gave a message at the ack -> its turn here, also when that turn is over.
+const ackedTurns = new Map();
 let orionState = 'idle';
-// True from the moment a WS chat message is sent until the server's closing
-// {"state": "idle"} arrives for that turn. orionState alone isn't a reliable signal
-// here — the server only pushes "processing" for voice/STT, not typed WS turns.
-let turnInFlight = false;
-// Live correlation id for the in-flight unified turn (from turn_started /
-// first cockpit_hop / claude_step). Null when idle. Lets Cockpit open mid-turn.
-let liveTurnCorrelationId = null;
+// Her messages Orion is still working on (turn-tracker.js). There can be several: Hub
+// runs one turn per compute lane at once. A socket turn ends on the server's
+// {"kind": "turn_closed"} frame, never on {"state": "idle"}: an idle frame does not
+// say which turn it belongs to.
+const turnTracker = window.OrionTurnTracker.createTurnTracker();
+// The one exception. This page is served from the checkout, so after a pull it can be
+// newer than the running Hub. A Hub from before turn_closed never sends that frame and
+// runs one socket turn at a time, so there its idle frame does end the turn. Hub says
+// which kind it is on "connection_ready".
+let hubSendsTurnClosed = false;
+// The places this Hub knows a message can come from. A page can be newer than its Hub: static files change with a pull,
+// Hub only when it is rebuilt.
+let hubSurfaces = [];
+// Asked when the message goes out: a message can wait for the next socket, and an older Hub may be behind that one.
+const forThisHub = (payload) => {
+  const where = payload.surface_context;
+  return hubSurfaces.includes(where.surface) ? payload : { ...payload, surface_context: { ...where, surface: 'hub_desktop' } };
+};
+// Orion's replies that are on the page already, by message id: a reply is drawn once, also when Hub sends it again
+// after a reconnect.
+const turnRepliesShown = new Set();
+// Turns whose error line is already on the page, by correlation id.
+const turnErrorsShown = new Set();
 // Set from the WS "connection_ready" frame. Deliberately NOT orionSessionId: that's
 // persisted in localStorage and shared across every browser tab on the same origin,
 // so a stop request keyed on it could cancel a different tab's turn. connection_id
@@ -181,11 +208,11 @@ const seenMessageIds = new Set();
 const openedMessageIds = new Set();
 // Orion's own outreach messages in the tray (orion-message-tray.js). Durable
 // rows come from orion-notify and stay until Juniper dismisses each one.
-let orionOpenMessages = [];
+// They load a page at a time; null until the first page arrives. See addPage().
+let orionPages = null;
+let orionOlderLoading = false;
+let orionOlderFailed = false;
 const dismissedOrionMessageIds = new Set();
-// Ids orion-notify reports closed (dismissed elsewhere) that Hub's cache still
-// holds. Recomputed on every durable load. See closedByDurable().
-let orionClosedByDurable = new Set();
 const NOTIFICATION_MAX = 200;
 let notificationToastSeconds = 8;
 
@@ -216,9 +243,17 @@ document.addEventListener("DOMContentLoaded", () => {
   const interruptButton = document.getElementById('interruptButton');
   const statusDiv = document.getElementById('status');
   const conversationDiv = document.getElementById('conversation');
+  if (conversationDiv && !window.OrionChatScroll) {
+    // chat-scroll.js did not load, and every chat row needs it. A typed message to Orion is drawn before
+    // it is sent, so it never leaves; one to Claude or by voice leaves unseen. Above the thread, so Clear
+    // does not take it away.
+    const broken = document.createElement('p');
+    broken.dataset.role = 'chat-broken';
+    broken.className = 'text-xs text-red-300 mb-2';
+    broken.textContent = 'Part of this page did not load, so chat cannot show messages. Reload the page before you send anything.';
+    conversationDiv.parentNode.insertBefore(broken, conversationDiv);
+  }
   const chatInput = document.getElementById('chatInput');
-  // The turn clock chip is created per turn inside the user's message (see startTurnTimer).
-let chatTurnTimer = null;
   const operatorToolsOpenBtn = document.getElementById('operatorToolsOpenBtn');
   const operatorToolsModalRoot = document.getElementById('operatorToolsModalRoot');
   const operatorToolsModalBackdrop = document.getElementById('operatorToolsModalBackdrop');
@@ -288,6 +323,7 @@ let chatTurnTimer = null;
   const recallModeModalBody = document.getElementById('recallModeModalBody');
   const cabinetAudioButton = document.getElementById('cabinetAudioButton');
   const cabinetAudioStatus = document.getElementById('cabinetAudioStatus');
+  const sonificationModalRoot = document.getElementById('sonificationModalRoot');
   const debugPanelOpenModal = document.getElementById('debugPanelOpenModal');
   const debugPanelModalRoot = document.getElementById('debugPanelModalRoot');
   const debugPanelModalBackdrop = document.getElementById('debugPanelModalBackdrop');
@@ -422,7 +458,6 @@ let chatTurnTimer = null;
   const selfExperimentsFilterSkill = document.getElementById('selfExperimentsFilterSkill');
   const selfExperimentsApplyFilters = document.getElementById('selfExperimentsApplyFilters');
   const selfExperimentsTriggerPulse = document.getElementById('selfExperimentsTriggerPulse');
-  const selfExperimentsTriggerMetacog = document.getElementById('selfExperimentsTriggerMetacog');
   const selfExperimentsActionStatus = document.getElementById('selfExperimentsActionStatus');
   const selfExperimentsModalRoot = document.getElementById('selfExperimentsModalRoot');
   const selfExperimentsModalBackdrop = document.getElementById('selfExperimentsModalBackdrop');
@@ -813,12 +848,11 @@ let chatTurnTimer = null;
   const fieldChannelGlossaryTabButton = document.getElementById("fieldChannelGlossaryTabButton");
   const fieldChannelGlossaryPanelEl = document.getElementById("field-channel-glossary");
   const fieldChannelGlossaryFrame = document.getElementById("fieldChannelGlossaryFrame");
-  const moodArcStatusTabButton = document.getElementById("moodArcStatusTabButton");
-  const moodArcStatusPanelEl = document.getElementById("mood-arc-status");
-  const moodArcStatusFrame = document.getElementById("moodArcStatusFrame");
   const orionEnergyTabButton = document.getElementById("orionEnergyTabButton");
   const orionEnergyPanelEl = document.getElementById("orion-energy");
   const orionEnergyFrame = document.getElementById("orionEnergyFrame");
+  const devSessionsTabButton = document.getElementById("devSessionsTabButton");
+  const devSessionsPanelEl = document.getElementById("dev-sessions");
   const bodyEconomyTabButton = document.getElementById("bodyEconomyTabButton");
   const bodyEconomyPanelEl = document.getElementById("body-economy");
   const bodyEconomyFrame = document.getElementById("bodyEconomyFrame");
@@ -1112,10 +1146,10 @@ let chatTurnTimer = null;
     if (tabKey === "field-channel-glossary" && !fieldChannelGlossaryPanelEl) {
       effectiveTab = "hub";
     }
-    if (tabKey === "mood-arc-status" && !moodArcStatusPanelEl) {
+    if (tabKey === "orion-energy" && !orionEnergyPanelEl) {
       effectiveTab = "hub";
     }
-    if (tabKey === "orion-energy" && !orionEnergyPanelEl) {
+    if (tabKey === "dev-sessions" && !devSessionsPanelEl) {
       effectiveTab = "hub";
     }
     if (tabKey === "body-economy" && !bodyEconomyPanelEl) {
@@ -1156,8 +1190,8 @@ let chatTurnTimer = null;
     const isPressure = effectiveTab === "pressure";
     const isSubstrateLattice = effectiveTab === "substrate-lattice";
     const isFieldChannelGlossary = effectiveTab === "field-channel-glossary";
-    const isMoodArcStatus = effectiveTab === "mood-arc-status";
     const isOrionEnergy = effectiveTab === "orion-energy";
+    const isDevSessions = effectiveTab === "dev-sessions";
     const isBodyEconomy = effectiveTab === "body-economy";
     const isMind = effectiveTab === "mind";
     const isSignals = effectiveTab === "signals";
@@ -1318,15 +1352,12 @@ let chatTurnTimer = null;
       const currentSrc = fieldChannelGlossaryFrame.getAttribute("src");
       fieldChannelGlossaryFrame.setAttribute("src", currentSrc);
     }
-    if (moodArcStatusPanelEl) {
-      moodArcStatusPanelEl.classList.toggle("hidden", !isMoodArcStatus);
-    }
-    if (moodArcStatusFrame && isMoodArcStatus) {
-      const currentSrc = moodArcStatusFrame.getAttribute("src");
-      moodArcStatusFrame.setAttribute("src", currentSrc);
-    }
     if (orionEnergyPanelEl) {
       orionEnergyPanelEl.classList.toggle("hidden", !isOrionEnergy);
+    }
+    if (devSessionsPanelEl) {
+      devSessionsPanelEl.classList.toggle("hidden", !isDevSessions);
+      window.dispatchEvent(new CustomEvent("hub:dev-sessions-visible", { detail: { visible: isDevSessions } }));
     }
     if (orionEnergyFrame && isOrionEnergy) {
       const currentSrc = orionEnergyFrame.getAttribute("src");
@@ -1460,11 +1491,11 @@ let chatTurnTimer = null;
     if (fieldChannelGlossaryTabButton) {
       styleTabButton(fieldChannelGlossaryTabButton, isFieldChannelGlossary);
     }
-    if (moodArcStatusTabButton) {
-      styleTabButton(moodArcStatusTabButton, isMoodArcStatus);
-    }
     if (orionEnergyTabButton) {
       styleTabButton(orionEnergyTabButton, isOrionEnergy);
+    }
+    if (devSessionsTabButton) {
+      styleTabButton(devSessionsTabButton, isDevSessions);
     }
     if (bodyEconomyTabButton) {
       styleTabButton(bodyEconomyTabButton, isBodyEconomy);
@@ -1563,7 +1594,8 @@ let chatTurnTimer = null;
     if (!meta || typeof meta !== "object") return "";
     const raw = meta.raw && typeof meta.raw === "object" ? meta.raw : null;
     return String(
-      meta.correlationId
+      meta.attemptCorrelationId
+      || meta.correlationId
       || meta.correlation_id
       || meta.turnId
       || meta.turn_id
@@ -2068,10 +2100,10 @@ let chatTurnTimer = null;
       setActiveTab("substrate-lattice");
     } else if (h === "#field-channel-glossary" && fieldChannelGlossaryPanelEl && fieldChannelGlossaryTabButton) {
       setActiveTab("field-channel-glossary");
-    } else if (h === "#mood-arc-status" && moodArcStatusPanelEl && moodArcStatusTabButton) {
-      setActiveTab("mood-arc-status");
     } else if (h === "#orion-energy" && orionEnergyPanelEl && orionEnergyTabButton) {
       setActiveTab("orion-energy");
+    } else if (h === "#dev-sessions" && devSessionsPanelEl && devSessionsTabButton) {
+      setActiveTab("dev-sessions");
     } else if (h === "#body-economy" && bodyEconomyPanelEl && bodyEconomyTabButton) {
       setActiveTab("body-economy");
     } else if (h === "#memory" && memoryPanel && memoryTabButton) {
@@ -2102,8 +2134,8 @@ let chatTurnTimer = null;
         || h === "#graph-workbench"
         || h === "#substrate-lattice"
         || h === "#field-channel-glossary"
-        || h === "#mood-arc-status"
         || h === "#orion-energy"
+        || h === "#dev-sessions"
         || h === "#body-economy"
         || h === "#memory"
         || h === "#mind"
@@ -3209,128 +3241,249 @@ let chatTurnTimer = null;
     }, 2000);
   }
 
-  // --- Turn elapsed timer ---------------------------------------------------
-  // Wall-clock for the turn Juniper is waiting on. Started when a turn is
-  // handed to a transport, stopped when the server reports idle (WS) or the
-  // fetch settles (HTTP), and left frozen on the final elapsed afterwards --
-  // the number is most useful once the turn is over.
-  let turnTimerStartedAt = 0;
-  let turnTimerHandle = null;
-  // Which transport started the clock. A lane may only stop the clock it
-  // started: a WebSocket reconnect landing mid-HTTP-turn must not freeze that
-  // turn's timer, and must not report the reconnect gap as its duration.
-  let turnTimerOwner = null;
+  // --- Running turns ----------------------------------------------------------
+  // Each running message carries its own clock, Stop and Cockpit in its header.
+  // The clock starts when the turn is handed to a transport and stays frozen on
+  // the final time afterwards: the number is most useful once the turn is over.
+  let turnClockHandle = null;
 
-  // The clock lives on the turn itself: a chip in the header of the user message
-  // that started the turn. It ticks while the turn runs and stays frozen at the
-  // final duration afterwards, so every turn keeps its own recorded time.
-  function attachTurnClock() {
-    if (chatTurnTimer && chatTurnTimer.isConnected) return chatTurnTimer;
-    if (!conversationDiv) return null;
-    const users = conversationDiv.querySelectorAll('[data-role="user"]');
-    const host = users.length ? users[users.length - 1] : null;
-    const headerEl = host && host.firstElementChild;
-    if (!headerEl) return null;
+  function attachTurnControls(turn) {
+    const headerEl = turn.node && turn.node.firstElementChild;
+    if (turn.controls || !headerEl) return;
+    const controls = document.createElement('span');
+    controls.className = 'om-turn-live';
     const chip = document.createElement('span');
     chip.className = 'om-turn-clock is-running';
     chip.dataset.turnClock = '1';
     chip.title = 'Elapsed processing time for this turn';
+    controls.appendChild(chip);
+    turn.chip = chip;
+    if (turn.owner === 'ws') {
+      turn.stopButton = document.createElement('button');
+      turn.stopButton.type = 'button';
+      turn.stopButton.className = 'om-turn-btn om-turn-btn--stop';
+      turn.stopButton.textContent = 'Stop';
+      turn.stopButton.title = 'Stop only this turn';
+      turn.stopButton.addEventListener('click', () => stopTurns(turn));
+      turn.cockpitButton = document.createElement('button');
+      turn.cockpitButton.type = 'button';
+      turn.cockpitButton.className = 'om-turn-btn hidden';
+      turn.cockpitButton.textContent = 'Cockpit';
+      turn.cockpitButton.title = 'Open Cockpit for this turn';
+      turn.cockpitButton.addEventListener('click', () => openCockpitForTurn(turn));
+      controls.appendChild(turn.stopButton);
+      controls.appendChild(turn.cockpitButton);
+    }
+    turn.controls = controls;
     // Right after the sender name, before the hover actions.
-    headerEl.insertBefore(chip, headerEl.children[1] || null);
-    chatTurnTimer = chip;
-    return chip;
+    headerEl.insertBefore(controls, headerEl.children[1] || null);
   }
 
-  function paintTurnTimer() {
+  function paintTurnClock(turn) {
     // Formatting lives in turn-timer.js so its minute-rollover edges are
-    // unit-testable without a DOM harness. Guarded like every other optional
-    // module in this file: a cosmetic chip must not be able to throw out of
-    // updateStatusBasedOnState() and abort WebSocket frame handling.
+    // unit-testable without a DOM harness. Guarded: a cosmetic chip must not be
+    // able to throw and abort WebSocket frame handling.
     const format = window.OrionTurnTimer && window.OrionTurnTimer.formatTurnElapsed;
-    if (typeof format !== 'function') return;
-    // Voice turns can start the clock before the transcript message exists;
-    // keep trying to attach until it does.
-    const chip = attachTurnClock();
-    if (!chip) return;
-    chip.textContent = format(Date.now() - turnTimerStartedAt);
+    if (typeof format !== 'function' || !turn.chip) return;
+    const wait = turn.stopHeld ? ' · reconnecting to stop' : ' · reconnecting';
+    turn.chip.textContent = `${format(turnTracker.elapsedMs(turn))}${turn.reconnecting ? wait : ''}`;
   }
 
-  function startTurnTimer(owner) {
-    // Every start is a fresh turn hand-off, so the clock always restarts. The
-    // WS and HTTP lanes are the two branches of one if/else and can never both
-    // run for a single turn, so there is no "second lane joining" case to
-    // protect -- and keeping a previous turn's start time would report an
-    // elapsed time that never happened.
-    if (turnTimerHandle) window.clearInterval(turnTimerHandle);
-    chatTurnTimer = null;
-    turnTimerOwner = owner || null;
-    turnTimerStartedAt = Date.now();
-    paintTurnTimer();
-    turnTimerHandle = window.setInterval(paintTurnTimer, 100);
+  // The buttons above the message box act on the whole page: one running turn, as
+  // always; several, Stop ends all of them and Cockpit opens the newest.
+  function syncTurnControls() {
+    const running = turnTracker.running('ws');
+    running.forEach((turn) => {
+      if (turn.cockpitButton) turn.cockpitButton.classList.toggle('hidden', !turn.correlationId);
+    });
+    if (stopButton) {
+      stopButton.classList.toggle('hidden', running.length === 0);
+      stopButton.textContent = running.length > 1 ? 'Stop all' : 'Stop';
+      stopButton.title = running.length > 1 ? `Stop all ${running.length} running turns` : 'Stop the in-flight turn';
+      stopButton.setAttribute('aria-label', stopButton.title);
+    }
+    if (cockpitLiveButton) cockpitLiveButton.classList.toggle('hidden', !turnTracker.newestNamed());
   }
 
-  function stopTurnTimer(owner, opts = {}) {
-    if (!turnTimerHandle) return;
-    if (owner && turnTimerOwner && owner !== turnTimerOwner) return;
-    window.clearInterval(turnTimerHandle);
-    turnTimerHandle = null;
-    turnTimerOwner = null;
-    // repaint:false freezes the chip on its last painted value. Used when the
-    // socket dies mid-turn: the turn is over, and the time since is dead air,
-    // not thinking time.
-    if (opts.repaint !== false && chatTurnTimer) paintTurnTimer();
-    if (chatTurnTimer) chatTurnTimer.classList.remove('is-running');
-    // Detach: a later turn must never reuse (and overwrite) this recorded clock.
-    chatTurnTimer = null;
+  function startTurn(owner, node, startedAt = null) {
+    const turn = turnTracker.start({ owner, node: node || null, startedAt });
+    turn.wantsVoice = Boolean(textToSpeechToggle && textToSpeechToggle.checked);
+    // Sending is a click or a key press, so the browser allows sound to start here.
+    if (turn.wantsVoice && audioContext.state === 'suspended') audioContext.resume().catch(() => {});
+    attachTurnControls(turn);
+    paintTurnClock(turn);
+    if (!turnClockHandle) {
+      turnClockHandle = window.setInterval(() => turnTracker.running().filter((turn) => !turn.reconnecting).forEach(paintTurnClock), 100);
+    }
+    syncTurnControls();
+    syncVoicePulse();
+    return turn;
   }
 
-  function syncCockpitLiveButton() {
-    if (!cockpitLiveButton) return;
-    const show = turnInFlight && !!String(liveTurnCorrelationId || '').trim();
-    cockpitLiveButton.classList.toggle('hidden', !show);
+  // The pulse says "a spoken reply is on its way": a turn she sent with TTS on is
+  // running, or its text is here and its voice is still being made. Never over
+  // Orion's voice, and never while the mic is open, where it would be recorded.
+  function syncVoicePulse() {
+    const voiceOn = Boolean(textToSpeechToggle && textToSpeechToggle.checked);
+    const micOpen = voiceCapture.starting || Boolean(pcmCapture && pcmCapture.capturing);
+    const coming = speechGate.isPending() || turnTracker.running().some((turn) => turn.wantsVoice);
+    voicePulse.set(voiceOn && coming && !isPlayingAudio && !micOpen);
   }
 
-  function setLiveTurnCorrelationId(corrId) {
-    const corr = String(corrId || '').trim();
-    if (!corr) return;
-    liveTurnCorrelationId = corr;
-    syncCockpitLiveButton();
+  // A voice message has no line on the page until its transcript arrives.
+  function attachTurnMessage(clientTurnId, node) {
+    const turn = turnTracker.find({ clientTurnId });
+    if (!turn || turn.node || !node) return;
+    turn.node = node;
+    attachTurnControls(turn);
+    paintTurnClock(turn);
+    syncTurnControls();
   }
 
-  function clearLiveTurnCorrelationId() {
-    liveTurnCorrelationId = null;
-    syncCockpitLiveButton();
+  function nameTurn(frame) {
+    const turn = turnTracker.name({ clientTurnId: frame.client_turn_id, correlationId: frame.correlation_id });
+    if (!turn) return;
+    const before = turnTracker.nameAttempt(turn, frame.attempt_correlation_id);
+    // Cockpit is open on this message: go on with the attempt that runs now.
+    if (before && cockpitHudOpenForCorrelation(before)) openCockpitForTurn(turn);
+    if (turn.hushed) speechGate.hush([turn.correlationId]);
+    syncTurnControls();
   }
 
-  function openLiveCockpit() {
-    const corr = String(liveTurnCorrelationId || '').trim();
+  // `note` says how a turn ended when it did not end with its reply.
+  // repaint:false leaves the clock on its last painted time: when the socket
+  // died, the time since then is dead air, not thinking time.
+  function finishTurn(turn, { note = '', title = '', repaint = true } = {}) {
+    if (!turnTracker.finish(turn)) return;
+    if (repaint) paintTurnClock(turn);
+    if (turn.chip) {
+      turn.chip.textContent = turn.chip.textContent.replace(/ · reconnecting( to stop)?/, '');
+      turn.chip.classList.remove('is-running');
+      if (note) turn.chip.textContent = `${turn.chip.textContent} · ${note}`;
+      if (title) turn.chip.title = title;
+    }
+    if (turn.stopButton) turn.stopButton.remove();
+    if (turn.cockpitButton) turn.cockpitButton.remove();
+    const left = turnTracker.running().length;
+    if (!left) {
+      window.clearInterval(turnClockHandle);
+      turnClockHandle = null;
+      if (orionState === 'processing') orionState = 'idle';
+    }
+    // Only replace a status line that was about running turns. An error or
+    // "Speaking..." that is showing stays.
+    if (statusDiv && /^(Sent|Processing|Stopping|Working on)/.test(statusDiv.textContent)) updateStatusBasedOnState();
+    syncTurnControls();
+    syncVoicePulse();
+  }
+
+  // Spoken messages Hub heard and then lost with a socket, before Orion started on them. Hub keeps each one until a page
+  // says it was shown.
+  const turnsOnPage = new Set();    // lost turns whose words are on this page already
+  const unansweredShown = new Set();
+  const turnsLost = new Map();    // turns given up with a socket, by the page's own id
+  const turnsMaybeRead = new Map();    // turn -> { running: the message whose turn may have read it, waiting: Hub may still run it }
+  function showUnansweredVoice(messages) {
+    const items = messages || [];
+    items.filter((item) => !unansweredShown.has(item.id)).forEach((item) => {
+      unansweredShown.add(item.id);
+      const text = String(item.text || '');
+      if (!turnsOnPage.has(item.client_turn_id)) appendMessage('You', text);
+      const at = new Date(item.heard_at);
+      const when = Number.isNaN(at.getTime()) ? '' : ` (${at.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })})`;
+      appendMessage('System', `"${text}" was heard${when}, but the connection dropped before Orion got to it. It was not answered: send it again.`, 'text-yellow-400');
+    });
+    if (socket && socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ type: 'voice_unanswered_shown', ids: items.map((item) => item.id) }));
+    }
+  }
+
+  // No frame about these turns can arrive any more.
+  function loseTurns(turns) {
+    turns.forEach((turn) => {
+      if (turn.node) turnsOnPage.add(turn.id);
+      if (turn.node && !turn.stopped) turnsLost.set(turn.id, turn);
+      ackedTurns.forEach((acked, corr) => {
+        if (acked === turn) window.OrionQuickAck.noAnswer(conversationDiv, corr, turn.stopped ? 'stopped' : 'lost');
+      });
+      if (turn.stopped) {    // Hub took her Stop: its closing frame went to the socket that is gone
+        finishTurn(turn, { note: 'stopped', repaint: false });
+        return;
+      }
+      // A voice message with no transcript yet has no line to write the note on.
+      if (!turn.node) {
+        appendMessage('System', 'The connection dropped before your voice message was written out. If Orion had already started on it, the turn finishes and is saved, but the reply will not show up here. If it was still waiting, it was not answered: send it again.', 'text-yellow-400');
+      }
+      finishTurn(turn, {
+        note: 'connection lost',
+        title: 'The connection dropped, so the reply will not show up here. If Orion had already started, the turn finishes and is saved. If the message was still waiting for its lane, it was not answered: send it again.',
+        repaint: false,
+      });
+    });
+  }
+
+  // The socket is gone. A turn Hub knows by its message id waits for the next socket: Hub says there which ones go on.
+  function holdSocketTurns() {
+    // Clips already here still play. The rest of that voice went to the socket that is gone.
+    speechGate.finishAll();
+    processAudioQueue();
+    const { done, lost } = turnTracker.disconnect(activeConnectionId);
+    done.forEach((turn) => finishTurn(turn, { note: turn.problem || '', repaint: false }));
+    loseTurns(lost);
+    turnTracker.reconnecting().forEach(paintTurnClock);
+  }
+
+  // Hub's answer to "session_hello": the messages of this chat that are still being answered, or were answered while no
+  // page was open.
+  function resumeTurns(items, maybeRead) {
+    const { added, lost, stop } = turnTracker.resume(items);
+    loseTurns(lost);
+    // The page gave these up when the socket went, before Hub could say that a running turn was offered them.
+    (maybeRead || []).forEach((item) => {
+      const turn = turnsLost.get(item.client_turn_id);
+      if (!turn) return;
+      const back = (items || []).some((other) => other.correlation_id === item.running);
+      ackedTurns.set(item.correlation_id, turn);
+      if (back) {
+        turnsMaybeRead.set(turn, item);
+        window.OrionQuickAck.mayStillCome(conversationDiv, item.correlation_id);
+      }
+      noteOnClock(turn, back ? 'maybe read' : 'connection lost', back
+        ? 'The connection dropped while this waited. Orion may have read it while working on your message before it. The reply to that one tells: wait for it before you send this again.'
+        : 'The connection dropped. Orion may have read this while working on your message before it. That reply is saved, but it will not show up here.');
+    });
+    stop.forEach((turn) => stopTurns(turn, { askTwice: true }));
+    added.forEach((item) => {
+      const node = appendMessage('You', String(item.message || ''), 'text-white', { attachments: item.attachments || [] });
+      const turn = startTurn('ws', node, Date.parse(item.sent_at));
+      turn.correlationId = item.correlation_id;
+    });
+    syncTurnControls();
+  }
+
+  // A turn that failed or was put off must not end looking like an answered one.
+  function noteTurnProblem(frame, problem) {
+    const turn = turnTracker.find({ clientTurnId: frame.client_turn_id, correlationId: frame.correlation_id });
+    if (turn) {
+      turn.problem = problem;
+      turn.ended = true;
+    }
+  }
+
+  function openCockpitForTurn(turn) {
+    const corr = turnTracker.recordId(turn);
     const hud = window.OrionCockpitHud;
     if (!corr || !hud || typeof hud.open !== 'function') return;
     hud.open({ correlationId: corr, apiBaseUrl: API_BASE_URL });
     syncDebugModalScrollLock();
   }
 
-  function setTurnInFlight(next, owner = 'ws') {
-    turnInFlight = Boolean(next);
-    if (turnInFlight) {
-      startTurnTimer(owner);
-      // New turn: wait for turn_started (or first hop) before exposing Cockpit.
-      liveTurnCorrelationId = null;
-    } else {
-      stopTurnTimer(owner);
-      liveTurnCorrelationId = null;
-    }
-    if (stopButton) stopButton.classList.toggle('hidden', !turnInFlight);
-    syncCockpitLiveButton();
-  }
-
   function updateStatusBasedOnState() {
-    if (orionState === 'idle') updateStatus('Ready.');
-    else if (orionState === 'speaking') updateStatus('Speaking...');
-    else if (orionState === 'processing') updateStatus('Processing...');
-    if (orionState === 'idle') setTurnInFlight(false);
-    if (stopButton) stopButton.classList.toggle('hidden', !turnInFlight);
-    syncCockpitLiveButton();
+    const running = turnTracker.running().length;
+    if (orionState === 'speaking') updateStatus(isPlayingAudio ? 'Speaking...' : 'Getting the voice ready...');
+    else if (running > 1) updateStatus(`Working on ${running} messages...`);
+    else if (running || orionState === 'processing') updateStatus('Processing...');
+    else updateStatus('Ready.');
   }
 
   function updateRoutingDebugPanel(data) {
@@ -3592,6 +3745,7 @@ let chatTurnTimer = null;
       || isModalVisible(autonomyReadinessModalRoot)
       || isModalVisible(debugPanelModalRoot)
       || isModalVisible(recallModeModalRoot)
+      || isModalVisible(sonificationModalRoot)
       || isModalVisible(biometricsModalRoot)
       || isModalVisible(agentTraceModal)
       || isModalVisible(cockpitHudRoot);
@@ -3760,12 +3914,17 @@ let chatTurnTimer = null;
       chatMessageExpandModalDialog,
     );
     if (chatMessageExpandModalTitle) chatMessageExpandModalTitle.textContent = sender || 'Message';
+    // Clone so the live transcript nodes keep their own listeners and position.
+    // A function builds a fresh node, for content whose own listeners must work here.
+    // Copy text is read from the built nodes: a builder function has no textContent.
+    const built = nodes.map((node) => (
+      typeof node === 'function' ? node() : node.cloneNode(true)
+    ));
     chatMessageExpandSource = String(
-      mdSource || nodes.map((n) => n.textContent || '').join('\n') || '',
+      mdSource || built.map((n) => n.textContent || '').join('\n') || '',
     );
     chatMessageExpandModalBody.innerHTML = '';
-    // Clone so the live transcript nodes keep their own listeners and position.
-    nodes.forEach((node) => chatMessageExpandModalBody.appendChild(node.cloneNode(true)));
+    built.forEach((node) => chatMessageExpandModalBody.appendChild(node));
     chatMessageExpandModalRoot.classList.remove('hidden');
     chatMessageExpandModalRoot.setAttribute('aria-hidden', 'false');
     syncDebugModalScrollLock();
@@ -6774,8 +6933,9 @@ let chatTurnTimer = null;
   function currentOrionMessages() {
     const t = orionTray();
     if (!t) return [];
-    const hidden = new Set([...dismissedOrionMessageIds, ...orionClosedByDurable]);
-    return t.mergeOpenMessages(orionOpenMessages, notifications, hidden);
+    const pages = orionPages || t.emptyPages();
+    const hidden = new Set([...dismissedOrionMessageIds, ...pages.closed]);
+    return t.mergeOpenMessages(pages.rows, notifications, hidden);
   }
 
   // The normal cards under the Orion rows: severity filter, then the
@@ -6793,23 +6953,61 @@ let chatTurnTimer = null;
     return { base, ...collapsed };
   }
 
-  async function loadOrionMessages() {
+  // Fetch one page onto `pages`. False when the fetch failed: the list stays as
+  // it was, because a failure must not read as "nothing is open".
+  async function fetchOrionPage(pages) {
+    const t = orionTray();
+    if (!t) return false;
+    // Taken before the request: a message that arrives while it runs is not in the page, and is not closed.
+    const live = notifications.slice();
     try {
-      const resp = await fetch(
-        `${API_BASE_URL}/api/chat/messages?status=open&tag=endogenous_outreach&limit=100`
-      );
-      // A failed fetch must not read as "nothing is open": keep the live list.
-      if (!resp.ok) return;
+      const resp = await fetch(`${API_BASE_URL}/api/chat/messages?${t.pageQuery(pages)}`);
+      if (!resp.ok) return false;
       const data = await resp.json();
-      if (Array.isArray(data)) {
-        orionOpenMessages = data;
-        const t = orionTray();
-        orionClosedByDurable = t ? t.closedByDurable(data, notifications) : new Set();
-        renderNotifications();
-      }
+      if (!Array.isArray(data)) return false;
+      orionPages = t.addPage(pages, data, live);
+      return true;
     } catch (err) {
       console.warn('Failed to load Orion messages', err);
+      return false;
     }
+  }
+
+  async function loadOrionMessages() {
+    if (await fetchOrionPage(null)) renderNotifications();
+  }
+
+  async function loadOlderOrionMessages() {
+    if (orionOlderLoading || !orionPages || !orionPages.more) return;
+    orionOlderLoading = true;
+    renderNotifications();
+    orionOlderFailed = !(await fetchOrionPage(orionPages));
+    orionOlderLoading = false;
+    renderNotifications();
+  }
+
+  // Under Orion's rows while older open messages are still on the server.
+  function renderOrionOlderControl() {
+    if (orionPages.stuck) {
+      const note = document.createElement('div');
+      note.className = 'om-orion-older-stuck text-[10px] text-gray-500 italic';
+      note.textContent = 'There are older messages from Orion, but the message service did not send them.';
+      return note;
+    }
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'om-orion-older w-full rounded border border-green-800/60 px-2 py-1 text-[10px] text-green-200 hover:bg-green-950/60 disabled:opacity-50';
+    // The failure is said on the button: it is where she looks, and it is also the way to try again.
+    btn.textContent = orionOlderLoading ? 'Loading…'
+      : orionOlderFailed ? 'Could not load older messages from Orion. Try again'
+        : 'Show older messages from Orion';
+    btn.disabled = orionOlderLoading;
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      loadOlderOrionMessages();
+    });
+    return btn;
   }
 
   async function dismissOrionMessage(m) {
@@ -6849,7 +7047,7 @@ let chatTurnTimer = null;
       // the reply stamp) knows this tab is now in that thread.
       if (socket && socket.readyState === WebSocket.OPEN) {
         try {
-          socket.send(JSON.stringify({ type: 'session_hello', session_id: m.session_id }));
+          socket.send(JSON.stringify({ type: 'session_hello', session_id: m.session_id, shows_unanswered_voice: true }));
         } catch (err) {
           console.warn('[WS] session_hello failed', err);
         }
@@ -6863,6 +7061,7 @@ let chatTurnTimer = null;
           turnId: m.correlation_id || m.message_id,
           mode: 'orion',
           unsolicited: true,
+          attachments: m.attachments || null,
         });
         bubble = conversationDiv.lastElementChild;
       }
@@ -6880,6 +7079,7 @@ let chatTurnTimer = null;
     const item = document.createElement('div');
     item.className = 'om-orion-msg rounded-lg border border-green-800/60 bg-green-950/30 p-2';
     item.dataset.messageId = m.message_id;
+    item.dataset.trayRow = '1'; // counted by the bell (hub-home.js)
 
     const head = document.createElement('div');
     head.className = 'flex items-center justify-between gap-2';
@@ -6930,24 +7130,28 @@ let chatTurnTimer = null;
     notificationList.innerHTML = '';
 
     const orionMessages = currentOrionMessages();
+    const orionMore = Boolean(orionPages && orionPages.more);
     if (orionMessagesBadge) {
-      orionMessagesBadge.textContent = orionMessages.length ? `Orion ${orionMessages.length}` : '';
-      orionMessagesBadge.classList.toggle('hidden', orionMessages.length === 0);
+      const t = orionTray();
+      const label = t ? t.badgeText(orionMessages.length, orionMore) : '';
+      orionMessagesBadge.textContent = label;
+      orionMessagesBadge.classList.toggle('hidden', !label);
     }
     orionMessages.forEach((m) => notificationList.appendChild(renderOrionMessageRow(m)));
+    if (orionMore) notificationList.appendChild(renderOrionOlderControl());
 
     const tray = generalTrayItems();
     const filtered = sortedNotificationsForTray(tray.visible);
 
     if (notificationsDismissAllBtn) notificationsDismissAllBtn.disabled = tray.base.length === 0;
 
-    if (orionMessages.length && filtered.length) {
+    if ((orionMessages.length || orionMore) && filtered.length) {
       const divider = document.createElement('div');
       divider.className = 'border-t border-gray-800';
       notificationList.appendChild(divider);
     }
 
-    if (filtered.length === 0 && orionMessages.length === 0) {
+    if (filtered.length === 0 && orionMessages.length === 0 && !orionMore) {
       const empty = document.createElement('div');
       empty.className = 'text-xs text-gray-500 italic';
       empty.textContent = 'No notifications';
@@ -6966,6 +7170,7 @@ let chatTurnTimer = null;
     filtered.forEach((n) => {
       const item = document.createElement('div');
       item.className = 'bg-gray-900/60 border border-gray-700 rounded-lg p-2 space-y-2';
+      item.dataset.trayRow = '1'; // counted by the bell (hub-home.js)
 
       const header = document.createElement('div');
       header.className = 'flex items-center justify-between gap-2';
@@ -7910,7 +8115,11 @@ let chatTurnTimer = null;
     const corr = meta.correlationId || meta.correlation_id;
     if (!corr || typeof finalizeLiveClaudeTrace !== 'function') return;
     try {
-      const panel = finalizeLiveClaudeTrace(corr, document, messageEl);
+      const panel = finalizeLiveClaudeTrace(corr, document, messageEl, {
+        harness_step_count: meta.harnessStepCount,
+        attempt: meta.attempt,
+        attempt_correlation_id: meta.attemptCorrelationId,
+      });
       if (panel) addHarnessButton(messageEl, panel);
     } catch (err) {
       console.warn('claude trace finalize failed', err);
@@ -7937,7 +8146,12 @@ let chatTurnTimer = null;
     btn.textContent = 'Harness';
     btn.title = (heading && heading.textContent) || 'FCC harness';
     btn.setAttribute('aria-label', 'Open FCC harness trace');
-    btn.addEventListener('click', () => openChatMessageExpandModal('FCC harness', [panel], ''));
+    btn.addEventListener('click', () => openChatMessageExpandModal('FCC harness', [() => {
+      const clone = panel.cloneNode(true);
+      return (typeof bindLiveClaudeTracePanel === 'function')
+        ? bindLiveClaudeTracePanel(clone)
+        : clone;
+    }], ''));
     actions.insertBefore(btn, actions.firstChild);
   }
 
@@ -7951,11 +8165,12 @@ let chatTurnTimer = null;
     const img = document.getElementById('imageLightboxImg');
     const caption = document.getElementById('imageLightboxCaption');
     if (!box || !img || !ref) return;
-    img.src = `${ATTACHMENT_ENDPOINT}/${ref.sha256}`;
+    img.src = ref.src || `${ATTACHMENT_ENDPOINT}/${ref.sha256}`;
     img.alt = ref.filename || 'attachment';
     if (caption) {
       const dims = ref.width && ref.height ? `${ref.width}x${ref.height}` : '';
-      const size = window.ChatAttachments ? window.ChatAttachments.formatBytes(ref.bytes) : `${ref.bytes} B`;
+      const size = !ref.bytes ? ''
+        : (window.ChatAttachments ? window.ChatAttachments.formatBytes(ref.bytes) : `${ref.bytes} B`);
       caption.textContent = [ref.filename, dims, size].filter(Boolean).join(' · ');
     }
     box.classList.remove('hidden');
@@ -7979,7 +8194,8 @@ let chatTurnTimer = null;
     const strip = document.createElement('div');
     strip.className = 'om-msg-attachments';
     refs.forEach((ref) => {
-      if (!ref || !ref.sha256) return;
+      // orion-picture.js draws the pictures Orion put on a message.
+      if (!ref || !ref.sha256 || window.OrionPicture?.isOrions(ref)) return;
       const thumb = document.createElement('img');
       thumb.className = 'om-msg-thumb';
       thumb.src = `${ATTACHMENT_ENDPOINT}/${ref.sha256}`;
@@ -8150,6 +8366,9 @@ let chatTurnTimer = null;
       const corr = memoryGraphCorrelationBase(meta);
       if (corr) backfillLatestUserTurnIdForGraph(conversationDiv, corr);
     }
+    // Her own message always goes to the bottom. Anything else moves the thread
+    // only if she was already there (chat-scroll.js).
+    const place = window.OrionChatScroll.before(conversationDiv, { force: sender === 'You' });
     const div = document.createElement('div');
     // Claude is a third participant, not a system notice: its own colour, and
     // an assistant role so it is not styled like an error banner.
@@ -8212,6 +8431,11 @@ let chatTurnTimer = null;
     const attachmentStrip = buildMessageAttachmentStrip(meta);
     if (attachmentStrip) div.appendChild(attachmentStrip);
     if (!workflowOnlyTurn) div.appendChild(body);
+    const orionPicture = sender === 'Orion' && window.OrionPicture
+      ? window.OrionPicture.buildFigures(meta, openImageLightbox) : null;
+    if (orionPicture) div.appendChild(orionPicture);
+    // No click there: the picture is already large, and the lightbox opens behind that window.
+    const expandedPicture = orionPicture ? () => window.OrionPicture.buildFigures(meta) : null;
     const prov = meta.outreachProvenance || meta.outreach_provenance || null;
     if (prov && typeof prov === 'object' && (prov.prompt_text || prov.promptText)) {
       const details = document.createElement('details');
@@ -8246,7 +8470,7 @@ let chatTurnTimer = null;
         // header is not (the modal has its own title), and neither are the
         // trace/feedback action rows -- cloned buttons would be dead controls.
         expandBtn.addEventListener('click', () =>
-          openChatMessageExpandModal(sender, [attachmentStrip, body], displayText),
+          openChatMessageExpandModal(sender, [attachmentStrip, body, expandedPicture], displayText),
         );
         msgActions.appendChild(expandBtn);
       }
@@ -8256,11 +8480,11 @@ let chatTurnTimer = null;
       headerRow.appendChild(msgActions);
     }
     conversationDiv.appendChild(div);
+    // Other panels that mirror the thread listen for this (embodiment-panel.js). They read #conversation again.
+    document.dispatchEvent(new CustomEvent('orion-hub-chat-message', { detail: { sender } }));
     if (sender === 'Orion') {
       pinLiveClaudeTraceToMessage(meta, div);
     }
-    conversationDiv.scrollTop = conversationDiv.scrollHeight;
-
     if (sender === 'Orion') {
       const autonomyMeta = { ...meta, replyText: displayText };
       try {
@@ -8400,6 +8624,7 @@ let chatTurnTimer = null;
         console.warn('[Hub] Chat stance debug panel failed', err);
       }
     }
+    place.settle();
     // Returned so a draft-first turn can move the final into the draft's slot
     // (draft-revision.js::settleWithFinal). Existing callers ignore it.
     return div;
@@ -8411,7 +8636,7 @@ let chatTurnTimer = null;
     let skippedWithoutId = 0;
     let el = anchorEl;
     while (el && out.length < maxTurns) {
-      if (el.parentElement === conversationDiv) {
+      if (el.parentElement === conversationDiv && !(el.dataset && el.dataset.quickAck)) {
         if (el.dataset && el.dataset.turnId) {
           const body = el.querySelector('p.whitespace-pre-wrap');
           out.push({
@@ -9506,96 +9731,6 @@ let chatTurnTimer = null;
     }
   }
 
-  async function loadCognitiveLoops() {
-    const list = document.getElementById('cognitiveLoopsList');
-    const count = document.getElementById('cognitiveLoopsCount');
-    if (!list) return;
-    try {
-      const resp = await fetch(`${API_BASE_URL}/api/attention/loops?limit=50`);
-      if (!resp.ok) return;
-      const cards = await resp.json();
-      if (count) count.textContent = String(cards.length);
-      list.innerHTML = '';
-      if (!Array.isArray(cards) || cards.length === 0) {
-        const empty = document.createElement('div');
-        empty.className = 'text-xs text-gray-500 italic';
-        empty.textContent = 'No cognitive loops need attention';
-        list.appendChild(empty);
-        return;
-      }
-      cards.forEach((card) => list.appendChild(renderCognitiveLoopCard(card)));
-    } catch (err) {
-      /* best-effort panel */
-    }
-  }
-
-  function renderCognitiveLoopCard(card) {
-    // Chronic-vs-resolvable branching lives in cognitive-loop-card.js (pure,
-    // unit-tested without a DOM harness) -- this function only builds DOM from
-    // that view model. Server also rejects Resolve/Dismiss on a chronic_pressure
-    // loop with 409 (see attention_loops_routes.py); this is the UI half.
-    const vm = window.OrionCognitiveLoopCard.cognitiveLoopCardViewModel(card);
-    const el = document.createElement('div');
-    el.className = `p-2 rounded border ${vm.borderClass} bg-gray-900`;
-    const header = document.createElement('div');
-    header.className = 'flex items-center justify-between gap-2';
-    const title = document.createElement('div');
-    title.className = 'text-xs font-semibold text-purple-200';
-    title.textContent = card.title;
-    header.appendChild(title);
-    if (vm.showChronicBadge) {
-      const badge = document.createElement('span');
-      badge.className = 'text-[9px] px-1.5 py-0.5 rounded-full uppercase bg-amber-900/60 text-amber-300';
-      badge.textContent = 'Sustained pressure';
-      header.appendChild(badge);
-    }
-    const why = document.createElement('div');
-    why.className = 'text-[11px] text-gray-400 mt-1';
-    why.textContent = card.why_it_matters;
-    const feats = document.createElement('div');
-    feats.className = 'text-[10px] text-gray-500 mt-1';
-    feats.textContent = (Array.isArray(card.top_contributing_features) ? card.top_contributing_features : []).join(' \u00b7 ');
-    el.appendChild(header);
-    el.appendChild(why);
-    el.appendChild(feats);
-    if (vm.chronicNoteText) {
-      const note = document.createElement('div');
-      note.className = 'text-[10px] text-amber-500/80 mt-2 italic';
-      note.textContent = vm.chronicNoteText;
-      el.appendChild(note);
-    }
-    if (vm.showActions) {
-      const actions = document.createElement('div');
-      actions.className = 'flex gap-2 mt-2';
-      const resolveBtn = document.createElement('button');
-      resolveBtn.className = 'px-2 py-0.5 text-[10px] rounded bg-green-700 text-white';
-      resolveBtn.textContent = 'Resolve';
-      resolveBtn.onclick = () => closeCognitiveLoop(card.loop_id, 'resolve');
-      const dismissBtn = document.createElement('button');
-      dismissBtn.className = 'px-2 py-0.5 text-[10px] rounded bg-gray-700 text-gray-200';
-      dismissBtn.textContent = 'Dismiss';
-      dismissBtn.onclick = () => closeCognitiveLoop(card.loop_id, 'dismiss');
-      actions.appendChild(resolveBtn);
-      actions.appendChild(dismissBtn);
-      el.appendChild(actions);
-    }
-    return el;
-  }
-
-  async function closeCognitiveLoop(loopId, verdict) {
-    if (!loopId) return;
-    try {
-      await fetch(`${API_BASE_URL}/api/attention/loops/${loopId}/${verdict}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ note: '' }),
-      });
-      loadCognitiveLoops();
-    } catch (err) {
-      /* best-effort */
-    }
-  }
-
   async function loadPendingAttention() {
     try {
       const resp = await fetch(`${API_BASE_URL}/api/attention?status=pending&limit=50`);
@@ -10021,22 +10156,38 @@ let chatTurnTimer = null;
     worldPulseDetails.appendChild(debug);
   }
 
-  async function loadWorldPulseLatest() {
+  // The ticker on the home page (hub-home.js) reads the same run from this event. null: there is none to show.
+  function tellWorldPulse(data) {
+    window.dispatchEvent(new CustomEvent('orion:world-pulse', { detail: data }));
+  }
+
+  let worldPulseShownRun = null;
+  let worldPulseCheckedAt = 0;
+
+  // quiet: a page left open looks for a newer run. It changes nothing when there is none, when the
+  // service does not answer, or while the reader is open.
+  async function loadWorldPulseLatest(quiet = false) {
     if (!worldPulseStatus || !worldPulseSummary) return;
+    worldPulseCheckedAt = Date.now();
     try {
       const resp = await fetch(`${API_BASE_URL}/api/world-pulse/latest`);
+      if (quiet && !resp.ok) return;
       if (!resp.ok) {
-        worldPulseStatus.textContent = resp.status === 502
-          ? 'World Pulse service unavailable.'
-          : 'No world pulse run available.';
+        worldPulseStatus.textContent = resp.status === 404
+          ? 'No world pulse run available.'
+          : 'World Pulse service unavailable.';
+        tellWorldPulse(null);
         worldPulseSummary.textContent = '';
         if (worldPulseDetails) worldPulseDetails.innerHTML = '';
         return;
       }
       const data = normalizeWorldPulsePayload(await resp.json());
+      const reader = document.getElementById('hubPopPulse');
+      if (quiet && (data.run?.run_id === worldPulseShownRun || (reader && !reader.hidden))) return;
       const metrics = computeEffectiveWorldPulseMetrics(data);
       const digest = metrics.digest;
       const run = metrics.run;
+      worldPulseShownRun = data.run?.run_id || null;
       const generated = digest?.generated_at || digest?.date || run?.date || '--';
       worldPulseStatus.textContent = `Run ${run?.run_id || 'unknown'} • ${run?.status || 'unknown'} • coverage ${metrics.coverageStatus || 'unknown'}`;
       worldPulseSummary.textContent = [
@@ -10047,8 +10198,11 @@ let chatTurnTimer = null;
         `Curated cards: ${(digest?.items || []).length} (cap: ${metrics.maxDigestItemsTotal ?? '--'})`,
       ].filter(Boolean).join('\n');
       renderWorldPulseDetails(data);
+      tellWorldPulse(data);
     } catch (err) {
+      if (quiet) return;
       worldPulseStatus.textContent = 'Failed to load world pulse.';
+      tellWorldPulse(null);
       worldPulseSummary.textContent = '';
       if (worldPulseDetails) worldPulseDetails.innerHTML = '';
       console.warn('Failed to load world pulse latest', err);
@@ -10115,26 +10269,58 @@ let chatTurnTimer = null;
     recordButton.addEventListener('pointercancel', () => stopRecording());
   }
 
-  async function stopCurrentTurn() {
-    const connectionId = String(activeConnectionId || '').trim();
-    if (!connectionId) {
-      updateStatus('Nothing to stop.');
-      return;
-    }
-    if (stopButton) stopButton.disabled = true;
+  const STOP_LATER = 'Stopping when the connection is back.';
+
+  // The ids of what Hub stopped, or null when it stopped nothing. A request that failed stopped nothing that this page knows of.
+  async function askHubToStop({ connectionId, turn }) {
     try {
       const res = await fetch('/api/chat/turn/cancel', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ connection_id: connectionId }),
+        body: JSON.stringify({ connection_id: connectionId, ...(turn ? { client_turn_id: turn.id, ...(turn.correlationId ? { correlation_id: turn.correlationId } : {}) } : {}) }),
       });
-      const data = await res.json().catch(() => ({}));
-      updateStatus(data && data.cancelled ? 'Stopping...' : 'Nothing to stop.');
+      const data = await res.json();
+      return data && data.cancelled ? data.stopped_ids || [] : null;
     } catch (err) {
-      updateStatus('Stop failed.');
-    } finally {
-      if (stopButton) stopButton.disabled = false;
+      console.warn('[WS] stop request failed', err);
+      return null;
     }
+  }
+
+  // One turn, or every turn on this page when none is given.
+  // askTwice: Hub names a resumed turn just before that turn can be stopped, so a no is asked again after a second.
+  async function stopTurns(turn = null, { askTwice = false } = {}) {
+    const { wanted, asks } = turnTracker.stop(turn, activeConnectionId);
+    const running = () => wanted.filter((item) => turnTracker.running('ws').includes(item));
+    wanted.filter((item) => item.reconnecting).forEach(paintTurnClock);
+    if (!asks.length) {
+      updateStatus(wanted.length ? STOP_LATER : 'Nothing to stop.');
+      return;
+    }
+    if (wanted.some((item) => item.stopHeld)) updateStatus(STOP_LATER);
+    const button = turn ? turn.stopButton : stopButton;
+    if (button) button.disabled = true;
+    let took = false;
+    try {
+      await Promise.all(asks.map(async (ask) => {
+        let stopped = await askHubToStop(ask);
+        if (!stopped && askTwice && running().length) {
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+          stopped = running().length ? await askHubToStop(ask) : null;
+        }
+        turnTracker.stopAnswered(ask.turns, stopped || []);
+        took = took || stopped !== null;
+      }));
+    } finally {
+      if (button) button.disabled = false;
+    }
+    // The turn's own closing frame can beat this answer. "Stopping..." would
+    // then stay on the status line with nothing left to clear it.
+    const left = running();
+    left.filter((item) => item.reconnecting).forEach(paintTurnClock);
+    if (!left.length) updateStatus(took ? 'Stopped.' : 'Nothing to stop.');
+    else if (left.some((item) => !item.stopped && !item.stopHeld)) updateStatus('Not everything stopped. A Quick or Story reply can not be stopped once it runs. For any other, press Stop again.');
+    else updateStatus(left.some((item) => item.stopHeld) ? STOP_LATER : 'Stopping...');
   }
 
   const askClaudeButton = document.getElementById('askClaudeButton');
@@ -10330,8 +10516,8 @@ let chatTurnTimer = null;
 
   if (askClaudeButton) askClaudeButton.addEventListener('click', () => askClaude());
   if (sendButton) sendButton.addEventListener('click', sendTextMessage);
-  if (stopButton) stopButton.addEventListener('click', stopCurrentTurn);
-  if (cockpitLiveButton) cockpitLiveButton.addEventListener('click', openLiveCockpit);
+  if (stopButton) stopButton.addEventListener('click', () => stopTurns());
+  if (cockpitLiveButton) cockpitLiveButton.addEventListener('click', () => openCockpitForTurn(turnTracker.newestNamed()));
   if (chatInput) {
     chatInput.addEventListener('input', () => {
       updateClaudeAddressCue();
@@ -10586,6 +10772,34 @@ let chatTurnTimer = null;
     });
   }
 
+  // Off means off for the replies already on their way too. One can be held for a
+  // minute before it starts, and would speak long after she turned the voice off.
+  function hushSpeech() {
+    turnTracker.running().forEach((turn) => {
+      turn.wantsVoice = false;
+      turn.hushed = true; // no server id yet: nameTurn or turn_closed hushes it
+    });
+    if (continuer) continuer.drop('voice_off');
+    if (asides) asides.drop();
+    speechGate.hushAll([
+      ...turnTracker.running().map((turn) => turn.correlationId),
+      ...audioQueue.map((clip) => clip.corr),
+      playingCorr,
+    ]);
+    audioQueue = [];
+    // Ending the clip runs its onended, which clears the rest.
+    try { if (isPlayingAudio && currentAudioSource) currentAudioSource.stop(); } catch (_) { /* already stopped */ }
+    noteSpeechOver();
+    processAudioQueue();
+  }
+
+  if (textToSpeechToggle) {
+    textToSpeechToggle.addEventListener('change', () => {
+      if (textToSpeechToggle.checked) syncVoicePulse();
+      else hushSpeech();
+    });
+  }
+
   if (interruptButton) {
     // NOTE (2026-09-02): this handler is currently unreachable -- #interruptButton
     // ships with `class="hidden"` in index.html and nothing ever removes it.
@@ -10669,14 +10883,6 @@ let chatTurnTimer = null;
     return HUB_MODE_SPECS[key] || HUB_MODE_SPECS.orion;
   }
 
-  function applyAgentClaudePayloadFields(payload) {
-    const spec = hubModeSpec();
-    if (spec.mode !== 'agent-claude') return;
-    payload.fcc_model_label = spec.fccModelLabel || 'MODEL_SONNET';
-    payload.use_recall = false;
-    payload.llm_route = null;
-  }
-
   function applyOrionUnifiedPayloadFields(payload) {
     const spec = hubModeSpec();
     if (spec.mode !== 'orion') return;
@@ -10707,9 +10913,39 @@ let chatTurnTimer = null;
     }
   }
 
+  // One click between her two everyday pairs. They run on different lanes, so a
+  // chat turn and a deep one can run at the same time.
+  const hubPairButtons = Array.from(document.querySelectorAll('[data-hub-pair]'));
+
+  // Lit only when a send right now would really use that pair. Mode Orion runs on
+  // the chat lane whatever Compute says.
+  function syncHubPairButtons() {
+    const mode = String(hubModeSelect?.value || '').toLowerCase();
+    hubPairButtons.forEach((button) => {
+      const on = mode === button.dataset.mode && (mode === 'orion' || selectedLlmRoute === button.dataset.route);
+      button.setAttribute('aria-pressed', on ? 'true' : 'false');
+      button.classList.toggle('is-down', routeStatusIsDown(button.dataset.route));
+    });
+  }
+
+  function applyHubPair(button) {
+    const { mode, route } = button.dataset;
+    const listed = pickableComputeRouteIds().includes(route);
+    if (mode !== 'orion' && !listed) {
+      updateStatus(`${route} is not in the Compute list right now, so nothing was changed.`);
+      return;
+    }
+    applyHubModeSelection(mode, { silent: true });
+    if (listed) syncComputeSelection(route);
+    const down = routeStatusIsDown(route) ? `. ${route} is down, so Hub asks before it sends` : '';
+    updateStatus(`Next message: ${button.textContent.trim()}${down}`);
+  }
+
   function applyHubModeSelection(modeKey, { silent = false } = {}) {
-    const key = String(modeKey || 'orion').trim().toLowerCase();
-    const spec = HUB_MODE_SPECS[key] || HUB_MODE_SPECS.orion;
+    // A stored choice can name a mode that is gone: that is Orion mode, in the picker too.
+    const asked = String(modeKey || 'orion').trim().toLowerCase();
+    const key = Object.hasOwn(HUB_MODE_SPECS, asked) ? asked : 'orion';
+    const spec = HUB_MODE_SPECS[key];
     currentMode = spec.mode;
     modeVerbOverride = spec.verb;
     if (spec.mode === 'brain' && spec.verb === 'chat_quick') {
@@ -10722,11 +10958,12 @@ let chatTurnTimer = null;
     if (hubModeSelect && hubModeSelect.value !== key) {
       hubModeSelect.value = key;
     }
-    setRecallProfileAutoState(key === 'orion');
+    syncHubPairButtons();
+    setRecallProfileAutoState(spec.mode === 'orion');
     const laneApi = (typeof globalThis !== 'undefined' ? globalThis : window).OrionHubGroundedSmallLane;
     if (laneApi && typeof laneApi.setLane === 'function' && spec.lane) {
       laneApi.setLane(spec.lane);
-    } else if (laneApi && typeof laneApi.setLane === 'function' && key === 'orion') {
+    } else if (laneApi && typeof laneApi.setLane === 'function' && spec.mode === 'orion') {
       laneApi.setLane('orion');
     }
     if (!silent) {
@@ -10744,7 +10981,8 @@ let chatTurnTimer = null;
     const rid = String((entry && entry.id) || HUB_COMPUTE_DEFAULT).toLowerCase();
     const status = (entry && entry.status) || 'unknown';
     const glyph = formatComputeStatusGlyph(status);
-    const statusWord = String(status).toLowerCase() === 'up' ? 'up' : 'down';
+    const normalized = String(status).toLowerCase();
+    const statusWord = normalized === 'up' || normalized === 'resting' ? normalized : 'down';
     const servedBy = (entry && entry.served_by) || '—';
     const backend = (entry && entry.backend) || '—';
     if (selected) {
@@ -10776,6 +11014,7 @@ let chatTurnTimer = null;
     if (selectedOpt) {
       selectedOpt.textContent = formatComputeRouteLabel(selectedEntry, { selected: true });
     }
+    syncHubPairButtons();
   }
 
   function syncComputeSelection(routeId) {
@@ -10792,13 +11031,36 @@ let chatTurnTimer = null;
     const rid = String(routeId || HUB_COMPUTE_DEFAULT).toLowerCase();
     const entry = (llmRouteCatalog.routes || []).find((r) => String(r.id || '').toLowerCase() === rid);
     if (!entry) return false;
-    return entry.status === 'down' || entry.status === 'not_configured';
+    return entry.status === 'down' || entry.status === 'resting' || entry.status === 'not_configured';
+  }
+
+  // A turn that ended at the stance. Orion chose no and said why: their words, not a system error. A trust-rupture refuse carries a code, not words.
+  function showDeferredTurn(d) {
+    if (d.disposition === 'refuse' && !d.boundary_register && d.reason && d.reason !== 'refuse') {
+      appendMessage('Orion', d.reason);
+      return;
+    }
+    appendMessage(
+      'System',
+      restingTurnText(d.reason) || `Turn deferred: ${d.reason || 'stance unavailable'}`,
+      'text-yellow-400',
+    );
+  }
+
+  // The pool refuses with shed:host_resting while the model's machine is powered down on purpose (Rest mode).
+  function restingTurnText(reason) {
+    return String(reason || '').includes('host_resting')
+      ? 'Orion is resting: a machine this turn needs is powered down on purpose. Wake it from Operator Tools > Rest mode.'
+      : null;
   }
 
   async function confirmDownRouteOrProceed(routeId) {
     const rid = String(routeId || HUB_COMPUTE_DEFAULT).toLowerCase();
     if (!routeStatusIsDown(rid)) return rid;
     const entry = (llmRouteCatalog.routes || []).find((r) => String(r.id || '').toLowerCase() === rid) || { id: rid };
+    if (entry.status === 'resting') {
+      return window.confirm(`Compute lane "${rid}" is resting: its machine was powered down on purpose.\n\nOK = Send anyway\nCancel = Don't send`) ? rid : null;
+    }
     const detail = `${entry.served_by || '—'} / ${entry.backend || '—'}`;
     const useQuick = window.confirm(
       `Selected compute lane "${rid}" is down (${detail}).\n\nOK = Use quick instead\nCancel = more options`
@@ -10837,6 +11099,7 @@ let chatTurnTimer = null;
       updateStatus(`Compute: ${routeId}`);
     });
   }
+  hubPairButtons.forEach((button) => button.addEventListener('click', () => applyHubPair(button)));
   loadLlmRouteCatalog();
   if (!llmRoutePollTimer) {
     llmRoutePollTimer = window.setInterval(() => {
@@ -11215,15 +11478,6 @@ let chatTurnTimer = null;
     selfExperimentsTriggerPulse.addEventListener('click', async () => {
       try {
         await triggerSelfExperimentsDaily('pulse');
-      } catch (err) {
-        if (selfExperimentsActionStatus) selfExperimentsActionStatus.textContent = `Trigger failed: ${String(err.message || err)}`;
-      }
-    });
-  }
-  if (selfExperimentsTriggerMetacog) {
-    selfExperimentsTriggerMetacog.addEventListener('click', async () => {
-      try {
-        await triggerSelfExperimentsDaily('metacog');
       } catch (err) {
         if (selfExperimentsActionStatus) selfExperimentsActionStatus.textContent = `Trigger failed: ${String(err.message || err)}`;
       }
@@ -11804,6 +12058,7 @@ let chatTurnTimer = null;
     }
     beginWsReadyWait();
     socket = new WebSocket(wsUrl);
+    hubSurfaces = [];    // until this Hub says it (connection_ready)
 
     socket.onopen = () => {
         console.log("[WS] Connected");
@@ -11818,21 +12073,19 @@ let chatTurnTimer = null;
         // a tab that is open but idle looks session-less to endogenous
         // outreach -- and outreach then posts to its fallback session instead
         // of the thread Juniper is actually looking at, breaking reply-in-place.
+        // A replaced socket had its onclose removed, so its turns are put on hold here too.
+        holdSocketTurns();
+        const openTurns = turnTracker.reconnecting().map((turn) => turn.correlationId);
         if (orionSessionId) {
           try {
-            socket.send(JSON.stringify({ type: 'session_hello', session_id: orionSessionId }));
+            socket.send(JSON.stringify({ type: 'session_hello', session_id: orionSessionId, open_turns: openTurns, shows_unanswered_voice: true }));
           } catch (err) {
             console.warn('[WS] session_hello failed', err);
           }
+        } else {
+          loseTurns(turnTracker.reconnecting());    // no hello, so no answer about them
         }
-        // A reconnect means any turn from the previous socket is unreachable now
-        // (its closing "state": "idle" frame, if any, will never arrive) — clear
-        // stale client-side turn-in-flight state rather than leave the Stop button
-        // stuck visible forever.
-        setTurnInFlight(false);
         activeConnectionId = null;
-        if (stopButton) stopButton.classList.add('hidden');
-        clearLiveTurnCorrelationId();
     };
 
     socket.onmessage = (e) => {
@@ -11840,6 +12093,50 @@ let chatTurnTimer = null;
           const d = JSON.parse(e.data);
           if (d.type === 'connection_ready') {
             activeConnectionId = d.connection_id || null;
+            hubSendsTurnClosed = d.turn_closed_frames === true;
+            hubSurfaces = Array.isArray(d.surfaces) ? d.surfaces : [];
+            // An older Hub never says which turns go on.
+            if (d.turns_resumed_frames !== true) loseTurns(turnTracker.reconnecting());
+            return;
+          }
+          if (d.kind === 'turns_resumed') {
+            resumeTurns(d.turns, d.maybe_read);
+            return;
+          }
+          if (d.type === 'turn_retry') {
+            nameTurn(d);
+            if (window.OrionDraftRevision && conversationDiv) window.OrionDraftRevision.dropDraft(conversationDiv, d.correlation_id);
+            appendMessage('System', window.OrionTurnTracker.retryText(d), 'text-yellow-400');
+            return;
+          }
+          if (d.type === 'turn_service') {
+            appendMessage('System', window.OrionTurnTracker.serviceText(d), 'text-yellow-400');
+            return;
+          }
+          if (d.type === 'final' && d.correlation_id) {
+            nameTurn(d);
+            const answered = turnTracker.find({ correlationId: d.correlation_id });
+            if (answered) answered.ended = true;
+            if (turnRepliesShown.has(d.correlation_id)) return;
+            turnRepliesShown.add(d.correlation_id);
+          }
+          if (d.kind === 'voice_unanswered') {
+            showUnansweredVoice(d.messages);
+            return;
+          }
+          if (d.kind === 'continuer') {
+            showHeard(d);
+            continuer.receive(d).catch((err) => console.warn('[voice] continuer failed', err));
+            return;
+          }
+          if (d.kind === 'quick_ack' || d.kind === 'quick_mutter') {
+            showQuickLine(d);
+            return;
+          }
+          if (d.aside) {
+            // The voice of a quick line. Returns before the generic branch: it is no part of the reply, so it ends no wait
+            // and changes no state.
+            asides.receive(d);
             return;
           }
           if (d.kind === 'consult_turn' || d.kind === 'consult_brief') {
@@ -11847,6 +12144,13 @@ let chatTurnTimer = null;
             // Orion turn: returns before the generic branch so it cannot
             // overwrite the recall/debug panels of the last real turn.
             if (window.OrionConsult) window.OrionConsult.onFrame(d);
+            return;
+          }
+          if (d.kind === 'session_thread_turn') {
+            // A coding session's message to Orion, Hub's receipt, or Orion's
+            // hourly questions (static/js/session-threads.js). Not an Orion
+            // chat turn: returns before the generic branch, like a consult.
+            if (window.OrionSessionThreads) window.OrionSessionThreads.onFrame(d);
             return;
           }
           if (d.kind === 'room_claude_utterance') {
@@ -11918,6 +12222,21 @@ let chatTurnTimer = null;
                 mode: d.mode || 'orion',
                 unsolicited: true,
                 outreachProvenance: d.outreach_provenance || null,
+                attachments: d.attachments || null,
+              });
+            }
+            return;
+          }
+          if (d.kind === 'orion_paint') {
+            // A picture Orion queued earlier in a turn. Same bubble as a reply,
+            // without the outreach flag, so it does not train an outreach belief.
+            const paintText = String(d.llm_response || '').trim();
+            if (paintText) {
+              appendMessage('Orion', paintText, 'text-white', {
+                correlationId: d.correlation_id,
+                messageId: d.message_id || null,
+                turnId: d.turn_correlation_id || d.correlation_id,
+                mode: d.mode || 'orion',
               });
             }
             return;
@@ -11931,9 +12250,9 @@ let chatTurnTimer = null;
                 const md = window.ChatMarkdown && typeof window.ChatMarkdown.renderMarkdown === 'function'
                   ? (t) => window.ChatMarkdown.renderMarkdown(t)
                   : null;
-                if (draftApi.showDraft(conversationDiv, d, { renderMarkdown: md })) {
-                  conversationDiv.scrollTop = conversationDiv.scrollHeight;
-                }
+                const place = window.OrionChatScroll.before(conversationDiv);
+                draftApi.showDraft(conversationDiv, d, { renderMarkdown: md });
+                place.settle();
               } catch (err) { console.warn('draft_preview render failed', err); }
             }
             return;
@@ -11947,12 +12266,9 @@ let chatTurnTimer = null;
             ? window.OrionDraftRevision.findDraft(conversationDiv, d.correlation_id)
             : null;
           if (d.type === 'turn_deferred') {
+            noteTurnProblem(d, 'deferred');
             if (pendingDraftNode) window.OrionDraftRevision.settleWithoutFinal(pendingDraftNode);
-            appendMessage(
-              'System',
-              `Turn deferred: ${d.reason || 'stance unavailable'}`,
-              'text-yellow-400',
-            );
+            showDeferredTurn(d);
             return;
           }
           if (d.type === 'turn_degraded') {
@@ -11964,6 +12280,10 @@ let chatTurnTimer = null;
             return;
           }
           if (d.type === 'turn_error') {
+            noteTurnProblem(d, 'failed');
+            // A turn that crashed reports itself, and then Hub reports the crash.
+            if (d.phase === 'hub' && turnErrorsShown.has(d.correlation_id)) return;
+            if (d.correlation_id) turnErrorsShown.add(d.correlation_id);
             const phase = d.phase ? ` (${d.phase})` : '';
             const detail = d.error || d.grounding_status || 'turn failed';
             const partialDraft = typeof d.partial_draft === 'string' ? d.partial_draft.trim() : '';
@@ -11980,11 +12300,12 @@ let chatTurnTimer = null;
                 partialDraft: true,
               });
             }
-            appendMessage('System', `Turn error${phase}: ${detail}`, 'text-red-400');
+            const restingText = restingTurnText(detail);
+            appendMessage('System', restingText || `Turn error${phase}: ${detail}`, restingText ? 'text-yellow-400' : 'text-red-400');
             return;
           }
           const displayText = resolveAssistantDisplayText(d);
-          if (d.transcript && !d.is_text_input) appendMessage('You', d.transcript);
+          if (d.transcript && !d.is_text_input) attachTurnMessage(d.client_turn_id, appendMessage('You', d.transcript));
           if (shouldAppendOrionWsPayload(d)) {
             const finalNode = appendMessage('Orion', displayText || '', 'text-white', {
               raw: d.raw,
@@ -11999,6 +12320,9 @@ let chatTurnTimer = null;
               model: d.model || (d.raw && d.raw.metadata ? d.raw.metadata.model : null),
               provider: d.provider || (d.raw && d.raw.metadata ? d.raw.metadata.provider : null),
               correlationId: d.correlation_id,
+              attemptCorrelationId: d.attempt_correlation_id || null,
+              attempt: d.attempt,
+              harnessStepCount: d.harness_step_count,
               trace_linkage: d.trace_linkage,
               turnId: d.turn_id || d.turnId || d.correlation_id,
               messageId: d.message_id || d.messageId || null,
@@ -12026,16 +12350,32 @@ let chatTurnTimer = null;
               temporalPhase: d.temporal_phase,
               situationAffordances: d.situation_affordances,
               substrateEffectSummary: d.substrate_effect_summary || null,
+              attachments: d.attachments || null,
             });
             if (pendingDraftNode) {
               try {
+                const place = window.OrionChatScroll.before(conversationDiv);
                 window.OrionDraftRevision.settleWithFinal(conversationDiv, pendingDraftNode, finalNode, d);
+                place.settle();
               } catch (err) { console.warn('draft settle failed', err); }
             }
+            if (d.type === 'final' && d.adds_to_first_reply === false && finalNode) {
+              const place = window.OrionChatScroll.before(conversationDiv);
+              window.OrionQuickAck.foldReply(conversationDiv, finalNode, d.correlation_id);
+              place.settle();
+            }
+            (d.interjections || []).forEach((item) => {
+              noteAnsweredBelow(ackedTurns.get(item.id));
+              window.OrionQuickAck.mayStillCome(conversationDiv, item.id);
+            });
             updateMemoryPanelFromResponse(d);
             syncSocialInspectionFromRouteDebug(d.routing_debug);
           }
           if (d.state) { orionState = d.state; updateStatusBasedOnState(); }
+          if (d.state === 'idle' && !hubSendsTurnClosed) {
+            // An older Hub: no turn_closed will come, and it runs one socket turn at a time.
+            turnTracker.running('ws').forEach((turn) => finishTurn(turn));
+          }
           handleTtsFields(d);
           if (d.error) {
             appendMessage('System', `Error: ${d.error}`, 'text-red-400');
@@ -12049,8 +12389,23 @@ let chatTurnTimer = null;
               }
             }
           }
+          if (d.kind === 'tts_pending' || d.kind === 'tts_finished') {
+            if (d.kind === 'tts_pending') speechGate.begin(d.correlation_id);
+            else speechGate.finish(d.correlation_id);
+            processAudioQueue();
+            return;
+          }
           if (d.kind === 'turn_started' && d.correlation_id) {
-            setLiveTurnCorrelationId(d.correlation_id);
+            nameTurn(d);
+            return;
+          }
+          if (d.kind === 'turn_closed') {
+            const closing = turnTracker.find({ clientTurnId: d.client_turn_id, correlationId: d.correlation_id });
+            if (closing && closing.hushed) speechGate.hush([d.correlation_id]);
+            finishTurn(closing, { note: d.stopped ? 'stopped' : (closing && closing.problem) || '' });
+            if (d.answered_in) noteAnsweredBelow(closing);
+            if (d.unanswered) window.OrionQuickAck.noAnswer(conversationDiv, d.message_id, d.unanswered);
+            noteNotRead(d.correlation_id);
             return;
           }
           if (d.kind === 'notification' && d.notification) {
@@ -12058,16 +12413,16 @@ let chatTurnTimer = null;
           }
           if (d.kind === 'claude_step' && d.step) {
             // Belt-and-suspenders: if turn_started was missed, first claude_step
-            // still exposes the live correlation id for mid-turn Cockpit.
-            if (d.correlation_id) setLiveTurnCorrelationId(d.correlation_id);
-            try { appendLiveClaudeStep(d.correlation_id, d.step); } catch (err) { console.warn('claude_step render failed', err); }
+            // still names the turn for mid-turn Cockpit.
+            nameTurn(d);
+            try { appendLiveClaudeStep(d.correlation_id, d.step, document, d); } catch (err) { console.warn('claude_step render failed', err); }
             return;
           }
           if (d.kind === 'cockpit_hop' && d.hop) {
-            if (d.correlation_id) setLiveTurnCorrelationId(d.correlation_id);
+            nameTurn(d);
             try {
               if (window.OrionCockpitHud && typeof window.OrionCockpitHud.ingestHop === 'function'
-                  && cockpitHudOpenForCorrelation(d.correlation_id)) {
+                  && cockpitHudOpenForCorrelation(d.attempt_correlation_id || d.correlation_id)) {
                 window.OrionCockpitHud.ingestHop(d.hop);
               }
             } catch (err) { console.warn('cockpit_hop ingest failed', err); }
@@ -12076,7 +12431,7 @@ let chatTurnTimer = null;
           if (d.kind === 'cockpit_timeline_complete') {
             try {
               if (window.OrionCockpitHud && typeof window.OrionCockpitHud.markComplete === 'function'
-                  && cockpitHudOpenForCorrelation(d.correlation_id)) {
+                  && cockpitHudOpenForCorrelation(d.attempt_correlation_id || d.correlation_id)) {
                 window.OrionCockpitHud.markComplete();
               }
             } catch (err) { console.warn('cockpit_timeline_complete failed', err); }
@@ -12092,11 +12447,9 @@ let chatTurnTimer = null;
 
     socket.onclose = (e) => {
         console.warn("[WS] Closed", e.code, e.reason);
-        // The turn on this socket is over the moment it closes. Freeze the
-        // clock here rather than letting the reconnect stop it later: the gap
-        // until reconnect is dead air, and painting it would report a turn that
-        // died at 3s as having taken the length of the whole outage.
-        stopTurnTimer('ws', { repaint: false });
+        // The clocks stand still from here: a turn that is lost would otherwise report the
+        // whole outage as its length. One that goes on counts from when she sent it.
+        holdSocketTurns();
         updateStatus('Disconnected. Reconnecting...');
         setTimeout(setupWebSocket, 2000);
     };
@@ -12301,7 +12654,7 @@ let chatTurnTimer = null;
       }
     }
 
-    appendMessage('You', value, 'text-white', { attachments: outboundAttachments });
+    const messageNode = appendMessage('You', value, 'text-white', { attachments: outboundAttachments });
     if (chatInput) chatInput.value = '';
     updateClaudeAddressCue();
 
@@ -12340,7 +12693,7 @@ let chatTurnTimer = null;
        skill_runner_origin: Boolean(opts && opts.skillRunnerOrigin),
        skill_runner_lane: opts && opts.skillRunnerLane ? String(opts.skillRunnerLane) : null,
        presence_context: presenceContext,
-       surface_context: { surface: 'hub_desktop', input_modality: 'typed' },
+       surface_context: { surface: (opts && opts.surface) || 'hub_desktop', input_modality: 'typed' },
        llm_route: effectiveRoute,
        social_room_mode: (socialRoomToggle && socialRoomToggle.checked) ? 'hub_direct' : null,
        social_redaction_posture: (socialRoomToggle && socialRoomToggle.checked && socialRedactionPostureSelect)
@@ -12355,7 +12708,10 @@ let chatTurnTimer = null;
     if (outboundAttachments.length) {
       payload.attachments = outboundAttachments;
     }
-    applyAgentClaudePayloadFields(payload);
+    if (opts && opts.historySource) Object.assign(payload, {chat_history_source: opts.historySource, rest_note_id: opts.noteId});
+    if (opts && opts.defaultRecall) {
+      Object.assign(payload, {recall_mode: null, recall_profile: null, recall_profile_explicit: false});
+    }
     applyOrionUnifiedPayloadFields(payload);
     const optFromOpts = opts && opts.options && typeof opts.options === 'object' ? { ...opts.options } : {};
     if (isChatQuickSend) {
@@ -12392,10 +12748,9 @@ let chatTurnTimer = null;
     }
 
     if (wsOpen && socket && socket.readyState === WebSocket.OPEN) {
-        socket.send(JSON.stringify(payload));
+        const turn = startTurn('ws', messageNode);
+        socket.send(JSON.stringify({ ...forThisHub(payload), client_turn_id: turn.id }));
         updateStatus('Sent...');
-        setTurnInFlight(true);
-        if (stopButton) stopButton.classList.remove('hidden');
     } else {
         if (!window.__orionWsFallbackWarned) {
           appendMessage(
@@ -12406,7 +12761,7 @@ let chatTurnTimer = null;
           window.__orionWsFallbackWarned = true;
         }
         updateStatus('Processing (HTTP)...');
-        startTurnTimer('http');
+        const httpTurn = startTurn('http', messageNode);
 
         if (!orionSessionId) await initSession();
         payload.session_id = orionSessionId;
@@ -12418,7 +12773,7 @@ let chatTurnTimer = null;
         fetch(`${API_BASE_URL}/api/chat`, {
             method: 'POST',
             headers: headers,
-            body: JSON.stringify({messages:[{role:'user', content:value}], ...payload})
+            body: JSON.stringify({messages:[{role:'user', content:value}], ...forThisHub(payload)})
         })
         .then(async (r) => {
           const body = await r.json().catch(() => ({}));
@@ -12479,8 +12834,11 @@ let chatTurnTimer = null;
                 temporalPhase: d.temporal_phase,
                 situationAffordances: d.situation_affordances,
                 substrateEffectSummary: d.substrate_effect_summary || null,
+                attachments: d.attachments || null,
               });
               syncSocialInspectionFromRouteDebug(d.routing_debug);
+            } else if (d.type === 'turn_deferred') {
+              showDeferredTurn(d);
             } else if (d.error) {
               appendMessage('System', d.error, 'text-red-400');
             } else {
@@ -12491,14 +12849,14 @@ let chatTurnTimer = null;
               );
             }
             updateMemoryPanelFromResponse(d);
-            handleTtsFields(d);
+            if (!httpTurn.hushed) handleTtsFields(d);
             updateStatusBasedOnState();
         })
         .catch(e => {
           appendMessage('System', `HTTP failed: ${e.message}`, 'text-red-400');
           updateStatus('HTTP error.');
         })
-        .finally(() => { stopTurnTimer('http'); });
+        .finally(() => { finishTurn(httpTurn); });
     }
   }
 
@@ -12508,6 +12866,25 @@ let chatTurnTimer = null;
     if (routeComposerToClaude(text)) return;
     await submitExplicitChatText(text);
   }
+
+  // Another panel sends Orion a message (rest-mode.js): the same send as the composer, always through unified chat.
+  // historySource keeps words she did not type out of her own chat history (chat_history_log.source). Her half-typed draft and attachments stay in the composer.
+  window.OrionHubChat = {
+    ready: () => turnTracker.running().length === 0 && Boolean(socket) && socket.readyState === WebSocket.OPEN,
+    // surface: the panel she typed in, when it is not the Hub chat itself (a SurfaceContextV1.surface value).
+    say: async (text, historySource, noteId, surface) => {
+      if (!window.OrionHubChat.ready()) throw new Error('chat_not_ready');
+      const draft = chatInput ? chatInput.value : '';
+      const sent = submitExplicitChatText(text, {
+        mode: 'orion', verbs: [], attachments: [], skipRouteDownCheck: true, defaultRecall: true, historySource, noteId, surface,
+      });
+      if (chatInput) chatInput.value = draft;
+      await sent;
+    },
+    // Hold-to-talk from another panel (embodiment-panel.js): the same mic path as the Hub's own button.
+    startTalking: (surface) => startRecording(surface),
+    stopTalking: () => stopRecording(),
+  };
 
   // --- Audio ---
   function _uint8ToBase64(bytes) {
@@ -12644,7 +13021,7 @@ let chatTurnTimer = null;
     pcmCapture = null;
   }
 
-  async function _finalizePcmCapture() {
+  async function _finalizePcmCapture(speechEndedAt, spokenOn) {
     const capture = pcmCapture;
     _teardownPcmCapture();
     recordButton.classList.remove('pulse');
@@ -12734,14 +13111,14 @@ let chatTurnTimer = null;
             recallProfileSelect && recallProfileSelect.value !== 'auto',
           recall_required: recallRequiredToggle ? recallRequiredToggle.checked : false,
           presence_context: presenceContext,
-          surface_context: { surface: 'hub_desktop', input_modality: 'spoken' },
+          surface_context: { surface: spokenOn, input_modality: 'spoken' },
+          speech_ended_ms_ago: Math.max(0, Date.now() - speechEndedAt),
           llm_route: voiceRoute,
           social_room_mode: (socialRoomToggle && socialRoomToggle.checked) ? 'hub_direct' : null,
           social_redaction_posture: (socialRoomToggle && socialRoomToggle.checked && socialRedactionPostureSelect)
             ? socialRedactionPostureSelect.value
             : null,
         };
-        applyAgentClaudePayloadFields(audioPayload);
         applyOrionUnifiedPayloadFields(audioPayload);
         const audioLaneVerbs = modeVerbOverride ? [modeVerbOverride] : selectedVerbs;
         const audioIsChatQuick =
@@ -12758,10 +13135,9 @@ let chatTurnTimer = null;
         ) {
           audioPayload.verbs = ['chat_kids_story'];
         }
-        socket.send(JSON.stringify(audioPayload));
+        const turn = startTurn('ws');
+        socket.send(JSON.stringify({ ...forThisHub(audioPayload), client_turn_id: turn.id }));
         console.info('[voice] sent audio payload bytes=%d', audioB64.length);
-        setTurnInFlight(true);
-        if (stopButton) stopButton.classList.remove('hidden');
         updateStatus(
           `Processing audio... peak=${audioMeta.peak.toFixed(5)} duration=${audioMeta.duration_sec.toFixed(2)}s`,
         );
@@ -12780,22 +13156,33 @@ let chatTurnTimer = null;
       return;
     }
     pcmCapture.flushing = true;
+    // Kept here: a new recording can start while this one is still being sent.
+    const speechEndedAt = Date.now();
+    const spokenOn = voiceCapture.surface || 'hub_desktop';
     // Keep capturing=true so ScriptProcessor keeps delivering buffers during flush.
     setTimeout(() => {
       if (pcmCapture) {
         pcmCapture.capturing = false;
       }
-      _finalizePcmCapture();
+      syncVoicePulse();
+      _finalizePcmCapture(speechEndedAt, spokenOn);
     }, VOICE_PCM_FLUSH_MS);
   }
 
-  async function startRecording() {
+  async function startRecording(surface = 'hub_desktop') {
     if (pcmCapture && pcmCapture.capturing) {
       return;
+    }
+    voiceCapture.surface = surface;
+    continuer.drop('newer_message'); // she speaks again: an older chime must not sound into the mic
+    asides.drop();
+    if (isPlayingAudio && String(playingCorr || '').startsWith('quick-')) { // a quick line must not either
+      try { if (currentAudioSource) currentAudioSource.stop(); } catch (_) { /* already stopped */ }
     }
     const captureGen = ++voiceCapture.generation;
     voiceCapture.stopRequested = false;
     voiceCapture.starting = true;
+    syncVoicePulse();
     try {
       if (recordingStream) {
         recordingStream.getTracks().forEach(t => t.stop());
@@ -12859,11 +13246,14 @@ let chatTurnTimer = null;
       if (captureGen === voiceCapture.generation) {
         voiceCapture.starting = false;
       }
+      syncVoicePulse();
     }
   }
 
   function stopRecording() {
     voiceCapture.stopRequested = true;
+    // Letting go is a click to the browser. Safari takes sound permission from this one, not from the press.
+    if (audioContext && audioContext.state !== 'running') audioContext.resume().catch(() => {});
     if (!pcmCapture || !pcmCapture.capturing) {
       recordButton.classList.remove('pulse');
       if (voiceCapture.starting) {
@@ -12885,12 +13275,25 @@ let chatTurnTimer = null;
     if (d.tts_debug) {
       console.info('[tts] debug', d.tts_debug);
     }
-    if (d.audio_response) {
+    if (d.audio_response && speechGate.isHushed(d.correlation_id)) {
+      noteSpeechOver();
+    } else if (d.audio_response) {
       console.info('[tts] audio_response received', {
         audio_b64_len: d.audio_response.length,
         tts_meta: d.tts_meta || null,
       });
-      audioQueue.push({ audio_b64: d.audio_response, meta: d.tts_meta || null });
+      const meta = d.tts_meta || {};
+      const clip = {
+        audio_b64: d.audio_response,
+        meta: d.tts_meta || null,
+        corr: d.correlation_id || null,
+        chunkChars: d.chunk_chars || null,
+        durationSec: Number(meta.duration_sec) || 0,
+        renderSec: (Number(meta.metadata && meta.metadata.synthesis_ms) || 0) / 1000,
+      };
+      speechGate.received(clip);
+      continuer.drop('reply_first');
+      audioQueue.push(clip);
       processAudioQueue();
     }
     if (d.tts_error) appendMessage('System', `TTS warning: ${d.tts_error}`, 'text-yellow-400');
@@ -12916,21 +13319,132 @@ let chatTurnTimer = null;
       });
       try { if (src) src.stop(); } catch (_) { /* already stopped */ }
       isPlayingAudio = false;
+      currentAudioSource = null;
+      continuer.drop('playback_stuck');
+      continuer.ended(playingCorr);    // onended may never come; a reply's id is no continuer's
+      speechGate.ended(audioQueue);
+      noteSpeechOver();
       processAudioQueue();
     }, waitMs);
+  }
+
+  continuer = window.OrionContinuer.createContinuer({
+    blockedBy: (own) => {
+      if (!textToSpeechToggle || !textToSpeechToggle.checked) return 'voice_off';
+      if (voiceCapture.starting || (pcmCapture && pcmCapture.capturing)) return 'mic_open';
+      return (isPlayingAudio && !own) || audioQueue.length || speechGate.isPending() ? 'voice_busy' : null;
+    },
+    soundReady: () => window.OrionContinuer.contextReady(audioContext),
+    play: (clip) => {
+      isPlayingAudio = true;
+      syncVoicePulse();
+      playingCorr = clip.corr;
+      playAudio(clip, false); // without the chime that goes before a reply: it would cost a second of the two
+    },
+    cut: () => { try { if (currentAudioSource) currentAudioSource.stop(); } catch (_) { /* already stopped */ } },
+    report: (message) => {
+      if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+    },
+  });
+
+  const noVoiceNow = () => {
+    if (!textToSpeechToggle || !textToSpeechToggle.checked) return 'voice_off';
+    return voiceCapture.starting || (pcmCapture && pcmCapture.capturing) ? 'mic_open' : null;
+  };
+  asides = window.OrionQuickAck.createAsides({
+    blockedBy: () => {
+      const silent = noVoiceNow();
+      if (silent) return silent;
+      return isPlayingAudio || audioQueue.length || speechGate.isPending() ? 'voice_busy' : null;
+    },
+    play: (clip) => {
+      isPlayingAudio = true;
+      syncVoicePulse();
+      playingCorr = clip.corr;
+      playAudio(clip, false);
+    },
+  });
+
+  // The small mark on her message. It names Hub, so it can not read as Orion's words. What she says at the car has no message on this page, so the status line says it.
+  function showHeard(frame) {
+    const turn = turnTracker.find({ clientTurnId: frame.client_turn_id });
+    if (turn && turn.controls && !turn.heard) {
+      turn.heard = document.createElement('span');
+      turn.heard.className = 'om-turn-heard';
+      turn.heard.setAttribute('role', 'status');
+      turn.heard.textContent = 'Hub got your words';
+      turn.heard.title = 'Orion has not read them yet.';
+      turn.controls.insertBefore(turn.heard, turn.controls.firstChild);
+    }
+    if (frame.surface === 'car') updateStatus('Hub got your words from the car.');
+    document.dispatchEvent(new CustomEvent('orion-hub-heard', { detail: { surface: frame.surface || 'unknown' } }));
+  }
+
+  function showQuickLine(frame) {
+    const turn = turnTracker.find({ clientTurnId: frame.client_turn_id, correlationId: frame.correlation_id });
+    // No nameTurn: the message can still be waiting, and a waiting message has no Cockpit.
+    if (turn && frame.kind === 'quick_ack') ackedTurns.set(frame.correlation_id, turn);
+    const place = window.OrionChatScroll.before(conversationDiv);
+    if (!window.OrionQuickAck.show(conversationDiv, frame, { after: turn && turn.node })) return;
+    place.settle();
+    document.dispatchEvent(new CustomEvent('orion-hub-chat-message', { detail: { sender: 'Orion' } }));
+  }
+
+  // How a message that is over ended, said again when more is known.
+  function noteOnClock(turn, note, title) {
+    if (!turn.chip) return;
+    turn.chip.textContent = `${turn.chip.textContent.split(' · ')[0]} · ${note}`;
+    turn.chip.title = title;
+  }
+
+  // She sent it while a turn ran, and that turn read it and answered both. Also for one that this page gave up on when the
+  // socket dropped ("connection lost").
+  function noteAnsweredBelow(turn) {
+    if (!turn || !turn.chip || turn.endedAt === null) return; // still open: its clock runs on, and turn_closed says it
+    noteOnClock(turn, 'answered below', 'Orion read this while working on your message before it. One reply answers both.');
+    turnsMaybeRead.delete(turn);
+  }
+
+  // The turn that may have read them is over, and its reply did not name them.
+  function noteNotRead(running) {
+    turnsMaybeRead.forEach((item, turn) => {
+      if (item.running !== running) return;
+      turnsMaybeRead.delete(turn);
+      // Hub had not seen the old connection go: this can have its own turn there, and no frame of it comes to this page.
+      if (item.waiting) noteOnClock(turn, 'not answered yet', 'That reply does not answer this. Orion may still answer it on its own, and that reply will not show up here. Reload the page in a few minutes to look, before you send it again.');
+      else noteOnClock(turn, 'not answered', 'The connection dropped before Orion read this. It was not answered: send it again.');
+    });
+  }
+
+  // Hub says when a reply starts to be spoken, never when it has been heard.
+  function noteSpeechOver() {
+    if (audioQueue.length || orionState !== 'speaking') return;
+    orionState = 'idle';
+    updateStatusBasedOnState();
   }
 
   function processAudioQueue() {
     // Every playback exit path (ended, watchdog, error, interrupt) lands here
     // with nothing left to play: collapse the voice box.
     if (!isPlayingAudio && !audioQueue.length) setVoiceBoxVisible(false);
-    if (isPlayingAudio || !audioQueue.length) return;
-    isPlayingAudio = true;
-    const item = audioQueue.shift();
-    playAudio(item);
+    window.clearTimeout(speechHoldTimer);
+    const next = isPlayingAudio ? null : speechGate.take(audioQueue);
+    if (next) isPlayingAudio = true;
+    syncVoicePulse();
+    if (!next) {
+      // Held: look again when the wait is over, not only when the next clip lands.
+      if (!isPlayingAudio && audioQueue.length) {
+        speechHoldTimer = window.setTimeout(processAudioQueue, Math.max(50, speechGate.holdMs(audioQueue)));
+      }
+      if (!isPlayingAudio) asides.next();
+      return;
+    }
+    playingCorr = next.clip.corr;
+    if (orionState === 'speaking') updateStatusBasedOnState();
+    playAudio(next.clip, next.chime);
   }
 
-  async function playAudio(item) {
+  async function playAudio(item, chime) {
     const audioB64 = typeof item === 'string' ? item : item.audio_b64;
     const meta = typeof item === 'object' && item !== null ? item.meta : null;
     try {
@@ -12955,20 +13469,33 @@ let chatTurnTimer = null;
         for (let i = 0; i < bin.length; i += 1) arr[i] = bin.charCodeAt(i);
         const buf = await audioContext.decodeAudioData(arr.buffer.slice(0));
         console.info('[tts] decoded', { duration: buf.duration, sampleRate: buf.sampleRate });
+        // Turned off while this clip was being decoded, a quick line while she pressed the mic, or a continuer that
+        // something newer has replaced.
+        if (speechGate.isHushed(item.corr) || (item.aside && noVoiceNow()) || (item.continuer && !continuer.wanted(item.continuer))) {
+          if (item.continuer) continuer.ended(item.continuer);
+          isPlayingAudio = false;
+          speechGate.ended(audioQueue);
+          noteSpeechOver();
+          processAudioQueue();
+          return;
+        }
         const src = audioContext.createBufferSource();
         src.buffer = buf;
         const gain = audioContext.createGain();
         gain.gain.value = 1.0;
         src.connect(gain);
         gain.connect(audioContext.destination);
+        // A soft chime first, so the voice does not start out of nowhere.
+        const leadSec = chime ? window.OrionVoiceCues.playChime(audioContext) : 0;
 
         analyser = audioContext.createAnalyser();
         src.connect(analyser);
         setVoiceBoxVisible(true);
         drawVisualizer();
 
-        src.start(0);
+        src.start(leadSec ? audioContext.currentTime + leadSec : 0);
         console.info('[tts] playback started', { contextState: audioContext.state });
+        if (item.continuer) continuer.started(item.continuer);
         if (audioContext.state !== 'running') {
           // start(0) on a non-running context is silent and fires no onended.
           // Say so loudly -- this is the one failure mode that otherwise looks
@@ -12981,25 +13508,34 @@ let chatTurnTimer = null;
         // Grace over the clip's own length: if onended has not fired by then,
         // playback is not going to complete and holding the latch only costs
         // us every subsequent clip.
-        armAudioWatchdog(src, buf.duration);
+        armAudioWatchdog(src, buf.duration + leadSec);
         src.onended = () => {
+          if (currentAudioSource !== src) return;    // it stalled, the watchdog let the next clip start, and it ends only now
           console.info('[tts] playback ended');
+          if (item.continuer) continuer.ended(item.continuer);
           clearAudioWatchdog();
           isPlayingAudio = false;
+          speechGate.ended(audioQueue);
           analyser = null;
           if (!cabinetAnalyser) {
             cancelAnimationFrame(animationFrameId);
             if (canvasCtx) canvasCtx.clearRect(0, 0, visualizerCanvas.width, visualizerCanvas.height);
           }
           setVoiceBoxVisible(false);
+          noteSpeechOver();
           processAudioQueue();
         };
     } catch (e) {
         clearAudioWatchdog();
         console.error('[tts] playback failed', e);
-        appendMessage('System', `TTS playback failed: ${e.message || e}`, 'text-yellow-400');
-        updateStatus('TTS playback failed.');
+        if (item.continuer) {
+          continuer.ended(item.continuer, true); // Hub notes it. The reply is still coming, so no warning here.
+        } else if (!item.aside) { // a quick line is on the page
+          appendMessage('System', `TTS playback failed: ${e.message || e}`, 'text-yellow-400');
+          updateStatus('TTS playback failed.');
+        }
         isPlayingAudio = false;
+        speechGate.ended(audioQueue);
         processAudioQueue();
     }
   }
@@ -13123,8 +13659,10 @@ let chatTurnTimer = null;
       await loadNotifications();
       await loadOrionMessages();
       await loadPendingAttention();
-      loadCognitiveLoops();
       await loadWorldPulseLatest();
+      setInterval(() => {
+        if (!document.hidden && Date.now() - worldPulseCheckedAt >= 30 * 60 * 1000) loadWorldPulseLatest(true);
+      }, 60 * 1000);
       if (notificationFilter) {
         notificationFilter.addEventListener('change', renderNotifications);
       }
@@ -13874,18 +14412,18 @@ let chatTurnTimer = null;
         history.replaceState(null, "", "#field-channel-glossary");
       });
     }
-    if (moodArcStatusTabButton && moodArcStatusPanelEl) {
-      moodArcStatusTabButton.addEventListener("click", (event) => {
-        event.preventDefault();
-        setActiveTab("mood-arc-status");
-        history.replaceState(null, "", "#mood-arc-status");
-      });
-    }
     if (orionEnergyTabButton && orionEnergyPanelEl) {
       orionEnergyTabButton.addEventListener("click", (event) => {
         event.preventDefault();
         setActiveTab("orion-energy");
         history.replaceState(null, "", "#orion-energy");
+      });
+    }
+    if (devSessionsTabButton && devSessionsPanelEl) {
+      devSessionsTabButton.addEventListener("click", (event) => {
+        event.preventDefault();
+        setActiveTab("dev-sessions");
+        history.replaceState(null, "", "#dev-sessions");
       });
     }
     if (bodyEconomyTabButton && bodyEconomyPanelEl) {

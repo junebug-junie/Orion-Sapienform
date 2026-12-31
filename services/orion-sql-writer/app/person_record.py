@@ -10,6 +10,24 @@ linked the same tick. Each call:
    ``orion/person_model/record.py``). Conflicts are logged, never merged.
 2. Stated pronouns from ``config/person_model/people.yaml`` become facts.
 3. Answered "person_fact" asks become ``person_fact`` rows, her words verbatim.
+3a. A category its card may not hold (categories.yaml ``only_for``, e.g. sexuality for
+   anyone but the interlocutor) comes off the card (``removed_at``) and its open question
+   closes (2026-12-17).
+3b. "How could you tell?" reasons from walkway story answers
+   (``orion_ask.answer_detail.why``) become ``how_you_could_tell`` facts on the
+   person that camera cluster is linked to (docs/superpowers/specs/2026-11-24-walkway-clue-evidence-design.md,
+   patch 1). For "someone else" that is the person Orion had guessed: the reason
+   is about them, and the fact says it was a time it was NOT them (other readers
+   of person_fact -- recall, core pages -- must not read it as a clue for them).
+   "Not sure" reasons are skipped: they say nothing about the person. A cluster
+   with no person yet is retried next pass. Written once; when the cluster is
+   linked to somebody else later, the fact goes with it, and when it is linked to
+   nobody it is taken back (``removed_at``) until it is linked again. A "someone
+   else" reason stays with the person Orion had guessed. One she removed stays removed (``follow_story_reasons``).
+3c. The same reason on a Hub "Who is this?" card (on the person the named
+   cluster is linked to) or an "Is this <name>?" card (on the person with that
+   name; "no" says it was NOT them). An "Is this" card answered both ways picture
+   by picture is skipped: the reason could be about either (2026-11-25).
 4. New "person_fact" asks open, under their own daily cap: one open question
    per person, people asked about least so far first, then the most-seen.
    Each question shows the person's best camera picture when there is one.
@@ -24,8 +42,8 @@ import json
 import logging
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timedelta
-from typing import Any, Dict, List, Tuple
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 from orion.person_model import facts as pf
@@ -33,6 +51,7 @@ from orion.person_model import record as pr
 from orion.person_model.pictures import confirmed_pictures_sql, newest_distinct
 
 logger = logging.getLogger("sql-writer.person_record")
+CATEGORY_NOT_FOR_THEM = "category_not_for_them"   # why a question was withdrawn or an answer refused (answer_detail)
 
 PERSON_TABLES = ("person", "person_link", "person_fact")
 
@@ -76,10 +95,12 @@ def sync_links(conn, people) -> Tuple[pr.Plan, Dict[str, int]]:
     links = {(r[0], r[1]): r[2] for r in conn.execute(text(
         "SELECT source_kind, source_ref, person_id FROM person_link WHERE revoked_at IS NULL"))}
     plan = pr.plan(clusters, different, people, persons, links)
-    for p in plan.new_persons:
+    # The name kept goes in before a name merged into it.
+    for p in sorted(plan.new_persons, key=lambda p: p.merged_into is not None):
         conn.execute(text(
-            "INSERT INTO person (person_id, display_name, role) VALUES (:i, :n, :r) ON CONFLICT DO NOTHING"),
-            {"i": p.person_id, "n": p.display_name, "r": p.role})
+            "INSERT INTO person (person_id, display_name, role, merged_into) VALUES (:i, :n, :r, :m) "
+            "ON CONFLICT DO NOTHING"),
+            {"i": p.person_id, "n": p.display_name, "r": p.role, "m": p.merged_into})
     for kind, ref in plan.revoke:
         conn.execute(text(
             "UPDATE person_link SET revoked_at = now() WHERE source_kind = :k AND source_ref = :r "
@@ -98,9 +119,29 @@ def sync_links(conn, people) -> Tuple[pr.Plan, Dict[str, int]]:
                   "links_revoked": len(plan.revoke), "link_conflicts": len(plan.conflicts)}
 
 
-def seed_stated_facts(conn, people) -> int:
+# An authored pronoun claim replaces the previous authored row for that person.
+# fact_id includes source_ref, so a new chat source inserts a second live row
+# and recall serves both. removed_at on the older one; no unique index, because
+# how_you_could_tell legitimately has many live rows. Issue #5413.
+_RETIRE_REPLACED_PRONOUN_SQL = """
+UPDATE person_fact
+SET removed_at = :t
+WHERE person_id = :person_id
+  AND category = :category
+  AND voice = :voice
+  AND removed_at IS NULL
+  AND fact_id <> :fact_id
+  AND EXISTS (
+      SELECT 1 FROM person_fact AS kept
+      WHERE kept.fact_id = :fact_id AND kept.removed_at IS NULL
+  )
+"""
+
+
+def seed_stated_facts(conn, people, now: datetime | None = None) -> int:
     from sqlalchemy import text
 
+    when = now if now is not None else datetime.now(timezone.utc)
     n = 0
     for f in pf.stated_pronoun_facts(people):
         n += conn.execute(text(
@@ -108,6 +149,8 @@ def seed_stated_facts(conn, people) -> int:
             "SELECT :fact_id, :person_id, :category, :value_text, :voice, :source_ref "
             "WHERE EXISTS (SELECT 1 FROM person WHERE person_id = :person_id) "
             "ON CONFLICT DO NOTHING"), f).rowcount or 0
+        if f["voice"] == pf.VOICE_AUTHORED and f["category"] == "pronouns":
+            conn.execute(text(_RETIRE_REPLACED_PRONOUN_SQL), {**f, "t": when})
     return n
 
 
@@ -124,6 +167,16 @@ def apply_fact_answers(conn, now: datetime) -> int:
         value = pf.answer_value(answer)
         if parsed and value:
             person_id, category = parsed
+            role = conn.execute(text(
+                "SELECT k.role FROM person p JOIN person k ON k.person_id = coalesce(p.merged_into, p.person_id) "
+                "WHERE p.person_id = :p"), {"p": person_id}).scalar()
+            if role is not None and category not in pf.categories_for(role):
+                logger.warning("person_fact_answer_refused ask_id=%s category=%s role=%s", ask_id, category, role)
+                conn.execute(text(
+                    "UPDATE orion_ask SET applied_at = :t, answer_detail = coalesce(answer_detail, '{}'::jsonb) "
+                    "|| CAST(:d AS jsonb) WHERE ask_id = :a"),
+                    {"t": now, "a": ask_id, "d": json.dumps({"refused": CATEGORY_NOT_FOR_THEM})})
+                continue
             n = conn.execute(text(
                 # A name joined to another person ("same person") after the question was
                 # asked: the answer belongs to the person kept.
@@ -142,6 +195,199 @@ def apply_fact_answers(conn, now: datetime) -> int:
     return applied
 
 
+def retire_disallowed(conn, now: datetime) -> Tuple[int, int]:
+    """Facts and open questions in a category their card may not hold. Returns (facts removed, asks closed).
+    The role is the kept person's, so a name joined to the interlocutor counts as hers.
+    Orion takes the question back, so it is ``withdrawn`` with no ``answered_at``: never read as her
+    answer or her dismissal (orion/grammar/camera_ask_acts.py reads the status the same way)."""
+    from sqlalchemy import text
+
+    facts = asks = 0
+    for c in pf.restricted_categories():
+        params = {"c": c.key, "ok": list(c.only_for), "t": now}
+        facts += conn.execute(text(
+            "UPDATE person_fact f SET removed_at = :t FROM person p "
+            "JOIN person k ON k.person_id = coalesce(p.merged_into, p.person_id) "
+            "WHERE p.person_id = f.person_id AND f.category = :c AND f.removed_at IS NULL "
+            "AND NOT (k.role = ANY(:ok))"), params).rowcount or 0
+        asks += conn.execute(text(
+            "UPDATE orion_ask a SET status = 'withdrawn', answer_detail = coalesce(a.answer_detail, '{}'::jsonb) "
+            "|| CAST(:d AS jsonb) FROM person p "
+            "JOIN person k ON k.person_id = coalesce(p.merged_into, p.person_id) "
+            "WHERE a.source_kind = :k AND a.status = 'open' AND a.source_ref = p.person_id || '|' || :c "
+            "AND NOT (k.role = ANY(:ok))"), {"c": c.key, "ok": list(c.only_for), "k": pf.SOURCE_KIND_PERSON_FACT,
+                                          "d": json.dumps({"withdrawn": CATEGORY_NOT_FOR_THEM,
+                                                           "withdrawn_at": now.isoformat()})}).rowcount or 0
+    return facts, asks
+
+
+# Story reasons not yet stored as a fact (stored once per ask, even if she later removes it).
+_STORY_REASONS_SQL = """
+SELECT a.ask_id, a.source_ref, a.answer_detail->>'why' AS why, a.answer_detail->>'action' AS action, i.kind
+FROM orion_ask a LEFT JOIN vision_individual i ON i.individual_id = a.source_ref
+WHERE a.status = 'answered' AND a.answer_detail->>'via' = 'motion_story'
+  AND coalesce(a.answer_detail->>'why', '') <> ''
+  AND coalesce(a.answer_detail->>'action', '') <> 'unsure'
+  AND NOT EXISTS (SELECT 1 FROM person_fact f WHERE f.fact_id = :prefix || a.ask_id)
+ORDER BY a.answered_at, a.ask_id
+"""
+
+_INSERT_STORY_REASON_SQL = """
+INSERT INTO person_fact (fact_id, person_id, category, value_text, voice, source_ref)
+SELECT :f, coalesce(p.merged_into, p.person_id), :c, :v, :voice, :src
+FROM person_link l JOIN person p ON p.person_id = l.person_id
+WHERE l.source_kind = :lk AND l.source_ref = :i AND l.revoked_at IS NULL
+ORDER BY l.created_at DESC
+LIMIT 1
+ON CONFLICT DO NOTHING
+"""
+
+
+def story_reason_value(action: str | None, why: str | None) -> str:
+    """The fact text: her words verbatim; a "someone else" reason says it was not them."""
+    value = str(why or "").strip()
+    return f"{pf.STORY_REASON_NOT_THEM_PREFIX}{value}" if action == "someone_else" and value else value
+
+
+def apply_story_reasons(conn) -> Tuple[int, int, int]:
+    """Walkway story reasons -> ``how_you_could_tell`` facts. Returns (stored, waiting, skipped):
+    waiting = a person-kind cluster not linked to a person yet (retried next pass);
+    skipped = a dog or other non-person cluster (never gets a person record), or a cluster since deleted."""
+    from sqlalchemy import text
+
+    stored = waiting = skipped = 0
+    for ask_id, individual_id, why, action, kind in conn.execute(
+            text(_STORY_REASONS_SQL), {"prefix": pf.STORY_REASON_FACT_PREFIX}).fetchall():
+        if kind not in pr.PERSON_KINDS:
+            skipped += 1
+            continue
+        value = story_reason_value(action, why)
+        n = conn.execute(text(_INSERT_STORY_REASON_SQL), {
+            "f": f"{pf.STORY_REASON_FACT_PREFIX}{ask_id}", "c": pf.CATEGORY_HOW_YOU_COULD_TELL, "v": value,
+            "voice": pf.VOICE_STORY_REASON, "src": f"ask:{ask_id}", "lk": pr.SOURCE_INDIVIDUAL,
+            "i": individual_id}).rowcount or 0
+        stored += n
+        waiting += 0 if n else 1
+    return stored, waiting, skipped
+
+
+# When a story's fact was taken back because nobody is linked any more (answer_detail of its ask). It tells that apart from a fact she removed.
+WHY_TAKEN_BACK = "why_taken_back_at"
+_FOLLOW_STORY_SQL = """
+SELECT f.fact_id, a.ask_id, f.person_id, f.removed_at IS NOT NULL AS gone,
+       (SELECT coalesce(p.merged_into, p.person_id) FROM person_link l JOIN person p ON p.person_id = l.person_id
+        WHERE l.source_kind = :lk AND l.source_ref = a.source_ref AND l.revoked_at IS NULL ORDER BY l.created_at DESC LIMIT 1) AS now_is
+FROM person_fact f JOIN orion_ask a ON f.fact_id = :prefix || a.ask_id
+WHERE f.voice = :voice AND (f.removed_at IS NULL OR a.answer_detail ? :mark)
+  AND coalesce(a.answer_detail->>'action', '') <> 'someone_else'
+ORDER BY f.fact_id
+"""
+
+
+def follow_story_reasons(conn, now: datetime) -> Tuple[int, int]:
+    """Story facts go to the person their story is linked to now. Returns (moved or back again, taken back). Her words stay as they are.
+    A "someone else" reason stays: it is about the person Orion had guessed then, and a new name on the group does not change that.
+    One she removes while this runs stays removed."""
+    from sqlalchemy import text
+
+    moved = taken = 0
+    for fact_id, ask_id, person_id, gone, now_is in conn.execute(text(_FOLLOW_STORY_SQL), {
+            "lk": pr.SOURCE_INDIVIDUAL, "prefix": pf.STORY_REASON_FACT_PREFIX, "voice": pf.VOICE_STORY_REASON, "mark": WHY_TAKEN_BACK}).fetchall():
+        if now_is is None and not gone:
+            if not conn.execute(text("UPDATE person_fact SET removed_at = :t WHERE fact_id = :f AND removed_at IS NULL"), {"t": now, "f": fact_id}).rowcount:
+                continue
+            conn.execute(text("UPDATE orion_ask SET answer_detail = answer_detail || CAST(:d AS jsonb) WHERE ask_id = :a"),
+                         {"d": json.dumps({WHY_TAKEN_BACK: now.isoformat()}), "a": ask_id})
+            taken += 1
+        elif now_is is not None and (gone or now_is != person_id):
+            if not conn.execute(text("UPDATE person_fact SET person_id = :p, removed_at = NULL WHERE fact_id = :f AND (:gone OR removed_at IS NULL)"),
+                                {"p": now_is, "f": fact_id, "gone": gone}).rowcount:
+                continue
+            conn.execute(text("UPDATE orion_ask SET answer_detail = answer_detail - CAST(:m AS text) WHERE ask_id = :a"), {"m": WHY_TAKEN_BACK, "a": ask_id})
+            moved += 1
+    return moved, taken
+
+
+# Hub picture-card reasons ("Who is this?", "Is this <name>?") not yet stored as a fact.
+# Story-card answers (via motion_story) are apply_story_reasons'. Rows that can never become a
+# fact are filtered here, not skipped in Python, so they are not read again every pass: a
+# non-person cluster (a vehicle), a "Who is this?" with a picture marked someone else, an
+# "Is this" answered both ways (the reason could be about either person; review 2026-11-25).
+_CARD_REASONS_SQL = """
+SELECT a.ask_id, a.source_kind, a.source_ref, a.answer, a.answer_detail -> 'pictures' AS pictures,
+       a.answer_detail->>'why' AS why, i.kind
+FROM orion_ask a LEFT JOIN vision_individual i ON i.individual_id = split_part(a.source_ref, '|', 1)
+WHERE a.status = 'answered' AND a.source_kind IN ('vision_individual', 'vision_person_confirm')
+  AND coalesce(a.answer_detail->>'via', '') <> 'motion_story'
+  AND coalesce(a.answer_detail->>'why', '') <> ''
+  AND coalesce(a.answer, '') <> ''
+  AND i.kind = ANY(:person_kinds)
+  AND NOT (coalesce(a.answer_detail -> 'pictures' @> '[{"verdict": "different"}]', false)
+           AND (a.source_kind = 'vision_individual'
+                OR coalesce(a.answer_detail -> 'pictures' @> '[{"verdict": "same"}]', false)))
+  AND NOT EXISTS (SELECT 1 FROM person_fact f WHERE f.fact_id = :prefix || a.ask_id)
+ORDER BY a.answered_at, a.ask_id
+"""
+
+# "Is this <name>?": the person with that name, only when exactly one active person has it. An animal is
+# not a person here: these cards are about person clusters, and its name must not block a human's reason.
+_INSERT_REASON_BY_NAME_SQL = """
+INSERT INTO person_fact (fact_id, person_id, category, value_text, voice, source_ref)
+SELECT :f, p.person_id, :c, :v, :voice, :src
+FROM person p
+WHERE lower(btrim(p.display_name)) = lower(btrim(:name)) AND p.status = 'active' AND p.merged_into IS NULL
+  AND p.role <> 'animal'
+  AND (SELECT count(*) FROM person q WHERE lower(btrim(q.display_name)) = lower(btrim(:name))
+       AND q.status = 'active' AND q.merged_into IS NULL AND q.role <> 'animal') = 1
+ON CONFLICT DO NOTHING
+"""
+
+
+def card_reason_plan(source_kind: str, source_ref: str, answer: str, pictures: Any, why: str
+                     ) -> Optional[Tuple[str, str, str]]:
+    """Pure. (target kind "cluster" | "name", target, fact text), or None to skip.
+    "Who is this?": the named cluster. "Is this <name>?": that name; "no" is a time it was NOT them.
+    A second person on the card (a who-card picture marked someone else, an is-this answered both
+    ways): None, the reason could be about either. _CARD_REASONS_SQL filters the same rows."""
+    value = str(why or "").strip()
+    if not value:
+        return None
+    verdicts = {str(p.get("verdict")) for p in (pictures or []) if isinstance(p, dict)}
+    if source_kind == "vision_individual":
+        return None if "different" in verdicts else ("cluster", source_ref, value)
+    iid, _, name = str(source_ref or "").partition("|")
+    if not iid or not name.strip() or answer not in ("yes", "no") or {"same", "different"} <= verdicts:
+        return None
+    return ("name", name, value if answer == "yes" else f"{pf.STORY_REASON_NOT_THEM_PREFIX}{value}")
+
+
+def apply_card_reasons(conn) -> Tuple[int, int, int]:
+    """Hub card reasons -> ``how_you_could_tell`` facts. Returns (stored, waiting, skipped), as
+    apply_story_reasons: waiting = no single person to put it on yet (retried next pass); skipped =
+    a row the SQL let through that the plan refuses (a malformed "Is this" ref)."""
+    from sqlalchemy import text
+
+    stored = waiting = skipped = 0
+    for ask_id, kind, ref, answer, pictures, why, cluster_kind in conn.execute(
+            text(_CARD_REASONS_SQL),
+            {"prefix": pf.STORY_REASON_FACT_PREFIX, "person_kinds": sorted(pr.PERSON_KINDS)}).fetchall():
+        plan = card_reason_plan(kind, ref, answer, pictures, why)
+        if plan is None:
+            skipped += 1
+            continue
+        target_kind, target, value = plan
+        params = {"f": f"{pf.STORY_REASON_FACT_PREFIX}{ask_id}", "c": pf.CATEGORY_HOW_YOU_COULD_TELL, "v": value,
+                  "voice": pf.VOICE_CARD_REASON, "src": f"ask:{ask_id}"}
+        if target_kind == "cluster":
+            n = conn.execute(text(_INSERT_STORY_REASON_SQL),
+                             {**params, "lk": pr.SOURCE_INDIVIDUAL, "i": target}).rowcount or 0
+        else:
+            n = conn.execute(text(_INSERT_REASON_BY_NAME_SQL), {**params, "name": target}).rowcount or 0
+        stored += n
+        waiting += 0 if n else 1
+    return stored, waiting, skipped
+
+
 # People Orion may ask about, least asked-about first, then the most-seen on camera.
 _ASK_CANDIDATES_SQL = """
 SELECT p.person_id, p.display_name, p.role,
@@ -153,9 +399,10 @@ SELECT p.person_id, p.display_name, p.role,
           AND split_part(a.source_ref, '|', 1) = p.person_id) AS asked
 FROM person p
 WHERE p.status = 'active' AND p.role <> 'self' AND p.merged_into IS NULL
-  -- Someone Orion actually meets: a live camera link, or the interlocutor. A name
+  -- Someone Orion actually meets: a live camera link, the interlocutor, or an animal from
+  -- people.yaml (an animal never gets a camera link). A name
   -- left with no link (a typo that was corrected) is not asked about.
-  AND (p.role = 'interlocutor' OR EXISTS (SELECT 1 FROM person_link l WHERE l.person_id = p.person_id
+  AND (p.role IN ('interlocutor', 'animal') OR EXISTS (SELECT 1 FROM person_link l WHERE l.person_id = p.person_id
                                          AND l.revoked_at IS NULL))
   AND NOT EXISTS (SELECT 1 FROM orion_ask o WHERE o.source_kind = :k AND o.status = 'open'
                   AND split_part(o.source_ref, '|', 1) = p.person_id)
@@ -263,8 +510,20 @@ def run_person_record(conn, now: datetime, cfg: PersonRecordConfig) -> Tuple[Dic
         return {"person_record": "migration_missing"}, []
     people = _people()
     _plan, summary = sync_links(conn, people)
-    summary["facts_seeded"] = seed_stated_facts(conn, people)
+    summary["facts_seeded"] = seed_stated_facts(conn, people, now)
     summary["facts_applied"] = apply_fact_answers(conn, now)
+    summary["facts_retired"], summary["asks_retired"] = retire_disallowed(conn, now)
+    # Its own savepoint: a failing reason never rolls back the links and answers above.
+    try:
+        with conn.begin_nested():
+            (summary["story_reasons_stored"], summary["story_reasons_waiting"],
+             summary["story_reasons_skipped"]) = apply_story_reasons(conn)
+            summary["story_reasons_moved"], summary["story_reasons_taken_back"] = follow_story_reasons(conn, now)
+            (summary["card_reasons_stored"], summary["card_reasons_waiting"],
+             summary["card_reasons_skipped"]) = apply_card_reasons(conn)
+    except Exception as exc:
+        logger.warning("story_reasons_failed error=%s", exc)
+        summary["story_reasons_error"] = str(exc)[:200]
     # A savepoint: a failing question never rolls back the links and answers above.
     try:
         with conn.begin_nested():

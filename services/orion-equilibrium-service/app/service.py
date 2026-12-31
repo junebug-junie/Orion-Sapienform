@@ -14,23 +14,12 @@ from orion.core.bus.bus_schemas import BaseEnvelope
 from orion.schemas.telemetry.metacognition import MetacognitionTickV1
 from orion.schemas.telemetry.metacog_trigger import MetacogTriggerV1
 from .repair_pressure_metacog_gate import build_repair_pressure_metacog_trigger
-from .telemetry_anomaly_metacog_gate import (
-    HARNESS_TURN_SOURCE_SERVICE,
-    build_telemetry_anomaly_metacog_trigger,
-    evaluate_telemetry_anomaly_episode,
-)
-from orion.metacog.anomaly_episode import (
-    AnomalyEpisodeStateV1,
-    TurnActivityTracker,
-    mark_published as mark_anomaly_episode_published,
-    state_from_dict as anomaly_episode_state_from_dict,
-    state_to_dict as anomaly_episode_state_to_dict,
-)
 from .chat_turn_metacog_gate import (
     ChatTurnCorrelator,
     build_chat_turn_metacog_trigger,
     evaluate_chat_turn_gate_conditions,
     is_chat_turn_evidence_terminal,
+    only_lane_failures,
 )
 from .transport_metacog_gate import (
     build_transport_metacog_trigger_from_grammar_atom,
@@ -74,6 +63,9 @@ from orion.schemas.telemetry.system_health import EquilibriumServiceState, Equil
 from orion.schemas.telemetry.spark_signal import SparkSignalV1
 from orion.core.bus.codec import OrionCodec
 
+from orion.rest_mode import state as rest_state
+from orion.rest_mode import store as rest_store
+
 from .settings import settings
 
 logger = logging.getLogger("orion-equilibrium")
@@ -110,6 +102,11 @@ def _parse_ts(value: Any) -> float | None:
     return dt.timestamp()
 
 
+def _parse_dt(value: Any) -> datetime | None:
+    ts = _parse_ts(value)
+    return None if ts is None else datetime.fromtimestamp(ts, tz=timezone.utc)
+
+
 # Housekeeping cadence for the timeout-owner grace expiry and the hourly flush.
 _TRANSPORT_HOUSEKEEPING_SEC: float = 10.0
 # Unpublished hourly rows kept for retry after a bus publish failure.
@@ -143,6 +140,10 @@ class EquilibriumService(BaseChassis):
         self._last_trigger_ts_by_kind: Dict[str, float] = {}
         self._chat_turn_correlator: ChatTurnCorrelator | None = None
         self._downtime_tracker = DowntimeTransitionTracker()
+        # Rest mode (orion/rest_mode): hosts powered down on purpose. Refreshed once per publish tick.
+        self._rest = rest_store.RestReader()
+        self._resting: frozenset[str] = frozenset()
+        self._rest_fold_skips: int = 0
         self._attention_self_model_reader: AttentionSelfModelReader | None = None
         # De-dupe key for the generative insight gate.
         #
@@ -173,21 +174,6 @@ class EquilibriumService(BaseChassis):
         # a restart legitimately re-enters cold-start rather than fabricating
         # history, same discipline as every other persisted-state field here.
         self._repair_pressure_trend_state: MetacogTrendStateV1 = MetacogTrendStateV1()
-        # telemetry_anomaly episode gate (orion/metacog/anomaly_episode.py).
-        # State restored from Redis in _run() so a restart mid-anomaly does not
-        # re-fire it; the turn tracker is in-memory only (a turn already in
-        # flight at boot is learned from its next harness grammar event, and its
-        # real start from HarnessRunV1.fcc_elapsed_sec).
-        self._anomaly_episode_state: AnomalyEpisodeStateV1 = AnomalyEpisodeStateV1()
-        self._anomaly_turns: TurnActivityTracker | None = (
-            TurnActivityTracker(
-                turn_carry_sec=settings.metacog_telemetry_anomaly_turn_carry_sec,
-                open_max_sec=settings.metacog_telemetry_anomaly_turn_open_max_sec,
-            )
-            if settings.metacog_telemetry_anomaly_episode_enable
-            and settings.metacog_telemetry_anomaly_turn_suppress_enable
-            else None
-        )
         # Per-hop transport baselines (app/transport_baseline_gate.py). State is
         # restored from Redis in _run(); a config change cold-starts it.
         self._transport_baseline_gate: TransportBaselineGate | None = (
@@ -310,135 +296,6 @@ class EquilibriumService(BaseChassis):
         except Exception as e:
             logger.warning("Failed to persist repair_pressure_trend state: %s", e)
 
-    async def _load_anomaly_episode_state(self) -> None:
-        if not settings.metacog_telemetry_anomaly_episode_enable:
-            return
-        try:
-            raw = await self.bus.redis.get(settings.metacog_telemetry_anomaly_episode_state_key)
-            if raw is None:
-                return
-            if isinstance(raw, (bytes, bytearray)):
-                raw = raw.decode("utf-8")
-            self._anomaly_episode_state = anomaly_episode_state_from_dict(json.loads(raw))
-            logger.info(
-                "telemetry_anomaly_episode_state_restored episode_id=%s windows=%s fired_rank=%s",
-                self._anomaly_episode_state.episode_id,
-                self._anomaly_episode_state.flagged_windows,
-                self._anomaly_episode_state.fired_rank,
-            )
-        except Exception as e:
-            logger.warning("Failed to load telemetry_anomaly episode state: %s", e)
-
-    async def _persist_anomaly_episode_state(self) -> None:
-        try:
-            await self.bus.redis.set(
-                settings.metacog_telemetry_anomaly_episode_state_key,
-                json.dumps(anomaly_episode_state_to_dict(self._anomaly_episode_state)),
-            )
-        except Exception as e:
-            logger.warning("Failed to persist telemetry_anomaly episode state: %s", e)
-
-    def _observe_turn_activity(self, channel: str, payload: Dict[str, Any]) -> None:
-        """Feed harness-turn activity to the anomaly gate's turn tracker.
-
-        Harness-governor grammar events stream through a turn (live: first one at
-        turn start, last at turn end); HarnessRunV1 closes it and carries
-        fcc_elapsed_sec; Hub's exec_turn_timeout atom closes a turn whose run
-        artifact will never arrive."""
-        if self._anomaly_turns is None or not isinstance(payload, dict):
-            return
-        cid = str(payload.get("correlation_id") or "")
-        if not cid:
-            return
-        now = time.time()
-        if channel == settings.channel_harness_run_artifact:
-            elapsed = payload.get("fcc_elapsed_sec")
-            self._anomaly_turns.observe(
-                cid,
-                now,
-                closed=True,
-                elapsed_sec=float(elapsed) if isinstance(elapsed, (int, float)) else None,
-            )
-        elif channel == settings.channel_grammar_event:
-            provenance = payload.get("provenance")
-            source = provenance.get("source_service") if isinstance(provenance, dict) else None
-            atom = payload.get("atom")
-            role = atom.get("semantic_role") if isinstance(atom, dict) else None
-            if role == "exec_turn_timeout":
-                self._anomaly_turns.observe(cid, now, closed=True)
-            elif source == HARNESS_TURN_SOURCE_SERVICE:
-                # Producer emitted_at when sane (same clock family as the
-                # digester's window_end), else receipt time.
-                at = now
-                emitted = payload.get("emitted_at")
-                if isinstance(emitted, str):
-                    try:
-                        ts = datetime.fromisoformat(emitted.replace("Z", "+00:00"))
-                        if ts.tzinfo is None:
-                            ts = ts.replace(tzinfo=timezone.utc)
-                        if 0.0 <= now - ts.timestamp() <= 600.0:
-                            at = ts.timestamp()
-                    except ValueError:
-                        pass
-                self._anomaly_turns.observe(cid, at)
-
-    async def _handle_anomaly_score(self, payload: Dict[str, Any], *, zen: float, distress: float) -> None:
-        zen_state = "zen" if zen > 0.5 else "not_zen"
-        correlation_id = str(payload.get("correlation_id") or "")
-        if not settings.metacog_telemetry_anomaly_episode_enable:
-            trigger = build_telemetry_anomaly_metacog_trigger(
-                correlation_id=correlation_id,
-                score=payload,
-                zen_state=zen_state,
-                pressure=distress,
-                recall_enabled=settings.metacog_recall_enabled,
-                threshold_multiplier=settings.metacog_telemetry_anomaly_threshold_multiplier,
-            )
-            if trigger is not None:
-                await self._publish_metacog_trigger(trigger)
-            return
-
-        before = self._anomaly_episode_state
-        state, decision, trigger = evaluate_telemetry_anomaly_episode(
-            before,
-            correlation_id=correlation_id,
-            score=payload,
-            turns=self._anomaly_turns,
-            zen_state=zen_state,
-            pressure=distress,
-            recall_enabled=settings.metacog_recall_enabled,
-            threshold_multiplier=settings.metacog_telemetry_anomaly_threshold_multiplier,
-            calm_gap_sec=settings.metacog_telemetry_anomaly_episode_calm_gap_sec,
-            sustained_windows=settings.metacog_telemetry_anomaly_episode_sustained_windows,
-            sustained_horizon_sec=settings.metacog_telemetry_anomaly_episode_sustained_horizon_sec,
-            now=time.time(),
-        )
-        if decision is None:
-            return
-        published = False
-        if trigger is not None:
-            # Already episode-shaped: skip the shared lane so another kind's
-            # fire cannot swallow this episode's single trigger.
-            published = await self._publish_metacog_trigger(trigger, bypass_cooldown=True)
-            if published:
-                state = mark_anomaly_episode_published(state, decision.severity)
-        if decision.reason != "calm" or before.active != state.active:
-            logger.info(
-                "telemetry_anomaly_episode decision=%s published=%s episode_id=%s windows=%s "
-                "turn_explained_windows=%s severity=%s turn_explained=%s corr=%s",
-                decision.reason,
-                published,
-                state.episode_id,
-                state.flagged_windows,
-                state.turn_explained_windows,
-                decision.severity,
-                decision.turn_explained,
-                correlation_id,
-            )
-        self._anomaly_episode_state = state
-        if state != before:
-            await self._persist_anomaly_episode_state()
-
     async def _load_self_signal_state(self) -> None:
         gate = self._self_signal_gate
         if gate is None or self._self_signal_state_loaded:
@@ -548,6 +405,7 @@ class EquilibriumService(BaseChassis):
             history=cache.history,
             node_ids=node_ids,
             history_start=history_start,
+            rested=lambda start, end: rest_state.rested_during(self._rest.state, rest_state.LLM_HOST, start, end),
         )
         if result.skipped:
             if result.skipped != "nothing_due":
@@ -642,6 +500,13 @@ class EquilibriumService(BaseChassis):
         dropped). The pooled "legacy" timeout branch that also lived here was
         retired 2026-09-29: it was a coarser copy of the atom.
         """
+        if self._llm_resting():
+            # Nearly every hop ends at a model. With that host resting, these timings are not a baseline to learn
+            # and not a fault to report. The per-call timeout atom still covers the hops that need no model.
+            self._rest_fold_skips += 1
+            if self._rest_fold_skips % 120 == 1:
+                logger.info("transport_baseline_paused reason=lane_resting skipped=%d", self._rest_fold_skips)
+            return
         zen_state = "zen" if zen > 0.5 else "not_zen"
         emit = settings.transport_baseline_emit_effective()
         gate = self._transport_baseline_gate
@@ -709,6 +574,10 @@ class EquilibriumService(BaseChassis):
         budget is the mesh-wide-outage cap, and an atom fallback would defeat it.
         """
         correlation_id = str(payload_dict.get("correlation_id") or "")
+        if self._llm_resting() and rest_state.needs_llm_host(atom.get("text_value")):
+            logger.info("transport_timeout_skipped reason=lane_resting channel=%s corr=%s",
+                        atom.get("text_value"), correlation_id)
+            return
         zen_state = "zen" if zen > 0.5 else "not_zen"
         owner = self._timeout_owner
         if owner is not None:
@@ -892,7 +761,7 @@ class EquilibriumService(BaseChassis):
         delta_ms = (now - last_seen).total_seconds() * 1000.0
         status = record.get("status", "ok")
         if delta_ms > grace * 1000.0:
-            status = "down"
+            status = "resting" if self._is_resting(record.get("node")) else "down"
         uptime_pct = {str(w): self._compute_uptime(last_seen, interval, now, w) for w in settings.windows_sec}
         down_for_ms = max(0, int(delta_ms - grace * 1000.0))
 
@@ -908,6 +777,38 @@ class EquilibriumService(BaseChassis):
             version=record.get("version"),
             instance=record.get("instance"),
             details=record.get("details") or {},
+        )
+
+    def _is_resting(self, node: Any) -> bool:
+        return rest_state.host_of(node) in self._resting
+
+    def _llm_resting(self) -> bool:
+        return rest_state.LLM_HOST in self._resting
+
+    async def _refresh_rest(self) -> None:
+        """Read which hosts are resting, and fold their heartbeats into that record: this service is the one that
+        hears them, so it is the one that notices a host came back (or never went). Never raises."""
+        self._resting = await self._rest.refresh(lambda: self.bus.redis)
+        state = self._rest.state
+        if state is None or all(e.status == "awake" for e in state.hosts.values()):
+            return
+        heard = rest_state.newest_heartbeats(
+            (rec.get("node"), _parse_dt(rec.get("last_seen_ts"))) for rec in list(self._state.values())
+        )
+        now = _utcnow()
+        if rest_state.observe_heartbeats(state, heard, now=now) is state:
+            return
+        try:
+            after = await rest_store.update(
+                self.bus.redis, lambda s: rest_state.observe_heartbeats(s, heard, now=now)
+            )
+        except Exception as e:
+            logger.warning("rest_mode_observe_failed error=%s", e)
+            return
+        self._resting = rest_state.resting_hosts(after, now)
+        logger.info(
+            "rest_mode_observed %s",
+            " ".join(f"{h}={e.status}(by={e.by},quiet={e.quiet_at is not None})" for h, e in after.hosts.items()),
         )
 
     def _calculate_metrics(self) -> Tuple[float, float, List[EquilibriumServiceState]]:
@@ -930,7 +831,9 @@ class EquilibriumService(BaseChassis):
                          last_seen = now
 
                 delta_sec = (now - last_seen).total_seconds()
-                if delta_sec > retention:
+                # A resting host's services are kept: forgetting them would turn an expected one into "down, never
+                # seen" below, an hour into the rest.
+                if delta_sec > retention and not self._is_resting(rec.get("node")):
                     keys_to_purge.append(key)
                     continue
 
@@ -965,7 +868,9 @@ class EquilibriumService(BaseChassis):
         # Use the smallest window (usually 60s) for immediate distress
         smallest_window = str(min(settings.windows_sec)) if settings.windows_sec else "60"
 
-        distress_components = [1.0 - s.uptime_pct.get(smallest_window, 1.0) for s in states] or [0.0]
+        distress_components = [
+            1.0 - s.uptime_pct.get(smallest_window, 1.0) for s in states if s.status != "resting"
+        ] or [0.0]
         distress_score = float(sum(distress_components) / len(distress_components)) if distress_components else 0.0
         zen_score = max(0.0, 1.0 - distress_score)
 
@@ -1015,6 +920,7 @@ class EquilibriumService(BaseChassis):
                 logger.error("Failed to publish equilibrium service transition: %s", e)
 
     async def _publish_snapshot(self) -> None:
+        await self._refresh_rest()
         now = _utcnow()
 
         # Use shared calculation
@@ -1120,7 +1026,8 @@ class EquilibriumService(BaseChassis):
 
     # Per-kind cooldown settings, checked in order. A kind not listed here shares the
     # global lane (settings.metacog_cooldown_sec / self._last_metacog_trigger_ts) --
-    # baseline/manual/pulse/relational/telemetry_anomaly all still do, unchanged.
+    # baseline/manual/pulse/relational all still do, unchanged (telemetry_anomaly
+    # did too until its producer retired 2026-12-02, #4310).
     # Each entry here is a kind designed to fire on a cadence fundamentally different
     # from that shared periodic/rare pattern; sharing the global lane would let a burst
     # of one kind silently starve the others (chat_turn's own bug, fixed 2026-07-23 --
@@ -1299,6 +1206,10 @@ class EquilibriumService(BaseChassis):
             recall_enabled=settings.metacog_recall_enabled,
             surprise_threshold=settings.metacog_chat_turn_surprise_threshold,
         )
+        if trigger is not None and self._llm_resting() and only_lane_failures(fired_conditions):
+            logger.info("chat_turn_gate_skipped reason=lane_resting corr_id=%s fired_conditions=%s",
+                        correlation_id, fired_conditions)
+            return
         if trigger is not None:
             await self._publish_metacog_trigger(trigger)
 
@@ -1535,7 +1446,6 @@ class EquilibriumService(BaseChassis):
     async def _run(self) -> None:
         await self._load_state()
         await self._load_repair_pressure_trend_state()
-        await self._load_anomaly_episode_state()
         await self._load_transport_baseline_state()
         await self._load_self_signal_state()
         publisher = asyncio.create_task(self._publish_loop())
@@ -1553,8 +1463,6 @@ class EquilibriumService(BaseChassis):
             channels.append(settings.channel_collapse_mirror_user_event)
             if settings.metacog_relational_trigger_enable:
                 channels.append(settings.channel_repair_pressure_appraisal)
-            if settings.metacog_telemetry_anomaly_trigger_enable:
-                channels.append(settings.channel_field_channel_anomaly_score)
             if settings.metacog_chat_turn_trigger_enable:
                 self._chat_turn_correlator = ChatTurnCorrelator(
                     self.bus.redis, ttl_seconds=settings.metacog_chat_turn_correlator_ttl_sec
@@ -1570,11 +1478,6 @@ class EquilibriumService(BaseChassis):
                 # avoid a duplicate pubsub subscription to the same channel.
                 if settings.channel_grammar_event not in channels:
                     channels.append(settings.channel_grammar_event)
-            if settings.metacog_telemetry_anomaly_trigger_enable and self._anomaly_turns is not None:
-                # Turn activity for the anomaly gate's turn suppression.
-                for turn_channel in (settings.channel_grammar_event, settings.channel_harness_run_artifact):
-                    if turn_channel not in channels:
-                        channels.append(turn_channel)
 
         async with self.bus.subscribe(*channels) as pubsub:
             async for msg in self.bus.iter_messages(pubsub):
@@ -1603,12 +1506,6 @@ class EquilibriumService(BaseChassis):
                     # Metacog Triggers (only if enabled)
                     elif settings.metacog_enable:
                         distress, zen, _ = self._calculate_metrics()
-                        if channel in (
-                            settings.channel_grammar_event,
-                            settings.channel_harness_run_artifact,
-                        ):
-                            self._observe_turn_activity(channel, payload_dict)
-
                         if channel == settings.channel_collapse_mirror_user_event:
                             # User manually triggered collapse
                             # This is a "dense" event
@@ -1670,17 +1567,6 @@ class EquilibriumService(BaseChassis):
                                 asyncio.create_task(self._persist_repair_pressure_trend_state())
                                 if trend_trigger is not None:
                                     await self._publish_metacog_trigger(trend_trigger)
-
-                        elif (
-                            channel == settings.channel_field_channel_anomaly_score
-                            and settings.metacog_telemetry_anomaly_trigger_enable
-                        ):
-                            # Real field_channel_corpus.v1 anomaly score,
-                            # published by orion-field-digester's periodic
-                            # anomaly-scoring loop against a trained
-                            # orion/mood_arc/fit_encoder.py encoder. Episode
-                            # gate: see _handle_anomaly_score.
-                            await self._handle_anomaly_score(payload_dict, zen=zen, distress=distress)
 
                         elif (
                             channel == settings.channel_thought_artifact

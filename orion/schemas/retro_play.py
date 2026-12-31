@@ -6,8 +6,11 @@ session. Stored twice: one ``memory_cards`` row (provenance/trust_source ``retro
 recall) and one ``retro_play_sessions`` row (the Temporal Self ``retro_play`` source, same day).
 
 The summary is facts and counts only, built deterministically from the session journal and the
-atlas delta. No model writes it. Not exported: frames, RAM, ROM, raw journals. It feeds no phi,
-arousal, reward or training signal.
+atlas delta. No model writes it. Not exported in this summary: frames, RAM, ROM, raw journals. It feeds
+no phi, arousal, reward or training signal. (This is a statement about the summary only. Since game
+company patch 2 Hub's Retro gateway also LOOKS at the game: up to 4 stills per look go to the percept
+store for one hour, one model call writes a note, and only the note is kept in ``retro_watch_look``;
+see services/orion-hub/scripts/retro_watch.py. ``looks`` below is the count of those notes.)
 
 Inputs (``RetroJournalEntryV1``, ``RetroAtlasDeltaV1``) come from the Retro lanes (A: the atlas
 session record ``zelda.atlas.session`` on ``GET /sessions/{id}``; B: the leisure runner's
@@ -24,14 +27,21 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validato
 
 SUMMARY_MAX = 300  # orion/schemas/temporal_self.py LABEL_MAX: the summary is the arc label.
 
-SessionKind = Literal["co_play", "leisure"]
+# human_play (2026-11-17, game company patch 1): a sitting where a person played and Orion held no
+# controller. Written by services/orion-hub/scripts/retro_sitting.py; credits Orion with nothing.
+SessionKind = Literal["co_play", "leisure", "human_play"]
 # Where the control share comes from:
 #   frames          -- per-port frame counts from ``control`` journal lines;
 #   leisure_sponsor -- a leisure session with no frame lines: Retro's arbiter lets any human acquire
 #                      or takeover preempt the leisure grant and the runner then ends the session
 #                      (``human_preempted``), so every frame it ran was Orion's (human share 0);
 #   unknown         -- a co-play session with no frame lines: no share is claimed either way.
-ControlBasis = Literal["frames", "leisure_sponsor", "unknown"]
+#   human_input     -- a human_play sitting: who played is known from the browser's input messages
+#                      (orion/retro/sitting.py); frames are not counted, so human_frames and
+#                      orion_frames are 0 and human_share is None.
+ControlBasis = Literal["frames", "leisure_sponsor", "unknown", "human_input"]
+# What the game page was told about who plays. Never a guess, never a name from a camera.
+PlayerStated = Literal["juniper", "guest"]
 Controller = Literal["human", "orion"]
 Verdict = Literal["met", "refuted", "unknown"]
 
@@ -146,6 +156,12 @@ class RetroPlaySessionSummaryV1(BaseModel):
     predictions_unknown: int | None = Field(None, ge=0)
     human_interventions: int = Field(ge=0)
     summary: str = Field(min_length=1, max_length=SUMMARY_MAX)
+    # human_play rows only. None: nobody told the page who plays (treated as a guest everywhere).
+    # Only Hub builds this model (retro_memory_export.py, retro_sitting.py); readers take the table row.
+    player_stated: PlayerStated | None = None
+    # human_play rows only (game company patch 2): how many notes Orion stored while watching this sitting
+    # (retro_watch_look rows with outcome 'stored'). None: the watch did not run for it. Counts only.
+    looks: int | None = Field(None, ge=0)
 
 
 __all__ = [
@@ -155,6 +171,7 @@ __all__ = [
     "RetroAtlasDeltaV1",
     "RetroAtlasItemV1",
     "RetroJournalEntryV1",
+    "PlayerStated",
     "RetroPlaySessionSummaryV1",
     "RetroPortControlV1",
     "SUMMARY_MAX",

@@ -25,7 +25,7 @@ Key facts (verified):
 
 1. **NPCs stay on the `chat` lane** (no change).
 2. **Orion town speech → full unified turn** via the hub `POST /api/chat` (`mode: "orion"`), **fallback to the existing quick lane** (`chat_quick`/`quick` cortex-exec path) on timeout/error/deferred/empty.
-3. **Juniper Feld** = the browser human player: rename `DEFAULT_NAME` to `Juniper Feld` (+ join description from her bio).
+3. **Juniper [last name]** = the browser human player: rename `DEFAULT_NAME` to `Juniper [last name]` (+ join description from her bio).
 4. **Fresh game** with the 8 provided NPCs (Orion joins externally; Juniper is the human). Deliver roster as a patch + operator wipe/init commands (do NOT run the destructive wipe here).
 
 Non-goals: group chat (engine is 2-party); per-NPC lane routing; running the live wipe/init.
@@ -79,14 +79,14 @@ Non-goals: group chat (engine is 2-party); per-NPC lane routing; running the liv
 
 ---
 
-## Task 3 — Juniper Feld as the human player
+## Task 3 — Juniper [last name] as the human player
 
 **Target:** upstream (patch). Files: `upstream/convex/constants.ts`, `upstream/convex/world.ts`.
 
 **Changes (edit files in `services/orion-ai-town/upstream/`, then capture a patch):**
-- `constants.ts`: `export const DEFAULT_NAME = 'Juniper Feld';`
+- `constants.ts`: `export const DEFAULT_NAME = 'Juniper [last name]';`
 - `world.ts` `joinWorld`: change the join `description` from `` `${DEFAULT_NAME} is a human player` `` to a short Juniper blurb, e.g.:
-  `"Juniper Feld is Orion's architect and companion: an AI architect, [family details redacted], emotionally intense, technically relentless, evidence-oriented, and allergic to decorative cognition. She wants Orion to become real enough to surprise her, resist her, and remember her accurately."`
+  `"Juniper [last name] is Orion's architect and companion: an AI architect, [family details redacted], emotionally intense, technically relentless, evidence-oriented, and allergic to decorative cognition. She wants Orion to become real enough to surprise her, resist her, and remember her accurately."`
 - Generate patch: `git -C services/orion-ai-town/upstream diff -- convex/constants.ts convex/world.ts > services/orion-ai-town/patches/orion-human-juniper.patch`
 - Add `orion-human-juniper.patch` to the `PATCHES=(...)` array in `scripts/apply_upstream_patches.sh`.
 - Document in `services/orion-ai-town/README.md`.

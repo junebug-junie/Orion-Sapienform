@@ -146,6 +146,7 @@ class SignalsInspectCache:
                 tid = normalize_otel_trace_id(sig.otel_trace_id)
                 if is_valid_otel_trace_id(tid):
                     lst = self._chains.setdefault(tid, [])
+                    lst[:] = [existing for existing in lst if existing.signal_id != sig.signal_id]
                     lst.append(sig)
                     lst.sort(key=lambda s: s.observed_at)
                     if len(lst) > self.trace_max_signals_per_trace:
@@ -161,6 +162,7 @@ class SignalsInspectCache:
             corr = str(sig.source_event_id or "").strip()
             if corr and sig.signal_kind in _TURN_CORRELATION_SIGNAL_KINDS:
                 clst = self._correlation_chains.setdefault(corr, [])
+                clst[:] = [existing for existing in clst if existing.signal_id != sig.signal_id]
                 clst.append(sig)
                 clst.sort(key=lambda s: s.observed_at)
                 if len(clst) > self.trace_max_signals_per_trace:
@@ -204,7 +206,7 @@ class SignalsInspectCache:
                     signals[oid] = sig.model_dump(mode="json")
             for oid in stale_organs:
                 self._latest_by_organ.pop(oid, None)
-        return {"as_of": now.isoformat(), "signals": signals}
+        return {"as_of": now.isoformat(), "window_sec": self.window_sec, "signals": signals}
 
     async def get_trace(self, trace_id: str) -> Optional[Dict[str, Any]]:
         tid = normalize_otel_trace_id(trace_id)

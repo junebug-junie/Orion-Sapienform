@@ -443,10 +443,23 @@ class SubstratePolicyProfileStore:
     def _ensure_postgres_schema(self) -> None:
         if not self.postgres_url:
             return
+        import logging
         from sqlalchemy import text
 
         engine = self._engine()
+        names = (
+            "substrate_policy_profile",
+            "substrate_policy_active_scope",
+            "substrate_policy_audit",
+        )
+        dialect = getattr(getattr(engine, "dialect", None), "name", None)
         with engine.begin() as conn:
+            if dialect in (None, "postgresql") and all(
+                conn.execute(text("SELECT to_regclass(:rel)"), {"rel": f"public.{name}"}).scalar() is not None
+                for name in names
+            ):
+                logging.getLogger(__name__).info("boot_ddl_skipped store=policy_profiles reason=objects_present")
+                return
             conn.execute(
                 text(
                     """

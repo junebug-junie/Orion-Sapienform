@@ -181,7 +181,7 @@ def test_resumed_turn_sends_only_lines_newer_than_the_mark(settings):
     assert prompts[0][1]["resume"] is False and "first" in prompts[0][0]
     assert prompts[1][1]["resume"] is True
     assert "second" in prompts[1][0] and "first" not in prompts[1][0] and "orion reply" not in prompts[1][0]
-    assert prompts[2][0] == "Juniper: hey", "nothing new since the mark -> just the new message"
+    assert prompts[2][0] == "(Oríon's pronouns: they/them.)\n\nJuniper: hey", "nothing new since the mark -> just the new message"
 
 
 def test_resume_skips_side_exchange_and_claudes_own_lines():

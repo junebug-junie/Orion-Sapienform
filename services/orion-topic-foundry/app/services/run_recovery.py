@@ -121,6 +121,18 @@ def recovery_decision(
             # future reader wonder what is wrong with it.
             error=None,
         )
+    # Ephemeral drift mill holds (stage mill_hold / mill-hold-drift-* hash) must
+    # keep their marker when closed, or census cannot tell them from failed trains
+    # (Orion R2 on PR #4527).
+    prior_stage = str(run.get("stage") or "").strip().lower()
+    spec_hash = str(run.get("spec_hash") or "")
+    if prior_stage == "mill_hold" or spec_hash.startswith("mill-hold-drift-"):
+        return RunRecovery(
+            run_id=run_id,
+            status="failed",
+            stage="mill_hold",
+            error=INTERRUPTED_ERROR,
+        )
     return RunRecovery(run_id=run_id, status="failed", stage="failed", error=INTERRUPTED_ERROR)
 
 
@@ -143,11 +155,15 @@ def terminal_status_for_enrichment(run: Dict[str, Any]) -> str:
 
 
 def recover_stranded_runs() -> int:
-    """Close out every non-terminal run found at process start.
+    """Close out stranded non-terminal runs after a process restart.
 
-    Called once from ``app/main.py``'s lifespan, before anything can read a
-    run. Best-effort: a failure here must never stop the service from
-    starting, since the service is what would let an operator diagnose it.
+    Safe only at startup: in-process BackgroundTasks trains are gone, so every
+    non-terminal row is restart residue. Do not call this from a live-process
+    timer — a still-embedding train past the mill age bound would be marked
+    failed while its worker is alive (issue #4479 uses the holder age filter
+    instead).
+
+    Best-effort: a failure here must never stop the service from starting.
 
     Returns the number of runs moved to a terminal status.
     """

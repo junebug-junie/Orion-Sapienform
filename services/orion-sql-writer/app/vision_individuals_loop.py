@@ -64,6 +64,8 @@ def individuals_config(settings: Settings) -> IndividualsConfig:
         stationary_iou=float(settings.vision_stationary_iou),
         stationary_max_gap_sec=float(settings.vision_stationary_max_gap_sec),
         stationary_streams=tuple(s.strip() for s in str(settings.vision_stationary_streams or "").split(",") if s.strip()),
+        stationary_room_streams=tuple(s.strip() for s in str(settings.vision_stationary_room_streams or "").split(",") if s.strip()),
+        stationary_room_min_sec=float(settings.vision_stationary_room_min_sec),
         ask_face_min_faces=int(settings.vision_ask_face_min_faces),
         same_ask_min_face_cosine=float(settings.vision_same_ask_min_face_cosine),
         confirm_ask_daily_cap=int(settings.vision_confirm_ask_daily_cap),
@@ -102,6 +104,9 @@ def person_model_config(settings: Settings) -> Optional[PersonModelConfig]:
         face_candidate_days=float(settings.vision_person_face_candidate_days),
         alpha_split_people_only=bool(settings.vision_person_alpha_split_people_only),
         age_veto_enabled=bool(getattr(settings, "vision_person_age_veto_enabled", True)),
+        clue_veto_enabled=bool(getattr(settings, "vision_person_clue_veto_enabled", True)),
+        uniform_veto_enabled=bool(getattr(settings, "vision_person_uniform_veto_enabled", True)),
+        picture_same_positives=bool(getattr(settings, "vision_person_picture_same_positives", True)),
     )
 
 
@@ -111,6 +116,7 @@ async def vision_individuals_loop(settings: Settings) -> None:
     if interval <= 0 or not postgres_uri:
         logger.info("vision_individuals_loop DISABLED (VISION_INDIVIDUALS_INTERVAL_SEC=%s)", interval)
         return
+    from app.ask_bind import cards_blocked, no_ask_streams
     from orion.vision.zones import load_zones
 
     try:
@@ -118,6 +124,8 @@ async def vision_individuals_loop(settings: Settings) -> None:
     except Exception as exc:
         logger.error("vision_zones_load_failed error=%s -- running with no zones (no patio rule here!)", exc)
         zones = {}
+    if not cards_blocked():
+        logger.info("camera_cards quiet_streams=%s (config/vision_zones.yaml asks: false)", sorted(no_ask_streams()))
     cfg = individuals_config(settings)
     person_cfg = person_model_config(settings)
     record_cfg = person_record_config(settings)
@@ -129,6 +137,7 @@ async def vision_individuals_loop(settings: Settings) -> None:
     while True:
         await asyncio.sleep(backoff or interval)
         try:
+            started = time.monotonic()
             run_person = person_cfg is not None and time.monotonic() - person_last >= person_every
             summary, opened = await asyncio.to_thread(
                 run_one_individuals_cycle, postgres_uri=postgres_uri, cfg=cfg, zones_by_stream=zones,
@@ -139,6 +148,7 @@ async def vision_individuals_loop(settings: Settings) -> None:
             for ask in opened:
                 logger.info("[ORION_ASK] opened ask_id=%s source_ref=%s question=%r",
                             ask.get("ask_id"), ask.get("source_ref"), ask.get("question"))
+            summary["cycle_sec"] = round(time.monotonic() - started, 1)
             logger.info("[VISION_INDIVIDUALS] tick_complete %s", summary)
         except asyncio.CancelledError:
             raise

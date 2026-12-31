@@ -55,6 +55,18 @@ RUN mkdir -p /app/models/osnet \
     && curl -fsSL --retry 3 "$OSNET_WEIGHTS_URL" -o /app/models/osnet/osnet_ain_x1_0.pt \
     && echo "$OSNET_WEIGHTS_SHA256  /app/models/osnet/osnet_ain_x1_0.pt" | sha256sum -c -
 
+# AdaFace shadow face vector (app/adaface_shadow.py, 2026-12-23): IR-101 weights and the network code that loads
+# them, from a pinned revision of huggingface.co/minchul/cvlface_adaface_ir101_webface12m. Non-commercial research
+# terms. Not in git. Same two hashes are checked again before the code runs.
+ARG ADAFACE_BASE_URL=https://huggingface.co/minchul/cvlface_adaface_ir101_webface12m/resolve/54f602a0737bd1ee4a4e7e9fd089a485f397fefd
+ARG ADAFACE_WEIGHTS_SHA256=2ea535a43877bd3de8091903935c783ce335be66a9f8917fae9a7a18ae4bbf56
+ARG ADAFACE_CODE_SHA256=e31be55c60b538c15151887e911b7535e2f0e1114a13427ba06483e1cd2a63f9
+RUN mkdir -p /app/models/adaface/models/iresnet \
+    && curl -fsSL --retry 3 "$ADAFACE_BASE_URL/model.safetensors" -o /app/models/adaface/model.safetensors \
+    && curl -fsSL --retry 3 "$ADAFACE_BASE_URL/models/iresnet/model.py" -o /app/models/adaface/models/iresnet/model.py \
+    && echo "$ADAFACE_WEIGHTS_SHA256  /app/models/adaface/model.safetensors" | sha256sum -c - \
+    && echo "$ADAFACE_CODE_SHA256  /app/models/adaface/models/iresnet/model.py" | sha256sum -c -
+
 # Copy service code + Orion libs
 COPY services/orion-vision-host/app ./app
 COPY orion ./orion

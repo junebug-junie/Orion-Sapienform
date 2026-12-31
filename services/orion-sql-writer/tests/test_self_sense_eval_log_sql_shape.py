@@ -89,6 +89,10 @@ def test_schema_fields_map_onto_real_columns() -> None:
     data = _make_payload().model_dump(mode="json")
     missing = [field for field in data if field not in valid_keys]
     assert not missing, f"SelfSenseEvalV1 fields missing from SelfSenseEvalLogSQL columns: {missing}"
+    assert "self_definition_entry_id" not in data
+    stamped = _make_payload(self_definition_entry_id="self-definition:abc").model_dump(mode="json")
+    assert stamped["self_definition_entry_id"] == "self-definition:abc"
+    assert "self_definition_entry_id" in valid_keys
 
 
 def _session(monkeypatch):

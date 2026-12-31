@@ -412,6 +412,36 @@ def test_a_stall_longer_than_the_ttl_inside_an_on_block_aborts_instead_of_loggin
     assert not any(r["arm"] == "on" and r["started_at"] == pd.Timestamp(first_on["start"]) for r in store.ivs)
 
 
+def test_a_slow_guard_still_ends_an_on_block_that_adds_load():
+    """Vision focus heats the cabinet while the key is held, so there the guard must answer within the key's TTL."""
+    runner, fx, store, redis, clock, design, _ = _world()
+
+    async def to_thread(fn, *a):
+        if fn is runner._guard and redis._live(KEY):
+            until = clock() + timedelta(seconds=200)
+            while clock() < until:
+                await asyncio.sleep(0)
+        return fn(*a)
+    runner._to_thread = to_thread
+    asyncio.run(_run(runner))
+    st = runner.status()
+    assert st["status"] == "aborted" and "limit 120 s" in st["abort_reason"] and KEY not in redis.data
+
+
+def test_the_check_before_an_on_block_is_timed_too():
+    runner, fx, store, redis, clock, design, _ = _world()
+
+    async def to_thread(fn, *a):
+        if fn is runner._guard and runner.state is not None and runner.state.arm == "on" and not redis._live(KEY):
+            clock.t = clock.t + timedelta(seconds=100)
+        return fn(*a)
+    runner._to_thread = to_thread
+    asyncio.run(_run(runner))
+    assert runner.status()["status"] == "completed"
+    on = [json.loads(r["notes"])["guard_slowest_sec"] for r in store.ivs if r["arm"] == "on"]
+    assert on and all(s == 100 for s in on)
+
+
 def test_analysis_failure_after_all_blocks_keeps_the_experiment_analyzable():
     runner, fx, store, redis, *_ = _world()
 

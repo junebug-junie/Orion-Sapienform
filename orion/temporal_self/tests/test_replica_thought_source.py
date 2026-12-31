@@ -1,0 +1,107 @@
+"""A curiosity-replica thought becomes one replica_thought experience (issue #4257), so Orion can see the replica's
+thoughts in its now, not only their grades. Plans are never experiences: they name the replica arm of the
+three-arm curiosity test (issue #3183), which is blind."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from orion.integration.organs import load_organs
+from orion.schemas.temporal_self import TemporalNowItemV1
+from orion.sky_trail.verdicts import verdict_is_classified
+from orion.temporal_self import sources as S
+
+T = datetime(2026, 12, 8, 9, 33, tzinfo=timezone.utc)
+REPO = Path(__file__).resolve().parents[3]
+REPLY_NOTE = ("woke: Prime's new focus ae70fb33 (act act_a04a) | answered Prime's focus ae70fb33: "
+              "support, delivered")
+
+
+def _row(actor="curiosity.replica", **kw):
+    base = {"act_id": "act_a1", "actor": actor, "verb": "infer", "object_ref": "curiosity_replica_reply:2dc0639a",
+            "correlation_id": None, "opened_at": T, "closed_at": T + timedelta(seconds=7), "outcome_value": 1.0,
+            "outcome_note": REPLY_NOTE, "surprise_nats": 0.01, "surprise_kind": "surprisal"}
+    base.update(kw)
+    return base
+
+
+def _answer(**kw):
+    base = {"verb": "ask", "object_ref": "curiosity_focus:ae70fb33",
+            "outcome_note": "support: The question addresses a concrete ambiguity | focus ae70fb33 | recorded"}
+    return _row("curiosity.replica.answer", **{**base, **kw})
+
+
+def test_a_reply_thought_is_one_experience():
+    e = S.replica_thought(_row())
+    assert e.source_kind == "replica_thought" and e.event_id == "replica_thought:act_a1"
+    assert e.source_table == "grammar_acts" and e.source_ref == "act_a1"
+    assert e.subject_ref == "curiosity_replica_reply:2dc0639a"
+    assert e.related_refs == ["act:act_a1", "curiosity_replica_reply:2dc0639a"]
+    assert e.label.endswith("answered Prime's focus ae70fb33: support, delivered")
+    assert e.verdict is None and e.payload["actor"] == "curiosity.replica"
+
+
+def test_an_answer_carries_its_stance_as_verdict():
+    e = S.replica_thought(_answer())
+    assert e.verdict == "support" and e.subject_ref == "curiosity_focus:ae70fb33"
+    assert verdict_is_classified(e.verdict)
+    assert all(verdict_is_classified(v) for v in S.REPLICA_STANCES)
+    assert S.replica_thought(_answer(outcome_note="unsure: x")).verdict is None
+
+
+def test_a_plan_never_becomes_an_experience():
+    """A plan exists only for replica_order runs: in the now it would name the run's arm (issue #3183)."""
+    plan = _row(object_ref="curiosity_replica_plan:548187f4",
+                outcome_note="plan for run 2e37aa210bd0 | the run moved 0.005 nats in all")
+    assert S.replica_thought(plan) is None
+
+
+def test_open_acts_other_actors_and_empty_notes_are_not_replica_thoughts():
+    assert S.replica_thought(_row(closed_at=None)) is None
+    assert S.replica_thought(_row(actor="prime")) is None
+    assert S.replica_thought(_row(outcome_note=None)) is None  # no note, no thought: never an empty experience
+    assert S.replica_thought(_row(outcome_note="  ")) is None
+
+
+def test_the_now_accepts_the_new_kind():
+    """TemporalNowItemV1 forbids unknown kinds: the reader rebuild must carry replica_thought before the writer."""
+    assert "replica_thought" in TemporalNowItemV1.model_fields["source_kind"].annotation.__args__
+
+
+def test_registered_on_the_curiosity_organ_and_read_by_the_chronicle():
+    organs = load_organs()
+    assert organs.organ_of["replica_thought"] == "curiosity"
+    # replica_thought stays experience-only; grammar_acts is now shared with intention_close (carry arc).
+    assert "replica_thought" in S.EXPERIENCE_ONLY_KINDS and "grammar_acts" not in S.EXPERIENCE_ONLY_TABLES
+    reader = (REPO / "services/orion-durable-runs/app/temporal_self_sources.py").read_text()
+    q = reader.split('SourceQuery("replica_thought"')[1].split("SourceQuery(")[0]
+    assert "actor IN ('curiosity.replica', 'curiosity.replica.answer')" in q
+    assert "object_ref NOT LIKE 'curiosity_replica_plan:%%'" in q
+    assert "test_before" not in q  # the answer test is closed: no answer or reply is left out
+    assert "curiosity_offer_plans" not in q  # pick reasons never reach Orion's prompt
+    assert "slack=timedelta(days=2)" in q and "interval '2 days'" in q
+
+
+def test_a_note_that_names_an_arm_is_dropped():
+    """Drift guard: a note that names an arm of the three-arm test is dropped, not shown."""
+    for named in ("answered Prime's focus ae70fb33: support [arm=b]",
+                  "challenge: too vague | focus ae70fb33 | not delivered: a replica_order run took it"):
+        assert S.replica_thought(_row(outcome_note=named)) is None and S.replica_note_names_arm(_row(outcome_note=named))
+
+
+def test_the_real_notes_become_experiences_whatever_the_stance():
+    """Pins the shared writer (orion/curiosity/replica/answers.py answer_note) against the adapter."""
+    from orion.curiosity.replica.answers import AnswerRecordV1, answer_note
+
+    for stance in S.REPLICA_STANCES:
+        for delivered in (True, False):
+            note = answer_note(AnswerRecordV1(answer_act_id="a", prime_act_id="p", kind="focus", target_id="ae70fb33", stance=stance,
+                                              reason="the question is vague", delivered=delivered, at=T))
+            assert S.replica_thought(_answer(outcome_note=note)).verdict == stance
+
+
+def test_an_answer_reason_that_says_control_is_still_shown():
+    """A reason is free text: the word control in it names no arm."""
+    note = "challenge: the control group is too small | focus ae70fb33 | delivered"
+    e = S.replica_thought(_answer(outcome_note=note))
+    assert e is not None and e.verdict == "challenge" and "control" in e.label

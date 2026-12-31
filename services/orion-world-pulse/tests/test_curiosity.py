@@ -178,7 +178,9 @@ def test_mapping_error_degrades_to_skip(monkeypatch):
         return _Outcome()
 
     monkeypatch.setattr(curiosity, "execute_readonly_fetch", _fake_exec)
+    warnings: list[str] = []
     result = curiosity.build_curiosity_followups(
+        warnings=warnings,
         run_id="r1",
         section_coverage=_coverage(hardware_compute_gpu="missing"),
         enabled=True,
@@ -189,6 +191,7 @@ def test_mapping_error_degrades_to_skip(monkeypatch):
     )
     # A schema-mapping failure must be caught per-section and never fail the run.
     assert result == []
+    assert warnings == ["gap_fill_failed:hardware_compute_gpu:ValidationError"]
 
 
 def test_no_real_active_goal_denies_via_missing_goal(monkeypatch):
@@ -248,3 +251,36 @@ def test_gate_evaluation_error_degrades_to_empty(monkeypatch):
         fetch_backend=_fake_backend,
     )
     assert result == []
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        (
+            {"success": False, "error": "http_410", "detail": "ENDPOINT_REMOVED"},
+            ["gap_fill_failed:hardware_compute_gpu:fetch failed: http_410"],
+        ),
+        ({"success": False, "urls": [], "articles": []}, ["gap_fill_empty:hardware_compute_gpu"]),
+        ({"success": True, "urls": ["https://ex/1"]}, []),
+    ],
+)
+def test_run_warnings_tell_a_broken_search_from_an_empty_one(monkeypatch, tmp_path, answer, expected):
+    """2026-12-13..25: a retired endpoint read exactly like "found nothing"."""
+    monkeypatch.setenv("ORION_CAPABILITY_POLICY_AUTO_READONLY_ENABLED", "true")
+    monkeypatch.setenv("ORION_ACTION_OUTCOME_STORE_PATH", str(tmp_path / "outcomes.json"))
+
+    async def _backend(query, *, max_articles):
+        return answer
+
+    warnings = ["already_here"]
+    curiosity.build_curiosity_followups(
+        run_id="r1",
+        section_coverage=_coverage(hardware_compute_gpu="missing"),
+        enabled=True,
+        dry_run=False,
+        max_articles_per_section=5,
+        max_sections=9,
+        fetch_backend=_backend,
+        warnings=warnings,
+    )
+    assert warnings == ["already_here", *expected]

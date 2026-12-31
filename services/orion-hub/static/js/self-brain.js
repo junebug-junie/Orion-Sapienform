@@ -8,14 +8,9 @@ const DIMENSIONS = [
   { key: "node_kind", label: "Node kinds" },
   { key: "lane", label: "Lanes" },
   { key: "honesty_metrics", label: "Prediction Confidence" },
-  // Added 2026-09-04: field_anomaly (mood-arc encoder reconstruction error,
-  // orion-field-digester) has been a real region on every brain frame since
-  // 2026-07-21 (services/orion-substrate-runtime/app/brain_frame_producer.py
-  // ::_field_anomaly_regions), but had no rail entry here -- so the region
-  // this whole mood_arc/field-digester consumer was built to feed was never
-  // actually selectable in this UI. lattice_layer has the same gap and is
-  // left alone here; out of scope for this patch, noted for a follow-up.
-  { key: "field_anomaly", label: "Field Anomaly" },
+  // field_anomaly (mood-arc encoder reconstruction error) retired 2026-12-02
+  // (#4310). Older stored frames may still carry such regions; with no rail
+  // entry here, regionsFor() never selects them.
   { key: "spotlight", label: "Spotlight" },
 ];
 
@@ -344,7 +339,7 @@ function hideRegionDetail() {
 
 // Pure (no DOM): nearest hitbox containing (x, y), or null. Extracted so it
 // is unit-testable under `node --test` without a canvas/DOM harness, same
-// rationale as this dir's cognitive-loop-card.test.js (see README.md).
+// rationale as this dir's turn-timer.test.js.
 function hitTestRegion(hitboxes, x, y) {
   let hit = null;
   let hitDist = Infinity;

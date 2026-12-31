@@ -32,6 +32,8 @@ spec.loader.exec_module(episode_report)
 LEGACY_TABLES = """
 CREATE TABLE memory_crystallizations (crystallization_id uuid PRIMARY KEY, kind text, status text, summary text);
 CREATE TABLE memory_crystallization_sources (crystallization_id uuid, source_kind text, source_id text);
+CREATE TABLE chat_history_log (correlation_id text, speaker text, speaker_basis text, door text);
+INSERT INTO chat_history_log (correlation_id) VALUES ('c-1'), ('c-2');
 """
 
 # 2026-09-28 06:26-09:54 MDT
@@ -70,15 +72,15 @@ async def _seed(pool):
            VALUES ('ep-1', 'closed', 'closed', $1::jsonb, $2, $3, $4, 'v2:phase_next_day', 65000, 2, 0)""",
         json.dumps(turns), T0, T0 + timedelta(hours=3), T0 + timedelta(hours=15))
     cid = uuid.uuid4()
-    await pool.execute("INSERT INTO memory_crystallizations VALUES ($1, 'semantic', 'active', 'Headed to Austin and will fly back on Wednesday.')", cid)
+    await pool.execute("INSERT INTO memory_crystallizations VALUES ($1, 'semantic', 'active', 'Off to Dayton now and should be home by Thursday.')", cid)
     await pool.execute("INSERT INTO memory_crystallization_sources VALUES ($1, 'chat_turn', 'c-1')", cid)
     said, unverified, reverie, together, rejected = (uuid.uuid4() for _ in range(5))
     for mid, voice, channel, statement, state in (
-        (said, "juniper_said", "chat", "Juniper flew to Austin for her team offsite.", "auto"),
+        (said, "juniper_said", "chat", "Juniper went to Dayton for her choir festival.", "auto"),
         (unverified, "juniper_said", "chat", "Juniper prefers the window seat on flights.", "auto"),
-        (reverie, "orion_thought", "reverie", "Juniper is probably nervous about the Austin offsite.", "auto"),
-        (together, "worked_out_together", "chat", "We agreed the offsite slides go out on Tuesday.", "auto"),
-        (rejected, "juniper_said", "chat", "Juniper plans to move to Austin next spring.", "rejected"),
+        (reverie, "orion_thought", "reverie", "Juniper is probably nervous about the Dayton festival.", "auto"),
+        (together, "worked_out_together", "chat", "We agreed the festival flyers go out on Tuesday.", "auto"),
+        (rejected, "juniper_said", "chat", "Juniper plans to move to Dayton next spring.", "rejected"),
     ):
         await pool.execute(
             """INSERT INTO episode_memory (memory_id, episode_id, purpose, voice, channel, statement, stakes,
@@ -88,11 +90,11 @@ async def _seed(pool):
     # Only the first memory has a verified quote from one of Juniper's own prompts.
     await pool.execute(
         """INSERT INTO episode_memory_evidence (memory_id, source_kind, source_id, quote, quote_sha256, verified)
-           VALUES ($1, 'chat_prompt', 'c-1', 'Headed to Austin', 'h1', true),
+           VALUES ($1, 'chat_prompt', 'c-1', 'Off to Dayton', 'h1', true),
                   ($2, 'chat_prompt', 'c-1', 'window seat please', 'h2', false),
                   ($3, 'chat_prompt', 'c-2', 'slides Tuesday?', 'h3', true),
                   ($3, 'chat_response', 'c-2', 'Tuesday works for the slides', 'h4', true),
-                  ($4, 'chat_prompt', 'c-1', 'Austin next spring', 'h5', true)""",
+                  ($4, 'chat_prompt', 'c-1', 'Dayton next spring', 'h5', true)""",
         said, unverified, together, rejected)
     await pool.execute(
         """INSERT INTO episode_memory_event (event_id, op, actor, episode_id, reason)
@@ -115,20 +117,20 @@ async def test_report_puts_old_rows_next_to_new_memories(tmp_path):
         assert path is not None and path.name == "2026-09-28.md"
         text = path.read_text()
         assert "1 episodes closed" in text and "Totals: 1 old crystallization rows, 5 new memories." in text
-        assert "[semantic, active] Headed to Austin" in text
+        assert "[semantic, active] Off to Dayton" in text
         # Each memory is shown exactly as Orion would read it (orion.memory.voice_render).
         assert ("[happened, juniper_said/chat] Juniper told me (09-28): "
-                "Juniper flew to Austin for her team offsite.") in text
+                "Juniper went to Dayton for her choir festival.") in text
         assert ("[happened, juniper_said/chat] My own note (chat, 09-28), not Juniper's words: "
                 "Juniper prefers the window seat on flights.") in text
         assert ("[happened, orion_thought/reverie] Something I was turning over on my own (reverie, 09-28), "
                 "not something Juniper and I discussed: Juniper is probably nervous") in text
         assert ("[happened, worked_out_together/chat] Juniper and I worked out (09-28): "
-                "We agreed the offsite slides go out on Tuesday.") in text
+                "We agreed the festival flyers go out on Tuesday.") in text
         # Bracket + confirmation-loop flag are the operator's audit (#2517); the rest is the rendered line.
         assert ("[happened, juniper_said/chat] (rejected by Juniper; never recalled) "
                 "Something I had remembered (09-28) that Juniper rejected, "
-                "not true: Juniper plans to move to Austin next spring.") in text
+                "not true: Juniper plans to move to Dayton next spring.") in text
         assert "rejected_invalid no_verified_quote x1" in text
         assert "900 tokens in, 120 out" in text
         assert (tmp_path / "latest.md").read_text() == text
@@ -154,5 +156,22 @@ async def test_report_is_rewritten_until_every_episode_is_distilled(tmp_path):
         path = await episode_report.write_due_report(pool, settings, now=early)
         assert "Provisional" not in path.read_text()
         assert await episode_report.write_due_report(pool, settings, now=early) is None       # now final
+    finally:
+        await _drop(name, pool)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("said,hers", [((None, None, None), True), (("juniper", "assumed", "hub"), True),
+                                       (("unknown", "none", "game"), False), (("juniper", "assumed", "car"), False)])
+async def test_a_quote_from_somebody_elses_message_is_not_her_quote(said, hers):
+    from orion.memory.episode.report import NEW_ROWS_SQL
+
+    name, pool = await _db()
+    try:
+        await _seed(pool)
+        await pool.execute("UPDATE chat_history_log SET speaker = $1, speaker_basis = $2, door = $3", *said)
+        rows = {r["statement"]: r["has_verified_juniper_quote"] for r in await pool.fetch(NEW_ROWS_SQL, "ep-1")}
+        assert rows["Juniper went to Dayton for her choir festival."] is hers
+        assert rows["Juniper prefers the window seat on flights."] is False
     finally:
         await _drop(name, pool)

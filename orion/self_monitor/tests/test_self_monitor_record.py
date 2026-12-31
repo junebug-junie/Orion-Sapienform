@@ -159,9 +159,9 @@ def test_old_failures_fade_so_a_healed_faculty_recovers() -> None:
 
 
 def test_each_bet_counts_once_and_catalog_entries_yield_to_real_bets() -> None:
-    bet = _bet(1, "upheld", faculty="reverie.expectation")
+    bet = _bet(1, "upheld", faculty="curiosity.hypothesis")
     records = reduce_bets([bet, bet], now=NOW, ungradeable=UNGRADEABLE)
-    rev = next(r for r in records if r.faculty == "reverie.expectation")
+    rev = next(r for r in records if r.faculty == "curiosity.hypothesis")
     assert rev.n_bets == 1 and rev.sources == ["test"]
     dream = next(r for r in records if r.faculty == "dream.hypothesis")
     assert dream.gradeability == "ungradeable:self_graded" and dream.unlock
@@ -290,9 +290,9 @@ def _turn_run_rows(bet_rows: list[dict]) -> list[dict]:
     db.create_aggregate("bool_and", 1, _BoolAnd)
     db.row_factory = sqlite3.Row
     db.execute("CREATE TABLE prediction_turn_self_bet (correlation_id text, placed_at text, settled_at text, "
-               "status text, void_reason text)")
-    db.executemany("INSERT INTO prediction_turn_self_bet VALUES (:correlation_id, :placed_at, :settled_at, "
-                   ":status, :void_reason)", bet_rows)
+               "status text, void_reason text, faculty text NOT NULL DEFAULT 'turn.self.asks_question')")
+    db.executemany("INSERT INTO prediction_turn_self_bet (correlation_id, placed_at, settled_at, status, void_reason) "
+                   "VALUES (:correlation_id, :placed_at, :settled_at, :status, :void_reason)", bet_rows)
     return [dict(r) for r in db.execute(sql, {"since": "2000-01-01"})]
 
 
@@ -303,7 +303,7 @@ def test_a_turn_stopped_from_outside_is_not_a_turn_run_bet():
                  "status": status, "void_reason": void_reason} for _ in range(6)]
 
     out = {r["correlation_id"]: r for r in _turn_run_rows(
-        rows("stopped", "interrupted") + rows("crashed", "failed_to_execute") + rows("ran", None, "happened"))}
+        rows("stopped", "interrupted") + rows("rested", "host_resting") + rows("crashed", "failed_to_execute") + rows("ran", None, "happened"))}
     assert set(out) == {"crashed", "ran"}
     assert out["crashed"]["failed"] == 1 and out["ran"]["failed"] == 0
 

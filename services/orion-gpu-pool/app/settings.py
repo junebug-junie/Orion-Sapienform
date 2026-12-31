@@ -41,6 +41,14 @@ class Settings(BaseSettings):
     state_publish_sec: float = Field(5.0, alias="GPU_POOL_STATE_PUBLISH_SEC")
     replay_payload_max_bytes: int = Field(262144, alias="GPU_POOL_REPLAY_PAYLOAD_MAX_BYTES")
     lease_retention_hours: float = Field(168.0, gt=0, alias="GPU_POOL_LEASE_RETENTION_HOURS")
+    # #3920: every pool event is also XADDed to a durable Redis Stream that sql-writer reads through
+    # a consumer group. Pub/sub alone lost every event published while sql-writer was restarting.
+    # MAXLEN (approximate) bounds Redis memory: 40000 is about one peak day (~33k events/day, ~1 KB each).
+    event_stream_enabled: bool = Field(True, alias="GPU_POOL_EVENT_STREAM_ENABLED")
+    event_stream_key: str = Field("orion:stream:gpu_pool:event", alias="GPU_POOL_EVENT_STREAM_KEY")
+    event_stream_maxlen: int = Field(40000, gt=0, alias="GPU_POOL_EVENT_STREAM_MAXLEN")
+    # One XADD runs inside the runtime lock: bound it so a hung Redis never stalls leasing.
+    event_stream_timeout_sec: float = Field(2.0, gt=0, alias="GPU_POOL_EVENT_STREAM_TIMEOUT_SEC")
 
     # Swap-load guards (read outside the runtime lock, every guard_refresh_sec).
     cabinet_url: str = Field("http://100.92.216.81:8080/api/cabinet/sensors/latest", alias="GPU_POOL_CABINET_URL")
@@ -49,6 +57,10 @@ class Settings(BaseSettings):
     # (aligned 2026-10-10, scripts/check_settings_defaults.py --example-drift). false = the pool still
     # receives and shows shed signals (orion-hardware-watch cooling incidents) but blocks nothing.
     shed_enabled: bool = Field(True, alias="GPU_POOL_SHED_ENABLED")
+    # Car session yield (docs/superpowers/specs/2026-12-18-body-session-gpu-yield.md).
+    # true: while a body session is live, sheddable holds let go of the GPU and pick up when it ends.
+    # false is the rollback: long jobs keep the GPU during a live car session. Chat is never yielded.
+    body_session_yield: bool = Field(True, alias="GPU_POOL_BODY_SESSION_YIELD")
     # Attention patch 3b (docs/superpowers/specs/2026-11-07-attention-patch3-market-decides-design.md,
     # section 1, decided 2026-11-10): the background class is served by the body-economy net its lease
     # request carries, not arrival time. A later want goes first only when its net + aging beats the
@@ -90,6 +102,16 @@ class Settings(BaseSettings):
     perception_realert_sec: float = Field(21600.0, gt=0, alias="GPU_POOL_PERCEPTION_REALERT_SEC")
     notify_base_url: str = Field("http://orion-athena-notify:7140", alias="NOTIFY_BASE_URL")
     notify_api_token: str | None = Field(None, alias="NOTIFY_API_TOKEN")
+    # Short system H6 window (issue #4418 / PR #4454). When system_max_hold_sec is below the code
+    # floor (600 s), the pool refuses new system holds unless this is true — then only verify-live:
+    # smoke holders may acquire. Default false so a forgotten short edit cannot admit sittings.
+    short_system_cap_armed: bool = Field(False, alias="GPU_POOL_SHORT_SYSTEM_CAP_ARMED")
+
+    # Gated debug lanes (orion/gpu_pool/debug_lane.py): a role taken out of Orion's work for a test. No key file =
+    # none can open. scripts/gpu_debug_lane.py init-key writes one, outside the checkout. Lanes: role:longest session in sec.
+    debug_key_path: str = Field("/run/secrets/gpu-debug/key", alias="GPU_POOL_DEBUG_KEY_PATH")
+    debug_lanes: str = Field("agent:14400,agent-deep:43200", alias="GPU_POOL_DEBUG_LANES")
+    debug_idle_sec: float = Field(1800.0, gt=0, alias="GPU_POOL_DEBUG_IDLE_SEC")
 
 
 @lru_cache

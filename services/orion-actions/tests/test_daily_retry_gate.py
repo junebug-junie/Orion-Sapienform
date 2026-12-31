@@ -1,7 +1,7 @@
 """Nightly daily jobs stop retrying all night (redesign Stage 0B).
 
-Regression: a deterministic daily_metacog_v1 failure re-ran on every 45s
-scheduler tick from 20:15 to midnight Denver, 230-280 times a night.
+Regression: a deterministic daily job failure re-ran on every 45s
+scheduler tick from its hour to midnight Denver, 230-280 times a night.
 The simulation tests drive the real should_run_daily + SchedulerCursorStore
 cursor logic through run_gated_daily_tick; the lifespan tests drive the real
 _scheduled_daily_tick -> _execute_daily -> _run_plan path with only the cortex
@@ -13,6 +13,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import inspect
+import json
 import textwrap
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -32,7 +33,6 @@ from app.daily_retry_gate import (
     run_gated_daily_tick,
 )
 from app.main import (
-    ACTION_DAILY_METACOG_V1,
     ACTION_DAILY_PULSE_V1,
     _daily_skills_catalog_context,
     _normalize_daily_skill_selection,
@@ -44,12 +44,10 @@ from app.scheduler_cursor_store import SchedulerCursorStore, scheduler_cursor_co
 
 TZ = "America/Denver"
 TICK = timedelta(seconds=45)
-OVER_LIMIT = (
-    "cortex_exec_missing_final_text step=draft_daily_metacog error=LLMGatewayService: "
-    "daily_metacog_prompt_over_limit chars=8467 limit=8192"
-)
+STEP_ERROR = "LLMGatewayService: 1 validation error for ChatRequestPayload"
+DETERMINISTIC = f"cortex_exec_missing_final_text step=draft_daily_pulse error={STEP_ERROR}"
 RPC_TIMEOUT = (
-    "cortex_exec_missing_final_text step=draft_daily_metacog error=LLMGatewayService: "
+    "cortex_exec_missing_final_text step=draft_daily_pulse error=LLMGatewayService: "
     "RPC timeout waiting on orion:exec:result:LLMGatewayService:abc"
 )
 
@@ -61,7 +59,7 @@ def _simulate(
     start_utc: datetime,
     end_utc: datetime,
     outcome,
-    job: str = ACTION_DAILY_METACOG_V1,
+    job: str = ACTION_DAILY_PULSE_V1,
     hour: int = 20,
     minute: int = 15,
 ):
@@ -125,10 +123,10 @@ def _per_local_night(calls: list[datetime]) -> dict[str, int]:
 @pytest.mark.parametrize(
     "reason,expected",
     [
-        (OVER_LIMIT, "deterministic"),
+        (DETERMINISTIC, "deterministic"),
         ("truncated_generation", "deterministic"),
         ("Could not parse JSON object from LLM text: 'x'", "deterministic"),
-        ("1 validation error for DailyMetacogV1", "deterministic"),
+        ("1 validation error for DailyPulseV1", "deterministic"),
         (RPC_TIMEOUT, "transient"),
         ("TimeoutError", "transient"),
         ("cortex_exec_missing_final_text step=llm error=gpu_pool_unavailable:deadline", "transient"),
@@ -153,7 +151,7 @@ def test_deterministic_failure_runs_three_times_a_night_not_250(tmp_path) -> Non
         store=store, gate=gate,
         start_utc=datetime(2026, 9, 30, 2, 0, tzinfo=timezone.utc),
         end_utc=datetime(2026, 10, 1, 7, 0, tzinfo=timezone.utc),
-        outcome=_fail_with(OVER_LIMIT),
+        outcome=_fail_with(DETERMINISTIC),
     )
     assert _per_local_night(calls) == {"2026-09-29": MAX_DETERMINISTIC_ATTEMPTS, "2026-09-30": MAX_DETERMINISTIC_ATTEMPTS}
     assert calls[1] - calls[0] >= timedelta(minutes=10)
@@ -162,9 +160,9 @@ def test_deterministic_failure_runs_three_times_a_night_not_250(tmp_path) -> Non
         ("2026-09-29", 3, "deterministic"),
         ("2026-09-30", 3, "deterministic"),
     ]
-    assert all("daily_metacog_prompt_over_limit" in (g.reason or "") for g in gave_up)
-    assert ACTION_DAILY_METACOG_V1 not in last
-    assert store.get(ACTION_DAILY_METACOG_V1) is None
+    assert all(STEP_ERROR in (g.reason or "") for g in gave_up)
+    assert ACTION_DAILY_PULSE_V1 not in last
+    assert store.get(ACTION_DAILY_PULSE_V1) is None
 
 
 def test_transient_failure_keeps_hourly_retry_until_the_date_ends(tmp_path) -> None:
@@ -181,7 +179,7 @@ def test_transient_failure_keeps_hourly_retry_until_the_date_ends(tmp_path) -> N
     assert all(b - a >= timedelta(minutes=60) for a, b in zip(calls, calls[1:]))
     # The date ended with no success: recorded once, on the next date's first tick.
     assert [(g.local_date, g.attempts, g.failure_class) for g in gave_up] == [("2026-09-29", 4, "transient")]
-    assert ACTION_DAILY_METACOG_V1 not in last
+    assert ACTION_DAILY_PULSE_V1 not in last
 
 
 def test_transient_outage_then_recovery_completes_same_night(tmp_path) -> None:
@@ -200,7 +198,7 @@ def test_transient_outage_then_recovery_completes_same_night(tmp_path) -> None:
     )
     assert len(calls) == 3  # 20:15 fail, 21:15 fail, 22:15 success
     assert gave_up == []
-    assert last[ACTION_DAILY_METACOG_V1] == "2026-09-29"
+    assert last[ACTION_DAILY_PULSE_V1] == "2026-09-29"
 
 
 def test_unknown_failures_are_capped_at_six(tmp_path) -> None:
@@ -227,7 +225,7 @@ def test_dedupe_skip_does_not_spend_an_attempt(tmp_path) -> None:
     )
     assert len(calls) > MAX_DETERMINISTIC_ATTEMPTS
     assert gave_up == []
-    assert gate.attempts(ACTION_DAILY_METACOG_V1, "2026-09-29") == 0
+    assert gate.attempts(ACTION_DAILY_PULSE_V1, "2026-09-29") == 0
 
 
 def test_attempt_counts_and_give_up_survive_restart(tmp_path) -> None:
@@ -238,16 +236,16 @@ def test_attempt_counts_and_give_up_survive_restart(tmp_path) -> None:
         store=store, gate=DailyAttemptGate(state_path=state),
         start_utc=datetime(2026, 9, 30, 2, 0, tzinfo=timezone.utc),
         end_utc=datetime(2026, 9, 30, 2, 50, tzinfo=timezone.utc),
-        outcome=_fail_with(OVER_LIMIT),
+        outcome=_fail_with(DETERMINISTIC),
     )
     assert len(calls1) == 2
     reloaded = DailyAttemptGate(state_path=state)
-    assert reloaded.attempts(ACTION_DAILY_METACOG_V1, "2026-09-29") == 2
+    assert reloaded.attempts(ACTION_DAILY_PULSE_V1, "2026-09-29") == 2
     calls2, gave_up, _ = _simulate(
         store=store, gate=reloaded,
         start_utc=datetime(2026, 9, 30, 2, 50, tzinfo=timezone.utc),
         end_utc=datetime(2026, 9, 30, 5, 59, tzinfo=timezone.utc),
-        outcome=_fail_with(OVER_LIMIT),
+        outcome=_fail_with(DETERMINISTIC),
     )
     assert len(calls2) == 1  # the third and last try, not three fresh ones
     assert len(gave_up) == 1
@@ -256,7 +254,7 @@ def test_attempt_counts_and_give_up_survive_restart(tmp_path) -> None:
         store=store, gate=DailyAttemptGate(state_path=state),
         start_utc=datetime(2026, 9, 30, 4, 0, tzinfo=timezone.utc),
         end_utc=datetime(2026, 9, 30, 5, 59, tzinfo=timezone.utc),
-        outcome=_fail_with(OVER_LIMIT),
+        outcome=_fail_with(DETERMINISTIC),
     )
     assert calls3 == []
 
@@ -265,7 +263,7 @@ def test_attempt_counts_and_give_up_survive_restart(tmp_path) -> None:
 
 def _failing_plan_payload(error: str) -> dict:
     return {"result": {"status": "fail", "final_text": None, "steps": [
-        {"step_name": "draft_daily_metacog", "status": "fail", "error": error},
+        {"step_name": "draft_daily_pulse", "status": "fail", "error": error},
     ]}}
 
 
@@ -317,7 +315,7 @@ async def _run_real_ticks(tmp_path, *, step_error: str, ticks: list[float]):
             for t in ticks:
                 clock["now"] = t
                 outcomes.append(await tick(
-                    action_name=ACTION_DAILY_METACOG_V1,
+                    action_name=ACTION_DAILY_PULSE_V1,
                     due=True,
                     local_date="2026-09-29",
                     now_utc=datetime(2026, 9, 30, 2, 15, tzinfo=timezone.utc),
@@ -334,18 +332,18 @@ def test_real_path_deterministic_failure_gives_up_after_three(tmp_path) -> None:
     t0 = 1_800_000_000.0
     ticks = [t0, t0 + 45, t0 + 601, t0 + 700, t0 + 601 + 1801, t0 + 9000]
     outcomes, rpc, notify_client, audits = asyncio.run(
-        _run_real_ticks(tmp_path, step_error="LLMGatewayService: daily_metacog_prompt_over_limit chars=8467 limit=8192", ticks=ticks)
+        _run_real_ticks(tmp_path, step_error=STEP_ERROR, ticks=ticks)
     )
     assert outcomes == ["failed", "backoff", "failed", "backoff", "gave_up", "gave_up"]
     assert rpc.await_count == 3
     gave_up = [a for a in audits if a.get("status") == "gave_up"]
     assert len(gave_up) == 1
-    assert "daily_metacog_prompt_over_limit" in gave_up[0]["reason"]
+    assert STEP_ERROR in gave_up[0]["reason"]
     assert gave_up[0]["failure_class"] == "deterministic"
     assert not [a for a in audits if a.get("status") == "completed"]
     sent = [c.args[0] for c in notify_client.send.call_args_list]
     assert [r.event_kind for r in sent] == ["orion.daily.failed"]
-    assert "daily_metacog_prompt_over_limit" in sent[0].body_text
+    assert STEP_ERROR in sent[0].body_text
     assert sent[0].context["report_date"] == "2026-09-28"
 
 
@@ -404,51 +402,41 @@ def test_plan_failure_detail_recovers_step_error() -> None:
             "status": "fail",
             "steps": [
                 {"step_name": "recall", "error": None},
-                {
-                    "step_name": "draft_daily_metacog",
-                    "error": "LLMGatewayService: daily_metacog_prompt_over_limit chars=8467 limit=8192",
-                },
+                {"step_name": "draft_daily_pulse", "error": STEP_ERROR},
             ],
         }
     }
     detail = _plan_failure_detail(payload)
-    assert detail == (
-        "step=draft_daily_metacog error=LLMGatewayService: daily_metacog_prompt_over_limit chars=8467 limit=8192"
-    )
+    assert detail == f"step=draft_daily_pulse error={STEP_ERROR}"
     assert _plan_failure_detail({"result": {"steps": [], "error": "boom"}}) == "error=boom"
     assert _plan_failure_detail({}) is None
 
 
 def test_failure_notification_is_warning_and_names_error() -> None:
     req = daily_failure_notify_request(
-        action_name=ACTION_DAILY_METACOG_V1,
+        action_name=ACTION_DAILY_PULSE_V1,
         report_date="2026-09-29",
         scheduled_local_date="2026-09-29",
         attempts=3,
-        error=OVER_LIMIT,
+        error=DETERMINISTIC,
         correlation_id="00000000-0000-0000-0000-000000000001",
         failure_class="deterministic",
     )
     assert req.severity == "warning"
     assert req.event_kind == "orion.daily.failed"
-    assert "daily_metacog_prompt_over_limit" in req.body_text
+    assert STEP_ERROR in req.body_text
     assert req.context["attempts"] == 3
     assert req.context["failure_class"] == "deterministic"
-    assert req.dedupe_key == "actions:daily_metacog_v1:failed:2026-09-29"
+    assert req.dedupe_key == "actions:daily_pulse_v1:failed:2026-09-29"
 
 
-def test_metacog_gets_bounded_catalog_and_pulse_keeps_json() -> None:
-    meta = _daily_skills_catalog_context(ACTION_DAILY_METACOG_V1)
-    pulse = _daily_skills_catalog_context(ACTION_DAILY_PULSE_V1)
-    assert pulse["skills_catalog_compact"].startswith("[")  # unchanged JSON for pulse
-    assert not meta["skills_catalog_compact"].startswith("[")
-    assert len(meta["skills_catalog_compact"]) < len(pulse["skills_catalog_compact"]) / 2
-    assert meta["skills_catalog_count"] == len(meta["skills_catalog_compact"].splitlines())
+def test_pulse_gets_the_whole_json_catalog() -> None:
+    ctx = _daily_skills_catalog_context()
+    assert len(json.loads(ctx["skills_catalog_compact"])) == ctx["skills_catalog_count"] > 0
 
 
 @pytest.mark.parametrize("skill_id", ["skills.docker.compose_service_bringup.v1", "skills.imagination.render_scene.v1"])
 @pytest.mark.parametrize("action,field", [
-    (ACTION_DAILY_METACOG_V1, "tomorrow_experiment_skill_id"),
     (ACTION_DAILY_PULSE_V1, "focus_skill_id"),
 ])
 def test_daily_selectors_reject_world_changing_skills(skill_id: str, action: str, field: str) -> None:

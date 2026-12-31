@@ -47,6 +47,7 @@ def render_items(
     strict_prompt_budget: bool = False,
     render_char_budget: Optional[int] = None,
     max_snippet_chars: Optional[int] = None,
+    emitted_out: Optional[Set[str]] = None,
 ) -> Tuple[str, List[Dict[str, Optional[str]]]]:
     """
     Render memory items into a compact bullet list suitable for prompts.
@@ -54,6 +55,9 @@ def render_items(
     Default lanes use legacy word-count budgeting with no char cap or snippet clamp.
     Opt-in strict_prompt_budget profiles also enforce render_char_budget and
     max_render_snippet_chars (configured explicitly on the recall profile YAML).
+
+    ``emitted_out``, when given, receives the ids of the items that actually rendered
+    (budget stops and deduper skips are not in it).
     """
     lines: List[str] = []
     tokens_used = 0
@@ -123,6 +127,8 @@ def render_items(
     _render_group("High-salience claims", claims)
     _render_group("Recent context", others)
 
+    if emitted_out is not None:
+        emitted_out.update(emitted_ids)
     rendered = "\n".join(lines)
     n_drop = len(budget_dropped)
     if budget_indicator and n_drop > 0 and not diagnostic:

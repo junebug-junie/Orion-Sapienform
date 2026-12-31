@@ -167,7 +167,7 @@ def test_list_is_the_most_recent_letters_outline_with_counts(caplog):
     assert sections.kind == "orion_day_record" and sections.epistemic_status == "record"
     counts = sections.extra["section_counts"]
     assert counts["curiosity"] == 4 and counts["dreams"] == 2 and counts["conversations"] == 1
-    assert counts["reveries"] == 302  # 301 thoughts + 1 visual reverie
+    assert counts["reveries"] == 304  # 301 stored narration thoughts + 1 visual reverie + 2 questions
     assert all(ro for ro in pool.conn.readonly_flags) and pool.conn.readonly_flags
     assert "orion_day_introspect_answered" in caplog.text and "part=list" in caplog.text and "items=3" in caplog.text
 
@@ -437,3 +437,36 @@ def test_index_once_without_a_pool_skips_and_complete_mark_carries_the_lag_margi
     _index_all(listener, chroma)
     assert listener.index_complete_as_of is not None
     assert listener.index_complete_as_of <= datetime.now(timezone.utc) - INDEX_LAG_MARGIN
+
+
+@pytest.mark.parametrize("marker, agreed", [({}, True), ({"recorded_alone": True}, False)])
+def test_a_reread_correction_says_whether_juniper_agreed(marker, agreed):
+    """Corrections are listed with the conversations, so the origin must travel with the item."""
+    from orion.orion_day.letter_parts import section_records
+    from orion.schemas.orion_day import OrionDayCorrectionV1
+    from scripts.orion_day_introspect import section_item
+
+    letter = fx.reread_letter()
+    correction = OrionDayCorrectionV1.model_validate({
+        **fx.CORRECTIONS[0], "evidence": [{"text": "why", "in_letter_records": False, **marker}]})
+    letter = letter.model_copy(update={"material": letter.material.model_copy(update={"corrections": [correction]})})
+    [(ref, record)] = [r for r in section_records(letter.material, "conversations") if r[0].startswith("correction:")]
+    assert section_item(letter, "conversations", ref, record, n_items=1).extra["agreed_with_juniper"] is agreed
+
+
+@pytest.mark.parametrize("marked", [True, False])
+@pytest.mark.parametrize("args", [{"part": "list"}, {"part": "note"}, {"part": "note", "index": 1}, {"part": "carry_forward"}])
+def test_every_part_of_a_letter_written_from_a_marked_pursuit_marks_the_turn_that_reads_it(args, marked):
+    """The letter retells the pursuit's words, so the mark goes with them, cited or not."""
+    from orion.harness.working_notes import _MARKED_TRAIL
+    from orion.schemas.orion_day import PursuitDayItemV1, PursuitDayV1
+
+    letter = fx.reread_letter()
+    pid = "pursuit_aaaaaaaaaaaa"
+    item = PursuitDayItemV1(pursuit_id=pid, occurred_at=letter.window_start, marked=marked, text="a pursuit")
+    letter = letter.model_copy(update={"material": letter.material.model_copy(update={"pursuits": PursuitDayV1(items=[item])})})
+    listener, _ = _listener(_Pool({letter.letter_date: letter}))
+    result = _ask(listener, {"letter_date": DAY, **args})
+    assert result.ok and result.items
+    texts = [i.text for i in result.items if i.kind == "orion_day_letter_part"]
+    assert texts and all(_MARKED_TRAIL.findall(t[:60]) == ([pid] if marked else []) for t in texts)

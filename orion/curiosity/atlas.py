@@ -49,6 +49,7 @@ from orion.curiosity.worldview import (
     WorldviewUnavailable,
     _as_float,
     _as_int,
+    flat_text,
 )
 
 logger = logging.getLogger("orion.curiosity.atlas")
@@ -314,8 +315,7 @@ def _stamp_ms(value: Any) -> Optional[int]:
 def _text(value: Any, limit: int = 4000) -> str:
     """Bounded, newline-preserving. Orion writes prose into these properties and
     a runaway value should shorten a panel, not a browser tab."""
-    out = str(value or "").strip()
-    return out[:limit]
+    return flat_text(value)[:limit]
 
 
 @dataclass(frozen=True)

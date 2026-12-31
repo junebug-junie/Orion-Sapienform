@@ -111,8 +111,28 @@ def run_turn(text: str) -> bool:
             {"type": "tool_use", "id": "toolu_bg", "name": "Bash",
              "input": {"command": "sleep 60", "run_in_background": True}}]}})
         reply = "started"
+    elif text.startswith("CTXBG_FALSE"):
+        emit({"type": "assistant", "session_id": SESSION[0], "message": {"model": "stub-model", "content": [
+            {"type": "tool_use", "id": "toolu_ctx_fg", "name": "mcp__context-mode__ctx_execute",
+             "input": {"language": "shell", "code": "echo ok", "background": False}}]}})
+        reply = "ran-fg"
+    elif text.startswith("CTXBG"):
+        emit({"type": "assistant", "session_id": SESSION[0], "message": {"model": "stub-model", "content": [
+            {"type": "tool_use", "id": "toolu_ctx_bg", "name": "mcp__context-mode__ctx_execute",
+             "input": {"language": "shell", "code": "sleep 60", "background": True}}]}})
+        reply = "started-ctx"
     elif text.startswith("ENVFILE"):
         reply = "CLOCK " + json.dumps(bash_view_of_turn_clock(), sort_keys=True)
+    elif text.startswith("DOCKERCFG"):
+        cfg_dir = os.environ.get("DOCKER_CONFIG", "")
+        header = ""
+        if cfg_dir:
+            cfg_path = os.path.join(cfg_dir, "config.json")
+            if os.path.isfile(cfg_path):
+                with open(cfg_path, encoding="utf-8") as fh:
+                    data = json.load(fh)
+                header = str((data.get("HttpHeaders") or {}).get("X-Orion-Turn") or "")
+        reply = "DOCKERCFG " + json.dumps({"docker_config": cfg_dir, "x_orion_turn": header}, sort_keys=True)
     elif text.startswith("READBINDING"):
         reply = "BINDING " + json.dumps(mcp_view_of_reading_binding(), sort_keys=True)
     else:

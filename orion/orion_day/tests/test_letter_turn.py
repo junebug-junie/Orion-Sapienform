@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 from datetime import date, datetime, timezone
 
+import pytest
+
 from orion.orion_day.brief import brief_from_material
 from orion.orion_day.gather import gather_orion_day
 from orion.orion_day.letter_turn import (
@@ -14,6 +16,7 @@ from orion.orion_day.letter_turn import (
     THREADS_HEADING,
     WRITING_INSTRUCTIONS,
     build_letter_prompt,
+    has_closing_section,
     split_letter,
 )
 from orion.orion_day.tests import fixtures as fx
@@ -41,6 +44,8 @@ def test_prompt_holds_instructions_closed_day_block_temporal_core_and_the_whole_
     assert block.text.splitlines()[0] in prompt                   # the closed-day block from the temporal clock
     assert "[arc:" in prompt and "Cite your chronology" in prompt
     assert THREADS_HEADING in prompt
+    # The output cap covers thinking too: a letter drafted there and cut is lost (2026-12-24).
+    assert prompt.index(THREADS_HEADING) < prompt.index("do not draft it in your thinking") < prompt.index("THE RECORD OF THE DAY")
     assert "says where it came from" in prompt or "where it came from" in prompt   # tools cite their source
     assert build_letter_prompt(brief) == prompt                   # deterministic
 
@@ -69,6 +74,14 @@ def test_split_without_a_threads_section_keeps_the_letter_and_names_no_thread():
     parts = split_letter("Just a letter.\n\nNo list at the end.")
     assert parts.note_md == "Just a letter.\n\nNo list at the end."
     assert parts.threads == [] and parts.carry_forward_md == NO_THREADS_MD
+
+
+@pytest.mark.parametrize("heading", ["## Threads I am carrying", "## Threads I’m carrying", "**Threads I am carrying**", "## **Threads I'm carrying**"])
+def test_every_way_a_model_writes_the_closing_heading_closes_the_letter(heading):
+    reply = f"A letter.\n\n{heading}\n\n- one thread"
+    assert has_closing_section(reply)
+    assert (split_letter(reply).note_md, split_letter(reply).threads) == ("A letter.", ["one thread"])
+    assert not has_closing_section("A letter about the threads I am carrying.")
 
 
 def test_split_with_an_empty_threads_section_names_no_thread():

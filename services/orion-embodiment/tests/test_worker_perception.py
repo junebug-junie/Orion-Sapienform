@@ -5,11 +5,13 @@ from unittest.mock import AsyncMock, patch
 
 from app.settings import get_settings
 from app.worker import EmbodimentWorker
+from orion.rest_mode.store import RestReader
 from orion.schemas.embodiment import EMBODIMENT_PERCEPTION_KIND
 
 
 def _worker() -> EmbodimentWorker:
     w = EmbodimentWorker.__new__(EmbodimentWorker)
+    w._rest = RestReader()
     w._settings = get_settings()
     w._orion_player_id = "orion"
     w._world_id = "w1"

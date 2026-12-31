@@ -1,0 +1,6 @@
+# Ignore ELEGOO/QinHeng CH340 (Uno USB-serial) in ModemManager so it cannot
+# grab /dev/ttyUSB0 out from under orion-body-runtime.
+# Install on Hermes:
+#   sudo /home/hermes/orion-body-uno/install_udev.sh
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="7523", ENV{ID_MM_DEVICE_IGNORE}="1"
+SUBSYSTEM=="usb", ATTR{idVendor}=="1a86", ATTR{idProduct}=="7523", ENV{ID_MM_DEVICE_IGNORE}="1"

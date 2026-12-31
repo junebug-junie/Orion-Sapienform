@@ -2,6 +2,9 @@
 FROM nvidia/cuda:12.6.3-cudnn-runtime-ubuntu22.04
 
 ENV PYTHONUNBUFFERED=1
+# Torch starts one CPU thread per core by default (48 seen here). On a busy host each
+# small CPU step then waits for the slowest of them. Same cap idea as orion-vector-host.
+ENV OMP_NUM_THREADS=4
 WORKDIR /app
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -48,6 +51,9 @@ PY
 
 COPY orion /app/orion
 COPY services/orion-whisper-tts /app
+
+# Build-time proof: importing the voice library does not hide the service's INFO lines
+RUN python3 scripts/check_log_after_coqui.py
 
 EXPOSE 7800
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "7800", "--log-level", "info"]

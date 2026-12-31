@@ -13,6 +13,15 @@ Rules this module holds:
 * Provenance, one small line each when present: the unified turn that wrote the letter
   (``sources.turn_correlation_id``) and the days with no letter the turn was told about
   (``sources.missed_letters``).
+* "Last night I slept on the day" (day-dream spec Patch 3): the same section the letter turn read, right
+  above the roundup. A produced night shows its paragraph and memory ids; any other night shows one line,
+  "no day dream for <day>: <reason>" (``orion.orion_day.day_input.dream_day_line``), never nothing.
+* "What each organ did" (integration patch 4): the daily organ roundup the letter turn read
+  (``material.organ_roundup``), every line as written, right below Orion's letter and threads.
+* "Pull requests and reviews": every pull request on the day's record and what Orion wrote in review of it, built from
+  ``material.built`` and ``material.body_change_reviews``, right below the threads. It never depends on the letter
+  naming them. Gmail hides everything past ~102 KB, and a day has 54 of them, so the HTML shows the newest review round
+  of each and counts the older ones (the text part has every round); the author's own summary stays behind the link. A GitHub list that could not be read is said in one line.
 * Email-safe HTML: tables and inline styles only, no external CSS/JS/fonts, no ``<details>``
   (Gmail strips it). Images are inline CID parts (``cid:reverie1@orion``).
 * Blind dream rule: dream hypotheses show claim + why only. No hypothesis id (the dream
@@ -25,7 +34,6 @@ import base64
 import io
 import logging
 import re
-from collections import Counter
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -36,7 +44,7 @@ from zoneinfo import ZoneInfo
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup
 
-from orion.orion_day.budget import NOTHING_CHANGED_LINE, correction_outcome_text, reading_change_lines
+from orion.orion_day.budget import NOTHING_CHANGED_LINE, body_review_words, correction_outcome_text, reading_change_lines
 from orion.orion_day.letter_parts import LetterPart, split_carry, split_note
 from orion.schemas.notify import NotificationAttachment, NotificationRequest
 from orion.schemas.orion_day import OrionDayLetterV1, VisualReverieV1
@@ -47,6 +55,12 @@ logger = logging.getLogger("orion-hub.orion_day_email")
 TEMPLATE_DIR = Path(__file__).resolve().parents[1] / "templates"
 TEMPLATE_NAME = "orion_day_letter.html.j2"
 EVENT_KIND = "orion_day.letter"
+# Gmail clips an HTML body past ~102 KB behind "View entire message" (content is kept).
+GMAIL_CLIP_BYTES = 102_000
+ORGAN_ROUNDUP_HEADING = "What each organ did"  # integration patch 4: below Orion's letter
+PULL_REQUESTS_HEADING = "Pull requests and reviews"
+GITHUB_PULLS_URL = "https://github.com/junebug-junie/Orion-Sapienform/pull"
+DREAM_DAY_EMAIL_HEADING = "Last night I slept on the day"  # day-dream Patch 3: above the roundup
 _NOTIFICATION_NS = uuid5(NAMESPACE_URL, "orion.orion_day.letter.email.v1")
 
 DEFAULT_MAX_IMAGES = 6
@@ -175,16 +189,11 @@ class InlineImage:
 
 
 def select_images(letter: OrionDayLetterV1, max_images: int) -> list[VisualReverieV1]:
-    """Most salient first (the chain's EMA salience), newest breaking ties; shown in time order."""
+    """The newest ``max_images`` images, shown in time order. (Until 2026-11-24 the narration chain's EMA
+    salience ranked them; that chain is retired and was never the painting's own chain.)"""
     if max_images <= 0:
         return []
-    salience = {c.chain_id: c.ema_salience for c in letter.material.reverie_chains}
-
-    def key(v: VisualReverieV1):
-        s = salience.get(v.chain_id or "")
-        return (s if s is not None else -1.0, v.created_at)
-
-    picked = sorted(letter.material.visual_reveries, key=key, reverse=True)[:max_images]
+    picked = sorted(letter.material.visual_reveries, key=lambda v: v.created_at, reverse=True)[:max_images]
     return sorted(picked, key=lambda v: v.created_at)
 
 
@@ -278,18 +287,17 @@ def _outcome_line(o: dict[str, Any] | None) -> str:
 
 
 def reverie_counts(letter: OrionDayLetterV1) -> dict[str, Any]:
+    """The day's reverie questions (reveries that ask), each with where it went and what the dig found,
+    plus the image count. Letters stored before 2026-11-24 carry no questions: their narration counts
+    are not shown any more."""
+    from orion.reverie.questions import SEED_WORDS, outcome_words, routed_words
+
     m = letter.material
-    themes = Counter(c.theme_key for c in m.reverie_chains if c.theme_key)
-    verdicts = Counter(t.expectation_verdict for t in m.reverie_thoughts if t.expectation_verdict)
-    return {
-        "thoughts": len(m.reverie_thoughts),
-        "hollow": sum(1 for t in m.reverie_thoughts if t.hollow),
-        "chains": len(m.reverie_chains),
-        "themes": len(themes),
-        "top_themes": themes.most_common(8),
-        "verdicts": sorted(verdicts.items()),
-        "images": len(m.visual_reveries),
-    }
+    questions = [{
+        "question": q.question, "why": q.why, "seed": SEED_WORDS.get(q.seed_kind, q.seed_kind),
+        "routed": routed_words(q.model_dump()), "found": outcome_words(q.model_dump()),
+    } for q in sorted(m.reverie_questions, key=lambda q: q.created_at)]
+    return {"questions": questions, "images": len(m.visual_reveries)}
 
 
 def what_i_read(material: Any) -> list[dict[str, Any]]:
@@ -314,6 +322,61 @@ def what_i_read(material: Any) -> list[dict[str, Any]]:
                       and reading_change_lines(r, material)[0] == NOTHING_CHANGED_LINE),
         })
     return out
+
+
+_PR_STATE_WORDS = {"merged": "merged", "opened": "opened, not merged that day", "closed": "closed without merging"}
+
+
+def pull_requests_and_reviews(m: Any) -> dict[str, Any] | None:
+    """The day's pull requests, each once with all of Orion's review words on it, from the record alone. None when the
+    day had neither and nothing went wrong."""
+    by_pr: dict[int, list[Any]] = {}
+    for r in m.body_change_reviews:
+        by_pr.setdefault(r.pr_number, []).append(r)
+    listed = {p.number: p for p in (m.built.prs if m.built else [])}
+    items = []
+    for n in sorted({*listed, *by_pr}, key=lambda n: (n not in listed, n in listed and listed[n].state != "merged", n)):
+        p = listed.get(n)
+        reviews = sorted(by_pr.get(n, []), key=lambda r: (r.round_index, r.written_at), reverse=True)
+        words = [{"round": r.round_index, "id": r.brief_id, "text": body_review_words(r)} for r in reviews if body_review_words(r)]
+        note = ""
+        if reviews and not words:
+            note = ("Reviewed; a check refused the review's words." if any(r.impact_refused for r in reviews)
+                    else "Reviewed; the review has no words about its effect.")
+        meta = ""
+        if p:
+            meta = f"{_PR_STATE_WORDS[p.state]}; opened by {p.opened_by}"
+            if p.made_with:
+                meta += f"; commits made with {', '.join(p.made_with)}"
+        items.append({"number": n, "title": p.title if p else "", "meta": meta,
+                      "href": f"{GITHUB_PULLS_URL}/{n}", "reviews": words, "review_note": note})
+    built, read = m.sources.get("built"), m.sources.get("reviews")
+    problem = (f"The list of pull requests could not be read from GitHub for this day ({(built.error or 'no reason recorded').strip(' :')})."
+               if built is not None and built.status == "error" else "")
+    if read is not None and read.status == "error":
+        problem = f"{problem} Orion's reviews could not be read for this day ({(read.error or 'no reason recorded').strip(' :')}).".strip()
+    if not items and not problem:
+        return None
+    total, prs, kept = m.body_change_review_passing, m.body_change_review_prs, len(m.body_change_reviews)
+    counts = [f"{len(listed)} pull request{'' if len(listed) == 1 else 's'} on GitHub"] if listed else []
+    if kept:
+        counts.append(f"{max(total, kept)} review{'' if max(total, kept) == 1 else 's'} by Orion on {max(prs, len(by_pr))} "
+                      f"pull request{'' if max(prs, len(by_pr)) == 1 else 's'}" + (f", {kept} of them kept here" if total > kept else ""))
+    return {"items": items, "problem": problem, "summary": "; ".join(counts) + "." if counts else ""}
+
+
+def pull_requests_text(m: Any) -> list[str]:
+    """The plain-text part of the same section."""
+    d = pull_requests_and_reviews(m)
+    if d is None:
+        return []
+    out = [f"## {PULL_REQUESTS_HEADING}", "", *[x for x in (d["summary"], d["problem"]) if x], ""]
+    for i in d["items"]:
+        out.append(f"- PR #{i['number']}" + (f": {i['title']} ({i['meta']})" if i["title"] else ""))
+        out += [f"  Orion's review, round {r['round']} [{r['id']}]: {r['text']}" for r in i["reviews"]]
+        if i["review_note"]:
+            out.append(f"  {i['review_note']}")
+    return out + ["", "---"]
 
 
 def build_context(letter: OrionDayLetterV1, images: list[InlineImage]) -> dict[str, Any]:
@@ -343,6 +406,8 @@ def build_context(letter: OrionDayLetterV1, images: list[InlineImage]) -> dict[s
                        if s.status == "error" or s.truncated]
     return {
         "subject": letter_subject(letter.letter_date),
+        "organ_roundup_heading": ORGAN_ROUNDUP_HEADING,
+        "dream_day_heading": DREAM_DAY_EMAIL_HEADING,
         "letter_date": letter.letter_date,
         "letter_date_long": letter.letter_date.strftime("%A, %B %-d, %Y"),
         "timezone": m.timezone,
@@ -354,6 +419,10 @@ def build_context(letter: OrionDayLetterV1, images: list[InlineImage]) -> dict[s
         "carry_forward_html": numbered_html(split_carry(letter.carry_forward_md)),
         "turn_correlation_id": letter.sources.turn_correlation_id,
         "missed_letters": [{"date": str(x.letter_date), "reason": x.reason} for x in letter.sources.missed_letters],
+        "organ_roundup": list(m.organ_roundup.lines) if m.organ_roundup is not None else [],
+        "pull_requests_heading": PULL_REQUESTS_HEADING,
+        "pull_requests": pull_requests_and_reviews(m),
+        "dream_day": dream_day_context(m),
         "curiosity": curiosity,
         "curiosity_failed": [{"workflow": f.workflow, "when": _local(f.failed_at, tz),
                               "error": f.error or "no error recorded"} for f in m.curiosity_failed],
@@ -402,7 +471,9 @@ def _env() -> Environment:
 
 
 def render_html(letter: OrionDayLetterV1, images: list[InlineImage]) -> str:
-    return _env().get_template(TEMPLATE_NAME).render(**build_context(letter, images))
+    template, context = _env().get_template(TEMPLATE_NAME), build_context(letter, images)
+    html = template.render(**context)
+    return html if len(html.encode("utf-8")) <= GMAIL_CLIP_BYTES else template.render(**context, clipped=True)
 
 
 def provenance_lines(letter: OrionDayLetterV1) -> list[str]:
@@ -414,6 +485,33 @@ def provenance_lines(letter: OrionDayLetterV1) -> list[str]:
         out.append("Days with no letter that this letter was told about: "
                    + "; ".join(f"{x.letter_date} ({x.reason})" for x in letter.sources.missed_letters) + ".")
     return out + ([""] if out else [])
+
+
+def dream_day_context(m: Any) -> dict[str, Any] | None:
+    """Last night's day dream as the email shows it: a produced night (paragraph + memory ids) or the one
+    "no day dream" line. None only when the letter's material never read it (an older letter)."""
+    from orion.orion_day.day_input import dream_day_line
+
+    d = m.dream_day
+    if d is not None and d.status == "produced":
+        return {"produced": True, "day": d.day.isoformat(), "text": d.day_text or "", "memory_ids": list(d.memory_ids)}
+    line = dream_day_line(m)
+    return {"produced": False, "line": line} if line else None
+
+
+def dream_day_text(m: Any) -> list[str]:
+    """The plain-text part's dream section (same facts as the HTML)."""
+    d = dream_day_context(m)
+    if d is None:
+        return []
+    out = [f"## {DREAM_DAY_EMAIL_HEADING}", ""]
+    if d["produced"]:
+        if d["text"]:
+            out += [d["text"], ""]
+        out.append("Memories I wrote: " + (", ".join(d["memory_ids"]) or "none"))
+    else:
+        out.append(d["line"])
+    return out + ["", "---"]
 
 
 def render_text(letter: OrionDayLetterV1, images: list[InlineImage]) -> str:
@@ -437,6 +535,11 @@ def render_text(letter: OrionDayLetterV1, images: list[InlineImage]) -> str:
     ]
     out += provenance_lines(letter)
     out += ["---"]
+    out += pull_requests_text(m)
+    out += dream_day_text(m)
+    if m.organ_roundup is not None and m.organ_roundup.lines:
+        out += [f"## {ORGAN_ROUNDUP_HEADING}", "(The daily organ roundup Orion read for this letter: every line a "
+                "count, a quote or a ref.)", "", *m.organ_roundup.lines, "", "---"]
     reads = what_i_read(m)
     if reads:
         out += ["## What I read", ""]
@@ -478,7 +581,8 @@ def render_text(letter: OrionDayLetterV1, images: list[InlineImage]) -> str:
     if m.self_sense:
         out += ["", "## Self-sense answers"]
         for a in m.self_sense:
-            out += ["", f"### {a.question}", f"(self-label {a.self_label_score}, grounded-record {a.grounded_record_score})",
+            out += ["", f"### {a.question}", "(not scored)" if a.self_label_score is None and a.grounded_record_score is None
+                    else f"(self-label {a.self_label_score}, grounded-record {a.grounded_record_score})",
                     "", a.answer_text]
     if m.readings or m.reading_journals:
         out += ["", f"## Readings ({len(m.readings)} readings, {len(m.reading_journals)} reading journals)"]
@@ -505,7 +609,7 @@ def render_text(letter: OrionDayLetterV1, images: list[InlineImage]) -> str:
     if m.github_compactor is not None:
         out += ["", f"## Changes to Orion's code: {m.github_compactor.title or 'Repo digest'}", "", m.github_compactor.body]
     if m.corrections:
-        out += ["", f"## Corrections from conversations ({len(m.corrections)})"]
+        out += ["", f"## Corrections to these letters ({len(m.corrections)})"]
         for c in m.corrections:
             evidence = "; ".join(str(e.get("text")) for e in c.evidence if e.get("text")) or "none recorded"
             out += ["", f"### Correction to {c.ref} (recorded {_local(c.created_at, tz)})",
@@ -523,10 +627,12 @@ def render_text(letter: OrionDayLetterV1, images: list[InlineImage]) -> str:
                        + (f": {i.summary}" if i.summary and i.summary != i.title else "")
                        + (f" Why it matters: {i.why_it_matters}" if i.why_it_matters and i.why_it_matters not in (i.title, i.summary) else ""))
     rc = reverie_counts(letter)
-    out += ["", "## Reveries (counts)",
-            f"{rc['thoughts']} thoughts ({rc['hollow']} hollow) across {rc['chains']} chains, {rc['themes']} themes."]
-    if rc["top_themes"]:
-        out.append("Most frequent themes: " + ", ".join(f"{t} ({n})" for t, n in rc["top_themes"]))
+    out += ["", f"## Reverie questions ({len(rc['questions'])})"]
+    if not rc["questions"]:
+        out.append("No reverie left a question today.")
+    for q in rc["questions"]:
+        out.append(f"- ({q['seed']}) {q['question']} ({q['routed']}; "
+                   + (f"the dig: {q['found']})" if q["found"] else "not dug yet)"))
     return "\n".join(out).rstrip() + "\n"
 
 

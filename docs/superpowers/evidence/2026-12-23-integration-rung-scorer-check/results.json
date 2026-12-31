@@ -1,0 +1,171 @@
+{
+ "real_window_scored": false,
+ "plain": {
+  "commit": "32f31ab0e1~1",
+  "sha256": {
+   "integration_rung": "842012f14135f5e9",
+   "integration_rung_controls": "f4a6e2f64ffa49c1"
+  }
+ },
+ "fast": {
+  "commit": "32f31ab0e1",
+  "sha256": {
+   "integration_rung": "58a382641571cf5a",
+   "integration_rung_controls": "f4a6e2f64ffa49c1"
+  }
+ },
+ "null_draws": 200,
+ "windows_of_each_kind": 4,
+ "cells": {
+  "main 1.0h": {
+   "scores": 160,
+   "above": 54,
+   "fast": {
+    "other_verdict": 0,
+    "other_p_real": 0,
+    "other_weakest_cut": 0,
+    "largest_gap_window": 2.7206535635482254e-14,
+    "largest_gap_shifted_copies": 4.336808689942018e-14
+   },
+   "now": {
+    "other_verdict": 0,
+    "other_p_real": 0,
+    "other_weakest_cut": 0,
+    "largest_gap_window": 2.7206535635482254e-14,
+    "largest_gap_shifted_copies": 4.336808689942018e-14
+   },
+   "cpu_sec": {
+    "plain": 36.3,
+    "fast": 10.4
+   }
+  },
+  "main 0.5h": {
+   "scores": 160,
+   "above": 67,
+   "fast": {
+    "other_verdict": 0,
+    "other_p_real": 0,
+    "other_weakest_cut": 0,
+    "largest_gap_window": 1.124100812432971e-14,
+    "largest_gap_shifted_copies": 1.6986412276764895e-14
+   },
+   "now": {
+    "other_verdict": 0,
+    "other_p_real": 0,
+    "other_weakest_cut": 0,
+    "largest_gap_window": 1.124100812432971e-14,
+    "largest_gap_shifted_copies": 1.6986412276764895e-14
+   },
+   "cpu_sec": {
+    "plain": 78.6,
+    "fast": 20.8
+   }
+  },
+  "main 3.0h": {
+   "scores": 160,
+   "above": 32,
+   "fast": {
+    "other_verdict": 0,
+    "other_p_real": 0,
+    "other_weakest_cut": 0,
+    "largest_gap_window": 4.4875214655348827e-13,
+    "largest_gap_shifted_copies": 5.945244296867713e-13
+   },
+   "now": {
+    "other_verdict": 0,
+    "other_p_real": 0,
+    "other_weakest_cut": 0,
+    "largest_gap_window": 4.4875214655348827e-13,
+    "largest_gap_shifted_copies": 5.945244296867713e-13
+   },
+   "cpu_sec": {
+    "plain": 18.0,
+    "fast": 7.3
+   }
+  },
+  "with_outreach 1.0h": {
+   "scores": 160,
+   "above": 34,
+   "fast": {
+    "other_verdict": 0,
+    "other_p_real": 0,
+    "other_weakest_cut": 0,
+    "largest_gap_window": 5.019595850086489e-14,
+    "largest_gap_shifted_copies": 8.865130851631875e-14
+   },
+   "now": {
+    "other_verdict": 0,
+    "other_p_real": 0,
+    "other_weakest_cut": 0,
+    "largest_gap_window": 5.019595850086489e-14,
+    "largest_gap_shifted_copies": 8.865130851631875e-14
+   },
+   "cpu_sec": {
+    "plain": 51.3,
+    "fast": 16.5
+   }
+  },
+  "with_outreach 0.5h": {
+   "scores": 160,
+   "above": 39,
+   "fast": {
+    "other_verdict": 0,
+    "other_p_real": 0,
+    "other_weakest_cut": 0,
+    "largest_gap_window": 6.328271240363392e-14,
+    "largest_gap_shifted_copies": 4.278521981149197e-14
+   },
+   "now": {
+    "other_verdict": 0,
+    "other_p_real": 0,
+    "other_weakest_cut": 0,
+    "largest_gap_window": 6.328271240363392e-14,
+    "largest_gap_shifted_copies": 4.278521981149197e-14
+   },
+   "cpu_sec": {
+    "plain": 91.7,
+    "fast": 25.7
+   }
+  },
+  "with_outreach 3.0h": {
+   "scores": 160,
+   "above": 10,
+   "fast": {
+    "other_verdict": 0,
+    "other_p_real": 0,
+    "other_weakest_cut": 0,
+    "largest_gap_window": 2.544631172440859e-13,
+    "largest_gap_shifted_copies": 5.039857420285898e-13
+   },
+   "now": {
+    "other_verdict": 0,
+    "other_p_real": 0,
+    "other_weakest_cut": 0,
+    "largest_gap_window": 2.544631172440859e-13,
+    "largest_gap_shifted_copies": 5.039857420285898e-13
+   },
+   "cpu_sec": {
+    "plain": 30.9,
+    "fast": 12.6
+   }
+  }
+ },
+ "all": {
+  "scores": 960,
+  "above": 236,
+  "fast": {
+   "other_verdict": 0,
+   "other_p_real": 0,
+   "other_weakest_cut": 0,
+   "largest_gap_window": 4.4875214655348827e-13,
+   "largest_gap_shifted_copies": 5.945244296867713e-13
+  },
+  "now": {
+   "other_verdict": 0,
+   "other_p_real": 0,
+   "other_weakest_cut": 0,
+   "largest_gap_window": 4.4875214655348827e-13,
+   "largest_gap_shifted_copies": 5.945244296867713e-13
+  }
+ }
+}

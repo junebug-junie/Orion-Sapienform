@@ -8,8 +8,8 @@ Pure. Shared by every producer whose bid binds, so they all obey the same rule:
 * orion-hub outreach (``scripts.outreach_bind``: hub.outreach), before a door composes a message;
 * orion-sql-writer camera asks (``app.ask_bind``: vision.ask, attention patch 4b), before a card opens. A held
   ask keeps bidding with no deadline (issue #3285), so it passes a rolling ``end`` that never arrives;
-* orion-dream's compaction applier (``app.compaction_consent``, attention patch 3d), with the hold ending now:
-  it is one-shot, so only consent decides; a consent block is never admitted;
+* (until 2026-11-24) orion-dream's compaction applier (``app.compaction_consent``, attention patch 3d), removed
+  with the reverie chain it compacted; a one-shot consent bid with the hold ending now stays supported here;
 * orion-durable-runs' cooling world act (``app.cooling_act``, via ``orion.autonomy.shed_act.shed_verdict``),
   which is stricter: only ``funded`` sheds, and "no answer" or the window's end never does.
 
@@ -40,6 +40,21 @@ BINDING_PRODUCERS = frozenset({
     "orion-durable-runs.cooling_act.binding",   # the cooling world act, services/orion-durable-runs/app/cooling_act.py
     "orion-hub.outreach.binding",               # Hub outreach (hub.outreach), services/orion-hub/scripts/outreach_bind.py
     "orion-sql-writer.ask_events.binding",      # camera asks (vision.ask, attention 4b), services/orion-sql-writer/app/ask_bind.py
+    # Family C experiments (prediction.experiment, 2026-11-16), services/orion-prediction/app/town_hold.py. Stricter
+    # than bind_verdict: only ``funded`` runs a block; a deferral or no answer skips the decision.
+    "orion-prediction.experiment.binding",
+    # Game company patch 2 (hub.retro_watch, 2026-11-18), services/orion-hub/scripts/retro_watch.py. Stricter than
+    # bind_verdict: only ``funded`` runs a look; a deferral or no answer skips it.
+    "orion-hub.retro_watch.binding",
+    # Game company patch 3 (hub.retro_commentary, 2026-11-18), services/orion-hub/scripts/retro_commentary.py. A line runs
+    # on ``funded`` or ``queued_at_pool`` (bind_verdict); every other deferral and no answer skip it (a late line is stale).
+    "orion-hub.retro_commentary.binding",
+    # An explorer's tied next step (explore.step, issue #5619), services/orion-durable-runs/app/exploration_pick.py. A call runs on
+    # ``funded`` only; every other answer keeps code's step (a look does not wait, and a lane full by the hourly line takes none).
+    "orion-durable-runs.exploration_pick.binding",
+    # One model call of an investigation or a review Prime asked for (explore.investigation, issue #5159 step 7b),
+    # services/orion-durable-runs/app/commission_calls.py. A call runs on ``funded`` only; on every other answer the run waits and bids again.
+    "orion-durable-runs.exploration_commission.binding",
 })
 # The market could not decide: these are "no answer", not deferrals.
 NO_ANSWER_REASONS = frozenset({"physiology_unavailable", "unknown_family", "family_never_bids"})

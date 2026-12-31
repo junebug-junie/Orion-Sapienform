@@ -25,8 +25,19 @@ def test_same_material_gives_the_same_view_byte_for_byte():
     assert build_llm_view(reparsed).digest_md == a.digest_md
 
 
+def _stored_material():
+    """A letter row stored before 2026-11-24 still carries the retired narration's thoughts and chains:
+    build_llm_view (replay only) still condenses them."""
+    from orion.schemas.orion_day import ReverieChainV1, ReverieThoughtV1
+
+    return _material().model_copy(update={
+        "reverie_thoughts": [ReverieThoughtV1(**t) for t in fx.REVERIE_THOUGHTS],
+        "reverie_chains": [ReverieChainV1(**c) for c in fx.REVERIE_CHAINS],
+    })
+
+
 def test_reveries_are_condensed_and_every_other_section_is_full():
-    material = _material()
+    material = _stored_material()
     view = build_llm_view(material)
     c = view.condensed
     assert c.reverie_thoughts_total == len(fx.REVERIE_THOUGHTS)
@@ -49,7 +60,7 @@ def test_reveries_are_condensed_and_every_other_section_is_full():
 
 
 def test_hollow_thoughts_are_never_sampled():
-    material = _material()
+    material = _stored_material()
     view = build_llm_view(material)
     hollow_texts = {t.interpretation for t in material.reverie_thoughts if t.hollow}
     assert hollow_texts  # the fixture has some
@@ -104,3 +115,13 @@ def test_unreadable_sources_are_named_in_the_view():
 def test_water_fill_cap_is_the_largest_that_fits():
     assert budget._water_fill_cap([100, 5000, 5000], 3100) == max(1500, budget.MIN_CLIP_CHARS)
     assert budget._water_fill_cap([10, 10], 1000) == budget.MIN_CLIP_CHARS  # floor; nothing that short is clipped
+
+
+def test_an_unmeasured_self_sense_answer_says_not_scored():
+    """Issue #5600."""
+    material = _material()
+    assert "Scores: self-label" in str(budget._full_text_blocks(material))
+    for a in material.self_sense:
+        a.self_label_score = a.grounded_record_score = None
+    blocks = str(budget._full_text_blocks(material))
+    assert "Not scored." in blocks and "Scores: self-label" not in blocks

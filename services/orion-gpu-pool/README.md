@@ -18,7 +18,7 @@ Design: `docs/superpowers/specs/2026-09-24-gpu-pool-design.md`.
 | the only client | `orion/gpu_pool/client.py` (`async with gpu_lease(...)`) |
 | live projection | `gpu_pool_leases`, `gpu_pool_cards` (`services/orion-sql-db/manual_migration_gpu_pool_v1.sql`, then `_v2_holds.sql`, then `_v3_actuation_pause.sql`) |
 | swap actuation engine + guards | `app/runtime.py` (`_begin_actuation`, `on_actuate_result`, `_check_actuation`), `app/guards.py` |
-| lease history | `gpu_pool_events`, written by orion-sql-writer from `orion:gpu_pool:event` |
+| lease history | `gpu_pool_events`, written by orion-sql-writer from the durable stream `orion:stream:gpu_pool:event` (#3920) |
 
 **Adding a card:** add it under `cards:` in the YAML, then add or extend the roles on it. **Adding
 a service:** add a role (`kind: service` needs `slots` and `vram_gb`) and a class that uses it.
@@ -63,6 +63,7 @@ and `fault_cleared:discovery` never fired.
 | `orion:gpu_pool:lease:request` | acquire / heartbeat / release / cancel / attach / status (RPC; answers at once). See "Durable-run holds" below. |
 | `orion:gpu_pool:actuate:request` / `:actuate:result` | pool ↔ host actuator (`GpuActuateV1` / `GpuActuateResultV1`). The pool sends only for swap seats with a `launch:` block in `config/gpu_pool.yaml`, and nothing while actuation is paused (stage 5.7). |
 | `orion:gpu_pool:event` | lease facts; callers wake on `granted` |
+| `orion:stream:gpu_pool:event` | the same envelope, XADDed to a Redis Stream (MAXLEN ~`GPU_POOL_EVENT_STREAM_MAXLEN`, default 40000, about one peak day). sql-writer reads it through consumer group `cg:sql-writer`, so events published while sql-writer restarts are written when it returns (#3920: pub/sub lost ~20 s of events on every sql-writer rebuild). Best-effort: a stream error is logged as `gpu_pool_event_stream_failed`, never raised into scheduling. Each XADD is bounded by `GPU_POOL_EVENT_STREAM_TIMEOUT_SEC` (2 s; it runs inside the runtime lock). Coupled with sql-writer, which reads only this stream: turn `SQL_WRITER_GPU_POOL_EVENT_STREAM_ENABLED` off first, then `GPU_POOL_EVENT_STREAM_ENABLED`. |
 | `orion:gpu_pool:state` (+ `:state:request`) | whole-pool snapshot |
 | `orion:gpu_pool:control:request` | operator: lend, unlend, hold, release, replay, cancel, backfill, clear_fault, pause_actuation, resume_actuation. No token (the pool trusts the bus like every Orion service); each verb is logged with its actor and published as a pool event. |
 | `orion:llm:worker:announce` | worker → pool discovery |
@@ -115,6 +116,61 @@ with that reason.
 
 "Resume" (`resume_actuation`) first asks the actuator what each card holds (enforce), then acts on
 queued demand.
+
+## Debug lanes
+
+A debug lane takes one GPU role out of Orion's work so a test engine can run there. Nothing shared is restarted.
+Orion's own work never lands on it while it is open. Rules and proofs: `orion/gpu_pool/debug_lane.py`. Placement:
+rules G1 to G4 in `orion/gpu_pool/scheduler.py`.
+
+| lane | cards | longest session |
+| --- | --- | --- |
+| `agent` | circe gpu1 | 4 h. Distilling, judging and most agent work wait while it is held |
+| `agent-deep` | hecate, both cards | 12 h. Deep Thinker chat waits |
+
+Run these on athena, in the primary checkout. `P` is `.venv/bin/python scripts/gpu_debug_lane.py`:
+
+| step | command |
+| --- | --- |
+| once: make the key | `P init-key` |
+| open | `P open agent-deep --minutes 240 --backend lapilli --purpose "Tinfield tasks"` |
+| see what is open | `P status` |
+| run a test on it | `P run agent-deep -- <command>` |
+| end it | `P close agent-deep`, or the button on Hub's GPU panel |
+| only when the usual model was changed on purpose | `P accept agent-deep <profile>` |
+
+- **Open it before you stop the normal model.** The pool notes which model Orion uses there, and gives the lane back only
+  to that one. When it sees no confirmed model it refuses: `normal_model_not_confirmed`.
+- **It opens only with the key.** The key is the file `~/.orion/secrets/gpu-debug/key` on athena, mounted into the
+  pool's container only (`GPU_POOL_DEBUG_KEY_HOST_DIR`). No file means no lane can open. The pool reads it at each use, so
+  deleting it takes effect at once. Every open, every accept, every seat and every call carries a proof made from it. The key itself is never sent, stored or logged.
+  Hub can end a session but cannot open one.
+- **Work already there gets up to 10 minutes to finish.** Change the engine only after `P status` shows the lane open and
+  the panel shows no other holder on it. `--backend` names the test engine's kind when it differs from the lane's own, and
+  a seat then waits until that kind answers. Two engines of one kind look alike here: check the model name in the results.
+- **Tests get in through `orion/evals/leased_llm.py`.** Under `run` it asks for a seat in the open session, and calls go
+  through the gateway as always. The command must use that helper; it takes the key out of its own environment first.
+  When the session ends, the next seat is refused. It never falls back to a normal one. Other lanes (a judge on chat, say)
+  still give normal seats.
+- **It ends by itself** at its time limit, or after 30 minutes with no seat held (`GPU_POOL_DEBUG_IDLE_SEC`). Time spent
+  loading a test model counts as unused. Your own `open` again extends it, up to the longest session.
+- **Ending it does not bring the normal model back.** You stop the test engine and start the normal one. Until the pool
+  sees the normal model confirmed, the lane takes nobody's work, and after 10 minutes Hub shows a card about it.
+- **If the model was changed on purpose,** someone with the key names it: `P accept agent-deep <profile>`. The pool checks
+  that this model is loaded, and the `debug_closed` event keeps the old model, the new one and who said so. Hub has no
+  button for this, because it decides which model does Orion's work.
+- **Opening again does not reset the time limit** until the normal model has run in between. After that the answer is
+  `debug_time_used_up`. Every event carries `first_opened_at`, so sessions in one stretch can be found together.
+- **What this does not stop.** Orion's own turns run in containers that do not mount the key. But anything that runs as the
+  owner of the key file, a coding session included, or as root on athena can read it. That includes every container that
+  holds the docker socket: Hub, cortex-exec, mesh-guardian and the docker door. While `run` works, the key is also in
+  that process's `/proc/<pid>/environ`.
+  A call sent straight to a model server's port goes around the pool. The lane keeps Orion's normal work out and makes
+  every opening visible. It is not a wall against someone who goes looking for the key.
+
+First deploy: `orion-sql-writer`, `orion-llm-gateway` and `orion-durable-runs` with the pool, before the first lane
+opens. The writer must know the `debug_opened` and `debug_closed` events, the gateway must read the grant's engine, and
+durable-runs must put off a hecate project session while a test has the lane.
 
 ### History: stage 1 observe mode
 
@@ -212,6 +268,15 @@ Spec: `docs/superpowers/specs/2026-09-25-gpu-pool-stage4-durable-runs-and-actuat
   one-off calls have no free slot: they wait for a run's gap (the shortest of the running calls).
 - **Two holds on a swap seat**: an owner reclaim or `max_hold_sec` drain recalls both holds in the
   same tick (two take-backs, each with the 600 s grace); the seat unloads once both have left.
+- **Background hold cap** (H6, #3391): a background-priority hold that has been granted for
+  `defaults.background_max_hold_sec` (code default 9000 s, 2.5 h) without a break is recalled with
+  reason `background_max_hold`, on any role and for any work class, then gets the normal 600 s grace.
+  A hold nobody retries is released. A retryable hold (every durable run) is re-queued in its old
+  place, so it may be granted again at once when nothing of higher priority waits. Operator holds
+  are exempt. If a drain recalls the hold in the same tick, the drain's reason and grace apply
+  (up to 3600 s for `draining_background`). Check after deploy, expect no row:
+  `select holder, role, held_ms/1000, reason from gpu_pool_events where event in ('released','aborted')
+  and priority = 'background' and held_ms > 12700000 and generated_at > '<deploy time>'`.
 - **Recall**: a hold borrowing another class's role is recalled as soon as that owner has demand
   there; a swap seat with `max_hold_sec` (agent-gpu2: 9000 s, ~2.5 h since stage 5.1) drains after being loaded that long.
   A recalled hold gets `hold_clawback_grace_sec` (600 s) to finish its current node, then is
@@ -227,6 +292,27 @@ Spec: `docs/superpowers/specs/2026-09-25-gpu-pool-stage4-durable-runs-and-actuat
 - Attach refusals (`hold_unknown`, `not_a_hold`, `hold_not_granted:<status>`,
   `stale_hold_generation:<n>`) name the hold only in `reason`, never in `lease_id` -- the client
   cancels a failed reply's `lease_id`.
+
+### Priority ceiling: a hold's work never outranks the hold (#4217, 2026-12-02)
+
+A durable run's hold carries the run's admission priority (reading, curiosity, consult, field notes:
+`background`). Its calls name routes, and a route has its own priority (`agent` is `system`). The pool
+now admits:
+
+- a call attached to a hold (a child) at the lower of its route's priority and the hold's;
+- a one-shot `system` call whose `turn_correlation_id` is a turn running under a hold that is not
+  finished (granted, recalling, or re-queued; one of the hold's children carried the id, or it is the
+  hold's own id) at the lower of the two. This is the finalize judge that leaves a gpu2-seat hold on
+  route `judge` -- EXCEPT that class `judge` is exempt (`TURN_CAP_EXEMPT_CLASSES`): gpu1's agent role
+  has one slot, so a background judge starved behind any hold there (#4266). Interactive, perception,
+  urgent and starved calls are never lowered on this path.
+
+It only lowers. Juniper's turns, Prime and the senses take no hold and are untouched; system holds
+(session round-ups, the day letter, retro commentary) keep `system`. A capped call logs
+`gpu_pool_priority_capped ... why=child|turn`. The turn index is in memory; boot rebuilds it from live leases
+and a hold replay re-teaches it.
+Code: `orion/gpu_pool/priority_ceiling.py`, `app/runtime.py` (`attach`, `_turn_ceiling`). Gate:
+`tests/test_priority_ceiling_runtime.py` (every route x every hold priority).
 
 ## Urgent priority
 
@@ -279,6 +365,24 @@ urgent work: it validates pool events against the priority list.
 
 Nothing sends urgent work yet (Plan 3 adds the trigger). A live pause smoke is **UNVERIFIED**: it
 would pause a real background run, so it waits for Juniper's approval.
+
+## Car session yield
+
+Spec: `docs/superpowers/specs/2026-12-18-body-session-gpu-yield.md`.
+
+While a car session is live, background, system and starved holds let go of the GPU. The pool
+recalls them with reason `body_session`, the same short grace as an urgent pause, and re-queues
+them in place. They do not miss their deadline during the session. When the session ends, that
+wait is added back onto the deadline. A credit that does not land is tried again, and a lease
+already extended is not extended twice. Until it lands, those jobs still do not miss the deadline.
+Chat, urgent, perception and operator leases stay, so
+explore-and-talk can speak. The pool reads `orion:physical_body:state`. It does not command the car.
+
+A state older than 12 seconds, a session that is not `live`, or a session past `expires_at` stops
+the yield on that tick. The pool does not keep yielding for the attention hold's 60 second blip.
+
+**Rollback:** `GPU_POOL_BODY_SESSION_YIELD=false` and restart `orion-gpu-pool`. Long jobs keep the
+GPU during a live session. The default is true.
 
 ## The background queue by value (attention patch 3b)
 
@@ -532,8 +636,17 @@ python services/orion-gpu-pool/evals/run_pool_day_eval.py      # exits 1 on owne
 Every lease verb and the 1 s tick share one lock. `GET /v1/lock-stats` returns, per op, how many
 times it took the lock and its worst wait / hold since the previous call (then resets). A wait or
 hold over 250 ms is also logged as `gpu_pool_slow_lock op=... phases={...}`, with time per phase
-(probe, live_leases, schedule, resume, start_thread, bus_publish, publish_state). On 2026-09-25 the
+(live_leases, schedule, resume, start_thread, bus_publish, publish_state). On 2026-09-25 the
 phases were all database commits, stalled behind Postgres I/O from the substrate reconcile sweeps.
+
+The tick asks every role's port at once and before it takes the lock, so a host that is off delays the
+tick by one probe timeout and delays no lease call. Until 2026-12-15 it asked one role after another
+with the lock held, and every call waited 3 s while hecate was off (issue #4267).
+
+Heartbeats update `gpu_pool_leases.expires_at` directly (`store.touch_lease`) instead of resuming the
+LangGraph checkpoint thread. Until 2026-12-28 every heartbeat read and appended a checkpoint under
+the runtime lock, growing `gpu_pool.checkpoint_*` past 7 GB and stalling acquires behind Postgres I/O
+(up to 16 s during the bi-hourly blind-gate scan) until callers timed out with `pool_unreachable`.
 
 ### vLLM discovery (staged Hecate integration)
 
@@ -554,3 +667,7 @@ the vLLM host as a producer. Default llama.cpp role serialization omits
 
 Existing readers reject unknown role fields: rebuild readers of pool config
 before **activating** a vLLM role. See the [Hecate runbook](../../docs/runbooks/hecate-glm53-vllm.md).
+
+## Rest mode
+
+A role on a resting machine reads `resting`. Work that only a resting machine could do is refused with `shed:host_resting`; held and retryable work keeps its place. A resting machine that still answers keeps serving. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.

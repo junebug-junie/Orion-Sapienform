@@ -1,0 +1,145 @@
+name: Self-question door (curiosity self-reflection drift, patch 1)
+
+on:
+  pull_request:
+    paths:
+      - "orion/curiosity/self_question_pool.py"
+      - "orion/curiosity/register.py"
+      - "orion/curiosity/focus.py"
+      - "orion/curiosity/self_inquiry.py"
+      - "orion/curiosity/tests/test_self_question_pool.py"
+      - "services/orion-hub/scripts/self_question_door.py"
+      - "services/orion-hub/scripts/self_monitor_questions.py"
+      - "services/orion-hub/scripts/curiosity_finding_register.py"
+      - "services/orion-hub/scripts/curiosity_introspect_listener.py"
+      - "services/orion-hub/scripts/curiosity_investigation.py"
+      - "services/orion-hub/tests/test_self_question_door*.py"
+      - "services/orion-hub/evals/run_self_question_door_replay.py"
+      - "services/orion-sql-db/manual_migration_curiosity_self_question_door_v1.sql"
+      - "scripts/self_question_door_backfill.py"
+      - "tests/test_self_question_door_*.py"
+      # A lost bet comes back to its belief: real SQL for placing, showing and marking.
+      - "orion/curiosity/finding_bet.py"
+      - "orion/curiosity/returned_bets.py"
+      - "orion/curiosity/worldview.py"
+      - "orion/curiosity/tests/test_returned_bets.py"
+      - "orion/curiosity/tests/test_finding_bet*.py"
+      - "services/orion-hub/scripts/curiosity_finding_bets.py"
+      - "services/orion-hub/tests/test_curiosity_finding_bets.py"
+      - "services/orion-hub/tests/test_curiosity_lost_bets_pg.py"
+      - "services/orion-sql-db/manual_migration_curiosity_finding_bet_*.sql"
+      # The "Who am I now?" sitting, and taking an answer back.
+      - "orion/look_back/**"             # its look-back lines (off), run whole in test_self_now_sitting_pg.py
+      - "orion/dig/look_back.py"
+      - "orion/curiosity/self_now*.py"
+      - "orion/curiosity/tests/*self_now*.py"
+      - "orion/self_state/**"
+      - "services/orion-hub/scripts/self_now_sitting_run.py"
+      - "services/orion-hub/scripts/self_answer_withdrawal_listener.py"
+      - "services/orion-hub/tests/test_self_answer_withdrawal_listener.py"
+      - "orion/introspect/**"
+      - "services/orion-sql-db/manual_migration_self_now_story_v1.sql"
+      - "scripts/sql/2026-12-24_grant_orion_readonly_self_now_story.sql"
+      - "orion/curiosity/answer_check.py"
+      - "orion/curiosity/self_inquiry_prompt.py"
+      - "orion/curiosity/tests/test_answer_check.py"
+      - "services/orion-hub/scripts/curiosity_answer_checks.py"
+      - "services/orion-hub/tests/test_curiosity_answer_checks*.py"
+      - "services/orion-prediction/app/store.py"
+      - "services/orion-sql-db/manual_migration_self_answer_check_v1.sql"
+      - "scripts/sql/2026-12-24_grant_orion_readonly_self_answer_check.sql"
+      - "scripts/check_self_now_gate.py"
+      - "tests/test_check_self_now_gate.py"
+      - "scripts/verify_evolving_self_patch1.py"
+      - "tests/test_verify_evolving_self_patch1.py"
+      - "orion/self_state/reader.py"
+      - "services/orion-hub/scripts/self_now_sitting*.py"
+      - "services/orion-sql-db/manual_migration_evolving_self_patch1_v1.sql"
+      - "scripts/post_self_now_gate_changes.py"
+      - "scripts/install_self_now_gate_cron.sh"
+      - "tests/test_post_self_now_gate_changes.py"
+      - "services/orion-hub/tests/test_self_now_sitting*.py"
+      - "services/orion-sql-db/manual_migration_self_now_sitting_v1.sql"
+      - "scripts/sql/2026-12-22_grant_orion_*_self_now_sitting.sql"
+      - "scripts/analysis/self_question_door_report.py"
+      - ".github/workflows/self-question-door-tests.yml"
+  push:
+    branches: [main]
+    paths:
+      - "orion/curiosity/self_question_pool.py"
+      - "services/orion-hub/scripts/self_question_door.py"
+      - "services/orion-sql-db/manual_migration_curiosity_self_question_door_v1.sql"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  self-question-door:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: services/orion-hub/tests/requirements-reading.txt
+      - name: Install hub test dependencies and local PostgreSQL
+        run: |
+          python -m pip install -r services/orion-hub/tests/requirements-reading.txt
+          sudo apt-get update
+          sudo apt-get install -y postgresql
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: services/orion-hub/tests/requirements-reading.txt
+      - name: Start a throwaway PostgreSQL
+        run: |
+          sudo systemctl start postgresql
+          sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'door-test';"
+          sudo -u postgres createdb door_test
+      - name: Pool, door loop, real SQL, backfill
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          ORION_TEST_PG_URI: postgresql://postgres:door-test@127.0.0.1:5432/door_test
+        run: |
+          python -m pytest -q -p no:cacheprovider orion/curiosity/tests/test_self_question_pool.py \
+            orion/curiosity/tests/test_register.py tests/test_self_question_door_backfill.py \
+            tests/test_self_question_door_report.py tests/test_check_self_now_gate.py \
+            tests/test_post_self_now_gate_changes.py \
+            orion/curiosity/tests/test_self_now_gather.py orion/curiosity/tests/test_self_now.py \
+            orion/curiosity/tests/test_self_now_readers.py orion/self_state/tests/test_withdrawn_rule.py \
+            orion/introspect/tests/test_withdraw_self_answer_tool.py \
+            orion/curiosity/tests/test_returned_bets.py orion/curiosity/tests/test_finding_bet.py \
+            orion/curiosity/tests/test_finding_bet_deny_set.py \
+            orion/curiosity/tests/test_answer_check.py \
+            tests/test_verify_evolving_self_patch1.py \
+            tests/test_orion_readonly_curiosity_finding_bet_grant_sql.py
+          cd services/orion-hub
+          python -m pytest -q -p no:cacheprovider \
+            tests/test_self_question_door.py \
+            tests/test_self_question_door_pg.py \
+            tests/test_self_now_sitting.py \
+            tests/test_self_now_sitting_pg.py \
+            tests/test_self_now_charter_path.py \
+            tests/test_self_answer_withdrawal_listener.py \
+            tests/test_self_monitor_questions.py \
+            tests/test_curiosity_self_question_persistence.py \
+            tests/test_curiosity_finding_register.py \
+            tests/test_curiosity_finding_bets.py \
+            tests/test_curiosity_lost_bets_pg.py \
+            tests/test_curiosity_answer_checks.py \
+            tests/test_curiosity_answer_checks_pg.py \
+            tests/test_curiosity_introspect_listener.py
+      - name: Door replay eval (fixture)
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python -P services/orion-hub/evals/run_self_question_door_replay.py

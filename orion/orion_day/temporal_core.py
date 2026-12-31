@@ -33,11 +33,24 @@ from zoneinfo import ZoneInfo
 from orion.schemas.temporal_self import DAY_BLOCK_MAX_CHARS, TemporalSelfArcV1, TemporalSelfDayBlockV1, TemporalSelfDayV1
 from orion.temporal_self.day import DEFAULT_TZ
 from orion.temporal_self.day_block import _arc_record
+from orion.temporal_self.sources import ROOM_PLACE_WORDS
 from orion.temporal_self.stance_cue import binding_words, span_words, strain_cause_text
 
 MAX_ACT_GROUPS = 6
 MAX_MISSED_ACTS = 4
 MAX_COMPANY = 4
+
+
+def company_words(arc: TemporalSelfArcV1) -> str:
+    """Who, and always which camera's place: two cameras can see one sit-down (issue #5770), and
+    without the place two lines read as two people."""
+    label = arc.subject_label.strip()
+    place = ROOM_PLACE_WORDS.get(str(arc.subject_ref))
+    if place is None:
+        return label or str(arc.subject_ref)
+    if f"in {place}" in label:
+        return label
+    return f"{label or 'someone'} in {place}"
 
 
 def _clock(at: datetime | None, day_id: str, tz: ZoneInfo) -> str:
@@ -182,7 +195,7 @@ def render_temporal_core(
         body.append((2, f"- Sleep cycle at {start}, lasting {took} {ref(a, start)}."))
     for a in [x for x in body_arcs if x.kind == "company"][:MAX_COMPANY]:
         start = clock(a.began_at)
-        body.append((3, f"- Company: {a.subject_label.strip() or a.subject_ref} from {start} {ref(a, start)}."))
+        body.append((3, f"- Company: {company_words(a)} from {start} {ref(a, start)}."))
     if body:
         lines.append((1, "The body's day (beyond what the chronology above already lists):" if already_shown
                       else "The body's day:"))

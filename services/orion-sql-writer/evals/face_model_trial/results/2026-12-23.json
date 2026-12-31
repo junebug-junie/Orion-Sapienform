@@ -1,0 +1,1533 @@
+{
+ "losses": {
+  "walkway": {
+   "labelled": 798,
+   "no face found by today's filter": 743,
+   "usable": 38,
+   "face found, no picture saved": 17
+  },
+  "doorbell": {
+   "labelled": 445,
+   "no face found by today's filter": 359,
+   "face found, no picture saved": 21,
+   "usable": 64,
+   "picture saved, AdaFace could not read it": 1
+  },
+  "cam0": {
+   "labelled": 55,
+   "picture saved, AdaFace could not read it": 1,
+   "no face found by today's filter": 35,
+   "usable": 14,
+   "face found, no picture saved": 5
+  }
+ },
+ "weighted": false,
+ "reports": [
+  {
+   "visits": 116,
+   "people": 16,
+   "visits_per_person": [
+    31,
+    24,
+    20,
+    16,
+    7,
+    5,
+    2,
+    2,
+    2,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "true_pairs": {
+    "all": 1051,
+    "already_grouped": 98
+   },
+   "visits_adaface_could_not_read": 2,
+   "pairs": "hard",
+   "clues": {
+    "facenet": {
+     "right_person_first": 52,
+     "known_visits": 102,
+     "crossfit": {
+      "0.01": {
+       "known_visits": 102,
+       "right": 10,
+       "wrong": 0,
+       "stranger_visits": 116,
+       "strangers_named": 0,
+       "strangers_named_per_person_mean": 0.0,
+       "people_named_as_stranger": 0,
+       "by_camera": {
+        "cam0": {
+         "known_visits": 13,
+         "right": 2,
+         "right_matched_on_same_camera": 0,
+         "wrong": 0,
+         "stranger_visits": 14,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        },
+        "doorbell": {
+         "known_visits": 52,
+         "right": 3,
+         "right_matched_on_same_camera": 0,
+         "wrong": 0,
+         "stranger_visits": 64,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        },
+        "walkway": {
+         "known_visits": 37,
+         "right": 5,
+         "right_matched_on_same_camera": 4,
+         "wrong": 0,
+         "stranger_visits": 38,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        }
+       }
+      },
+      "0.05": {
+       "known_visits": 102,
+       "right": 19,
+       "wrong": 2,
+       "stranger_visits": 116,
+       "strangers_named": 6,
+       "strangers_named_per_person_mean": 0.017,
+       "people_named_as_stranger": 3,
+       "by_camera": {
+        "cam0": {
+         "known_visits": 13,
+         "right": 3,
+         "right_matched_on_same_camera": 0,
+         "wrong": 1,
+         "stranger_visits": 14,
+         "strangers_named": 1,
+         "people_named_as_stranger": 1
+        },
+        "doorbell": {
+         "known_visits": 52,
+         "right": 7,
+         "right_matched_on_same_camera": 1,
+         "wrong": 0,
+         "stranger_visits": 64,
+         "strangers_named": 1,
+         "people_named_as_stranger": 1
+        },
+        "walkway": {
+         "known_visits": 37,
+         "right": 9,
+         "right_matched_on_same_camera": 7,
+         "wrong": 1,
+         "stranger_visits": 38,
+         "strangers_named": 4,
+         "people_named_as_stranger": 3
+        }
+       }
+      },
+      "0.1": {
+       "known_visits": 102,
+       "right": 24,
+       "wrong": 8,
+       "stranger_visits": 116,
+       "strangers_named": 14,
+       "strangers_named_per_person_mean": 0.094,
+       "people_named_as_stranger": 5,
+       "by_camera": {
+        "cam0": {
+         "known_visits": 13,
+         "right": 3,
+         "right_matched_on_same_camera": 0,
+         "wrong": 2,
+         "stranger_visits": 14,
+         "strangers_named": 3,
+         "people_named_as_stranger": 1
+        },
+        "doorbell": {
+         "known_visits": 52,
+         "right": 8,
+         "right_matched_on_same_camera": 2,
+         "wrong": 2,
+         "stranger_visits": 64,
+         "strangers_named": 4,
+         "people_named_as_stranger": 2
+        },
+        "walkway": {
+         "known_visits": 37,
+         "right": 13,
+         "right_matched_on_same_camera": 10,
+         "wrong": 4,
+         "stranger_visits": 38,
+         "strangers_named": 7,
+         "people_named_as_stranger": 5
+        }
+       }
+      }
+     },
+     "in_sample": {
+      "0.01": {
+       "known_visits": 102,
+       "right": 10,
+       "wrong": 0,
+       "stranger_visits": 116,
+       "strangers_named": 0,
+       "strangers_named_per_person_mean": 0.0,
+       "people_named_as_stranger": 0,
+       "by_camera": {
+        "cam0": {
+         "known_visits": 13,
+         "right": 2,
+         "right_matched_on_same_camera": 0,
+         "wrong": 0,
+         "stranger_visits": 14,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        },
+        "doorbell": {
+         "known_visits": 52,
+         "right": 3,
+         "right_matched_on_same_camera": 0,
+         "wrong": 0,
+         "stranger_visits": 64,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        },
+        "walkway": {
+         "known_visits": 37,
+         "right": 5,
+         "right_matched_on_same_camera": 4,
+         "wrong": 0,
+         "stranger_visits": 38,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        }
+       }
+      },
+      "0.05": {
+       "known_visits": 102,
+       "right": 19,
+       "wrong": 2,
+       "stranger_visits": 116,
+       "strangers_named": 5,
+       "strangers_named_per_person_mean": 0.013,
+       "people_named_as_stranger": 3,
+       "by_camera": {
+        "cam0": {
+         "known_visits": 13,
+         "right": 3,
+         "right_matched_on_same_camera": 0,
+         "wrong": 1,
+         "stranger_visits": 14,
+         "strangers_named": 1,
+         "people_named_as_stranger": 1
+        },
+        "doorbell": {
+         "known_visits": 52,
+         "right": 7,
+         "right_matched_on_same_camera": 1,
+         "wrong": 0,
+         "stranger_visits": 64,
+         "strangers_named": 1,
+         "people_named_as_stranger": 1
+        },
+        "walkway": {
+         "known_visits": 37,
+         "right": 9,
+         "right_matched_on_same_camera": 7,
+         "wrong": 1,
+         "stranger_visits": 38,
+         "strangers_named": 3,
+         "people_named_as_stranger": 3
+        }
+       }
+      },
+      "0.1": {
+       "known_visits": 102,
+       "right": 24,
+       "wrong": 5,
+       "stranger_visits": 116,
+       "strangers_named": 10,
+       "strangers_named_per_person_mean": 0.026,
+       "people_named_as_stranger": 3,
+       "by_camera": {
+        "cam0": {
+         "known_visits": 13,
+         "right": 3,
+         "right_matched_on_same_camera": 0,
+         "wrong": 1,
+         "stranger_visits": 14,
+         "strangers_named": 2,
+         "people_named_as_stranger": 1
+        },
+        "doorbell": {
+         "known_visits": 52,
+         "right": 8,
+         "right_matched_on_same_camera": 2,
+         "wrong": 2,
+         "stranger_visits": 64,
+         "strangers_named": 3,
+         "people_named_as_stranger": 2
+        },
+        "walkway": {
+         "known_visits": 37,
+         "right": 13,
+         "right_matched_on_same_camera": 10,
+         "wrong": 2,
+         "stranger_visits": 38,
+         "strangers_named": 5,
+         "people_named_as_stranger": 3
+        }
+       }
+      }
+     },
+     "right_at_0.05_by_person_95": [
+      0.07,
+      0.18,
+      0.37
+     ]
+    },
+    "adaface": {
+     "right_person_first": 86,
+     "known_visits": 102,
+     "crossfit": {
+      "0.01": {
+       "known_visits": 102,
+       "right": 40,
+       "wrong": 1,
+       "stranger_visits": 116,
+       "strangers_named": 1,
+       "strangers_named_per_person_mean": 0.031,
+       "people_named_as_stranger": 1,
+       "by_camera": {
+        "cam0": {
+         "known_visits": 13,
+         "right": 8,
+         "right_matched_on_same_camera": 6,
+         "wrong": 0,
+         "stranger_visits": 14,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        },
+        "doorbell": {
+         "known_visits": 52,
+         "right": 16,
+         "right_matched_on_same_camera": 9,
+         "wrong": 0,
+         "stranger_visits": 64,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        },
+        "walkway": {
+         "known_visits": 37,
+         "right": 16,
+         "right_matched_on_same_camera": 13,
+         "wrong": 1,
+         "stranger_visits": 38,
+         "strangers_named": 1,
+         "people_named_as_stranger": 1
+        }
+       }
+      },
+      "0.05": {
+       "known_visits": 102,
+       "right": 68,
+       "wrong": 1,
+       "stranger_visits": 116,
+       "strangers_named": 9,
+       "strangers_named_per_person_mean": 0.117,
+       "people_named_as_stranger": 4,
+       "by_camera": {
+        "cam0": {
+         "known_visits": 13,
+         "right": 9,
+         "right_matched_on_same_camera": 7,
+         "wrong": 0,
+         "stranger_visits": 14,
+         "strangers_named": 1,
+         "people_named_as_stranger": 1
+        },
+        "doorbell": {
+         "known_visits": 52,
+         "right": 33,
+         "right_matched_on_same_camera": 12,
+         "wrong": 0,
+         "stranger_visits": 64,
+         "strangers_named": 1,
+         "people_named_as_stranger": 1
+        },
+        "walkway": {
+         "known_visits": 37,
+         "right": 26,
+         "right_matched_on_same_camera": 21,
+         "wrong": 1,
+         "stranger_visits": 38,
+         "strangers_named": 7,
+         "people_named_as_stranger": 3
+        }
+       }
+      },
+      "0.1": {
+       "known_visits": 102,
+       "right": 71,
+       "wrong": 1,
+       "stranger_visits": 116,
+       "strangers_named": 12,
+       "strangers_named_per_person_mean": 0.127,
+       "people_named_as_stranger": 4,
+       "by_camera": {
+        "cam0": {
+         "known_visits": 13,
+         "right": 10,
+         "right_matched_on_same_camera": 8,
+         "wrong": 0,
+         "stranger_visits": 14,
+         "strangers_named": 1,
+         "people_named_as_stranger": 1
+        },
+        "doorbell": {
+         "known_visits": 52,
+         "right": 35,
+         "right_matched_on_same_camera": 13,
+         "wrong": 0,
+         "stranger_visits": 64,
+         "strangers_named": 2,
+         "people_named_as_stranger": 1
+        },
+        "walkway": {
+         "known_visits": 37,
+         "right": 26,
+         "right_matched_on_same_camera": 21,
+         "wrong": 1,
+         "stranger_visits": 38,
+         "strangers_named": 9,
+         "people_named_as_stranger": 3
+        }
+       }
+      }
+     },
+     "in_sample": {
+      "0.01": {
+       "known_visits": 102,
+       "right": 40,
+       "wrong": 0,
+       "stranger_visits": 116,
+       "strangers_named": 0,
+       "strangers_named_per_person_mean": 0.0,
+       "people_named_as_stranger": 0,
+       "by_camera": {
+        "cam0": {
+         "known_visits": 13,
+         "right": 8,
+         "right_matched_on_same_camera": 6,
+         "wrong": 0,
+         "stranger_visits": 14,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        },
+        "doorbell": {
+         "known_visits": 52,
+         "right": 16,
+         "right_matched_on_same_camera": 9,
+         "wrong": 0,
+         "stranger_visits": 64,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        },
+        "walkway": {
+         "known_visits": 37,
+         "right": 16,
+         "right_matched_on_same_camera": 13,
+         "wrong": 0,
+         "stranger_visits": 38,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        }
+       }
+      },
+      "0.05": {
+       "known_visits": 102,
+       "right": 67,
+       "wrong": 1,
+       "stranger_visits": 116,
+       "strangers_named": 5,
+       "strangers_named_per_person_mean": 0.104,
+       "people_named_as_stranger": 4,
+       "by_camera": {
+        "cam0": {
+         "known_visits": 13,
+         "right": 9,
+         "right_matched_on_same_camera": 7,
+         "wrong": 0,
+         "stranger_visits": 14,
+         "strangers_named": 1,
+         "people_named_as_stranger": 1
+        },
+        "doorbell": {
+         "known_visits": 52,
+         "right": 32,
+         "right_matched_on_same_camera": 11,
+         "wrong": 0,
+         "stranger_visits": 64,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        },
+        "walkway": {
+         "known_visits": 37,
+         "right": 26,
+         "right_matched_on_same_camera": 21,
+         "wrong": 1,
+         "stranger_visits": 38,
+         "strangers_named": 4,
+         "people_named_as_stranger": 3
+        }
+       }
+      },
+      "0.1": {
+       "known_visits": 102,
+       "right": 71,
+       "wrong": 3,
+       "stranger_visits": 116,
+       "strangers_named": 11,
+       "strangers_named_per_person_mean": 0.122,
+       "people_named_as_stranger": 6,
+       "by_camera": {
+        "cam0": {
+         "known_visits": 13,
+         "right": 10,
+         "right_matched_on_same_camera": 8,
+         "wrong": 1,
+         "stranger_visits": 14,
+         "strangers_named": 2,
+         "people_named_as_stranger": 2
+        },
+        "doorbell": {
+         "known_visits": 52,
+         "right": 35,
+         "right_matched_on_same_camera": 13,
+         "wrong": 0,
+         "stranger_visits": 64,
+         "strangers_named": 1,
+         "people_named_as_stranger": 1
+        },
+        "walkway": {
+         "known_visits": 37,
+         "right": 26,
+         "right_matched_on_same_camera": 21,
+         "wrong": 2,
+         "stranger_visits": 38,
+         "strangers_named": 8,
+         "people_named_as_stranger": 4
+        }
+       }
+      }
+     },
+     "right_at_0.05_by_person_95": [
+      0.36,
+      0.66,
+      0.79
+     ]
+    },
+    "body": {
+     "right_person_first": 66,
+     "known_visits": 102,
+     "crossfit": {
+      "0.01": {
+       "known_visits": 102,
+       "right": 6,
+       "wrong": 0,
+       "stranger_visits": 116,
+       "strangers_named": 0,
+       "strangers_named_per_person_mean": 0.0,
+       "people_named_as_stranger": 0,
+       "by_camera": {
+        "cam0": {
+         "known_visits": 13,
+         "right": 0,
+         "right_matched_on_same_camera": 0,
+         "wrong": 0,
+         "stranger_visits": 14,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        },
+        "doorbell": {
+         "known_visits": 52,
+         "right": 2,
+         "right_matched_on_same_camera": 2,
+         "wrong": 0,
+         "stranger_visits": 64,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        },
+        "walkway": {
+         "known_visits": 37,
+         "right": 4,
+         "right_matched_on_same_camera": 4,
+         "wrong": 0,
+         "stranger_visits": 38,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        }
+       }
+      },
+      "0.05": {
+       "known_visits": 102,
+       "right": 12,
+       "wrong": 4,
+       "stranger_visits": 116,
+       "strangers_named": 5,
+       "strangers_named_per_person_mean": 0.024,
+       "people_named_as_stranger": 3,
+       "by_camera": {
+        "cam0": {
+         "known_visits": 13,
+         "right": 0,
+         "right_matched_on_same_camera": 0,
+         "wrong": 0,
+         "stranger_visits": 14,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        },
+        "doorbell": {
+         "known_visits": 52,
+         "right": 6,
+         "right_matched_on_same_camera": 6,
+         "wrong": 4,
+         "stranger_visits": 64,
+         "strangers_named": 5,
+         "people_named_as_stranger": 3
+        },
+        "walkway": {
+         "known_visits": 37,
+         "right": 6,
+         "right_matched_on_same_camera": 6,
+         "wrong": 0,
+         "stranger_visits": 38,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        }
+       }
+      },
+      "0.1": {
+       "known_visits": 102,
+       "right": 16,
+       "wrong": 7,
+       "stranger_visits": 116,
+       "strangers_named": 10,
+       "strangers_named_per_person_mean": 0.053,
+       "people_named_as_stranger": 5,
+       "by_camera": {
+        "cam0": {
+         "known_visits": 13,
+         "right": 0,
+         "right_matched_on_same_camera": 0,
+         "wrong": 0,
+         "stranger_visits": 14,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        },
+        "doorbell": {
+         "known_visits": 52,
+         "right": 10,
+         "right_matched_on_same_camera": 10,
+         "wrong": 7,
+         "stranger_visits": 64,
+         "strangers_named": 10,
+         "people_named_as_stranger": 5
+        },
+        "walkway": {
+         "known_visits": 37,
+         "right": 6,
+         "right_matched_on_same_camera": 6,
+         "wrong": 0,
+         "stranger_visits": 38,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        }
+       }
+      }
+     },
+     "in_sample": {
+      "0.01": {
+       "known_visits": 102,
+       "right": 6,
+       "wrong": 0,
+       "stranger_visits": 116,
+       "strangers_named": 0,
+       "strangers_named_per_person_mean": 0.0,
+       "people_named_as_stranger": 0,
+       "by_camera": {
+        "cam0": {
+         "known_visits": 13,
+         "right": 0,
+         "right_matched_on_same_camera": 0,
+         "wrong": 0,
+         "stranger_visits": 14,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        },
+        "doorbell": {
+         "known_visits": 52,
+         "right": 2,
+         "right_matched_on_same_camera": 2,
+         "wrong": 0,
+         "stranger_visits": 64,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        },
+        "walkway": {
+         "known_visits": 37,
+         "right": 4,
+         "right_matched_on_same_camera": 4,
+         "wrong": 0,
+         "stranger_visits": 38,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        }
+       }
+      },
+      "0.05": {
+       "known_visits": 102,
+       "right": 12,
+       "wrong": 4,
+       "stranger_visits": 116,
+       "strangers_named": 5,
+       "strangers_named_per_person_mean": 0.024,
+       "people_named_as_stranger": 3,
+       "by_camera": {
+        "cam0": {
+         "known_visits": 13,
+         "right": 0,
+         "right_matched_on_same_camera": 0,
+         "wrong": 0,
+         "stranger_visits": 14,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        },
+        "doorbell": {
+         "known_visits": 52,
+         "right": 6,
+         "right_matched_on_same_camera": 6,
+         "wrong": 4,
+         "stranger_visits": 64,
+         "strangers_named": 5,
+         "people_named_as_stranger": 3
+        },
+        "walkway": {
+         "known_visits": 37,
+         "right": 6,
+         "right_matched_on_same_camera": 6,
+         "wrong": 0,
+         "stranger_visits": 38,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        }
+       }
+      },
+      "0.1": {
+       "known_visits": 102,
+       "right": 16,
+       "wrong": 7,
+       "stranger_visits": 116,
+       "strangers_named": 10,
+       "strangers_named_per_person_mean": 0.053,
+       "people_named_as_stranger": 5,
+       "by_camera": {
+        "cam0": {
+         "known_visits": 13,
+         "right": 0,
+         "right_matched_on_same_camera": 0,
+         "wrong": 0,
+         "stranger_visits": 14,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        },
+        "doorbell": {
+         "known_visits": 52,
+         "right": 10,
+         "right_matched_on_same_camera": 10,
+         "wrong": 7,
+         "stranger_visits": 64,
+         "strangers_named": 10,
+         "people_named_as_stranger": 5
+        },
+        "walkway": {
+         "known_visits": 37,
+         "right": 6,
+         "right_matched_on_same_camera": 6,
+         "wrong": 0,
+         "stranger_visits": 38,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        }
+       }
+      }
+     },
+     "right_at_0.05_by_person_95": [
+      0.03,
+      0.11,
+      0.26
+     ]
+    }
+   }
+  },
+  {
+   "visits": 116,
+   "people": 16,
+   "visits_per_person": [
+    31,
+    24,
+    20,
+    16,
+    7,
+    5,
+    2,
+    2,
+    2,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "true_pairs": {
+    "all": 1051,
+    "already_grouped": 98
+   },
+   "visits_adaface_could_not_read": 2,
+   "pairs": "all",
+   "clues": {
+    "facenet": {
+     "right_person_first": 77,
+     "known_visits": 109,
+     "crossfit": {
+      "0.01": {
+       "known_visits": 109,
+       "right": 25,
+       "wrong": 0,
+       "stranger_visits": 116,
+       "strangers_named": 0,
+       "strangers_named_per_person_mean": 0.0,
+       "people_named_as_stranger": 0,
+       "by_camera": {
+        "cam0": {
+         "known_visits": 13,
+         "right": 6,
+         "right_matched_on_same_camera": 6,
+         "wrong": 0,
+         "stranger_visits": 14,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        },
+        "doorbell": {
+         "known_visits": 59,
+         "right": 8,
+         "right_matched_on_same_camera": 5,
+         "wrong": 0,
+         "stranger_visits": 64,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        },
+        "walkway": {
+         "known_visits": 37,
+         "right": 11,
+         "right_matched_on_same_camera": 10,
+         "wrong": 0,
+         "stranger_visits": 38,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        }
+       }
+      },
+      "0.05": {
+       "known_visits": 109,
+       "right": 41,
+       "wrong": 2,
+       "stranger_visits": 116,
+       "strangers_named": 6,
+       "strangers_named_per_person_mean": 0.017,
+       "people_named_as_stranger": 3,
+       "by_camera": {
+        "cam0": {
+         "known_visits": 13,
+         "right": 6,
+         "right_matched_on_same_camera": 6,
+         "wrong": 1,
+         "stranger_visits": 14,
+         "strangers_named": 1,
+         "people_named_as_stranger": 1
+        },
+        "doorbell": {
+         "known_visits": 59,
+         "right": 17,
+         "right_matched_on_same_camera": 11,
+         "wrong": 0,
+         "stranger_visits": 64,
+         "strangers_named": 1,
+         "people_named_as_stranger": 1
+        },
+        "walkway": {
+         "known_visits": 37,
+         "right": 18,
+         "right_matched_on_same_camera": 17,
+         "wrong": 1,
+         "stranger_visits": 38,
+         "strangers_named": 4,
+         "people_named_as_stranger": 3
+        }
+       }
+      },
+      "0.1": {
+       "known_visits": 109,
+       "right": 53,
+       "wrong": 7,
+       "stranger_visits": 116,
+       "strangers_named": 14,
+       "strangers_named_per_person_mean": 0.094,
+       "people_named_as_stranger": 5,
+       "by_camera": {
+        "cam0": {
+         "known_visits": 13,
+         "right": 6,
+         "right_matched_on_same_camera": 6,
+         "wrong": 2,
+         "stranger_visits": 14,
+         "strangers_named": 3,
+         "people_named_as_stranger": 1
+        },
+        "doorbell": {
+         "known_visits": 59,
+         "right": 22,
+         "right_matched_on_same_camera": 16,
+         "wrong": 2,
+         "stranger_visits": 64,
+         "strangers_named": 4,
+         "people_named_as_stranger": 2
+        },
+        "walkway": {
+         "known_visits": 37,
+         "right": 25,
+         "right_matched_on_same_camera": 23,
+         "wrong": 3,
+         "stranger_visits": 38,
+         "strangers_named": 7,
+         "people_named_as_stranger": 5
+        }
+       }
+      }
+     },
+     "in_sample": {
+      "0.01": {
+       "known_visits": 109,
+       "right": 25,
+       "wrong": 0,
+       "stranger_visits": 116,
+       "strangers_named": 0,
+       "strangers_named_per_person_mean": 0.0,
+       "people_named_as_stranger": 0,
+       "by_camera": {
+        "cam0": {
+         "known_visits": 13,
+         "right": 6,
+         "right_matched_on_same_camera": 6,
+         "wrong": 0,
+         "stranger_visits": 14,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        },
+        "doorbell": {
+         "known_visits": 59,
+         "right": 8,
+         "right_matched_on_same_camera": 5,
+         "wrong": 0,
+         "stranger_visits": 64,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        },
+        "walkway": {
+         "known_visits": 37,
+         "right": 11,
+         "right_matched_on_same_camera": 10,
+         "wrong": 0,
+         "stranger_visits": 38,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        }
+       }
+      },
+      "0.05": {
+       "known_visits": 109,
+       "right": 44,
+       "wrong": 2,
+       "stranger_visits": 116,
+       "strangers_named": 5,
+       "strangers_named_per_person_mean": 0.013,
+       "people_named_as_stranger": 3,
+       "by_camera": {
+        "cam0": {
+         "known_visits": 13,
+         "right": 6,
+         "right_matched_on_same_camera": 6,
+         "wrong": 1,
+         "stranger_visits": 14,
+         "strangers_named": 1,
+         "people_named_as_stranger": 1
+        },
+        "doorbell": {
+         "known_visits": 59,
+         "right": 17,
+         "right_matched_on_same_camera": 11,
+         "wrong": 0,
+         "stranger_visits": 64,
+         "strangers_named": 1,
+         "people_named_as_stranger": 1
+        },
+        "walkway": {
+         "known_visits": 37,
+         "right": 21,
+         "right_matched_on_same_camera": 20,
+         "wrong": 1,
+         "stranger_visits": 38,
+         "strangers_named": 3,
+         "people_named_as_stranger": 3
+        }
+       }
+      },
+      "0.1": {
+       "known_visits": 109,
+       "right": 51,
+       "wrong": 4,
+       "stranger_visits": 116,
+       "strangers_named": 10,
+       "strangers_named_per_person_mean": 0.026,
+       "people_named_as_stranger": 3,
+       "by_camera": {
+        "cam0": {
+         "known_visits": 13,
+         "right": 6,
+         "right_matched_on_same_camera": 6,
+         "wrong": 1,
+         "stranger_visits": 14,
+         "strangers_named": 2,
+         "people_named_as_stranger": 1
+        },
+        "doorbell": {
+         "known_visits": 59,
+         "right": 22,
+         "right_matched_on_same_camera": 16,
+         "wrong": 2,
+         "stranger_visits": 64,
+         "strangers_named": 3,
+         "people_named_as_stranger": 2
+        },
+        "walkway": {
+         "known_visits": 37,
+         "right": 23,
+         "right_matched_on_same_camera": 21,
+         "wrong": 1,
+         "stranger_visits": 38,
+         "strangers_named": 5,
+         "people_named_as_stranger": 3
+        }
+       }
+      }
+     },
+     "right_at_0.05_by_person_95": [
+      0.26,
+      0.38,
+      0.58
+     ]
+    },
+    "adaface": {
+     "right_person_first": 94,
+     "known_visits": 109,
+     "crossfit": {
+      "0.01": {
+       "known_visits": 109,
+       "right": 49,
+       "wrong": 1,
+       "stranger_visits": 116,
+       "strangers_named": 1,
+       "strangers_named_per_person_mean": 0.031,
+       "people_named_as_stranger": 1,
+       "by_camera": {
+        "cam0": {
+         "known_visits": 13,
+         "right": 9,
+         "right_matched_on_same_camera": 9,
+         "wrong": 0,
+         "stranger_visits": 14,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        },
+        "doorbell": {
+         "known_visits": 59,
+         "right": 20,
+         "right_matched_on_same_camera": 14,
+         "wrong": 0,
+         "stranger_visits": 64,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        },
+        "walkway": {
+         "known_visits": 37,
+         "right": 20,
+         "right_matched_on_same_camera": 17,
+         "wrong": 1,
+         "stranger_visits": 38,
+         "strangers_named": 1,
+         "people_named_as_stranger": 1
+        }
+       }
+      },
+      "0.05": {
+       "known_visits": 109,
+       "right": 77,
+       "wrong": 1,
+       "stranger_visits": 116,
+       "strangers_named": 9,
+       "strangers_named_per_person_mean": 0.117,
+       "people_named_as_stranger": 4,
+       "by_camera": {
+        "cam0": {
+         "known_visits": 13,
+         "right": 9,
+         "right_matched_on_same_camera": 9,
+         "wrong": 0,
+         "stranger_visits": 14,
+         "strangers_named": 1,
+         "people_named_as_stranger": 1
+        },
+        "doorbell": {
+         "known_visits": 59,
+         "right": 42,
+         "right_matched_on_same_camera": 25,
+         "wrong": 0,
+         "stranger_visits": 64,
+         "strangers_named": 1,
+         "people_named_as_stranger": 1
+        },
+        "walkway": {
+         "known_visits": 37,
+         "right": 26,
+         "right_matched_on_same_camera": 21,
+         "wrong": 1,
+         "stranger_visits": 38,
+         "strangers_named": 7,
+         "people_named_as_stranger": 3
+        }
+       }
+      },
+      "0.1": {
+       "known_visits": 109,
+       "right": 81,
+       "wrong": 1,
+       "stranger_visits": 116,
+       "strangers_named": 12,
+       "strangers_named_per_person_mean": 0.127,
+       "people_named_as_stranger": 4,
+       "by_camera": {
+        "cam0": {
+         "known_visits": 13,
+         "right": 10,
+         "right_matched_on_same_camera": 10,
+         "wrong": 0,
+         "stranger_visits": 14,
+         "strangers_named": 1,
+         "people_named_as_stranger": 1
+        },
+        "doorbell": {
+         "known_visits": 59,
+         "right": 45,
+         "right_matched_on_same_camera": 27,
+         "wrong": 0,
+         "stranger_visits": 64,
+         "strangers_named": 2,
+         "people_named_as_stranger": 1
+        },
+        "walkway": {
+         "known_visits": 37,
+         "right": 26,
+         "right_matched_on_same_camera": 21,
+         "wrong": 1,
+         "stranger_visits": 38,
+         "strangers_named": 9,
+         "people_named_as_stranger": 3
+        }
+       }
+      }
+     },
+     "in_sample": {
+      "0.01": {
+       "known_visits": 109,
+       "right": 49,
+       "wrong": 0,
+       "stranger_visits": 116,
+       "strangers_named": 0,
+       "strangers_named_per_person_mean": 0.0,
+       "people_named_as_stranger": 0,
+       "by_camera": {
+        "cam0": {
+         "known_visits": 13,
+         "right": 9,
+         "right_matched_on_same_camera": 9,
+         "wrong": 0,
+         "stranger_visits": 14,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        },
+        "doorbell": {
+         "known_visits": 59,
+         "right": 20,
+         "right_matched_on_same_camera": 14,
+         "wrong": 0,
+         "stranger_visits": 64,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        },
+        "walkway": {
+         "known_visits": 37,
+         "right": 20,
+         "right_matched_on_same_camera": 17,
+         "wrong": 0,
+         "stranger_visits": 38,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        }
+       }
+      },
+      "0.05": {
+       "known_visits": 109,
+       "right": 76,
+       "wrong": 1,
+       "stranger_visits": 116,
+       "strangers_named": 5,
+       "strangers_named_per_person_mean": 0.104,
+       "people_named_as_stranger": 4,
+       "by_camera": {
+        "cam0": {
+         "known_visits": 13,
+         "right": 9,
+         "right_matched_on_same_camera": 9,
+         "wrong": 0,
+         "stranger_visits": 14,
+         "strangers_named": 1,
+         "people_named_as_stranger": 1
+        },
+        "doorbell": {
+         "known_visits": 59,
+         "right": 41,
+         "right_matched_on_same_camera": 24,
+         "wrong": 0,
+         "stranger_visits": 64,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        },
+        "walkway": {
+         "known_visits": 37,
+         "right": 26,
+         "right_matched_on_same_camera": 21,
+         "wrong": 1,
+         "stranger_visits": 38,
+         "strangers_named": 4,
+         "people_named_as_stranger": 3
+        }
+       }
+      },
+      "0.1": {
+       "known_visits": 109,
+       "right": 81,
+       "wrong": 3,
+       "stranger_visits": 116,
+       "strangers_named": 11,
+       "strangers_named_per_person_mean": 0.122,
+       "people_named_as_stranger": 6,
+       "by_camera": {
+        "cam0": {
+         "known_visits": 13,
+         "right": 10,
+         "right_matched_on_same_camera": 10,
+         "wrong": 1,
+         "stranger_visits": 14,
+         "strangers_named": 2,
+         "people_named_as_stranger": 2
+        },
+        "doorbell": {
+         "known_visits": 59,
+         "right": 45,
+         "right_matched_on_same_camera": 27,
+         "wrong": 0,
+         "stranger_visits": 64,
+         "strangers_named": 1,
+         "people_named_as_stranger": 1
+        },
+        "walkway": {
+         "known_visits": 37,
+         "right": 26,
+         "right_matched_on_same_camera": 21,
+         "wrong": 2,
+         "stranger_visits": 38,
+         "strangers_named": 8,
+         "people_named_as_stranger": 4
+        }
+       }
+      }
+     },
+     "right_at_0.05_by_person_95": [
+      0.43,
+      0.7,
+      0.82
+     ]
+    },
+    "body": {
+     "right_person_first": 84,
+     "known_visits": 109,
+     "crossfit": {
+      "0.01": {
+       "known_visits": 109,
+       "right": 13,
+       "wrong": 0,
+       "stranger_visits": 116,
+       "strangers_named": 0,
+       "strangers_named_per_person_mean": 0.0,
+       "people_named_as_stranger": 0,
+       "by_camera": {
+        "cam0": {
+         "known_visits": 13,
+         "right": 0,
+         "right_matched_on_same_camera": 0,
+         "wrong": 0,
+         "stranger_visits": 14,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        },
+        "doorbell": {
+         "known_visits": 59,
+         "right": 9,
+         "right_matched_on_same_camera": 9,
+         "wrong": 0,
+         "stranger_visits": 64,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        },
+        "walkway": {
+         "known_visits": 37,
+         "right": 4,
+         "right_matched_on_same_camera": 4,
+         "wrong": 0,
+         "stranger_visits": 38,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        }
+       }
+      },
+      "0.05": {
+       "known_visits": 109,
+       "right": 27,
+       "wrong": 2,
+       "stranger_visits": 116,
+       "strangers_named": 5,
+       "strangers_named_per_person_mean": 0.024,
+       "people_named_as_stranger": 3,
+       "by_camera": {
+        "cam0": {
+         "known_visits": 13,
+         "right": 0,
+         "right_matched_on_same_camera": 0,
+         "wrong": 0,
+         "stranger_visits": 14,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        },
+        "doorbell": {
+         "known_visits": 59,
+         "right": 21,
+         "right_matched_on_same_camera": 21,
+         "wrong": 2,
+         "stranger_visits": 64,
+         "strangers_named": 5,
+         "people_named_as_stranger": 3
+        },
+        "walkway": {
+         "known_visits": 37,
+         "right": 6,
+         "right_matched_on_same_camera": 6,
+         "wrong": 0,
+         "stranger_visits": 38,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        }
+       }
+      },
+      "0.1": {
+       "known_visits": 109,
+       "right": 32,
+       "wrong": 3,
+       "stranger_visits": 116,
+       "strangers_named": 10,
+       "strangers_named_per_person_mean": 0.053,
+       "people_named_as_stranger": 5,
+       "by_camera": {
+        "cam0": {
+         "known_visits": 13,
+         "right": 0,
+         "right_matched_on_same_camera": 0,
+         "wrong": 0,
+         "stranger_visits": 14,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        },
+        "doorbell": {
+         "known_visits": 59,
+         "right": 26,
+         "right_matched_on_same_camera": 26,
+         "wrong": 3,
+         "stranger_visits": 64,
+         "strangers_named": 10,
+         "people_named_as_stranger": 5
+        },
+        "walkway": {
+         "known_visits": 37,
+         "right": 6,
+         "right_matched_on_same_camera": 6,
+         "wrong": 0,
+         "stranger_visits": 38,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        }
+       }
+      }
+     },
+     "in_sample": {
+      "0.01": {
+       "known_visits": 109,
+       "right": 13,
+       "wrong": 0,
+       "stranger_visits": 116,
+       "strangers_named": 0,
+       "strangers_named_per_person_mean": 0.0,
+       "people_named_as_stranger": 0,
+       "by_camera": {
+        "cam0": {
+         "known_visits": 13,
+         "right": 0,
+         "right_matched_on_same_camera": 0,
+         "wrong": 0,
+         "stranger_visits": 14,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        },
+        "doorbell": {
+         "known_visits": 59,
+         "right": 9,
+         "right_matched_on_same_camera": 9,
+         "wrong": 0,
+         "stranger_visits": 64,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        },
+        "walkway": {
+         "known_visits": 37,
+         "right": 4,
+         "right_matched_on_same_camera": 4,
+         "wrong": 0,
+         "stranger_visits": 38,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        }
+       }
+      },
+      "0.05": {
+       "known_visits": 109,
+       "right": 27,
+       "wrong": 2,
+       "stranger_visits": 116,
+       "strangers_named": 5,
+       "strangers_named_per_person_mean": 0.024,
+       "people_named_as_stranger": 3,
+       "by_camera": {
+        "cam0": {
+         "known_visits": 13,
+         "right": 0,
+         "right_matched_on_same_camera": 0,
+         "wrong": 0,
+         "stranger_visits": 14,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        },
+        "doorbell": {
+         "known_visits": 59,
+         "right": 21,
+         "right_matched_on_same_camera": 21,
+         "wrong": 2,
+         "stranger_visits": 64,
+         "strangers_named": 5,
+         "people_named_as_stranger": 3
+        },
+        "walkway": {
+         "known_visits": 37,
+         "right": 6,
+         "right_matched_on_same_camera": 6,
+         "wrong": 0,
+         "stranger_visits": 38,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        }
+       }
+      },
+      "0.1": {
+       "known_visits": 109,
+       "right": 32,
+       "wrong": 3,
+       "stranger_visits": 116,
+       "strangers_named": 10,
+       "strangers_named_per_person_mean": 0.053,
+       "people_named_as_stranger": 5,
+       "by_camera": {
+        "cam0": {
+         "known_visits": 13,
+         "right": 0,
+         "right_matched_on_same_camera": 0,
+         "wrong": 0,
+         "stranger_visits": 14,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        },
+        "doorbell": {
+         "known_visits": 59,
+         "right": 26,
+         "right_matched_on_same_camera": 26,
+         "wrong": 3,
+         "stranger_visits": 64,
+         "strangers_named": 10,
+         "people_named_as_stranger": 5
+        },
+        "walkway": {
+         "known_visits": 37,
+         "right": 6,
+         "right_matched_on_same_camera": 6,
+         "wrong": 0,
+         "stranger_visits": 38,
+         "strangers_named": 0,
+         "people_named_as_stranger": 0
+        }
+       }
+      }
+     },
+     "right_at_0.05_by_person_95": [
+      0.19,
+      0.25,
+      0.35
+     ]
+    }
+   }
+  }
+ ]
+}

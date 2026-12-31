@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 import logging
+import time
 
 import requests
 from uuid import uuid4
@@ -10,10 +12,18 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
 from orion.core.bus.bus_service_chassis import Rabbit
+from orion.core.bus.bus_schemas import ServiceRef
 from orion.bus.consumer_readiness import bus_consumer_readiness_v1, check_bus_consumer_readiness
 from orion.schemas.telemetry.system_health import BusConsumerReadinessV1
 
-from .http_models import RecallCompareRequestBody, RecallCompareResponseBody, RecallRequestBody, RecallResponseBody
+from .http_models import (
+    LivedKnowRequestBody,
+    LivedKnowResponseBody,
+    RecallCompareRequestBody,
+    RecallCompareResponseBody,
+    RecallRequestBody,
+    RecallResponseBody,
+)
 from .recall_eval import run_recall_eval_case, run_recall_eval_suite
 from .recall_v2 import run_recall_v2_shadow
 from .service import chassis_cfg
@@ -23,9 +33,11 @@ from .storage.falkor_entity_relatedness import (
     fetch_entity_mention_timeline,
     fetch_related_entities,
 )
-from .worker import handle_recall, process_recall, persist_decision_async, set_recall_pg_pool
+from . import worker as _worker
+from .lived_time import local_zone
+from .worker import handle_recall, process_recall, persist_decision_async, set_lived_memory, set_recall_pg_pool
 
-from orion.core.contracts.recall import RecallQueryV1
+from orion.core.contracts.recall import RecallDecisionV1, RecallQueryV1
 
 logger = logging.getLogger("orion-recall.main")
 
@@ -86,7 +98,10 @@ async def lifespan(app: FastAPI):
         import asyncpg  # type: ignore
     except Exception:
         asyncpg = None
-    if asyncpg is not None and settings.RECALL_PG_DSN and bool(getattr(settings, "RECALL_ENABLE_CARDS", False)):
+    lived_enabled = bool(getattr(settings, "RECALL_LIVED_MEMORY_ENABLED", False))
+    if asyncpg is not None and settings.RECALL_PG_DSN and (
+        bool(getattr(settings, "RECALL_ENABLE_CARDS", False)) or lived_enabled
+    ):
         try:
             pool = await asyncpg.create_pool(
                 dsn=settings.RECALL_PG_DSN,
@@ -102,7 +117,21 @@ async def lifespan(app: FastAPI):
     else:
         set_recall_pg_pool(None)
 
+    lived_stop = asyncio.Event()
+    lived_task = None
+    if pool is not None and lived_enabled:
+        lived_task = _start_lived_memory(pool, rabbit.bus, lived_stop)
+
     yield
+
+    lived_stop.set()
+    if lived_task is not None:
+        lived_task.cancel()
+        try:
+            await lived_task
+        except (asyncio.CancelledError, Exception):
+            pass
+        set_lived_memory(None)
 
     if pool is not None:
         try:
@@ -111,6 +140,71 @@ async def lifespan(app: FastAPI):
             pass
         set_recall_pg_pool(None)
     await rabbit.stop()
+
+
+def _start_lived_memory(pool, bus, stop: "asyncio.Event"):
+    """Lived-memory recall (issue #3533): the per-turn reader plus its Chroma index loop."""
+    from orion.introspect.semantic_index import SearchConfig
+
+    from .lived_memory import LivedMemoryConfig, LivedMemoryRecall, index_loop, owns_collection
+    from .lived_rewrite import BusRewriter
+
+    search = SearchConfig(
+        chroma_url=settings.RECALL_LIVED_MEMORY_CHROMA_URL,
+        embed_url=settings.RECALL_LIVED_MEMORY_EMBED_URL,
+        collection=settings.RECALL_LIVED_MEMORY_COLLECTION,
+        min_similarity=0.0,
+    )
+    if not search.enabled:
+        logger.warning("lived_memory_disabled reason=missing_chroma_or_embed_url")
+        return None
+    if not owns_collection(search.collection):
+        # The index pass deletes every id that is not a live memory, so in a shared collection it would empty it.
+        logger.error("lived_memory_disabled reason=not_its_own_collection collection=%s", search.collection)
+        return None
+    source = ServiceRef(name="orion-recall", version=settings.SERVICE_VERSION, node=settings.NODE_NAME)
+    rewriter = None
+    if settings.RECALL_LIVED_MEMORY_REWRITE_ENABLED and bus is not None:
+        rewriter = BusRewriter(
+            bus,
+            channel=settings.CHANNEL_LLM_INTAKE,
+            route=settings.RECALL_LIVED_MEMORY_REWRITE_ROUTE,
+            timeout_sec=settings.RECALL_LIVED_MEMORY_REWRITE_TIMEOUT_SEC,
+            source=source,
+        )
+    set_lived_memory(
+        LivedMemoryRecall(
+            pool,
+            LivedMemoryConfig(
+                search=search,
+                rerank_url=settings.RECALL_LIVED_MEMORY_RERANK_URL,
+                min_fit=settings.RECALL_LIVED_MEMORY_MIN_FIT,
+                max_lines=settings.RECALL_LIVED_MEMORY_MAX_LINES,
+                timeout_sec=settings.RECALL_LIVED_MEMORY_TIMEOUT_SEC,
+                min_query_tokens=settings.RECALL_LIVED_MEMORY_MIN_QUERY_TOKENS,
+                short_gate=settings.RECALL_LIVED_MEMORY_SHORT_GATE_ENABLED,
+                rewrite_timeout_sec=settings.RECALL_LIVED_MEMORY_REWRITE_TIMEOUT_SEC,
+                link_top_k=settings.RECALL_LIVED_MEMORY_LINK_TOP_K,
+                time_window=settings.RECALL_LIVED_MEMORY_TIME_WINDOW_ENABLED,
+                timezone=settings.RECALL_LIVED_MEMORY_TIMEZONE,
+                marks_steer=settings.RECALL_LIVED_MEMORY_MARKS_STEER,
+            ),
+            rewriter=rewriter,
+        )
+    )
+    logger.info(
+        "lived_memory_enabled collection=%s min_fit=%s rewrite_route=%s link_top_k=%s",
+        search.collection, settings.RECALL_LIVED_MEMORY_MIN_FIT,
+        settings.RECALL_LIVED_MEMORY_REWRITE_ROUTE if rewriter else "off", settings.RECALL_LIVED_MEMORY_LINK_TOP_K,
+    )
+    return asyncio.create_task(
+        index_loop(
+            pool, search, bus=bus, source=source,
+            interval_sec=settings.RECALL_LIVED_MEMORY_INDEX_INTERVAL_SEC,
+            batch=settings.RECALL_LIVED_MEMORY_INDEX_BATCH, stop=stop,
+        ),
+        name="lived_memory_index",
+    )
 
 
 app = FastAPI(title="Orion Recall", version=settings.SERVICE_VERSION, lifespan=lifespan)
@@ -192,6 +286,94 @@ async def recall_endpoint(body: RecallRequestBody):
             "selected_ids": decision.selected_ids,
         }
     return {"bundle": bundle.model_dump(mode="json"), "debug": debug}
+
+
+# A deliberate lookup has no chat reply waiting on it, so it may take longer than a turn's budget.
+KNOW_TIMEOUT_SEC = 8.0
+KNOW_GRACE_SEC = 2.0
+KNOW_VERB = "dig.know"
+KNOW_PROFILE = "lived_memory.know"
+KNOW_PROFILE_ADHOC = "lived_memory.know.adhoc"  # no turn id: an operator or eval run, not Orion's read demand
+_know_gate = asyncio.Semaphore(1)
+_know_writes: set = set()
+
+
+@app.post("/lived/know", response_model=LivedKnowResponseBody)
+async def lived_know_endpoint(body: LivedKnowRequestBody):
+    """``python -P -m orion.dig know <words>`` (issue #3535): the lived-memory retriever a chat turn
+    uses, on Orion's own words. Logged to recall_telemetry (verb ``dig.know``) under the turn's id.
+    ``selected_ids`` holds the strong hits only (read demand counts what cleared the bar); the weak
+    ids are in ``lived_trace.weak_ids``. A call with no turn id is tagged ``lived_memory.know.adhoc``.
+
+    Never answers "nothing" for a search that did not run: off, busy, timeout and error are statuses."""
+    reader = _worker._lived_memory
+    corr = str(body.turn_id or "").strip()
+    profile = KNOW_PROFILE if corr else KNOW_PROFILE_ADHOC
+    corr = corr or f"adhoc:{uuid4()}"
+    if reader is None:
+        return {"status": "off", "backend": "", "degraded": [], "hits": [], "corr_id": corr}
+    if _know_gate.locked():
+        # One lookup at a time: the vector host refuses a third request in flight, and a chat
+        # turn's rerank must not be pushed into degraded mode by a loop of lookups.
+        return {"status": "busy", "backend": "", "degraded": [], "hits": [], "corr_id": corr}
+    started = time.perf_counter()
+    async with _know_gate:
+        try:
+            result = await asyncio.wait_for(
+                reader.know(body.words, max_hits=body.max_hits, timeout_sec=KNOW_TIMEOUT_SEC),
+                timeout=KNOW_TIMEOUT_SEC + KNOW_GRACE_SEC,
+            )
+        except Exception as exc:  # noqa: BLE001 -- said as "could not search", never as "no memory"
+            status = "timeout" if isinstance(exc, asyncio.TimeoutError) else "error"
+            logger.warning("lived_know_failed status=%s error=%s", status, type(exc).__name__)
+            from .lived_memory import KnowResult, LivedRecall
+
+            result = KnowResult(strong=[], weak=[], status=status,
+                                recall=LivedRecall(debug={"outer": status if status == "timeout"
+                                                          else f"error:{type(exc).__name__}"}))
+    hits = [
+        {"strength": strength, "kind": s.rec.kind, "purpose": s.rec.purpose, "id": s.rec.doc_id,
+         "date": s.rec.date, "text": s.rec.text, "fit": round(float(s.fit), 4),
+         "ended": (s.rec.ended_at.astimezone(local_zone(reader.cfg.timezone)).date().isoformat()
+                   if s.rec.ended_at is not None else None)}
+        for strength, group in (("strong", result.strong), ("weak", result.weak))
+        for s in group
+    ]
+    debug = dict(result.recall.debug)
+    debug["status"] = result.status
+    debug["injected"] = [{"id": s.rec.doc_id} for s in result.strong]
+    debug["weak_ids"] = [s.rec.doc_id for s in result.weak]
+    decision = RecallDecisionV1(
+        corr_id=corr,
+        verb=KNOW_VERB,
+        profile=profile,
+        query=body.words[:1000],
+        selected_ids=[s.rec.doc_id for s in result.strong],
+        backend_counts={"lived_memory": len(result.strong), "lived_memory_weak": len(result.weak),
+                        **({"lived_memory_unverified": result.unverified} if result.unverified else {})},
+        latency_ms=int((time.perf_counter() - started) * 1000),
+        recall_debug={"lived_memory": debug},
+        timings_ms={f"lived_memory_{k}": int(v) for k, v in (debug.get("timings_ms") or {}).items()
+                    if isinstance(v, (int, float))},
+    )
+    # The row is written off the reply path: a slow insert must not turn a finished lookup into
+    # "could not run" on Orion's side.
+    task = asyncio.ensure_future(persist_decision_async(decision))
+    _know_writes.add(task)
+    task.add_done_callback(_know_writes.discard)
+    logger.info(
+        "lived_know corr_id=%s status=%s strong=%s weak=%s unverified=%s backend=%s latency_ms=%s",
+        corr, result.status, len(result.strong), len(result.weak), result.unverified,
+        result.recall.backend or "none", decision.latency_ms,
+    )
+    return {
+        "status": result.status,
+        "backend": result.recall.backend or "",
+        "degraded": list(result.recall.degraded_reasons),
+        "hits": hits,
+        "unverified": result.unverified,
+        "corr_id": corr,
+    }
 
 
 @app.post("/debug/recall/compare", response_model=RecallCompareResponseBody)

@@ -12,11 +12,11 @@ Subscribes to `orion:memory:turn:persisted` (sql-writer post-commit outbox), cla
 
 Gate thresholds: `MEMORY_CONSOLIDATION_MIN_NOVELTY` (default `0.35`), `MEMORY_CONSOLIDATION_MIN_SIGNIFICANCE` (default `0.40`).
 
-**Junk check runs first (memory redesign Stage 0A).** Before any other rule, the gate judges each turn's *user prompt alone* (`orion/memory/intake_junk.py`): greetings/filler ("sup", "ty!", "you back?"; never anything with a negation, a non-English-script letter, or a question about a real topic) and Hub skill commands (aliases from the real workflow registry, `orion/cognition/workflows/registry.py`: "Run github compactor.", "Do a journal pass.", "Compact the last 24 hours of chat into a memory digest."; a command followed by real content, like "Do a journal pass about my labs", is a memory) are junk. A window whose prompts are all junk is skipped (`low_info_social` / `hub_command`), even with a repair signal or a high novelty score. Orion's reply is no longer part of this judgment: it is almost never small talk, so "prompt AND reply are low-info" admitted every greeting. A kept window's row summary is its last *non-junk* prompt, so ["Headed to Austin…", "sup yo"] is saved as the Austin line, not "sup yo".
+**Junk check runs first (memory redesign Stage 0A).** Before any other rule, the gate judges each turn's *user prompt alone* (`orion/memory/intake_junk.py`): greetings/filler ("sup", "ty!", "you back?"; never anything with a negation, a non-English-script letter, or a question about a real topic) and Hub skill commands (aliases from the real workflow registry, `orion/cognition/workflows/registry.py`: "Run github compactor.", "Do a journal pass.", "Compact the last 24 hours of chat into a memory digest."; a command followed by real content, like "Do a journal pass about my garden", is a memory) are junk. A window whose prompts are all junk is skipped (`low_info_social` / `hub_command`), even with a repair signal or a high novelty score. Orion's reply is no longer part of this judgment: it is almost never small talk, so "prompt AND reply are low-info" admitted every greeting. A kept window's row summary is its last *non-junk* prompt, so ["[leaving on a trip]…", "sup yo"] is saved as the trip line, not "sup yo".
 
 `repair_signal` now means real repair pressure: the Hub only emits the grammar atom at or above the repair contract's `concrete_bias` level (0.45, `orion.substrate.appraisal.contract.REPAIR_SIGNAL_LEVEL_FLOOR`), not whenever an appraisal ran (~96% of turns before).
 
-Replay eval over 30 days of real chat windows (fixture redacted: only junk and spec-quoted lines are verbatim):
+Replay eval over 30 days of real chat windows (fixture redacted: only junk lines are verbatim; two trip lines are described in brackets):
 
 ```bash
 python services/orion-memory-consolidation/evals/run_intake_gate_replay_eval.py            # replay fixture
@@ -222,6 +222,7 @@ When the shadow distiller stores a high-stakes memory, Orion asks Juniper about 
 - **Apply.** Juniper's Confirm / Revise / Reject arrives as `AttentionLoopOutcomeV1` on `CHANNEL_ATTENTION_LOOP_OUTCOME` and, every tick, from the `attention_loop_outcome` table (any outcome no event carries yet), so a lost publish delays an answer but never drops it. Confirm: `confirmed`, voice -> `worked_out_together`, reinforced (strength +0.2, half-life x2 capped at 365 d). Revise: a new `confirmed` / `worked_out_together` memory in her words supersedes the original (kept as `corrected` / `superseded`); its only evidence is her note (`confirmation_revise`), and none of the old quotes are copied. The note must be at least 6 words and differ from the current wording (Reject is the button for "drop it"). Reject: `rejected` / status `rejected`; excluding rejected memories from recall lands with the Stage 2 recall PR (PR F), since nothing reads `episode_memory` for recall yet. First answer wins; replays are no-ops; one failing outcome is logged and counted (`apply_failed`) and never stops the tick.
 - **Reap.** A `pending_confirmation` memory whose card was closed without a usable answer (no outcome row, or only an invalid one) gets its loop id cleared and is asked again with a fresh card (`ask_reaped` event, logged as a warning).
 - **Expire.** An unanswered card after 7 days: card `expired`, memory `unconfirmed`. Never a yes, no outcome row, never re-asked by the panel.
+- **Own thoughts are never asked** (issue #3840, Juniper 2026-11-24). A high-stakes memory in Orion's own voice (`orion_thought`) is stored `own_thought` and never gets a card. Every tick, after answers are applied and before the opener, `settle_own_thoughts` moves any `orion_thought` row still in an asking state (`pending_confirmation`, `unconfirmed`, `not_asked`) to `own_thought`, withdraws its open card (`orion_ask.status = withdrawn`), and writes one `own_thought` event (reason `orion_thought_never_asked`, prior state, withdrawn ask ids). A row whose answer is waiting is left for the applier, and `apply_outcome` still accepts an answer on an `own_thought` row. One-time audited pass: `scripts/memory_own_thought_settle.py`.
 - **Not built: answering in chat.** Deferred (see the PR report): it needs a model judgment on the turn after an asked card, and the panel path is complete without it.
 
 | Concept | Plain-English meaning | Producer | Consumer | Test |
@@ -239,6 +240,7 @@ When the shadow distiller stores a high-stakes memory, Orion asks Juniper about 
 | `confirmation_state=pending_confirmation` | Waiting to be asked or answered | validator | `open_cards`, `expire_cards`, daily report flag | `test_confirmation_pg.py` |
 | `confirmation_loop_id` | Which card asks about this memory | `open_cards` | `expire_cards` join, Hub `memory_statement` lookup, `apply_outcome` | `test_high_stakes_memory_gets_one_card_and_low_gets_none` |
 | `confirmation_state=unconfirmed` | Asked, no answer in 7 days; not a yes | `expire_cards` | daily report flag; `apply_outcome` still accepts a later answer | `test_seven_day_expiry_marks_unconfirmed_never_confirmed_and_frees_the_slot` |
+| `confirmation_state=own_thought` | Orion's own thought; never put to Juniper | validator (`initial_confirmation_state`), `settle_own_thoughts` | never selected by `open_cards`; render "My own thought ..., not checked with Juniper"; daily report flag; supersede may retire it, it never corrects | `test_own_thought_is_never_asked_and_old_asking_rows_are_settled` |
 | `confirmation_state=confirmed` | Juniper said yes | `apply_outcome` | voice relabel, reinforcement, daily report flag | `test_confirm_relabels_voice_reinforces_and_records_the_outcome` |
 | `confirmation_state=corrected` | Juniper reworded it; superseded | `apply_outcome` | supersede chain, daily report flag | `test_revise_supersedes_the_original_and_confirms_her_wording` |
 | `confirmation_state=rejected` | Juniper said no | `apply_outcome` | do-not-remint check in `open_cards`, daily report flag (recall exclusion: PR F) | `test_reject_marks_rejected_and_an_exact_repeat_is_never_asked` |
@@ -249,7 +251,7 @@ When the shadow distiller stores a high-stakes memory, Orion asks Juniper about 
 | `MEMORY_CONFIRMATION_LOOP_ENABLED` | `true` | Kill switch: stops opening, expiring and applying |
 | `MEMORY_CONFIRMATION_TICK_SEC` | `60` | Ticker period (expire, catch up, reap, open) |
 | `MEMORY_CONFIRMATION_DAILY_CAP` | `3` | New cards per local day, on top of the 5-open cap (0 = none) |
-| `MEMORY_CONFIRMATION_TZ` | `America/Denver` | Whose midnight starts the daily cap's day |
+| `MEMORY_CONFIRMATION_TZ` | `America/Denver` | Whose midnight starts the daily cap's day, and the calendar day printed on each card |
 | `CHANNEL_ATTENTION_LOOP_OUTCOME` | `orion:attention:loop_outcome` | Outcome event channel |
 
 Needs `services/orion-sql-db/manual_migration_memory_confirmation_v1.sql` (indexes) after the episode-memory, walkway-camera and attention-loop-outcome migrations. Eval: `python services/orion-memory-consolidation/evals/run_memory_confirmation_replay_eval.py --scratch-dsn <throwaway admin DSN> [--live-dsn <read-only>]` (counts only).
@@ -260,7 +262,7 @@ Each persisted turn (after the first in a window) gets a logprob-calibrated `tur
 
 | Env | Default | Purpose |
 |-----|---------|---------|
-| `TURN_CHANGE_CLASSIFY_ROUTE` | `metacog_background` | Gateway route for classify RPC (`metacog_background`, `metacog`, or `quick`); background yields to live Mind metacog traffic |
+| `TURN_CHANGE_CLASSIFY_ROUTE` | `metacog_background` | Lane for the `memory_turn_classify` cortex verb (`metacog_background`, `metacog`, or `quick`); background yields to live Mind metacog traffic |
 | `TURN_CHANGE_CONFIDENCE_MARGIN` | `0.15` | Re-appraise vs session window when novelty margin is below this |
 | `TURN_CHANGE_SUBSTRATE_THRESHOLD` | `0.65` | Minimum novelty to emit substrate signal |
 | `TURN_CHANGE_WINDOW_TURNS` | `3` | Prior turns in session-window baseline |
@@ -282,3 +284,21 @@ bash scripts/smoke_memory_consolidation_gate.sh
 ```
 
 Gate smoke runs deterministic unit tests (greeting skip + substantive propose). Pipeline smoke requires live stack (bus, sql-writer, postgres, llm-gateway, cortex).
+
+## Missed turns
+
+The bus does not resend. A chat turn published while this service is down or restarting never arrives. Every `MEMORY_CLASSIFY_RETRY_INTERVAL_SEC`, `app/missed_turns.py` finds saved turns that no episode holds, between 10 minutes and 72 hours old. One that is still missing on the next pass is placed:
+
+- in the open episode, in time order, by the same boundary rule as a live turn. If the rule says the turn starts something new, the episode is split at it;
+- at the front of the open episode, when Orion's message was missed and Juniper's reply to it was not;
+- otherwise, when the episode beside it has already closed, in its own closed episode (`close_reason = late:missed_turn`). It is published and distilled like any other, but orion-durable-runs skips the supersede check for it: distilled late, its memories would look newer than things said since. Their `created_at` is the late write time; `occurred_at`, when the distiller dates the memory, is the time of the chat.
+
+Orion's own messages are included. It uses no model, so it also runs while circe rests. Each find logs a `memory_turns_missed_live` warning with the turn ids. Switch: `MEMORY_EPISODE_SHADOW_ENABLED`. The legacy consolidation windows do not get these turns. Older turns: `scripts/restore_missed_turns.py`.
+
+## Turns that are not Juniper's
+
+A turn another person opened arrives as `initiated_by = someone_else`. It goes to the episode tracker only: it is not scored, and it is not put in the legacy windows. Its episode is distilled, but the turn is not in `juniper_turn_count`. The classify retry reads `chat_history_log.speaker` and leaves these turns alone.
+
+## Rest mode
+
+While circe rests, both retry loops wait and spend no attempt. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.

@@ -893,7 +893,7 @@ def test_a_finding_orion_wants_to_share_goes_through_a_second_turn() -> None:
     loop._generate = _fake_generate  # type: ignore[assignment]
     assert asyncio.run(loop.tick()) is None
     assert len(prompts) == 2, "expected an investigation turn and a composition turn"
-    assert "You have just spent your own time" in prompts[1]
+    assert "you marked that question as coming from Juniper" in prompts[1]
     assert "she should know" in prompts[1]
     assert len(outreach.offered) == 1
     assert outreach.offered[0]["tag"] == "curiosity_outreach"
@@ -2165,6 +2165,35 @@ def test_the_leg_is_read_off_the_frame_the_governor_sends():
     assert debug["fcc_elapsed_sec"] == 1598.4
 
 
+def test_the_definition_stamp_rides_the_final_frame_into_turn_debug():
+    frames = [{
+        "type": "final",
+        "llm_response": "I chose they/them.",
+        "harness_step_count": 4,
+        "self_definition_entry_id": "self-definition:abc",
+        "self_definition_hydrated_version": 116,
+        "self_definition_status": "read_failed",
+        "self_definition_read_error": "permission_denied",
+        "prompt_felt_lane": [],
+    }]
+    (text, debug), _ = _drive_real_generate(frames)
+    assert debug["prompt_felt_lane"] == [], "read and empty is not the same as nobody looked"
+    assert text == "I chose they/them."
+    assert debug["self_definition_entry_id"] == "self-definition:abc"
+    assert debug["self_definition_hydrated_version"] == 116
+    assert debug["self_definition_status"] == "read_failed"
+    assert debug["self_definition_read_error"] == "permission_denied"
+
+
+def test_a_frame_without_a_definition_stamp_does_not_invent_one():
+    frames = [{"type": "final", "llm_response": "found it", "harness_step_count": 4}]
+    (_, debug), _ = _drive_real_generate(frames)
+    assert "self_definition_entry_id" not in debug
+    assert "self_definition_hydrated_version" not in debug
+    assert "self_definition_status" not in debug
+    assert "prompt_felt_lane" not in debug
+
+
 # --- which GPU lane Orion's own time runs on -------------------------------
 #
 # The loop drives a real unified turn that can run for
@@ -2932,3 +2961,44 @@ def test_outreach_composition_with_no_finding_sends_no_query() -> None:
         loop._maybe_reach_out(outcome=_reach_out_outcome("run-e"), finding_text="  ", run_id="run-e", hop_notes=[])
     )
     assert "retrieval_query" not in seen[0]
+
+
+def test_turn_result_forwards_project_workdir_and_generate_puts_it_on_workspace() -> None:
+    """intention.carry's folder reaches _generate, and _generate names it workspace for the harness."""
+    from orion.schemas.durable_run import CuriosityTurnRequestV1
+
+    folder = "/mnt/orion-fcc/projects/proj_abc"
+    loop = _loop(object())
+    req = CuriosityTurnRequestV1(
+        run_id="run-proj", correlation_id="corr-proj", prompt="take the step",
+        timeout_sec=30.0, source_tag="intention_carry:abcd", workdir=folder,
+    )
+    result = asyncio.run(loop._turn_result_for(req, hold_lock=False))
+    assert result.ok and result.text == "found it"
+    assert loop.seen_generate_kwargs["workdir"] == folder
+
+    real = CuriosityInvestigation._generate
+    seen: dict = {}
+
+    async def _fake_turn(**kwargs):
+        seen.update(kwargs)
+        return [{"type": "final", "llm_response": "step done", "harness_step_count": 4}]
+
+    loop2 = CuriosityInvestigation(
+        enabled=True, tick_interval_sec=60.0, min_cooldown_sec=14400.0, daily_cap=3,
+        timeout_sec=60.0, session_id="orion_curiosity", pool_provider=lambda: None, source_ref=SOURCE,
+    )
+    loop2._bus = object()
+
+    async def _go():
+        import orion.hub.turn_orchestrator as orch
+        previous = orch.execute_unified_turn
+        orch.execute_unified_turn = _fake_turn
+        try:
+            return await real(loop2, "take the step", "corr-proj", require_lookup=False, workdir=folder)
+        finally:
+            orch.execute_unified_turn = previous
+
+    text, _debug = asyncio.run(_go())
+    assert text == "step done"
+    assert seen["workspace"] == folder

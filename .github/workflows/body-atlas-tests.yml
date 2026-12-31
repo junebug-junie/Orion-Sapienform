@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "orion/body_atlas/**"
+      - "orion/graph/compact_reply.py"
       - "orion/privacy/**"
       - "config/body_atlas/**"
       - "config/physiology/families.yaml"
@@ -23,6 +24,7 @@ on:
     branches: [main]
     paths:
       - "orion/body_atlas/**"
+      - "orion/graph/compact_reply.py"
       - "orion/privacy/**"
       - "config/body_atlas/**"
       - "config/physiology/families.yaml"
@@ -39,6 +41,12 @@ on:
       - "services/orion-durable-runs/docker-compose.yml"
       - "services/orion-durable-runs/app/settings.py"
 
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   body-atlas:
     name: Body atlas — tests + organ structure + capacity roles + wire evals
@@ -46,11 +54,18 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: .github/workflows/body-atlas-tests.yml
       - name: Install deps
         run: python -m pip install "pydantic>=2,<3" pyyaml pytest
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: .github/workflows/body-atlas-tests.yml
       - name: Tests
         run: PYTHONPATH=. python -m pytest -q orion/body_atlas/tests
       - name: Organ structure eval (frozen bus graph + frozen whole bodies)

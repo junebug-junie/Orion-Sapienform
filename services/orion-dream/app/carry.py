@@ -16,6 +16,12 @@ orion-dream answers the two step kinds it owns:
   any other dream, every hop in `fragments`. Zero hops is **terminal**: nothing empty is
   published.
 
+Orion's now (#3972): hop 0's request may carry `now`, the experiences durable-runs read from
+GET /temporal-self/now?organ=dream at the run's start. The opening prompt lists them with their
+`[experience:<id>]` tags and asks for an optional `cites` list; the hop's result carries the
+cites, kept to ids it was shown (`now_cites`). Tags never reach the passage or the image prompt.
+durable-runs posts the cites at the run's finish, which closes the read.
+
 Design: docs/superpowers/specs/2026-10-10-dream-carry-through-design.md.
 """
 from __future__ import annotations
@@ -36,7 +42,21 @@ from orion.schemas.dream_carry import (
     DreamCarryStepResultV1,
     clip_image_prompt,
 )
+from orion.schemas.dream_day import DreamDayNowItemV1
 from orion.schemas.telemetry.dream import DreamInternalTriggerV1, DreamResultV1
+from orion.schemas.temporal_self import NOW_MAX_CITES
+
+# orion/temporal_self/now.py's EXPERIENCE_PREFIX and normalize_cite, restated: that module pulls in
+# orion.physiology/orion.curiosity, which this image does not need. tests/test_dream_carry_now.py keeps
+# them equal.
+EXPERIENCE_PREFIX = "experience:"
+
+
+def normalize_cite(cite: Any) -> str:
+    s = str(cite or "").strip()
+    if s.startswith("[") and s.endswith("]"):
+        s = s[1:-1].strip()
+    return s[len(EXPERIENCE_PREFIX):] if s.startswith(EXPERIENCE_PREFIX) else s
 
 logger = logging.getLogger("orion-dream.carry")
 
@@ -78,6 +98,36 @@ RULES
 - All string values must be JSON-escaped."""
 
 
+_NOW_CITES_CONTRACT = f"""
+- Optional third key "cites": a list of the [{EXPERIENCE_PREFIX}<id>] tags (from WHAT YOUR OTHER ORGANS LIVED) of the experiences that went into this dream, at most {NOW_MAX_CITES}, only tags listed there. An empty list is a real answer: cite only what you actually used.
+- Never put an [{EXPERIENCE_PREFIX}...] tag inside "passage" or "image_prompt"."""
+
+NOW_HEADER = "WHAT YOUR OTHER ORGANS LIVED SINCE YOU LAST LOOKED"
+NOW_LINE_MAX = 260
+# A tag as written anywhere in a reply (loose: spaces, a bare id). Stripped from the passage and the
+# image prompt, so a picture prompt never carries one.
+_LOOSE_TAG_RE = re.compile(r"\[\s*" + re.escape(EXPERIENCE_PREFIX.rstrip(":")) + r"\s*:\s*([^\]]*)\]", re.IGNORECASE)
+# A bare tag (no brackets): stripped from the image prompt only, where a stray id would be painted. Prose keeps
+# the word "experience:" if it ever writes one.
+_BARE_TAG_RE = re.compile(r"\b" + re.escape(EXPERIENCE_PREFIX.rstrip(":")) + r"\s*:\s*\S+", re.IGNORECASE)
+
+
+def _now_section(now: list[DreamDayNowItemV1]) -> str:
+    """The now, one line per experience (the server's order), or "" when there is none. No LLM."""
+    if not now:
+        return ""
+    lines = []
+    for item in now:
+        line = f"- [{EXPERIENCE_PREFIX}{item.event_id}] {item.label or '(no label)'} ({item.organ})"
+        lines.append(line if len(line) <= NOW_LINE_MAX else line[: NOW_LINE_MAX - 1] + "…")
+    body = "\n".join(lines)
+    return (
+        f"{NOW_HEADER} (Orion's now: recent experiences of your other organs, read when this dream "
+        "started). They may find their way into the dream, or not:\n"
+        f"{body}\n"
+    )
+
+
 def _sleep_section(brief: DreamCarryBriefV1) -> str:
     sleep = brief.sleep
     if sleep is None:
@@ -94,8 +144,11 @@ def _sleep_section(brief: DreamCarryBriefV1) -> str:
     )
 
 
-def first_text_prompt(brief: DreamCarryBriefV1) -> str:
-    """Hop 0: the dream's opening, from the sleep's material (or a free seed)."""
+def first_text_prompt(brief: DreamCarryBriefV1, now: Optional[list[DreamDayNowItemV1]] = None) -> str:
+    """Hop 0: the dream's opening, from the sleep's material (or a free seed), and Orion's now when
+    durable-runs read one (#3972). Without a now the prompt is exactly the pre-#3972 one."""
+    now = list(now or [])
+    now_section = _now_section(now)
     if brief.sleep is not None:
         task = (
             "1. Begin a dream about what this sleep worked on. Let those items be the dream's real "
@@ -109,11 +162,14 @@ def first_text_prompt(brief: DreamCarryBriefV1) -> str:
         "a passage, it is painted, you look at the painting, and the dream continues from what you "
         "saw.\n\n"
         f"{_sleep_section(brief)}\n"
-        "TASK\n"
+        + (f"{now_section}\n" if now_section else "")
+        + "TASK\n"
         f"{task}"
         "2. Write only the opening of the dream (it will continue later), and pick one moment from "
         "it to be painted.\n\n"
-        f"{_OUTPUT_CONTRACT}\n"
+        f"{_OUTPUT_CONTRACT}"
+        + (_NOW_CITES_CONTRACT if now_section else "")
+        + "\n"
     )
 
 
@@ -138,7 +194,7 @@ def text_prompt(request: DreamCarryStepRequestV1) -> str:
     """The prompt for a text step. Raises ValueError when the hops it continues from are missing."""
     index = int(request.hop_index or 0)
     if index == 0:
-        return first_text_prompt(request.brief)
+        return first_text_prompt(request.brief, request.now)
     by_index = {h.index: h for h in request.hops}
     passage_hop, image_hop = by_index.get(index - 2), by_index.get(index - 1)
     if passage_hop is None or passage_hop.kind != "text" or image_hop is None or image_hop.kind != "image":
@@ -172,6 +228,50 @@ def parse_text_reply(text: str) -> tuple[str, str]:
     if not isinstance(image_prompt, str) or not image_prompt.strip():
         raise ValueError("empty_image_prompt")
     return passage.strip(), clip_image_prompt(image_prompt)
+
+
+def _strip_tags(text: str, *, bare: bool = False) -> str:
+    """``text`` with every bracketed [experience:...] tag removed (and, with ``bare``, every bare
+    ``experience:<id>`` too: the picture prompt). Text with no tag comes back unchanged."""
+    clean, n = _LOOSE_TAG_RE.subn("", text or "")
+    if bare:
+        clean, m = _BARE_TAG_RE.subn("", clean)
+        n += m
+    if not n:
+        return text
+    clean = re.sub(r"[ \t]+([,.;:!?])", r"\1", clean)
+    return re.sub(r"[ \t]{2,}", " ", clean).strip()
+
+
+def now_cites(raw: str, shown: list[DreamDayNowItemV1]) -> list[str]:
+    """The opening hop's cites, kept to ids it was shown, deduplicated in order, at most NOW_MAX_CITES:
+    only from the reply's explicit `cites` list. A tag the model wrote into its passage or image prompt breaks the
+    output contract: it is stripped, never counted, because a posted use is read as attention elsewhere (Prime's
+    hunger drops a cited surprise; Orion's review of #4092, round 2). [] when nothing was shown. durable-runs and the
+    use endpoint check again."""
+    shown_ids = {i.event_id for i in shown}
+    if not shown_ids:
+        return []
+    found: list[Any] = []
+    body = _FENCE.sub("", (raw or "").strip())
+    start, end = body.find("{"), body.rfind("}")
+    try:
+        data = json.loads(body[start:end + 1]) if 0 <= start < end else {}
+    except json.JSONDecodeError:
+        data = {}
+    listed = data.get("cites") if isinstance(data, dict) else None
+    if isinstance(listed, list):
+        found.extend(c for c in listed if isinstance(c, str))
+    elif isinstance(listed, str):
+        found.append(listed)
+    out: list[str] = []
+    for raw_cite in found:
+        eid = normalize_cite(str(raw_cite).strip())
+        if eid in shown_ids and eid not in out:
+            out.append(eid)
+            if len(out) >= NOW_MAX_CITES:
+                break
+    return out
 
 
 def _result(request: DreamCarryStepRequestV1, status: str, **kw: Any) -> DreamCarryStepResultV1:
@@ -236,13 +336,27 @@ async def handle_text(
                            elapsed_sec=round(time.monotonic() - started, 3))
         return _result(request, "retry", reason=reason, retry_after_sec=RETRY_AFTER_SEC,
                        elapsed_sec=round(time.monotonic() - started, 3))
+    cites = now_cites(raw, request.now) if index == 0 else []
+    # Tags are taken out of every text hop, shown a now or not: no picture prompt or dream text carries one.
+    clean_passage, clean_prompt = _strip_tags(passage), _strip_tags(image_prompt, bare=True)
+    if clean_passage != passage or clean_prompt != image_prompt:
+        if not clean_passage or not clean_prompt:  # nothing left but tags: a reply-shape failure
+            reason = "reply_only_tags"
+            if failures is not None and failures.bump(request.run_id, index) >= MAX_REPLY_FAILURES:
+                return _result(request, "terminal", reason=f"{reason} x{MAX_REPLY_FAILURES} at hop {index}",
+                               elapsed_sec=round(time.monotonic() - started, 3))
+            return _result(request, "retry", reason=reason, retry_after_sec=RETRY_AFTER_SEC,
+                           elapsed_sec=round(time.monotonic() - started, 3))
+        passage, image_prompt = clean_passage, clean_prompt
+    if request.now:
+        logger.info("dream_carry_now run=%s shown=%d cited=%d", request.run_id, len(request.now), len(cites))
     if failures is not None:
         failures.clear(request.run_id, index)
     elapsed = round(time.monotonic() - started, 3)
     hop = DreamCarryHopV1(kind="text", index=index, passage=passage, image_prompt=image_prompt, elapsed_sec=elapsed)
     logger.info("dream_carry_text_done run=%s hop=%d passage_chars=%d image_prompt_words=%d elapsed=%.1fs",
                 request.run_id, index, len(passage), len(image_prompt.split()), elapsed)
-    return _result(request, "done", hop=hop, elapsed_sec=elapsed)
+    return _result(request, "done", hop=hop, elapsed_sec=elapsed, now_cites=cites)
 
 
 def carry_dream_id(run_id: str) -> str:

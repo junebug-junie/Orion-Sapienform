@@ -9,6 +9,13 @@ on:
     paths:
       - "orion/memory/**"
       - "orion/schemas/memory_episode.py"
+      - "orion/schemas/memory_event.py"
+      - "orion/cognition/prompts/memory_event_build.j2"
+      - "config/llm_profiles.yaml"   # test_no_table_before_a_pass.py: other settings are another builder
+      - "services/orion-llamacpp-host/strata/*.json"
+      - "services/orion-llamacpp-host/docker-compose.atlas-workers.yml"
+      - "scripts/event_graph_story_test.py"
+      - "services/orion-sql-db/*.sql"   # test_no_table_before_a_pass.py reads them all
       - "orion/schemas/memory_consolidation.py"
       - "orion/cognition/prompts/memory_episode_distill.j2"
       - "orion/situational/**"
@@ -22,6 +29,9 @@ on:
       - "services/orion-durable-runs/app/admission_runtime.py"
       - "orion/substrate/**"
       - "scripts/backfill_referents_from_episodes.py"
+      - "scripts/memory_supersede_pass.py"
+      - "scripts/memory_supersede_eval.py"
+      - "scripts/memory_own_thought_settle.py"
       - "services/orion-sql-db/manual_migration_walkway_camera_v1.sql"
       - "services/orion-sql-db/manual_migration_vision_confirm_asks_v1.sql"
       - "services/orion-sql-db/manual_migration_vision_ask_names_v1.sql"
@@ -29,10 +39,40 @@ on:
       - "services/orion-hub/scripts/ask_routes.py"
       - "services/orion-hub/tests/test_ask_resolve_pg.py"
       - "services/orion-hub/tests/test_ask_names_pg.py"
+      - "services/orion-hub/scripts/curiosity_ask_juniper.py"
+      - "services/orion-hub/tests/test_curiosity_ask_juniper_pg.py"
+      - "services/orion-hub/scripts/juniper_guess*.py"
+      - "services/orion-hub/tests/test_juniper_*_pg.py"
+      - "orion/curiosity/ask_juniper.py"
+      - "orion/curiosity/guess_seen.py"
+      - "orion/curiosity/tests/test_guess_seen.py"
+      - "orion/living_memory/sql.py"
+      - "scripts/sql/2026-12-29_grant_orion_readonly_juniper_guess.sql"
+      - "services/orion-thought/app/store.py"
+      - "services/orion-thought/app/reverie_dice.py"
+      - "services/orion-thought/tests/test_reverie_store_pg.py"
+      - "scripts/sql/2026-12-11_create_role_orion_thought.sql"
       - "services/orion-hub/scripts/motion_story_routes.py"
       - "services/orion-hub/tests/test_motion_story_routes.py"
       - "services/orion-hub/static/js/walkway-stories.js"
+      - "orion/vision/story_persons.py"
+      - "orion/vision/motion_story_gate.py"
+      - "services/orion-sql-db/manual_migration_vision_motion_story_parts_v1.sql"
+      - "services/orion-sql-writer/app/vision_story_strip.py"
       - "services/orion-hub/tests/test_walkway_stories_js.py"
+      - "services/orion-hub/scripts/people_routes.py"
+      - "services/orion-hub/scripts/saved_pictures_routes.py"
+      - "orion/person_model/saved_pictures.py"
+      - "services/orion-hub/static/js/people.js"
+      - "services/orion-hub/static/js/saved-pictures.js"
+      - "services/orion-hub/tests/test_people_routes.py"
+      - "services/orion-hub/scripts/sitting_routes.py"
+      - "services/orion-hub/tests/test_sitting_routes.py"
+      - "orion/vision/belief_gate.py"
+      - "services/orion-hub/tests/test_saved_pictures_routes.py"
+      - "services/orion-sql-db/manual_migration_person_*.sql"
+      - "orion/person_model/**"
+      - "config/person_model/**"
       - "services/orion-sql-db/manual_migration_vision_handoff_v1.sql"
       - "services/orion-sql-db/manual_migration_vision_motion_story_v1.sql"
       - "services/orion-sql-db/manual_migration_vision_motion_story_strip_v2.sql"
@@ -47,19 +87,59 @@ on:
     paths:
       - "orion/memory/**"
       - "orion/schemas/memory_episode.py"
+      - "orion/schemas/memory_event.py"
+      - "orion/cognition/prompts/memory_event_build.j2"
+      - "config/llm_profiles.yaml"   # test_no_table_before_a_pass.py: other settings are another builder
+      - "services/orion-llamacpp-host/strata/*.json"
+      - "services/orion-llamacpp-host/docker-compose.atlas-workers.yml"
+      - "scripts/event_graph_story_test.py"
+      - "services/orion-sql-db/*.sql"   # test_no_table_before_a_pass.py reads them all
       - "services/orion-memory-consolidation/**"
       - "services/orion-durable-runs/app/episode_distill_*.py"
       - "services/orion-sql-db/manual_migration_memory_*.sql"
       - "services/orion-sql-db/manual_migration_episode_memory_*.sql"
       - "services/orion-sql-db/manual_migration_referent_alias_*.sql"
       - "orion/substrate/**"
+      - "scripts/memory_supersede_pass.py"
+      - "scripts/memory_supersede_eval.py"
+      - "scripts/memory_own_thought_settle.py"
       - "services/orion-hub/scripts/ask_routes.py"
       - "services/orion-hub/tests/test_ask_resolve_pg.py"
       - "services/orion-hub/tests/test_ask_names_pg.py"
+      - "services/orion-hub/scripts/curiosity_ask_juniper.py"
+      - "services/orion-hub/tests/test_curiosity_ask_juniper_pg.py"
+      - "services/orion-hub/scripts/juniper_guess*.py"
+      - "services/orion-hub/tests/test_juniper_*_pg.py"
+      - "orion/curiosity/ask_juniper.py"
+      - "orion/curiosity/guess_seen.py"
+      - "orion/curiosity/tests/test_guess_seen.py"
+      - "orion/living_memory/sql.py"
+      - "scripts/sql/2026-12-29_grant_orion_readonly_juniper_guess.sql"
+      - "services/orion-thought/app/store.py"
+      - "services/orion-thought/app/reverie_dice.py"
+      - "services/orion-thought/tests/test_reverie_store_pg.py"
+      - "scripts/sql/2026-12-11_create_role_orion_thought.sql"
       - "services/orion-hub/scripts/motion_story_routes.py"
       - "services/orion-hub/tests/test_motion_story_routes.py"
       - "services/orion-hub/static/js/walkway-stories.js"
+      - "orion/vision/story_persons.py"
+      - "orion/vision/motion_story_gate.py"
+      - "services/orion-sql-db/manual_migration_vision_motion_story_parts_v1.sql"
+      - "services/orion-sql-writer/app/vision_story_strip.py"
       - "services/orion-hub/tests/test_walkway_stories_js.py"
+      - "services/orion-hub/scripts/people_routes.py"
+      - "services/orion-hub/scripts/saved_pictures_routes.py"
+      - "orion/person_model/saved_pictures.py"
+      - "services/orion-hub/static/js/people.js"
+      - "services/orion-hub/static/js/saved-pictures.js"
+      - "services/orion-hub/tests/test_people_routes.py"
+      - "services/orion-hub/scripts/sitting_routes.py"
+      - "services/orion-hub/tests/test_sitting_routes.py"
+      - "orion/vision/belief_gate.py"
+      - "services/orion-hub/tests/test_saved_pictures_routes.py"
+      - "services/orion-sql-db/manual_migration_person_*.sql"
+      - "orion/person_model/**"
+      - "config/person_model/**"
       - "services/orion-sql-db/manual_migration_vision_handoff_v1.sql"
       - "services/orion-sql-db/manual_migration_vision_motion_story_v1.sql"
       - "services/orion-sql-db/manual_migration_vision_motion_story_strip_v2.sql"
@@ -70,6 +150,12 @@ on:
       - "services/orion-sql-db/manual_migration_curiosity_focus_request_v1.sql"
       - "services/orion-sql-db/manual_migration_curiosity_focus_request_refused_v1.sql"
       - ".github/workflows/orion-memory-episode-tests.yml"
+
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   memory-episode:
@@ -108,18 +194,30 @@ jobs:
       ORION_TEST_FALKOR_URI: redis://localhost:6380
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: |
+            services/orion-durable-runs/requirements.txt
+            requirements-dev.txt
       - name: Install deps
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r services/orion-durable-runs/requirements.txt
           python -m pip install -r requirements-dev.txt
-          python -m pip install asyncpg==0.29.0 pytest-asyncio sqlalchemy
+          # pillow: the Hub walkway card box-number parity test runs sql-writer's real strip drawing.
+          python -m pip install asyncpg==0.29.0 pytest-asyncio sqlalchemy pillow
           # orion-memory-consolidation's pin: redis 5.0.x's graph module imports distutils,
           # which Python 3.12 removed, so the referent projector's Falkor client needs >=5.1.
           python -m pip install redis==5.2.1
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-durable-runs/requirements.txt
+            requirements-dev.txt
       - name: Run memory episode tests (Postgres-backed tests must not skip)
         run: |
           set -o pipefail
@@ -127,7 +225,11 @@ jobs:
           PYTHONPATH=. python -m pytest -q -rs -p no:cacheprovider \
             orion/memory/episode/tests \
             orion/memory/referents/tests \
+            orion/memory/events/tests \
+            orion/memory/tests/test_mesh_edge_card_words.py \
             orion/curiosity/tests/test_focus_lifecycle.py \
+            orion/curiosity/tests/test_guess_seen.py \
+            orion/curiosity/tests/test_juniper_guess.py \
             services/orion-memory-consolidation/tests \
             services/orion-memory-consolidation/evals \
             | tee pytest.out
@@ -136,12 +238,26 @@ jobs:
             services/orion-durable-runs/tests/test_episode_distill_graph.py \
             services/orion-durable-runs/tests/test_episode_distill_referent_policy.py \
             | tee -a pytest.out
-          # Third process: the Hub's resolve bridge end to end (its `scripts` package shadows the repo's).
+          # orion-thought's package is named `app` too.
+          PYTHONPATH=.:services/orion-thought python -m pytest -q -rs -p no:cacheprovider \
+            services/orion-thought/tests/test_reverie_store_pg.py \
+            | tee -a pytest.out
+          # Its own process: the Hub's resolve bridge end to end (its `scripts` package shadows the repo's).
           PYTHONPATH=. python -m pytest -q -rs -p no:cacheprovider \
             services/orion-hub/tests/test_ask_resolve_pg.py \
             services/orion-hub/tests/test_ask_names_pg.py \
+            services/orion-hub/tests/test_curiosity_ask_juniper_pg.py \
+            services/orion-hub/tests/test_juniper_card_memory_pg.py \
+            services/orion-hub/tests/test_juniper_guess_pg.py \
+            services/orion-hub/tests/test_juniper_guess_routes_pg.py \
+            services/orion-hub/tests/test_juniper_taken_back_pg.py \
+            services/orion-hub/tests/test_juniper_guess_counts_pg.py \
+            services/orion-hub/tests/test_juniper_forgotten_readers_pg.py \
             services/orion-hub/tests/test_motion_story_routes.py \
             services/orion-hub/tests/test_walkway_stories_js.py \
+            services/orion-hub/tests/test_people_routes.py \
+            services/orion-hub/tests/test_sitting_routes.py \
+            services/orion-hub/tests/test_saved_pictures_routes.py \
             | tee -a pytest.out
           if grep -q "SKIPPED" pytest.out; then
             echo "Postgres-backed memory episode tests skipped -- the service/env wiring is broken" >&2

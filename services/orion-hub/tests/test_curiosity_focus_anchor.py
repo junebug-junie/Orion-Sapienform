@@ -72,6 +72,27 @@ def test_durable_kickoff_without_a_focus_sends_no_focus_key(monkeypatch):
     assert "focus" not in envelope.payload["context"]["metadata"]["durable_run"]["brief"]
 
 
+def test_a_run_that_took_primes_question_names_its_act_and_no_other_focus_does(monkeypatch):
+    """Issue #5590: the brief's parent act is the question act Prime opened for this focus, by Prime's own builder."""
+    from orion.prime.acts import nomination_act
+
+    for prime in (True, False):
+        loop, table, pool = _focus_loop(monkeypatch)
+        loop._bus = bus = _CortexBus()
+        loop.kickoff_via_cortex = True
+        focus = _queue(pool)
+        if prime:
+            table.rows[0]["chat_correlation_id"] = "prime:0123456789abcdef"
+        assert asyncio.run(loop.tick()) == "dispatched"
+        [(_channel, envelope, _reply)] = bus.rpc_calls
+        brief = envelope.payload["context"]["metadata"]["durable_run"]["brief"]
+        if prime:
+            act = nomination_act(focus_id=str(focus.focus_id), arm="treated", thought_act_id="act_00000000", concern_id=None)
+            assert brief["parent_act_id"] == act.act_id
+        else:
+            assert brief["focus"] and "parent_act_id" not in brief
+
+
 def test_runner_turn_request_focus_reaches_the_unified_turn_payload(monkeypatch):
     loop, _table, _pool = _focus_loop(monkeypatch)
     captured = _real_generate_turn(loop, CuriosityTurnRequestV1(

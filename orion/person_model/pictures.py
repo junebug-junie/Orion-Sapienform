@@ -11,12 +11,15 @@ card. These are only pictures the interlocutor named or picked:
 - a picture she picked as that name on an "Is this <name>?" card
   (vision_person_exemplar, source ``confirm_pick_yes``). A name merged into
   another person ("same person", ``person.merged_into``) counts for that person.
+  Never for an animal: those crops are of people, and an animal can share a name.
 
 One SQL string for both readers: orion-sql-writer (SQLAlchemy, ``:ids``) and the
 Hub (asyncpg, ``$1::text[]``). Rows: person_id, image_ref, at -- newest first.
 """
 
 from __future__ import annotations
+
+from orion.person_model.picture_verdicts import overridden_sql
 
 CONFIRM_PICK_YES = "confirm_pick_yes"
 CONFIRM_PICK_NO = "confirm_pick_no"
@@ -50,13 +53,14 @@ SELECT person_id, ref AS image_ref, at FROM (
   SELECT coalesce(p.merged_into, p.person_id), coalesce(c.face_thumb_ref, c.thumb_ref), e.added_at
   FROM vision_person_exemplar e
   JOIN vision_crop_observation c ON c.crop_id = e.crop_id
-  JOIN person p ON lower(btrim(p.display_name)) = lower(btrim(e.person_label))
+  JOIN person p ON lower(btrim(p.display_name)) = lower(btrim(e.person_label)) AND p.role <> 'animal'
   WHERE e.source = 'confirm_pick_yes' AND e.polarity = 1 AND e.revoked_at IS NULL
     AND coalesce(p.merged_into, p.person_id) = ANY(@IDS@)
 ) x
 WHERE ref LIKE 'thumb:%'
-  -- A picture later marked "someone else", or "not <name>", never shows.
-  AND NOT EXISTS (SELECT 1 FROM vision_ask_picture_verdict d WHERE d.image_ref = x.ref AND d.verdict = 'different')
+  -- A picture marked "someone else" (unless her newer answer says it is them), or "not <name>", never shows.
+  AND NOT EXISTS (SELECT 1 FROM vision_ask_picture_verdict d WHERE d.image_ref = x.ref AND d.verdict = 'different'
+                  AND NOT @OVERRIDDEN_D@)
   AND NOT EXISTS (
     SELECT 1 FROM vision_person_exemplar n
     JOIN vision_crop_observation nc ON nc.crop_id = n.crop_id
@@ -70,7 +74,7 @@ ORDER BY person_id, at DESC NULLS LAST, ref
 
 def confirmed_pictures_sql(ids_param: str) -> str:
     """The query with its one parameter, e.g. ``":ids"`` or ``"$1::text[]"``."""
-    return _CONFIRMED_PICTURES_SQL.replace("@IDS@", ids_param)
+    return _CONFIRMED_PICTURES_SQL.replace("@IDS@", ids_param).replace("@OVERRIDDEN_D@", overridden_sql("d"))
 
 
 def newest_distinct(rows, limit: int) -> dict:

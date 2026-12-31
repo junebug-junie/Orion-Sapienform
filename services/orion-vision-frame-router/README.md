@@ -159,6 +159,25 @@ frames in between, so its trigger TTL (8 s) lapses between sightings and the
 individuals reducer gets sparser sightings for it than for a near person.
 Tests: `tests/test_walkway_tiled_detect.py`.
 
+**Looking fast while somebody walks through (2026-12-24).** The stream-level `moving_person` block
+makes a person box that is not on a known still place start `seconds` (8) of fast looks: every frame,
+at least `min_seconds_between_tasks` (0.9) apart, with `leave_free_slots` host slots kept free. One run lasts at most `max_seconds` (60) of
+fast looks, then rests for `rest_seconds` (30) at the ordinary pace. Quiet time in between earns fast seconds back, two for each quiet second, so separate walkers do not use up each other's looks. A place
+becomes still after 4 hits at least 5 s apart (`app/moving_person.py`), so the patio skeleton costs
+one fast stretch and then none, until it goes unseen for 10 minutes. Only the pace changes, not the tier or
+the request. Only the walkway sets it. Replayed (before the 60 s limit) on the stored
+person boxes of 2026-10-14 to 2026-12-24: 612 fast minutes in all, against 1,030 without the still-place memory (a skeleton
+day: 29 against 184); 2 to 6 minutes a day in December. Health details: `moving_person_bursts_total`,
+`moving_person_looks_total`. Tests: `tests/test_moving_person.py`.
+
+**Crop spacing (2026-12-23).** The stream-level `crops_min_seconds_between` drops
+`want_crop_embeddings` and `want_crop_faces` from a primary task that comes sooner than that after
+the camera's last task with crops (`FrameDispatchPolicy.apply_crop_spacing`). The detector looks
+as often as before. Only carbon sets it. Keep it well under orion-sql-writer's 10 s continuation gap.
+
+**Giving way (2026-12-23).** The stream-level `leave_free_slots` lowers `max_inflight_total` for that stream only
+(tasks and face checks), so the others always find a slot free of its work. Only carbon sets it (1 of 3).
+
 Per-stream overrides use the `streams:` block (e.g. `streams.cam0`). Legacy per-camera overrides remain under `cameras:` keyed by `camera_id`.
 
 ## Bus channels

@@ -12,6 +12,9 @@ on:
       - 'services/orion-hub/scripts/curiosity_investigation.py'
       - 'services/orion-hub/tests/test_curiosity_help_request_enqueue.py'
       - 'tests/test_curiosity_peer*.py'
+      - 'tests/test_curiosity_cursor_policy.py'
+      - 'services/orion-room-companion/app/room_prompt.py'
+      - 'services/orion-room-companion/tests/test_contractor_peer_prompt.py'
       - 'orion/hub/turn_orchestrator.py'
       - 'tests/test_role_teach_disclosure.py'
       - 'services/orion-hub/tests/test_turn_orchestrator_role_teach_disclosure.py'
@@ -19,16 +22,29 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   contracts-and-lifecycle:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
-          python-version: '3.12'
-      - run: pip install -r services/orion-curiosity-peer/requirements.txt pytest pytest-asyncio psycopg2-binary sqlalchemy httpx requests
+          python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: services/orion-curiosity-peer/requirements.txt
+      - run: pip install -r services/orion-curiosity-peer/requirements.txt pytest pytest-asyncio psycopg2-binary "sqlalchemy==2.0.*" httpx requests
       # Separate service invocations avoid colliding top-level app packages.
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: services/orion-curiosity-peer/requirements.txt
       - run: PYTHONPATH=services/orion-curiosity-peer:. python -m pytest services/orion-curiosity-peer/tests -q
       - run: python -m pytest services/orion-hub/tests/test_curiosity_help_request_enqueue.py -q
       # Orion-facing refusal text: role-teach progress line (2026-10-10).
@@ -37,7 +53,9 @@ jobs:
           python -m pytest tests/test_curiosity_peer_schema.py tests/test_curiosity_peer_registry.py
           tests/test_curiosity_peer_briefs.py tests/test_curiosity_peer_brief_persist.py
           tests/test_curiosity_peer_kickoff.py tests/test_curiosity_peer_patch0_acceptance.py
+          tests/test_curiosity_cursor_policy.py
           orion/curiosity/tests/test_self_inquiry_prompt_drawn_question.py
+          orion/curiosity/tests/test_self_inquiry_prompt_previous.py
           orion/curiosity/tests/test_self_inquiry_prompt_dig_body.py
           tests/scripts/test_schema_skew_discovery.py
           orion/autonomy/tests/test_agency_episode.py orion/autonomy/tests/test_agency_episode_reader.py -q

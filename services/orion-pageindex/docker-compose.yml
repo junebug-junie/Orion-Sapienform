@@ -24,7 +24,9 @@ services:
       ORION_BUS_URL: ${ORION_BUS_URL:-redis://100.92.216.81:6379/0}
       ORION_BUS_ENABLED: ${ORION_BUS_ENABLED:-true}
       HEARTBEAT_INTERVAL_SEC: ${HEARTBEAT_INTERVAL_SEC:-10}
-      JOURNAL_PG_DSN: ${JOURNAL_PG_DSN:-postgresql://postgres:postgres@orion-athena-sql-db:5432/conjourney}
+      # Role URL, not a postgres superuser default. The app does not read JOURNAL_PG_DSN.
+      # The three SQL URLs below stay empty, so the journal connection stays closed.
+      JOURNAL_PG_DSN: ${PAGEINDEX_PG_DSN}
       PAGEINDEX_SQL_DATABASE_URL: ${PAGEINDEX_SQL_DATABASE_URL:-}
       ENDOGENOUS_RUNTIME_SQL_DATABASE_URL: ${ENDOGENOUS_RUNTIME_SQL_DATABASE_URL:-}
       SQL_DATABASE_URL: ${SQL_DATABASE_URL:-}

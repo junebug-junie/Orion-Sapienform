@@ -84,15 +84,21 @@ def test_spark_missing_disallows_chat_fallback_by_default() -> None:
     assert d.route_table_key is None
 
 
-def test_background_metacog_alias() -> None:
+def test_background_lane_resolves_to_the_background_priority_route() -> None:
+    # #4217: was `metacog` (system), which raised every background-lane call to system.
     d = _resolve(
         options={"llm_lane": "background"},
         body_route=None,
-        keys={"metacog", "chat"},
+        keys={"metacog", "metacog_background", "chat"},
         served_by={"metacog": "m1", "chat": "c1"},
     )
-    assert d.route_table_key == "metacog"
+    assert d.route_table_key == "metacog_background"
     assert d.resolved_llm_lane == "background"
+
+
+def test_background_lane_never_falls_back_to_system_metacog() -> None:
+    d = _resolve(options={"llm_lane": "background"}, body_route=None, keys={"metacog", "chat"})
+    assert d.route_table_key is None and d.reason == "background_route_missing"
 
 
 def test_agent_prefers_agent_then_background() -> None:

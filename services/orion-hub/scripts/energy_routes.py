@@ -162,7 +162,8 @@ async def api_energy_usage_daily(days: int = Query(14, ge=1, le=90)) -> dict[str
 # reads as Orion using 100% (or 0%) of the house.
 
 Grain = Literal["hour", "day", "week", "month", "quarter", "year"]
-_DEFAULT_PERIODS = {"hour": 48, "day": 31, "week": 13, "month": 12, "quarter": 8, "year": 3}
+# 72 hours, not 48: RMP runs up to ~45 h late, and the tab needs at least one hour both meters have.
+_DEFAULT_PERIODS = {"hour": 72, "day": 31, "week": 13, "month": 12, "quarter": 8, "year": 3}
 _MAX_PERIODS = {"hour": 744, "day": 366, "week": 104, "month": 60, "quarter": 20, "year": 10}
 # Fixed display order; any other node that reports watts sorts after these, cooling last.
 _SOURCE_ORDER = ("athena", "circe", "hecate")
@@ -170,10 +171,23 @@ _COOLING = "cooling"
 # An hour joins the share only when every source reporting in it was measured for at least
 # this much of it; a feed dropping mid-hour would otherwise pull the share down silently.
 _SHARE_MIN_COVERED_SEC = 0.9 * 3600
+# A source is expected in every hour from its first reading on, however long it is silent: a timer
+# cannot tell a removed machine from a lost feed. When a machine leaves the mesh, add it here with
+# the first UTC hour it is gone, e.g. {"atlas": datetime(2027, 1, 5, tzinfo=timezone.utc)}.
+_RETIRED_FROM = {}
+# An expected source with no row for this long is named on the page. The rollup runs every 10 minutes.
+_SILENT_AFTER_HOURS = 3
+# An hour is settled once the rollup has had time to finish it; before that it is not "left out".
+_ROLLUP_SLACK = timedelta(minutes=15)
 
 _ORION_HOURLY_SQL = """
 SELECT hour_start, source, kwh, covered_sec FROM orion_energy_hourly
 WHERE hour_start >= $1 AND hour_start < $2
+"""
+# Whole table, not the window: a source already running before the window is expected in all of it.
+_SOURCE_SPAN_SQL = """
+SELECT source, MIN(hour_start) AS first_hour, MAX(hour_start) AS last_hour
+FROM orion_energy_hourly GROUP BY source
 """
 _HOUSE_HOURLY_SQL = """
 SELECT date_trunc('hour', interval_start) AS hour_start, SUM(energy_kwh) AS kwh,
@@ -182,7 +196,8 @@ FROM energy_usage_interval
 WHERE interval_start >= $1 AND interval_start < $2
 GROUP BY 1
 """
-# One row per interval: the newest pricing wins when a tariff revision re-accrued it.
+# One row per interval: the newest pricing wins when a tariff revision re-accrued it. The read starts 14 days
+# BEFORE the window, so hours at its start still have an earlier rate to carry: PRICE_SEED_LOOKBACK in durable-runs.
 _PRICE_HOURLY_SQL = """
 SELECT date_trunc('hour', interval_start) AS hour_start, SUM(interval_cost_usd) AS usd,
        SUM(marginal_usd_per_kwh * energy_kwh) / NULLIF(SUM(energy_kwh), 0) AS marginal_usd_per_kwh,
@@ -191,7 +206,7 @@ FROM (
   SELECT DISTINCT ON (usage_point_id, interval_start) interval_start, energy_kwh, interval_cost_usd,
          marginal_usd_per_kwh
   FROM energy_cost_accrued
-  WHERE interval_start >= $1 AND interval_start < $2
+  WHERE interval_start >= $1::timestamptz - interval '14 days' AND interval_start < $2
   ORDER BY usage_point_id, interval_start, computed_at DESC
 ) latest
 GROUP BY 1
@@ -270,14 +285,24 @@ def aggregate_orion_energy(
     periods: int,
     tz: ZoneInfo,
     now: datetime,
+    source_spans: Iterable[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """Bucket hourly Orion and house rows. Pure: every input is passed in.
 
     Unknown stays null: a bucket with no Orion rows has orion_kwh null (not 0), a bucket with
     no RMP hours has house_kwh null, and orion_share needs at least one hour with both where
-    every reporting source was measured for 90% of the hour (partial_hours counts the rest).
+    every expected source was measured for 90% of the hour (partial_hours counts the rest).
+    source_spans (source, first_hour, last_hour over all history) says which sources are expected,
+    so a machine with no row at all for an hour counts as unmeasured, not as using nothing.
+    silent_sources names the expected ones whose rows stopped, with their last hour.
     orion_usd prices each Orion hour at that hour's next-kWh rate (what Orion adds to the
     bill under block pricing); orion_priced_kwh says how much of orion_kwh had a price.
+    usd_by_source splits orion_usd the same way, source by source. orion_usd_carried also prices
+    the hours RMP has not priced yet, at the newest earlier rate: the same rule as
+    orion.physiology.body.priced_hours, so it equals the body-economy month-to-date figure.
+    measured_hours counts the hours every expected source was measured, with or without RMP;
+    orion_usd_measured is orion_usd_carried over those hours only, so an average from it is not
+    pulled down by a lost feed.
     """
     current = _bucket_floor(now.astimezone(tz), grain)
     starts = [_bucket_step(current, grain, -i) for i in range(periods - 1, -1, -1)]
@@ -303,15 +328,48 @@ def aggregate_orion_energy(
             None if marginal is None else float(marginal),
         )
 
+    source_spans = list(source_spans)
+    first_hour = {str(r["source"]): _utc(r["first_hour"]) for r in source_spans}
+    # Before the first reading of any source there was nothing to miss.
+    readings_start = min(first_hour.values(), default=None)
+    silent, expected = [], 0
+    settled = (_utc(now) - _ROLLUP_SLACK).replace(minute=0, second=0, microsecond=0)
+    for r in sorted(source_spans, key=lambda r: _source_sort_key(str(r["source"]))):
+        source, last = str(r["source"]), r.get("last_hour")
+        gone = _RETIRED_FROM.get(source)
+        if last is None or (gone is not None and gone <= _utc(now)):
+            continue
+        expected += 1
+        # last_hour is the start of the last hour with a reading: count from that hour's end.
+        if _utc(now) - _utc(last) > timedelta(hours=_SILENT_AFTER_HOURS + 1):
+            silent.append({"source": source, "last_hour": _iso(last),
+                           "last_label": _bucket_label(_utc(last).astimezone(tz), "hour")})
+
+    def fully_measured(hour: datetime, per: Mapping[str, tuple[float, float]]) -> bool:
+        for source, first in first_hour.items():
+            gone = _RETIRED_FROM.get(source)
+            if source not in per and first <= hour and (gone is None or hour < gone):
+                return False
+        return min(covered for _, covered in per.values()) >= _SHARE_MIN_COVERED_SEC
+
     sources = sorted({s for per in orion_by_hour.values() for s in per}, key=_source_sort_key)
     buckets = [
-        {"kwh": {}, "covered": {}, "house_kwh": 0.0, "house_hours": 0, "overlap_hours": 0,
+        {"kwh": {}, "covered": {}, "usd": {}, "priced_kwh": {}, "orion_usd_overlap": 0.0,
+         "house_usd_overlap": 0.0, "overlap_priced_hours": 0, "house_kwh": 0.0, "house_hours": 0, "overlap_hours": 0,
          "orion_overlap": 0.0, "house_overlap": 0.0, "partial_hours": 0, "orion_usd": 0.0,
+         "orion_usd_carried": 0.0, "carried_hours": 0, "orion_hours": 0, "unpriced_hours": 0,
+         "measured_hours": 0, "settled_measured": 0, "orion_usd_measured": 0.0,
+         "overlap_first": None, "overlap_last": None,
          "orion_priced_kwh": 0.0, "orion_priced_hours": 0, "house_usd": 0.0, "house_priced_hours": 0}
         for _ in starts
     ]
 
-    for hour, per in orion_by_hour.items():
+    rates = sorted((h, rate) for h, (_usd, rate) in price_by_hour.items() if rate is not None)
+    next_rate, last_rate = 0, None
+    for hour, per in sorted(orion_by_hour.items()):
+        while next_rate < len(rates) and rates[next_rate][0] <= hour:
+            last_rate = rates[next_rate][1]
+            next_rate += 1
         i = index_of(hour)
         if i is None:
             continue
@@ -321,15 +379,35 @@ def aggregate_orion_energy(
             b["kwh"][source] = b["kwh"].get(source, 0.0) + kwh
             b["covered"][source] = b["covered"].get(source, 0.0) + covered
             orion_kwh += kwh
-        if min(covered for _, covered in per.values()) < _SHARE_MIN_COVERED_SEC:
+        measured = fully_measured(hour, per)
+        b["measured_hours"] += measured
+        b["settled_measured"] += measured and hour < settled
+        if not measured:
             b["partial_hours"] += 1
         elif hour in house_by_hour:
             b["overlap_hours"] += 1
+            b["overlap_first"] = min(b["overlap_first"] or hour, hour)
+            b["overlap_last"] = max(b["overlap_last"] or hour, hour)
             b["orion_overlap"] += orion_kwh
             b["house_overlap"] += house_by_hour[hour]
+            usd, rate = price_by_hour.get(hour, (None, None))
+            if usd is not None and rate is not None:
+                b["overlap_priced_hours"] += 1
+                b["orion_usd_overlap"] += orion_kwh * rate
+                b["house_usd_overlap"] += usd
         marginal = price_by_hour.get(hour, (None, None))[1]
+        b["orion_hours"] += 1
+        if last_rate is None:
+            b["unpriced_hours"] += 1
+        else:
+            b["orion_usd_carried"] += orion_kwh * last_rate
+            b["carried_hours"] += marginal is None
+            b["orion_usd_measured"] += orion_kwh * last_rate if measured else 0.0
         if marginal is not None:
             b["orion_usd"] += orion_kwh * marginal
+            for source, (kwh, _covered) in per.items():
+                b["usd"][source] = b["usd"].get(source, 0.0) + kwh * marginal
+                b["priced_kwh"][source] = b["priced_kwh"].get(source, 0.0) + kwh
             b["orion_priced_kwh"] += orion_kwh
             b["orion_priced_hours"] += 1
 
@@ -348,6 +426,8 @@ def aggregate_orion_energy(
     out_buckets = []
     for start, end, b in zip(starts, ends, buckets):
         elapsed = (min(_utc(end), now_utc) - _utc(start)).total_seconds() / 3600.0
+        counted_from = max(_utc(start), readings_start) if readings_start else _utc(start)
+        settled_hours = max(0, int((min(_utc(end), settled) - counted_from).total_seconds() // 3600))
         orion_kwh = sum(b["kwh"].values()) if b["kwh"] else None
         out_buckets.append({
             "start": _iso(start),
@@ -357,17 +437,44 @@ def aggregate_orion_energy(
             "complete": _utc(end) <= now_utc,
             "kwh_by_source": {s: _round(v) for s, v in b["kwh"].items()},
             "covered_hours_by_source": {s: _round(v / 3600.0, 2) for s, v in b["covered"].items()},
+            # Only sources with at least one priced hour: a missing key is unknown, not $0.
+            "usd_by_source": {s: _round(v, 4) for s, v in b["usd"].items()},
+            "priced_kwh_by_source": {s: _round(v) for s, v in b["priced_kwh"].items()},
             "orion_kwh": _round(orion_kwh),
             "house_kwh": _round(b["house_kwh"]) if b["house_hours"] else None,
             "house_hours": b["house_hours"],
             "overlap_hours": b["overlap_hours"],
             "partial_hours": b["partial_hours"],
+            # Finished hours since the first reading some expected source was not measured in, hours with no
+            # row at all included.
+            "left_out_hours": max(0, settled_hours - b["settled_measured"]),
+            # Set only on the period the readings start in: its earlier hours were never metered.
+            "readings_start_day": (readings_start.astimezone(tz).strftime("%b %-d")
+                                   if readings_start and _utc(start) < readings_start < _utc(end) else None),
+            # First and last local day the share covers, so a half-filled period can name its dates.
+            "overlap_first_day": b["overlap_first"].astimezone(tz).strftime("%b %-d") if b["overlap_first"] else None,
+            "overlap_last_day": b["overlap_last"].astimezone(tz).strftime("%b %-d") if b["overlap_last"] else None,
             "orion_kwh_overlap": _round(b["orion_overlap"]) if b["overlap_hours"] else None,
             "house_kwh_overlap": _round(b["house_overlap"]) if b["overlap_hours"] else None,
+            # Dollars over the share's own hours, so the $ and kWh tiles compare like for like.
+            "orion_usd_overlap": _round(b["orion_usd_overlap"], 2) if b["overlap_priced_hours"] else None,
+            "house_usd_overlap": _round(b["house_usd_overlap"], 2) if b["overlap_priced_hours"] else None,
+            "overlap_priced_hours": b["overlap_priced_hours"],
             "orion_share": (_round(b["orion_overlap"] / b["house_overlap"], 4)
                             if b["overlap_hours"] and b["house_overlap"] > 0 else None),
             "orion_usd": _round(b["orion_usd"], 2) if b["orion_priced_hours"] else None,
             "orion_priced_kwh": _round(b["orion_priced_kwh"]),
+            "orion_hours": b["orion_hours"],
+            "orion_priced_hours": b["orion_priced_hours"],
+            # Every Orion hour, the not-yet-priced ones at the newest earlier rate. Null when an
+            # hour has no earlier rate: part of a cost must not read as all of it.
+            "orion_usd_carried": (_round(b["orion_usd_carried"], 2)
+                                  if b["orion_hours"] and not b["unpriced_hours"] else None),
+            "carried_hours": b["carried_hours"],
+            "unpriced_hours": b["unpriced_hours"],  # no price up to 14 days before: why the cost is null
+            "measured_hours": b["measured_hours"],
+            "orion_usd_measured": (_round(b["orion_usd_measured"], 2)
+                                   if b["measured_hours"] and not b["unpriced_hours"] else None),
             "house_usd": _round(b["house_usd"], 2) if b["house_priced_hours"] else None,
             "house_priced_hours": b["house_priced_hours"],
         })
@@ -377,19 +484,23 @@ def aggregate_orion_energy(
         "periods": periods,
         "timezone": str(tz),
         "sources": sources,
+        "silent_sources": silent,
+        # Every source at once: the hourly totals stopped, not the machines.
+        "totals_stopped": bool(silent) and len(silent) == expected,
         "window_start": _iso(window_start),
         "window_end": _iso(window_end),
         "buckets": out_buckets,
     }
 
 
-async def _orion_query(start: datetime, end: datetime) -> tuple[list, list, list]:
+async def _orion_query(start: datetime, end: datetime) -> tuple[list, list, list, list]:
     conn = await _connect()
     try:
         return (
             list(await conn.fetch(_ORION_HOURLY_SQL, start, end)),
             list(await conn.fetch(_HOUSE_HOURLY_SQL, start, end)),
             list(await conn.fetch(_PRICE_HOURLY_SQL, start, end)),
+            list(await conn.fetch(_SOURCE_SPAN_SQL)),
         )
     finally:
         await conn.close()
@@ -407,12 +518,12 @@ async def api_energy_orion(
     start = _utc(_bucket_step(current, grain, -(periods - 1)))
     end = _utc(_bucket_step(current, grain, 1))
     try:
-        orion_rows, house_rows, price_rows = await _orion_query(start, end)
+        orion_rows, house_rows, price_rows, source_spans = await _orion_query(start, end)
     except Exception as exc:  # noqa: BLE001
         logger.warning("Orion energy unavailable: %s", exc)
         return {"ok": False, "error": "energy_unavailable", "grain": grain, "periods": periods,
                 "sources": [], "buckets": []}
     return aggregate_orion_energy(
         orion_rows=orion_rows, house_rows=house_rows, price_rows=price_rows,
-        grain=grain, periods=periods, tz=tz, now=now,
+        grain=grain, periods=periods, tz=tz, now=now, source_spans=source_spans,
     )

@@ -24,7 +24,7 @@ from orion.autonomy.shed_settlement import SHED_PENDING, settle_shed_result
 from orion.autonomy.world_settlement import score_world_episode
 from orion.hardware_watch.rules import TempPoint
 from orion.schemas.attention_salience import AttentionLoopOutcomeV1
-from orion.substrate.attention.verdicts import TERMINAL_VERDICTS
+from orion.substrate.attention.implicit_outcome import TERMINAL_VERDICTS
 
 REPO = Path(__file__).resolve().parents[1]
 NOW = datetime(2026, 5, 24, 12, 0, tzinfo=timezone.utc)

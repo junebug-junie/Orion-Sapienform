@@ -26,7 +26,7 @@ PROFILES = load_profiles()
 NOW = datetime(2026, 10, 2, 12, 0, tzinfo=timezone.utc)
 BONSAI = "ternary-bonsai2-27b-pq2-v100-32gb-circe-agent"
 Q4 = "qwen3.8-27b-udq4kxl-v100-32gb-circe-agent-flex"
-BONSAI_FILE = "Ternary-Bonsai-2-27B-PQ2_0.gguf"
+BONSAI_FILE = "Ternary-Bonsai-2.5-27B-PQ2_0.gguf"
 Q4_FILE = "Qwen3.8-27B-UD-Q4_K_XL.gguf"
 GPU2_LOADED = {"gpu2": CardLive("gpu2", swapped_in={"agent-gpu2"})}
 

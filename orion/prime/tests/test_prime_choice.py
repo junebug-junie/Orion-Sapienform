@@ -265,3 +265,129 @@ def test_a_new_event_concern_records_its_wants_family_and_care_flag_and_saves_wi
                              occurred_at=NOW, families={}, care_promoted=set())
     assert choice.chosen.key == f"hub.world_pulse_read::{c.concern_id}" and choice.care_promoted is True
     assert [o.key for o in choice.alternatives] == ["c-b"]  # nothing recorded, not on the live list: plain id
+
+
+# --- option text: subject first (live 2026-11-14) ------------------------------------------------------------
+# Live concern texts from orion:prime:state and personality_choice (lane prime), 2026-11-14;
+# the chat line is described in brackets.
+LIVE_LETTER = ("a thread from my letter for 2026-11-13: **The walkway render break is unresolved and still live "
+               "each morning.** 59 `http_500` compose failures in 81 minutes on 11-13; the patched template is on "
+               "exactly one profile, the retired bake-off host isn't running, and I cannot say what m…")
+# Example text: this one is made up, in the shape of a live thread, because the test checks for brackets.
+LIVE_LETTER_REF = ("a thread from my letter for 2026-11-13: **Chat memory has never been promoted.** 1,133 rows, "
+                   "zero ever `durable`, two consumers waiting on a tier nobody writes; #3356 needs the "
+                   "recall replay as its acceptance check [juniper_chat:7a286bdd-acc].")
+LIVE_PROMISE = ("a promise I made in a curiosity run (1 promise, "
+                "harness_turn_trace:d98cc64f-0867-5856-a582-f3b232905e65#promises_made[0])")
+LIVE_PROMISE_TEXT = 'a promise I made in a curiosity run at 2026-11-14 09:17Z: "I left that in TurnOutcome.continue_note"'
+LIVE_CHAT = ('a thread I opened in a chat with Juniper (1 promise, harness_turn_trace:a129b72f-e698-425a-a435-'
+             '3388cd7cd759#promises_made[0]): Juniper: "[a short hello]..." '
+             '/ me: "Howdy — you arrive like a fairy with a bomb bag"')
+
+
+def test_letter_thread_option_leads_with_its_subject_without_markdown_or_refs():
+    from orion.prime.choice import option_text
+    text = option_text(ShownConcern("c1", LIVE_LETTER, "orion_day_letter:2026-11-13#thread0"))
+    assert text.startswith("The walkway render break is unresolved and still live each morning — 59 http_500")
+    assert text.endswith("(a thread from my letter for 11-13)")
+    assert "**" not in text and "`" not in text
+    ref = option_text(ShownConcern("c2", LIVE_LETTER_REF, "orion_day_letter:2026-11-13#thread1"))
+    assert ref.startswith("Chat memory has never been promoted — 1,133 rows")
+    assert "juniper_chat:" not in ref and "[" not in ref
+
+
+def test_promise_option_names_where_it_was_made_never_the_promise_sentence():
+    from orion.prime.choice import option_text
+    # The concern carries promise_text, but S-1.8 keeps it in Prime's frame only: never in the record text,
+    # which becomes tendency labels shown in every turn's Prime block.
+    text = option_text(ShownConcern("c3", LIVE_PROMISE, "turn:d98"))
+    assert text == "Curiosity run promise — the words stay in my own thinking"
+    assert "harness_turn_trace" not in text and "TurnOutcome" not in text
+
+
+def test_chat_promise_option_leads_with_the_line_juniper_is_owed_a_reply_to():
+    from orion.prime.choice import option_text
+    text = option_text(ShownConcern("c4", LIVE_CHAT, "turn:a12"))
+    assert text.startswith('"[a short hello]')
+    assert text.endswith("— a reply I owe Juniper from chat")
+    assert "/ me:" not in text and "harness_turn_trace" not in text and "fairy" not in text
+
+
+def test_letter_option_keeps_its_tail_when_the_thread_is_long():
+    from orion.prime.choice import option_text
+    long = "a thread from my letter for 2026-11-13: **Head line.** " + "word " * 200
+    text = option_text(ShownConcern("c6", long, "orion_day_letter:2026-11-13#thread2"))
+    assert len(text) <= 400 and text.endswith("(a thread from my letter for 11-13)")
+
+
+def test_choice_record_text_is_clean_but_prime_concern_text_is_untouched():
+    shown = shown_concerns([
+        PrimeConcernV1(concern_id="c1", text=LIVE_LETTER, event_ref="orion_day_letter:2026-11-13#thread0",
+                       opened_at=NOW, last_evidence_at=NOW),
+        PrimeConcernV1(concern_id="c3", text=LIVE_PROMISE, event_ref="turn:d98", promise_text=LIVE_PROMISE_TEXT,
+                       opened_at=NOW, last_evidence_at=NOW),
+    ])
+    assert shown[0].text == LIVE_LETTER
+    choice, _ = _choice({"pick": "c3"}, shown=shown)
+    assert choice.chosen.key == "c3"  # the ref lives on the key and the concern, not the text
+    assert choice.chosen.text.startswith("Curiosity run promise")
+    # S-1.8: the promise sentence reaches neither the record nor the label built from it.
+    from orion.personality.graph import pair_label
+    texts = [choice.chosen.text, *(o.text for o in choice.alternatives)]
+    assert not any("TurnOutcome" in t for t in [*texts, pair_label(texts[0], texts[1:])])
+    assert choice.alternatives[0].text.startswith("The walkway render break")
+    assert all(len(o.text) <= 400 for o in [choice.chosen, *choice.alternatives])
+
+
+def test_free_text_concern_keeps_its_words_minus_markup():
+    from orion.prime.choice import option_text
+    assert option_text(ShownConcern("c5", "**agent lane** congestion [thought:abc123def]")) == "agent lane congestion"
+
+
+# --- ChoiceOptionV1.detail: a curiosity-run promise's sentence, for the Hub card only (2026-11-16) ---------------
+SENTENCE = 'a promise I made in a curiosity run at 2026-11-15 08:00Z: "I will check the walkway logs tomorrow."'
+CUR = ShownConcern("c-p", "a promise I made in a curiosity run (1 promise, harness_turn_trace:abc#promises_made[0])",
+                   "turn:abc", promise_text=SENTENCE)
+CHAT = ShownConcern("c-q", 'a promise I made in a chat with Juniper (1 promise): Juniper: "can you look?"',
+                    "turn:def", promise_text='a promise I made to Juniper in chat at 2026-11-15 09:00Z: "I will look."')
+
+
+def test_curiosity_promise_sentence_is_detail_only_never_text_or_label():
+    from orion.personality.graph import choice_label, pair_label
+    from orion.personality.relabel import excerpt_from_choice_row
+
+    for pick in ("c-p", "c-a", "none"):
+        choice, _ = _choice({"text": "x", "pick": pick}, shown=(A, CUR, CHAT))
+        opts = ([choice.chosen] if choice.chosen else []) + list(choice.alternatives)
+        promise = next(o for o in opts if o.key.endswith("c-p"))
+        assert promise.detail == SENTENCE
+        # Only a curiosity-run promise carries it; a chat promise and a reading concern do not.
+        assert [o.detail for o in opts if not o.key.endswith("c-p")] == [None, None]
+        assert all("walkway logs" not in o.text for o in opts)
+        row = choice.model_dump(mode="json")
+        label = choice_label(excerpt_from_choice_row({**row, "choice_id": row["choice_id"]}), 1, 1)
+        assert "walkway logs" not in label
+        chosen = choice.chosen.text if choice.chosen else "no move"
+        assert "walkway logs" not in pair_label(chosen, [o.text for o in choice.alternatives])
+
+
+def test_shown_concerns_carry_the_promise_sentence_from_the_concern():
+    c = PrimeConcernV1(concern_id="c-p", text=CUR.text, event_ref="turn:abc", promise_text=SENTENCE,
+                       opened_at=NOW, last_evidence_at=NOW)
+    from orion.prime.choice import shown_concerns
+
+    assert shown_concerns([c])[0].promise_text == SENTENCE
+
+
+def test_a_projects_stop_verdict_stays_out_of_the_choice_label():
+    """Issue #5272: a label is the first few words, so the note would push a short title's subject out of it."""
+    from orion.prime.choice import ShownConcern, option_text
+    from orion.prime.project_concerns import concern_text
+
+    texts = [concern_text("proj_aaaaaaaaaaaa", "Ridge map", "the next ridge is unmapped", *v)
+             for v in ((None,), ("stop",), ("stop", datetime(2026, 12, 1, tzinfo=timezone.utc)))]
+    assert len(set(texts)) == 3
+    # Words a later version may use: a concern opened before the deploy keeps the old ones for a day.
+    texts.append("Ridge map (my review of 2026-12-01 said stop; mine alone): the next ridge is unmapped")
+    labels = {option_text(ShownConcern("c9", t, "project:proj_aaaaaaaaaaaa")) for t in texts}
+    assert labels == {"Ridge map: the next ridge is unmapped"}

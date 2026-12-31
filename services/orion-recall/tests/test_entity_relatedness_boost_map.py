@@ -254,6 +254,8 @@ def test_injects_entity_matched_turns_not_already_in_pool():
         assert frag["source"] == "falkor_chat"
         assert "nvidia" in frag["text"].lower() or "GPU" in frag["text"]
         assert "entity_relatedness_injected" in frag["tags"]
+        # Author tag from the row's columns (PR #4741): a prompt-bearing turn is Juniper's line.
+        assert "author:user" in frag["tags"]
         assert boost_map.get("old-turn-not-in-pool") == 1.0
 
 

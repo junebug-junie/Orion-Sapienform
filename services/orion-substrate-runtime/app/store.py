@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import random
 from datetime import datetime, timedelta, timezone
 from typing import Any, NamedTuple
@@ -123,6 +124,24 @@ def _sanitize_url_stream_id(stream_id: str) -> str:
     return stream_id
 
 
+class AlarmReadMisuse(Exception):
+    """A caller passed a non-alarm node to the alarm-only read SQL. A code bug, never a DB outage:
+    a caller logs it apart from a transient read failure (#4187 Orion r1 Q4).
+
+    A direct Exception subclass on purpose, not a ValueError: worker.py has many
+    ``except ValueError`` blocks for bad input, and one of them around a future alarm read
+    would swallow this bug as a routine parse failure."""
+
+
+def _require_alarm_signal_node(node_id: str) -> None:
+    """The alarm read SQL carries no scale predicate, so it is for the alarms only. A camera's
+    history is read current scale only (PE retire Patch 3)."""
+    from orion.substrate.signal_history import SIGNAL_KIND_ALARM, signal_kind_for
+
+    if signal_kind_for(node_id) != SIGNAL_KIND_ALARM:
+        raise AlarmReadMisuse(f"alarm signal-history SQL is for alarm nodes only, not {node_id!r}")
+
+
 def _retention_settings_from_app(settings: Settings) -> ReceiptRetentionSettings:
     return ReceiptRetentionSettings(
         success_minutes=settings.receipt_retention_success_minutes,
@@ -189,6 +208,23 @@ def _cursor_lag_seconds(last_created_at: datetime | None) -> float:
     return max(0.0, (datetime.now(timezone.utc) - ts).total_seconds())
 
 
+# A Postgres that vanished mid-query is noticed in about a minute, not the two
+# hours the kernel waits by default. A query that is only slow is left alone.
+_DEAD_PEER_ARGS = {
+    "connect_timeout": 10,
+    "keepalives_idle": 30,
+    "keepalives_interval": 10,
+    "keepalives_count": 3,
+    # Milliseconds. Keepalives are not sent while our own data is still
+    # unacknowledged, so a peer that vanished as we sent needs this one.
+    "tcp_user_timeout": 60000,
+}
+
+
+def dead_peer_connect_args(postgres_uri: str) -> dict[str, int]:
+    return dict(_DEAD_PEER_ARGS) if postgres_uri.startswith("postgres") else {}
+
+
 class BiometricsSubstrateStore:
     def load_cabinet_points(self, *, since: datetime, until: datetime) -> list:
         """athena's cabinet_temp_c readings (orion/autonomy/cabinet_heat.py's shared read)."""
@@ -203,6 +239,7 @@ class BiometricsSubstrateStore:
             pool_pre_ping=True,
             json_serializer=json.dumps,
             json_deserializer=json.loads,
+            connect_args=dead_peer_connect_args(postgres_uri),
         )
 
     def _seed_grammar_cursor_at_tail(
@@ -687,10 +724,21 @@ class BiometricsSubstrateStore:
             payload = json.loads(payload)
         return model.model_validate(payload)
 
-    def _save_projection(self, table: str, projection: Any) -> None:
+    def _save_projection(
+        self,
+        table: str,
+        projection: Any,
+        *,
+        projection_json: dict | None = None,
+        keep_newest: bool = False,
+    ) -> bool:
+        """``keep_newest``: leave the stored row alone when it is newer than this one.
+        False when that happened, so nothing was stored."""
         now = datetime.now(timezone.utc)
+        guard = f"WHERE {table}.generated_at <= EXCLUDED.generated_at" if keep_newest else ""
+        payload = projection.model_dump(mode="json") if projection_json is None else projection_json
         with self._engine.begin() as conn:
-            conn.execute(
+            result = conn.execute(
                 text(
                     f"""
                     INSERT INTO {table} (projection_id, generated_at, projection_json, created_at)
@@ -698,15 +746,32 @@ class BiometricsSubstrateStore:
                     ON CONFLICT (projection_id) DO UPDATE SET
                         generated_at = EXCLUDED.generated_at,
                         projection_json = EXCLUDED.projection_json
+                    {guard}
                     """
                 ),
                 {
                     "projection_id": projection.projection_id,
                     "generated_at": projection.generated_at,
-                    "projection_json": Json(projection.model_dump(mode="json")),
+                    "projection_json": Json(payload),
                     "created_at": now,
                 },
             )
+        if keep_newest and result.rowcount == 0:
+            # One of these is a late write. Many in a row mean the stored row is
+            # dated in the future (a clock jump) and the projection is frozen.
+            logger.warning(
+                "substrate_projection_older_write_skipped table=%s generated_at=%s",
+                table,
+                projection.generated_at,
+            )
+            return False
+        return True
+
+    @staticmethod
+    def _broadcast_json(projection: AttentionBroadcastProjectionV1, *, include_world_body_hold: bool) -> dict:
+        from orion.substrate.world_body_hold import broadcast_row
+
+        return broadcast_row(projection, include_hold=include_world_body_hold)
 
     def load_attention_broadcast(
         self, projection_id: str = "substrate.attention.broadcast.v1"
@@ -717,11 +782,26 @@ class BiometricsSubstrateStore:
             AttentionBroadcastProjectionV1,
         )
 
-    def save_attention_broadcast(self, projection: AttentionBroadcastProjectionV1) -> None:
-        self._save_projection("substrate_attention_broadcast_projection", projection)
+    def save_attention_broadcast(
+        self, projection: AttentionBroadcastProjectionV1, *, include_world_body_hold: bool = False
+    ) -> bool:
+        """False when the stored row is newer and was kept."""
+        return self._save_projection(
+            "substrate_attention_broadcast_projection",
+            projection,
+            projection_json=self._broadcast_json(
+                projection, include_world_body_hold=include_world_body_hold
+            ),
+            # A contest whose save hung can land after a newer one (issue #5004).
+            keep_newest=True,
+        )
 
     def save_attention_broadcast_history(
-        self, projection: AttentionBroadcastProjectionV1, *, retention_hours: float
+        self,
+        projection: AttentionBroadcastProjectionV1,
+        *,
+        retention_hours: float,
+        include_world_body_hold: bool = False,
     ) -> None:
         """Append one broadcast-history row per tick; prunes rows beyond retention.
 
@@ -759,7 +839,11 @@ class BiometricsSubstrateStore:
                 {
                     "log_id": f"broadcast-{digest}",
                     "generated_at": generated_at,
-                    "projection_json": Json(projection.model_dump(mode="json")),
+                    "projection_json": Json(
+                        self._broadcast_json(
+                            projection, include_world_body_hold=include_world_body_hold
+                        )
+                    ),
                     "created_at": now,
                 },
             )
@@ -782,7 +866,20 @@ class BiometricsSubstrateStore:
         re-recording a node whose observed_at has not moved is a no-op even if
         the in-process "moved since last sample" check is bypassed (restart,
         failed write retried next tick).
+
+        A moved signal node (the alarms, PE retire Patch 2) is never written here: its row is
+        dropped with a warning, so no caller can put an alarm back in the prediction-error table
+        (kill means kill). Its home is substrate_node_signal_history.
         """
+        from orion.substrate.signal_history import is_moved_signal_node
+
+        moved = [row[0] for row in samples if is_moved_signal_node(row[0])]
+        if moved:
+            logger.warning(
+                "substrate_pe_history_moved_node_refused node_ids=%s rows=%d",
+                ",".join(sorted(set(moved))), len(moved),
+            )
+            samples = [row for row in samples if not is_moved_signal_node(row[0])]
         if not samples:
             return 0
         params = [
@@ -808,13 +905,18 @@ class BiometricsSubstrateStore:
     def fetch_prediction_error_history(
         self, *, since: datetime
     ) -> list[tuple[str, datetime, float]]:
-        """All readings with observed_at >= since, oldest first."""
+        """All readings with observed_at >= since, oldest first per node.
+
+        The moved nodes (alarms, cameras) come from the signal table only, every other node from
+        the PE table (orion/prediction/signal_history_sql.py HISTORY_WITH_MOVED_SOURCE_SQL)."""
+        from orion.prediction.signal_history_sql import HISTORY_WITH_MOVED_SOURCE_SQL
+
         with self._engine.connect() as conn:
             rows = conn.execute(
                 text(
-                    """
+                    f"""
                     SELECT node_id, observed_at, value
-                    FROM substrate_node_prediction_error_history
+                    FROM {HISTORY_WITH_MOVED_SOURCE_SQL}
                     WHERE observed_at >= :since
                     ORDER BY node_id, observed_at
                     """
@@ -822,41 +924,6 @@ class BiometricsSubstrateStore:
                 {"since": since},
             ).fetchall()
         return [(str(r[0]), r[1], float(r[2])) for r in rows]
-
-    def fetch_prediction_error_event_times(
-        self, *, node_id: str, since: datetime
-    ) -> list[datetime]:
-        """observed_at of one node's non-zero readings since `since`, oldest
-        first. Strain news (orion/regulation/strain_news.py) rebuilds its
-        budget state from these after a restart."""
-        with self._engine.connect() as conn:
-            rows = conn.execute(
-                text(
-                    """
-                    SELECT observed_at
-                    FROM substrate_node_prediction_error_history
-                    WHERE node_id = :node_id AND observed_at >= :since AND value > 0
-                    ORDER BY observed_at
-                    """
-                ),
-                {"node_id": node_id, "since": since},
-            ).fetchall()
-        return [r[0] if r[0].tzinfo is not None else r[0].replace(tzinfo=timezone.utc) for r in rows]
-
-    def count_prediction_error_history(self, *, node_id: str, since: datetime) -> int:
-        """How many readings one node has since `since` (attention's 7-day history size)."""
-        with self._engine.connect() as conn:
-            row = conn.execute(
-                text(
-                    """
-                    SELECT count(*)
-                    FROM substrate_node_prediction_error_history
-                    WHERE node_id = :node_id AND observed_at >= :since
-                    """
-                ),
-                {"node_id": node_id, "since": since},
-            ).fetchone()
-        return int(row[0] or 0) if row else 0
 
     def fetch_chat_turn_times(self, *, since: datetime) -> list[datetime]:
         """Juniper's chat turns since `since`, for world-first attention's
@@ -893,6 +960,83 @@ class BiometricsSubstrateStore:
         if created_at.tzinfo is None:
             created_at = created_at.replace(tzinfo=timezone.utc)
         return (str(row[0]), created_at, str(row[2] or ""))
+
+    def fetch_hub_browse_inputs(self) -> tuple[datetime | None, str | None, str | None]:
+        """Hub browse freshness from substrate_hub_presence.presence_json.
+
+        Returns ``(last_browse_at, browse_path, absent_reason)``. ``last_browse_at`` is
+        reconstructed from ``last_browse_age_sec`` when the row is fresh; ``None`` browse with no
+        absent reason means simply not browsing recently.
+
+        Rows whose ``updated_at`` is older than ``HUB_PRESENCE_STALE_SEC`` (default 1 h)
+        read as absent, not calmly quiet (Orion PR #4627 r2 q6).
+        """
+        stale_sec = float(os.environ.get("HUB_PRESENCE_STALE_SEC", "3600") or 3600)
+        with self._engine.connect() as conn:
+            row = conn.execute(
+                text(
+                    """
+                    SELECT presence_json, updated_at FROM substrate_hub_presence
+                    WHERE presence_id = 'hub' ORDER BY updated_at DESC LIMIT 1
+                    """
+                )
+            ).fetchone()
+        if not row:
+            return None, None, "hub presence row missing"
+        payload = row[0] if isinstance(row[0], dict) else {}
+        if not isinstance(payload, dict):
+            try:
+                import json
+
+                payload = json.loads(row[0] or "{}")
+            except Exception:  # noqa: BLE001
+                return None, None, "hub presence json unreadable"
+        updated_at = row[1]
+        if updated_at.tzinfo is None:
+            updated_at = updated_at.replace(tzinfo=timezone.utc)
+        now = datetime.now(timezone.utc)
+        row_age = (now - updated_at).total_seconds()
+        path = str(payload.get("browse_path") or "").strip() or None
+        if row_age > stale_sec:
+            return None, path, f"hub presence stale ({int(row_age)}s)"
+        age = payload.get("last_browse_age_sec")
+        if age is None:
+            return None, path, None
+        try:
+            age_f = float(age)
+        except (TypeError, ValueError):
+            return None, path, None
+        last_browse_at = updated_at - timedelta(seconds=age_f)
+        return last_browse_at, path, None
+
+    def fetch_play_inputs(self, *, now: datetime):
+        """world:play (game company patch 4): (sittings or None, the open sitting's watch or None, absent
+        reason or None). orion.attention.play_read.read_play_inputs, shared with the other contest."""
+        from orion.attention.play_read import read_play_inputs
+
+        return read_play_inputs(self._engine, now=now)
+
+    def fetch_reactions(self, *, now: datetime) -> Any:
+        """What organs made of thoughts that won attention, last 8 days (orion/attention/reactions.py)."""
+        from orion.attention.reactions import (
+            CITED_SQL, READ_BACK, REPLICA_SQL, WON_BACK, WON_SQL, build_reactions, cited_from_rows, replica_objections, replies_unread,
+        )
+
+        params = {"since": now - READ_BACK, "now": now}
+        with self._engine.connect() as conn:
+            cited = conn.execute(text(CITED_SQL), params).mappings().all()
+            replica = conn.execute(text(REPLICA_SQL), params).mappings().all()
+            won = conn.execute(text(WON_SQL), {"recent": now - WON_BACK}).scalars().all()
+        return build_reactions([*cited_from_rows(cited), *replica_objections(replica)], unread=replies_unread(replica), won=won,
+                               read={"cites": len(cited), "replica_thoughts": len(replica)})
+
+    def fetch_arousal_spell_rows(self, *, now: datetime) -> list[dict[str, Any]]:
+        """Every stored change of arousal level, last 45 days (orion/feeling/shift.py)."""
+        from orion.feeling.shift import READ_BACK, SPELL_ROWS_SQL_NAMED
+
+        with self._engine.connect() as conn:
+            rows = conn.execute(text(SPELL_ROWS_SQL_NAMED), {"since": now - READ_BACK, "until": now}).mappings().all()
+        return [dict(r) for r in rows]
 
     def fetch_accepted_reading_link_events(
         self, *, since: datetime
@@ -949,6 +1093,68 @@ class BiometricsSubstrateStore:
                 {"older_than": older_than},
             )
             return int(result.rowcount or 0)
+
+    # --- substrate_node_signal_history (manual_migration_node_signal_history_v1.sql) -----------
+    # The five non-PE nodes (alarms, camera scene change; orion/substrate/signal_history.py).
+    # Patch 1 of PR #3781 added it beside the PE table. Patch 2: the alarms live only here
+    # (read signal-table-only since #3831).
+
+    def save_signal_history_samples(
+        self, samples: list[tuple]
+    ) -> int:
+        """Append (node_id, observed_at, value, kind, scale) readings; idempotent on the PK.
+
+        A 4-tuple (no scale) is written as scale 'v1' (an alarm). Patch 3 needs the ``scale``
+        column (manual_migration_node_signal_history_scale_v1.sql)."""
+        if not samples:
+            return 0
+        from orion.substrate.signal_history import INSERT_SIGNAL_HISTORY_SQL, SCALE_V1
+
+        params = [
+            {
+                "node_id": row[0],
+                "observed_at": row[1],
+                "value": float(row[2]),
+                "kind": row[3],
+                "scale": row[4] if len(row) > 4 else SCALE_V1,
+            }
+            for row in samples
+        ]
+        with self._engine.begin() as conn:
+            conn.execute(text(INSERT_SIGNAL_HISTORY_SQL), params)
+        return len(params)
+
+    def prune_signal_history(self, *, older_than: datetime) -> int:
+        from orion.substrate.signal_history import PRUNE_SIGNAL_HISTORY_SQL
+
+        with self._engine.begin() as conn:
+            result = conn.execute(text(PRUNE_SIGNAL_HISTORY_SQL), {"older_than": older_than})
+            return int(result.rowcount or 0)
+
+    def count_alarm_signal_history(self, *, node_id: str, since: datetime) -> int:
+        """How many readings one alarm has since `since`, signal table (strain warm-up count)."""
+        from orion.substrate.signal_history import ALARM_COUNT_SINCE_SQL
+
+        _require_alarm_signal_node(node_id)
+        with self._engine.connect() as conn:
+            row = conn.execute(
+                text(ALARM_COUNT_SINCE_SQL), {"since": since, "node_id": node_id}
+            ).fetchone()
+        return int(row[0] or 0) if row else 0
+
+    def fetch_alarm_event_times(
+        self, *, node_id: str, since: datetime
+    ) -> list[datetime]:
+        """observed_at of one alarm's non-zero readings since `since`, signal table, oldest first
+        (strain news rebuilds its budget from these after a restart)."""
+        from orion.substrate.signal_history import ALARM_EVENT_TIMES_SQL
+
+        _require_alarm_signal_node(node_id)
+        with self._engine.connect() as conn:
+            rows = conn.execute(
+                text(ALARM_EVENT_TIMES_SQL), {"since": since, "node_id": node_id}
+            ).fetchall()
+        return [r[0] if r[0].tzinfo is not None else r[0].replace(tzinfo=timezone.utc) for r in rows]
 
     def save_system_one_appraisal(
         self, frame: SystemOneAppraisalFrameV1, *, retention_hours: float
@@ -1288,6 +1494,73 @@ class BiometricsSubstrateStore:
                     """
                 ),
                 {"stream_id": stream_id},
+            )
+
+    def load_scene_change_stage2(self, node_id: str) -> dict | None:
+        """The saved stage-2 history of a camera scene-change node (PE retire Patch 3), or None.
+
+        Kept in substrate_perception_embedding_baseline under stream_id
+        ``scene_change_stage2|<node_id>`` (orion/substrate/scene_change.py stage2_store_key): one
+        row per node, no schema change. Raises on a DB error, so the caller can tell "nothing
+        saved" (None) from "could not read" and never overwrite a saved history it failed to load."""
+        from orion.substrate.scene_change import stage2_store_key
+
+        with self._engine.connect() as conn:
+            row = conn.execute(
+                text(
+                    """
+                    SELECT baseline_json FROM substrate_perception_embedding_baseline
+                    WHERE stream_id = :stream_id
+                    ORDER BY generated_at DESC LIMIT 1
+                    """
+                ),
+                {"stream_id": stage2_store_key(node_id)},
+            ).mappings().first()
+        if not row:
+            return None
+        payload = row["baseline_json"]
+        if isinstance(payload, str):
+            payload = json.loads(payload)
+        return payload if isinstance(payload, dict) else None
+
+    def save_scene_change_stage2(self, node_id: str, payload: dict) -> None:
+        """Replace the saved stage-2 history of a camera node (one row per node: the new row is
+        inserted, then every older row of the same key is deleted, in one transaction)."""
+        from orion.substrate.scene_change import stage2_store_key
+
+        key = stage2_store_key(node_id)
+        generated_at = datetime.now(timezone.utc)
+        digest = hashlib.sha256(
+            f"{key}|{generated_at.isoformat()}".encode("utf-8")
+        ).hexdigest()[:24]
+        with self._engine.begin() as conn:
+            conn.execute(
+                text(
+                    """
+                    INSERT INTO substrate_perception_embedding_baseline (
+                        baseline_id, stream_id, generated_at, baseline_json, created_at
+                    ) VALUES (
+                        :baseline_id, :stream_id, :generated_at, :baseline_json, :created_at
+                    )
+                    ON CONFLICT (baseline_id) DO NOTHING
+                    """
+                ),
+                {
+                    "baseline_id": f"scene-change-stage2-{digest}",
+                    "stream_id": key,
+                    "generated_at": generated_at,
+                    "baseline_json": Json(payload),
+                    "created_at": generated_at,
+                },
+            )
+            conn.execute(
+                text(
+                    """
+                    DELETE FROM substrate_perception_embedding_baseline
+                    WHERE stream_id = :stream_id AND generated_at < :generated_at
+                    """
+                ),
+                {"stream_id": key, "generated_at": generated_at},
             )
 
     def save_attention_self_model(

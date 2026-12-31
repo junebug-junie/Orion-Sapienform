@@ -129,8 +129,32 @@ _DB_DEPENDENT_MODULES = {
     # 2026-11-13 (attention patch 4a, camera asks as graded acts): KeyError on the URI with no database
     # (every test errors on the fixture); runs in sql-writer-integration.
     "test_camera_ask_acts_integration",
+    # 2026-12-25 (body car free roam acts): same shape; runs in sql-writer-integration.
+    "test_body_roam_act_integration",
     # 2026-11-13 (attention patch 4b, camera asks bid before they open): same shape.
     "test_ask_bind_integration",
+    # 2026-11-16 (intention ledger D2, promise acts in shadow): 3 ERRORS (KeyError on the URI) with no
+    # database; runs in sql-writer-integration.
+    "test_promise_acts_integration",
+    # 2026-11-24 (game company patch 4, a line's engagement grade): 10 ERRORS (KeyError on the URI) with no database
+    # (every test errors on the fixture, measured in CI run 45357035850); runs in sql-writer-integration.
+    "test_retro_line_engagement_integration",
+    # 2026-11-25 (act consequence bets Patch 1a, output_used): 11 ERRORS (KeyError on the URI) with no database,
+    # measured in CI run 45674711408; runs in sql-writer-integration.
+    "test_output_used_acts_integration",
+    # 2026-12-01 (act consequence bets Patch 2, goal episode verdicts): its fixture skips with no database; listed so
+    # a set-but-unreachable URI skips it too. Runs in sql-writer-integration.
+    "test_field_goal_verdict_integration",
+    # 2026-12-01 (shared bet primitives Patch B, act surprise is -ln q(y)): same shape; runs in sql-writer-integration.
+    "test_act_surprisal_integration",
+    # 2026-12-04 (Epic 0a classification publish): fixture skips with no database; listed so a
+    # set-but-unreachable URI skips it too. Runs in sql-writer-integration.
+    "test_chat_stance_belief_classification_integration",
+    # 2026-12-08 (body car Phase 4, traverse acts graded from embodied_action): fixture needs the URI (KeyError
+    # without it); runs in sql-writer-integration.
+    "test_body_traverse_act_integration",
+    # 2026-12-30 (what Orion sets for their own runs, act to prompt): same shape; runs in sql-writer-integration.
+    "test_shown_choice_path_integration",
 }
 
 _TESTS_DIR = Path(__file__).resolve().parent

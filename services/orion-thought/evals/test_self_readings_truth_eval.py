@@ -24,20 +24,28 @@ fx = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(fx)  # type: ignore[union-attr]
 
 
+# node:substrate.execution, the event-written body vehicle here, was retired 2026-11-24 (#3576).
+# Its shape lives on as the TEST-ONLY probe fx.EVENT_BODY, which needs the probe glossary.
+@pytest.fixture(autouse=True)
+def _probe_glossary(monkeypatch):
+    fx.install_probe_glossary(monkeypatch)
+
+
 def _block(rows, now):
     cache = NodePeHistoryCache()
     cache.refresh(lambda since: [r for r in rows if r[1] >= since], now=now)
     return project_self_readings(cache, now=now)
 
 
-def test_busy_body_every_number_resolves_to_its_row() -> None:
+def test_busy_body_every_number_resolves_to_its_row(monkeypatch) -> None:
+    # No live glossary node is continuous since biometrics was retired 2026-11-18 (#3575): the
+    # sustained continuous body source is the fixture's test-only probe.
+    fx.install_probe_glossary(monkeypatch)
     rows = fx.busy_body_rows()
     block = _block(rows, fx.NOW)
     assert block.text, block.skip_reason
     assert check_block(block.text, rows, fx.NOW) == []
-    # The sustained continuous body source is biometrics since bus_synaptic's
-    # 2026-11 retirement (PE suite rebuild step 5).
-    assert set(block.shown) == {"node:substrate.execution", "node:substrate.biometrics",
+    assert set(block.shown) == {fx.EVENT_BODY, fx.CONTINUOUS_BODY,
                                 "node:substrate.cabinet"}
 
 
@@ -67,7 +75,7 @@ from datetime import datetime, timezone  # noqa: E402
 from orion.attention.self_readings import build_self_readings, render_self_readings  # noqa: E402
 from orion.schemas.self_signal_outcome import SelfSignalOutcomeAssociationV1  # noqa: E402
 
-_EXE = "node:substrate.execution"
+_EXE = fx.EVENT_BODY
 _ROW = SelfSignalOutcomeAssociationV1(
     association_id="ssa-0123456789", computed_at=datetime(2026, 10, 14, 3, tzinfo=timezone.utc),
     signal_id=_EXE, outcome="rpc_timeout", n_high=42, events_high=13, n_normal=120, events_normal=12,

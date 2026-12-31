@@ -143,11 +143,11 @@ def _row_dict(row: Any) -> dict[str, Any]:
 def resolve_dsn(explicit: str | None) -> str:
     if explicit:
         return explicit
-    for key in ("RECALL_PG_DSN", "POSTGRES_URI", "DATABASE_URL"):
+    for key in ("HUB_PG_DSN", "RECALL_PG_DSN", "POSTGRES_URI", "DATABASE_URL"):
         value = str(os.getenv(key, "")).strip()
         if value:
             return value
-    return "postgresql://postgres:postgres@127.0.0.1:55432/conjourney"
+    raise SystemExit("No Postgres DSN. Set HUB_PG_DSN, RECALL_PG_DSN, POSTGRES_URI, or DATABASE_URL (or pass --dsn).")
 
 
 class Progress:

@@ -81,12 +81,14 @@ def test_urgent_route_priority_parses():
     assert PoolConfig.model_validate(data).routes["probe"].priority == "urgent"
 
 
-def test_resource_requirement_accepts_urgent_only_besides_background():
+def test_resource_requirement_refuses_priorities_a_durable_run_may_not_ask_for():
     from pydantic import ValidationError
 
     from orion.schemas.resource_admission import ResourceRequirementV1
 
-    assert ResourceRequirementV1(priority="urgent").priority == "urgent"
+    for allowed in ("urgent", "interactive", "system", "background"):  # interactive: durable chat turns
+        assert ResourceRequirementV1(priority=allowed).priority == allowed
     assert ResourceRequirementV1().priority == "background"
-    with pytest.raises(ValidationError):
-        ResourceRequirementV1(priority="interactive")
+    for pool_only in ("perception", "starved"):
+        with pytest.raises(ValidationError):
+            ResourceRequirementV1(priority=pool_only)

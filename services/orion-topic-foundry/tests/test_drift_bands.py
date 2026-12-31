@@ -38,8 +38,41 @@ class TestParseDriftBands:
         assert _parse_drift_bands("daily:24,") == [("daily", 24)]
 
 
+# What a completed run row holds. run_drift_check copies its specs into the short-lived run row that
+# holds the vector-host mill during the check (issue #4480).
+COMPLETED_RUN = {
+    "artifact_paths": {},
+    "dataset_id": "22222222-2222-2222-2222-222222222222",
+    "specs": {
+        "dataset": {
+            "dataset_id": "22222222-2222-2222-2222-222222222222",
+            "name": "ds",
+            "source_table": "chat_history_log",
+            "id_column": "correlation_id",
+            "time_column": "created_at",
+            "text_columns": ["prompt", "response"],
+            "created_at": "2026-08-29T00:00:00+00:00",
+        },
+        "windowing": {},
+        "model": {"embedding_source_url": "http://vector-host:8320/embedding"},
+        "enrichment": None,
+    },
+}
+
+
+@pytest.fixture
+def mill(monkeypatch):
+    """A free mill: records the hold run_drift_check takes and gives back."""
+    import app.services.drift as drift_mod
+
+    seen = {"held": [], "released": []}
+    monkeypatch.setattr(drift_mod, "create_run_if_mill_free", lambda run: seen["held"].append(run.run_id))
+    monkeypatch.setattr(drift_mod, "delete_run", lambda run_id: seen["released"].append(run_id))
+    return seen
+
+
 class TestRunDriftCheckStampsLabel:
-    def test_default_label_is_custom(self, monkeypatch):
+    def test_default_label_is_custom(self, monkeypatch, mill):
         """The manual /drift/run path (DriftRunRequest.window_label unset)
         must keep working exactly as before this patch -- 'custom' is the
         explicit fallback, not silently None."""
@@ -51,7 +84,7 @@ class TestRunDriftCheckStampsLabel:
             calls.update(kwargs)
 
         monkeypatch.setattr(drift_mod, "fetch_active_model_by_name", lambda name: {"model_id": "0" * 8 + "-0000-0000-0000-000000000000", "version": "v1"})
-        monkeypatch.setattr(drift_mod, "fetch_latest_completed_run", lambda model_id: {"artifact_paths": {}})
+        monkeypatch.setattr(drift_mod, "fetch_latest_completed_run", lambda model_id: COMPLETED_RUN)
         monkeypatch.setattr(drift_mod, "insert_drift_record", fake_insert_drift_record)
         monkeypatch.setattr(drift_mod, "_load_baseline_distribution", lambda run_row: ({"0": 1.0}, 0.0, 1.0))
         monkeypatch.setattr(drift_mod, "_compute_current_distribution", lambda *a, **k: ({"0": 1.0}, 0.0, 1.0))
@@ -64,13 +97,14 @@ class TestRunDriftCheckStampsLabel:
             threshold_outlier=None,
         )
         assert calls["window_label"] == "custom"
+        assert len(mill["held"]) == 1 and mill["released"] == mill["held"]
 
-    def test_explicit_label_is_stamped(self, monkeypatch):
+    def test_explicit_label_is_stamped(self, monkeypatch, mill):
         import app.services.drift as drift_mod
 
         calls = {}
         monkeypatch.setattr(drift_mod, "fetch_active_model_by_name", lambda name: {"model_id": "0" * 8 + "-0000-0000-0000-000000000000", "version": "v1"})
-        monkeypatch.setattr(drift_mod, "fetch_latest_completed_run", lambda model_id: {"artifact_paths": {}})
+        monkeypatch.setattr(drift_mod, "fetch_latest_completed_run", lambda model_id: COMPLETED_RUN)
         monkeypatch.setattr(drift_mod, "insert_drift_record", lambda **kwargs: calls.update(kwargs))
         monkeypatch.setattr(drift_mod, "_load_baseline_distribution", lambda run_row: ({"0": 1.0}, 0.0, 1.0))
         monkeypatch.setattr(drift_mod, "_compute_current_distribution", lambda *a, **k: ({"0": 1.0}, 0.0, 1.0))

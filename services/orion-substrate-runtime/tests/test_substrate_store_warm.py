@@ -20,11 +20,14 @@ from app.worker import BiometricsSubstrateWorker
 def _worker() -> BiometricsSubstrateWorker:
     worker = BiometricsSubstrateWorker.__new__(BiometricsSubstrateWorker)
     worker._substrate_graph_store = None
+    worker._settings = SimpleNamespace(
+        falkor_socket_timeout_sec=30.0, falkor_connect_timeout_sec=5.0
+    )
     return worker
 
 
 def _slow_build(calls: list[str], seconds: float = 0.2):
-    def build():
+    def build(**_timeouts):
         calls.append(threading.current_thread().name)
         time.sleep(seconds)
         return object()
@@ -72,7 +75,7 @@ def test_loop_thread_caller_never_builds_inline(monkeypatch):
 def test_failed_warm_build_is_retried_by_the_next_caller(monkeypatch):
     attempts = {"n": 0}
 
-    def flaky():
+    def flaky(**_timeouts):
         attempts["n"] += 1
         if attempts["n"] == 1:
             raise RuntimeError("falkor down")
@@ -107,7 +110,7 @@ def test_loop_caller_returns_at_once_while_a_build_is_in_progress(monkeypatch):
     """The build lock is held for the whole hydrate; the loop must never wait on it."""
     release = threading.Event()
 
-    def blocked_build():
+    def blocked_build(**_timeouts):
         release.wait(5)
         return object()
 

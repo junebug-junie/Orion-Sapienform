@@ -17,7 +17,6 @@ from zoneinfo import ZoneInfo
 import uvicorn
 from fastapi import FastAPI
 
-from orion.cognition.daily_metacog_budget import build_daily_metacog_skill_catalog
 from orion.cognition.skills_manifest import build_compact_skill_catalog, load_skill_manifest
 from orion.cognition.plan_loader import build_plan_for_verb
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
@@ -33,26 +32,35 @@ from orion.journaler import (
     build_collapse_stored_trigger,
     build_compose_request,
     build_manual_trigger,
-    build_notify_summary_trigger,
     build_scheduler_trigger,
     build_write_payload,
     cooldown_key_for_trigger,
     draft_from_cortex_result,
     resolve_policy,
 )
-from orion.schemas.actions.daily import DailyMetacogV1, DailyPulseV1
+from orion.schemas.actions.daily import DailyPulseV1
 from orion.schemas.collapse_mirror import CollapseMirrorEntryV2, CollapseMirrorStoredV1
 from orion.schemas.compactor_digest_run import COMPACTOR_DIGEST_WORKFLOW
 from orion.schemas.durable_run import DURABLE_RUN_STATE_CHANNEL, DURABLE_RUN_STATE_KIND, DurableRunStateV1
 from orion.schemas.cortex.schemas import PlanExecutionArgs, PlanExecutionRequest
-from orion.schemas.notify import NotificationRecord, NotificationRequest
+from orion.schemas.notify import NotificationRequest
+from orion.rest_mode.state import LLM_HOST
+from orion.rest_mode.store import RestReader
 from orion.self_monitor.gate import ActGate, last_attempt_sql, read_view_sync
 from orion.self_monitor.view import TRACK_RECORD_FAILING_REASON
 from . import act_emit
 from .vision_pg import fetch_rows_blocking as _fetch_ledger_rows_blocking
 from .capability_gap_journal import build_daily_seed_payload, collect_capability_gaps
 from .perception_gap_journal import collect_perception_gaps
-from .walkway_forecast import collect_walkway_jobs, guard_walkway_draft, run_walkway_tick
+from .walkway_forecast import (
+    NIGHT_RECORD_ACTION,
+    NIGHT_RECORDS_FILENAME,
+    collect_walkway_jobs,
+    MAX_READ_ATTEMPTS as WALKWAY_MAX_READ_ATTEMPTS,
+    grade_seed_note,
+    guard_walkway_draft,
+    run_walkway_schedule,
+)
 from .world_pulse_journal import handle_world_pulse_run_result_journal, submit_durable_run_via_cortex
 from .logic import (
     ACTION_RESPOND_TO_JUNIPER_COLLAPSE_V1,
@@ -108,7 +116,6 @@ _actions_rpc_bus = None
 PROCESS_STARTED_AT_UTC = datetime.now(timezone.utc)
 
 ACTION_DAILY_PULSE_V1 = "daily_pulse_v1"
-ACTION_DAILY_METACOG_V1 = "daily_metacog_v1"
 ACTION_DAILY_GOAL_ARCHIVE = "autonomy_goal_archive"
 SCHEDULER_CURSOR_JOURNAL_KEY = "daily_journal"
 SCHEDULER_CURSOR_WALKWAY_KEY = "walkway_journal"
@@ -123,19 +130,8 @@ _SKILL_MANIFEST = load_skill_manifest()
 _SKILL_IDS = {item.skill_id for item in _SKILL_MANIFEST}
 _READ_ONLY_SKILL_IDS = {item.skill_id for item in _SKILL_MANIFEST if item.read_only}
 _SKILLS_CATALOG_COMPACT = build_compact_skill_catalog()
-# daily_metacog_v1 has a hard prompt budget in cortex-exec; the full JSON catalog
-# above pushed it over from 2026-09-03 and the report failed every night. Metacog
-# gets a one-line-per-read-only-skill catalog sized from the template + the max
-# recall digest (orion/cognition/daily_metacog_budget.py). Pulse keeps the JSON.
-_DAILY_METACOG_SKILLS_CATALOG, _DAILY_METACOG_SKILLS_CATALOG_COUNT = build_daily_metacog_skill_catalog(_SKILL_MANIFEST)
 
-
-def _daily_skills_catalog_context(action_name: str) -> dict[str, Any]:
-    if action_name == ACTION_DAILY_METACOG_V1:
-        return {
-            "skills_catalog_count": _DAILY_METACOG_SKILLS_CATALOG_COUNT,
-            "skills_catalog_compact": _DAILY_METACOG_SKILLS_CATALOG,
-        }
+def _daily_skills_catalog_context() -> dict[str, Any]:
     return {
         "skills_catalog_count": len(_SKILL_MANIFEST),
         "skills_catalog_compact": _SKILLS_CATALOG_COMPACT,
@@ -325,7 +321,7 @@ def _extract_plan_final_text(result_payload: dict[str, Any]) -> str:
 def _plan_failure_detail(result_payload: dict[str, Any], *, max_chars: int = 500) -> str | None:
     """Why a plan produced no text, from the step that failed.
 
-    Without this, a cortex-exec step failure (e.g. daily_metacog_prompt_over_limit)
+    Without this, a cortex-exec step failure (e.g. an RPC timeout)
     reached orion-actions only as ``cortex_exec_missing_final_text`` and the real
     cause lived only in cognition_traces.steps[].error.
     """
@@ -349,31 +345,6 @@ def _json_loads_strict(text: str) -> dict[str, Any]:
     return data
 
 
-def _clamp_daily_metacog_payload(parsed: dict[str, Any], *, action_name: str) -> dict[str, Any]:
-    if not isinstance(parsed, dict):
-        return parsed
-    if action_name != ACTION_DAILY_METACOG_V1:
-        return parsed
-
-    clamped = dict(parsed)
-    max_lengths = {
-        "course_correction": 300,
-        "tomorrow_experiment": 240,
-    }
-    for field, limit in max_lengths.items():
-        value = clamped.get(field)
-        if isinstance(value, str) and len(value) > limit:
-            logger.warning(
-                "daily payload field exceeded max length; clamping action=%s field=%s original_len=%s max_len=%s",
-                action_name,
-                field,
-                len(value),
-                limit,
-            )
-            clamped[field] = value[:limit].rstrip()
-    return clamped
-
-
 def _normalize_daily_skill_selection(parsed: dict[str, Any], *, action_name: str) -> tuple[dict[str, Any], list[str]]:
     if not isinstance(parsed, dict):
         return parsed, []
@@ -382,8 +353,6 @@ def _normalize_daily_skill_selection(parsed: dict[str, Any], *, action_name: str
     invalid_fields: list[str] = []
     if action_name == ACTION_DAILY_PULSE_V1:
         field = "focus_skill_id"
-    elif action_name == ACTION_DAILY_METACOG_V1:
-        field = "tomorrow_experiment_skill_id"
     else:
         return normalized, []
 
@@ -425,9 +394,7 @@ def _enqueue_self_experiment_candidate(
         }
     )
     payload = {**body, "provenance": provenance}
-    if action_name == ACTION_DAILY_METACOG_V1:
-        payload.setdefault("source", "daily_metacog_v1")
-    elif action_name == ACTION_DAILY_PULSE_V1:
+    if action_name == ACTION_DAILY_PULSE_V1:
         payload.setdefault("source", "daily_pulse_v1")
     payload.setdefault("source_ref", request_date)
     payload.setdefault("correlation_id", str(parent.correlation_id))
@@ -571,10 +538,6 @@ async def _rpc_request_with_retry(
 
 def _daily_pulse_dedupe_key(window: DailyWindow) -> str:
     return f"actions:daily_pulse:{window.request_date}:{settings.node_name}:{settings.actions_recipient_group}"
-
-
-def _daily_metacog_dedupe_key(window: DailyWindow) -> str:
-    return f"actions:daily_metacog:{window.request_date}:{settings.node_name}"
 
 
 def _daily_notify_request(
@@ -727,7 +690,7 @@ def daily_failure_notify_request(
     Durable and queryable in notify_requests (event_kind ``orion.daily.failed``);
     the error text is the step error cortex-exec returned (see _plan_failure_detail).
     """
-    label = "Daily Metacog" if action_name == "daily_metacog_v1" else "Daily Pulse"
+    label = "Daily Pulse"
     err = (error or "unknown")[:600]
     body = (
         f"Orion's {label} for {report_date} was not written. It failed {attempts} time(s) "
@@ -798,7 +761,7 @@ def _publish_daily_outputs(
     chat_message_accepted = None
     if settings.actions_async_messages_enabled and settings.actions_daily_async_messages_enabled:
         logger.info("daily_async_message_attempted action=%s correlation_id=%s", action_name, correlation_id)
-        chat_tags = ["actions", "daily", "pulse"] if action_name == ACTION_DAILY_PULSE_V1 else ["actions", "daily", "metacog"]
+        chat_tags = ["actions", "daily", "pulse"]
         chat_message_accepted = _send_orion_async_message(
             notify=notify,
             title=title,
@@ -1286,9 +1249,12 @@ async def lifespan(app: FastAPI):
     notify = NotifyClient(base_url=settings.notify_url, api_token=settings.notify_api_token, timeout=10)
     src = _source_ref()
     last_daily_run: dict[str, str] = {}
-    # Read-failure attempts per local date for the walkway journal (bounded
-    # retry; see walkway_forecast.run_walkway_tick).
+    # Read-failure attempts per night for the walkway journal (bounded retry; see
+    # walkway_forecast.run_walkway_tick). Failed composes are capped in
+    # daily_attempt_gate below, which survives a restart.
     walkway_read_attempts: dict[str, int] = {}
+    # Why each job of the open walkway night has no entry yet ({night: {kind: why}}).
+    walkway_open_reasons: dict[str, dict[str, str]] = {}
     last_skill_run_monotonic: float | None = None
     last_journal_run: str | None = None
     workflow_schedule_store = WorkflowScheduleStore(
@@ -1324,8 +1290,9 @@ async def lifespan(app: FastAPI):
         else:
             last_daily_run[_ck] = _cv
     cursor_keys_at_startup = frozenset(scheduler_cursor_store.all().keys())
-    # Bounded nightly retries for daily_pulse_v1 / daily_metacog_v1, persisted
-    # next to the scheduler cursors (app/daily_retry_gate.py).
+    # Bounded nightly retries for daily_pulse_v1 and for each
+    # walkway journal job, persisted next to the scheduler cursors
+    # (app/daily_retry_gate.py).
     daily_attempt_gate = DailyAttemptGate(
         state_path=scheduler_cursor_store.path.parent / DAILY_ATTEMPT_STATE_FILENAME,
     )
@@ -1415,14 +1382,12 @@ async def lifespan(app: FastAPI):
         sched_daily = tk == "daily_summary" and sk == "scheduler"
         if sched_daily:
             recall_profile = settings.actions_journal_scheduler_recall_profile
-        elif tk == "notify_summary":
-            recall_profile = settings.actions_journal_notify_recall_profile
         elif tk == "world_pulse_digest":
             recall_profile = settings.actions_journal_world_pulse_recall_profile
         else:
             recall_profile = settings.actions_recall_profile
 
-        if sched_daily or tk in {"notify_summary", "world_pulse_digest"}:
+        if sched_daily or tk == "world_pulse_digest":
             logger.info(
                 "journal_compose profile=%s trigger_kind=%s recall_enabled=true",
                 recall_profile,
@@ -1461,6 +1426,8 @@ async def lifespan(app: FastAPI):
         if not orch_payload.get("ok", False):
             raise RuntimeError(f"journal_compose_failed:{orch_payload.get('error') or orch_payload.get('status')}")
         draft = draft_from_cortex_result(orch_payload)
+        if not str(draft.body or "").strip():  # a blank entry would close the act as done, with no new try
+            raise RuntimeError("journal_compose_failed:empty_body")
         # Walkway entries may phrase the rollup, never invent numbers (walkway_forecast.py).
         draft, _walkway_unsupported = guard_walkway_draft(draft, trigger)
         write = build_write_payload(
@@ -1544,9 +1511,24 @@ async def lifespan(app: FastAPI):
         dedupe_key: str,
         reason: str | None = None,
     ) -> bool:
+        result = await _dispatch_journal_attempt(
+            parent, trigger=trigger, audit_action=audit_action, dedupe_key=dedupe_key, reason=reason
+        )
+        return result.completed
+
+    async def _dispatch_journal_attempt(
+        parent: BaseEnvelope,
+        *,
+        trigger,
+        audit_action: str,
+        dedupe_key: str,
+        reason: str | None = None,
+    ) -> DailyAttemptResult:
+        """``attempted`` is False only when no compose ran and no act opened (disabled, refused by
+        the self-monitor gate, cooling down). The walkway retry cap counts attempted failures only."""
         if not settings.actions_journaling_enabled:
             await _audit(parent, status="skipped", event_id=dedupe_key, action_name=audit_action, reason="journaling_disabled")
-            return False
+            return DailyAttemptResult(completed=False, attempted=False, failure_reason="journaling_disabled")
         gate_extra: dict = {}
         gate_probe = None
         gate = None
@@ -1559,7 +1541,7 @@ async def lifespan(app: FastAPI):
                 gate = None
             if gate is not None and not gate.admit:
                 await _audit_gate_refusal(parent, gate, dedupe_key=dedupe_key, audit_action=audit_action)
-                return False
+                return DailyAttemptResult(completed=False, attempted=False, failure_reason=TRACK_RECORD_FAILING_REASON)
             if gate is not None and gate.probe:
                 gate_probe = gate
                 gate_extra = {"self_monitor": gate.label(), "self_monitor_probe": True}
@@ -1567,7 +1549,7 @@ async def lifespan(app: FastAPI):
                 gate_extra = {"self_monitor": gate.label(), "self_monitor_same_job_retry": True}
         if not journal_deduper.try_acquire(dedupe_key):
             await _audit(parent, status="skipped", event_id=dedupe_key, action_name=audit_action, reason=reason or "journal_cooldown")
-            return False
+            return DailyAttemptResult(completed=False, attempted=False, failure_reason=reason or "journal_cooldown")
 
         acquired = False
         t0 = time.monotonic()
@@ -1586,6 +1568,9 @@ async def lifespan(app: FastAPI):
             component=f"{audit_action}.act",
             correlation_id=compose_corr or str(parent.correlation_id),
         )
+        # How whole a walkway grade's seed was, on the act's close whether it succeeds or fails.
+        seed_note = grade_seed_note(trigger)
+        seed_note = f" {seed_note}" if seed_note else ""
         try:
             await sem.acquire()
             acquired = True
@@ -1595,7 +1580,7 @@ async def lifespan(app: FastAPI):
                 # Another handler started this window's probe first: this attempt is refused.
                 _settle_shadow(jshadow, f"blocked:{TRACK_RECORD_FAILING_REASON}")
                 await _audit_gate_refusal(parent, gate_probe, dedupe_key=dedupe_key, audit_action=audit_action)
-                return False
+                return DailyAttemptResult(completed=False, attempted=False, failure_reason=TRACK_RECORD_FAILING_REASON)
             if gate is not None and gate_probe is None:
                 # Started: its next retry is the same job even before this act's row lands.
                 _journal_gate.note_job_started(gate.faculty, job_key, now=datetime.now(timezone.utc))
@@ -1606,7 +1591,7 @@ async def lifespan(app: FastAPI):
                 trigger=trigger,
                 compose_correlation_id=compose_corr,
             )
-            await jact.close(True, f"entry_id={result['write']['entry_id']} mode={result['draft']['mode']}")
+            await jact.close(True, f"entry_id={result['write']['entry_id']} mode={result['draft']['mode']}{seed_note}")
             # Notification dispatch (email/in-app) happens exactly once, from the
             # post-persist consumer (_handle_journal_created) after the SQL write is
             # confirmed -- see _dispatch_journal_notifications. This function only
@@ -1628,12 +1613,12 @@ async def lifespan(app: FastAPI):
                     **gate_extra,
                 },
             )
-            return True
+            return DailyAttemptResult(completed=True)
         except Exception as exc:
             dt_ms = int((time.monotonic() - t0) * 1000)
             _settle_shadow(jshadow, f"blocked:raised:{type(exc).__name__}")  # no-op once settled "ran"
             # Close first: a cancel during the audit await must not leave the act open.
-            await jact.close(False, f"raised:{type(exc).__name__}:{str(exc)[:200]}")
+            await jact.close(False, f"raised:{type(exc).__name__}:{str(exc)[:200]}{seed_note}")
             await _audit(
                 parent,
                 status="failed",
@@ -1643,7 +1628,7 @@ async def lifespan(app: FastAPI):
                 extra={"duration_ms": dt_ms, **gate_extra},
             )
             logger.exception("Journal dispatch failed action=%s corr=%s", audit_action, parent.correlation_id)
-            return False
+            return DailyAttemptResult(completed=False, attempted=True, failure_reason=f"{type(exc).__name__}:{exc}")
         except BaseException as exc:  # cancellation: close at 0, then re-raise
             _settle_shadow(jshadow, f"blocked:raised:{type(exc).__name__}")  # no-op once settled "ran"
             await jact.close(False, f"raised:{type(exc).__name__}")
@@ -1670,20 +1655,9 @@ async def lifespan(app: FastAPI):
         t0 = time.monotonic()
         acquired = False
         outcome = DailyAttemptResult(completed=False, attempted=True, failure_reason="daily_execute_no_outcome")
-        # Only daily_metacog_v1 is an act family (A5 verb map); daily_pulse_v1 opens nothing.
-        dact = act_emit.ActTrace(
-            _act_publish if action_name == ACTION_DAILY_METACOG_V1 else None,
-            act_emit.daily_metacog_act(
-                dedupe_key, str(parent.correlation_id),
-                horizon=act_emit.daily_metacog_horizon_sec(settings.actions_exec_timeout_seconds),
-            ),
-            component="daily_metacog.act",
-            correlation_id=str(parent.correlation_id),
-        )
         try:
             await sem.acquire()
             acquired = True
-            await dact.open()
             await _audit(parent, status="started", event_id=dedupe_key, action_name=action_name)
             context = {
                 "request_date": window.request_date,
@@ -1694,7 +1668,7 @@ async def lifespan(app: FastAPI):
                 "recipient_group": settings.actions_recipient_group,
                 "session_id": settings.actions_session_id,
                 "trace_id": str(parent.correlation_id),
-                **_daily_skills_catalog_context(action_name),
+                **_daily_skills_catalog_context(),
             }
             parse_retry_used = False
             skill_validation_retry_used = False
@@ -1731,7 +1705,6 @@ async def lifespan(app: FastAPI):
 
                 try:
                     parsed = _json_loads_strict(final_text)
-                    parsed = _clamp_daily_metacog_payload(parsed, action_name=action_name)
                     parsed, invalid_skill_fields = _normalize_daily_skill_selection(parsed, action_name=action_name)
                     if invalid_skill_fields and attempt == 1:
                         skill_validation_retry_used = True
@@ -1762,36 +1735,14 @@ async def lifespan(app: FastAPI):
             if parsed is None:
                 raise RuntimeError("daily_json_parse_unavailable")
 
-            if action_name == ACTION_DAILY_PULSE_V1:
-                model = DailyPulseV1.model_validate(parsed)
-                event_kind = "orion.daily.pulse"
-                title = "Orion — Daily Pulse"
-            else:
-                model = DailyMetacogV1.model_validate(parsed)
-                event_kind = "orion.daily.metacog"
-                title = "Orion — Daily Metacog"
+            model = DailyPulseV1.model_validate(parsed)
+            event_kind = "orion.daily.pulse"
+            title = "Orion — Daily Pulse"
 
             model_payload = model.model_dump(mode="json")
             if action_name == ACTION_DAILY_PULSE_V1 and model.focus_skill_id:
                 _enqueue_self_experiment(
                     skill_id=model.focus_skill_id,
-                    action_name=action_name,
-                    parent=parent,
-                    request_date=window.request_date,
-                )
-            if action_name == ACTION_DAILY_METACOG_V1 and model.tomorrow_experiment_skill_id:
-                _enqueue_self_experiment(
-                    skill_id=model.tomorrow_experiment_skill_id,
-                    action_name=action_name,
-                    parent=parent,
-                    request_date=window.request_date,
-                )
-            elif action_name == ACTION_DAILY_METACOG_V1 and model.tomorrow_experiment:
-                _enqueue_self_experiment_candidate(
-                    body={
-                        "experiment_type": "manual_review_candidate",
-                        "question": model.tomorrow_experiment,
-                    },
                     action_name=action_name,
                     parent=parent,
                     request_date=window.request_date,
@@ -1843,7 +1794,6 @@ async def lifespan(app: FastAPI):
 
             if generic_ok and chat_ok:
                 deduper.mark_done(dedupe_key)
-                await dact.close(True, f"delivered duration_ms={dt_ms}")
                 await _audit(parent, status="completed", event_id=dedupe_key, action_name=action_name, extra=extra)
                 outcome = DailyAttemptResult(completed=True)
             else:
@@ -1853,13 +1803,11 @@ async def lifespan(app: FastAPI):
                 elif chat_message_accepted and not chat_message_accepted.ok:
                     reason = chat_message_accepted.detail
                 outcome = DailyAttemptResult(completed=False, failure_reason=f"notify_failed:{reason or 'unknown'}")
-                await dact.close(False, f"notify_failed:{reason or 'unknown'}")
                 await _audit(parent, status="failed", event_id=dedupe_key, action_name=action_name, reason=reason, extra=extra)
 
         except Exception as exc:
             dt_ms = int((time.monotonic() - t0) * 1000)
             outcome = DailyAttemptResult(completed=False, failure_reason=str(exc) or exc.__class__.__name__)
-            await dact.close(False, f"raised:{type(exc).__name__}:{str(exc)[:200]}")
             await _audit(
                 parent,
                 status="failed",
@@ -1869,9 +1817,6 @@ async def lifespan(app: FastAPI):
                 extra={"duration_ms": dt_ms},
             )
             logger.exception("Daily action failed action=%s dedupe=%s", action_name, dedupe_key)
-        except BaseException as exc:  # cancellation: close at 0, then re-raise
-            await dact.close(False, f"raised:{type(exc).__name__}")
-            raise
         finally:
             if acquired:
                 sem.release()
@@ -1948,7 +1893,7 @@ async def lifespan(app: FastAPI):
         payload = env.payload if isinstance(env.payload, dict) else {}
         override_date = payload.get("date") if isinstance(payload.get("date"), str) else settings.actions_daily_run_once_date
         window = build_daily_window(tz_name=settings.actions_daily_timezone, override_date=override_date)
-        dedupe_key = _daily_pulse_dedupe_key(window) if action_name == ACTION_DAILY_PULSE_V1 else _daily_metacog_dedupe_key(window)
+        dedupe_key = _daily_pulse_dedupe_key(window)
         ok = (await _execute_daily(env, action_name=action_name, window=window, dedupe_key=dedupe_key)).completed
         if ok:
             tz = ZoneInfo(settings.actions_daily_timezone)
@@ -1987,20 +1932,9 @@ async def lifespan(app: FastAPI):
             dedupe_key=cooldown_key_for_trigger(trigger),
         )
 
-    async def _handle_journal_notify(env: BaseEnvelope) -> None:
-        try:
-            record = NotificationRecord.model_validate(env.payload)
-        except Exception:
-            return
-        if record.event_kind != "orion.digest.daily":
-            return
-        trigger = build_notify_summary_trigger(record)
-        await _dispatch_journal(
-            env,
-            trigger=trigger,
-            audit_action="journal.notify_summary",
-            dedupe_key=cooldown_key_for_trigger(trigger),
-        )
+    # The notify_summary journal (one journal entry per "Orion Daily Digest" email) is retired with that
+    # email (2026-11-16, integration patch 4): orion-notify-digest is deleted, so no orion.digest.daily
+    # record is ever published again. The daily organ roundup in the day letter carries those counts.
 
     async def _handle_world_pulse_run_result_journal(env: BaseEnvelope) -> bool:
         # Submitted as an admitted journal.compose durable run (GPU pool hold, restart-durable,
@@ -2247,14 +2181,8 @@ async def lifespan(app: FastAPI):
         if kind == "orion.actions.trigger.daily_pulse.v1":
             await _handle_manual_daily(env, action_name=ACTION_DAILY_PULSE_V1)
             return
-        if kind == "orion.actions.trigger.daily_metacog.v1":
-            await _handle_manual_daily(env, action_name=ACTION_DAILY_METACOG_V1)
-            return
         if kind == "orion.actions.trigger.journal.v1":
             await _handle_journal_manual(env)
-            return
-        if kind == "notify.notification.request.v1":
-            await _handle_journal_notify(env)
             return
         if kind == "world.pulse.run.result.v1":
             if await _handle_world_pulse_run_result_journal(env):
@@ -2301,6 +2229,11 @@ async def lifespan(app: FastAPI):
     # Last outcome logged per job, so the per-tick INFO log fires on change only.
     daily_tick_last_logged: dict[str, tuple[str, str]] = {}
 
+    _rest = RestReader()
+
+    async def _llm_resting() -> bool:
+        return LLM_HOST in await _rest.refresh(lambda: hunter.bus.redis)
+
     async def _scheduled_daily_tick(
         *,
         action_name: str,
@@ -2309,7 +2242,7 @@ async def lifespan(app: FastAPI):
         now_utc: datetime,
         forced_date: str | None,
     ) -> str:
-        """Scheduled daily_pulse_v1 / daily_metacog_v1 run, with bounded retries.
+        """Scheduled daily_pulse_v1 run, with bounded retries.
 
         Retry policy by failure class lives in app/daily_retry_gate.py. After the
         last allowed failure for a date: one audit row (status=gave_up), one
@@ -2317,14 +2250,9 @@ async def lifespan(app: FastAPI):
         only set on success.
         """
         window = build_daily_window(now_utc=now_utc, tz_name=settings.actions_daily_timezone, override_date=forced_date)
-        key = _daily_pulse_dedupe_key(window) if action_name == ACTION_DAILY_PULSE_V1 else _daily_metacog_dedupe_key(window)
-        trigger_kind = (
-            "orion.actions.trigger.daily_pulse.v1"
-            if action_name == ACTION_DAILY_PULSE_V1
-            else "orion.actions.trigger.daily_metacog.v1"
-        )
+        key = _daily_pulse_dedupe_key(window)
         env = BaseEnvelope(
-            kind=trigger_kind,
+            kind="orion.actions.trigger.daily_pulse.v1",
             source=src,
             correlation_id=str(uuid4()),
             payload={"date": window.request_date},
@@ -2399,6 +2327,7 @@ async def lifespan(app: FastAPI):
             execute=_execute,
             on_completed=_on_completed,
             on_gave_up=_on_gave_up,
+            resting=_llm_resting,
         )
         if outcome != "not_due":
             state = (local_date, outcome)
@@ -2415,6 +2344,104 @@ async def lifespan(app: FastAPI):
         return outcome
 
     app.state.scheduled_daily_tick = _scheduled_daily_tick
+
+    async def _walkway_journal_tick(*, now_utc: datetime) -> str:
+        """One scheduler pass for the nightly walkway journal. Returns run_walkway_schedule's word."""
+        if not (settings.actions_walkway_forecast_enabled and settings.actions_journaling_enabled):
+            return "disabled"
+        # Nightly: the walkway day rollup (plus week on Sunday, month on its last day), grade the
+        # day's expectations, then forecast the next day's (app/walkway_forecast.py). Never an entry
+        # about nothing. A failed compose is retried at most 4 times a night per job (#3384). A
+        # night still open at local midnight keeps going (#3385). Own try so a failure cannot cost
+        # the daily journal that runs after it.
+        walkway_corr = str(uuid4())
+
+        def _walkway_env(payload: dict[str, Any]) -> BaseEnvelope:
+            return BaseEnvelope(
+                kind="orion.actions.trigger.journal.v1",
+                source=src,
+                correlation_id=walkway_corr,
+                payload=payload,
+            )
+
+        async def _walkway_collect(night):
+            return await collect_walkway_jobs(
+                dsn=settings.postgres_uri,
+                stream_id=settings.actions_walkway_stream_id,
+                tz_name=settings.actions_daily_timezone,
+                now_utc=now_utc,
+                min_support_days=settings.actions_walkway_forecast_min_support_days,
+                node=settings.node_name,
+                night=night,
+                last_read_try=walkway_read_attempts.get(night.isoformat(), 0) >= WALKWAY_MAX_READ_ATTEMPTS - 1,
+            )
+
+        async def _walkway_dispatch(job) -> DailyAttemptResult:
+            return await _dispatch_journal_attempt(
+                _walkway_env(job.trigger.model_dump(mode="json")),
+                trigger=job.trigger,
+                audit_action=job.audit_action,
+                dedupe_key=job.dedupe_key,
+            )
+
+        def _walkway_mark(kind: str, local_date: str) -> None:
+            last_daily_run[kind] = local_date
+            scheduler_cursor_store.set_last_completed(kind, local_date)
+
+        async def _walkway_record(rec: dict[str, Any]) -> None:
+            # One "entry landed: yes or no" per night per job. The audit
+            # rail has no durable reader, so the same record is also a
+            # log line and a line in a file beside the cursors.
+            logger.info("walkway_night_record %s", json.dumps(rec, sort_keys=True))
+            try:
+                with (scheduler_cursor_store.path.parent / NIGHT_RECORDS_FILENAME).open("a") as fh:
+                    fh.write(json.dumps({**rec, "recorded_at": datetime.now(timezone.utc).isoformat()}, sort_keys=True) + "\n")
+            except Exception:
+                logger.warning("walkway_night_record_file_failed", exc_info=True)
+            await _audit(
+                _walkway_env(rec),
+                status="landed" if rec["landed"] else "not_landed",
+                event_id=f"walkway_night:{rec['kind']}:{settings.actions_walkway_stream_id}:{rec['night']}:{settings.node_name}",
+                action_name=NIGHT_RECORD_ACTION,
+                reason=rec["reason"],
+                extra={"night": rec["night"], "trigger_kind": rec["kind"], "landed": rec["landed"],
+                       "failed_attempts": rec["failed_attempts"]},
+            )
+
+        def _walkway_close(local_date: str, clean: bool) -> None:
+            last_daily_run[SCHEDULER_CURSOR_WALKWAY_KEY] = local_date
+            scheduler_cursor_store.set_last_completed(SCHEDULER_CURSOR_WALKWAY_KEY, local_date)
+            if clean:
+                _scheduler_daily_structured_log(
+                    job_key=SCHEDULER_CURSOR_WALKWAY_KEY,
+                    local_date=local_date,
+                    correlation_id=walkway_corr,
+                    restart_dedupe_source="durable" if SCHEDULER_CURSOR_WALKWAY_KEY in cursor_keys_at_startup else "memory",
+                )
+
+        try:
+            return await run_walkway_schedule(
+                now_utc=now_utc,
+                tz_name=settings.actions_daily_timezone,
+                hour_local=settings.actions_walkway_forecast_hour_local,
+                minute_local=settings.actions_walkway_forecast_minute_local,
+                night_closed_on=last_daily_run.get(SCHEDULER_CURSOR_WALKWAY_KEY),
+                collect=_walkway_collect,
+                dispatch=_walkway_dispatch,
+                job_done_on=last_daily_run.get,
+                mark_job_done=_walkway_mark,
+                read_attempts=walkway_read_attempts,
+                gate=daily_attempt_gate,
+                clock=time.time,
+                record=_walkway_record,
+                close_night=_walkway_close,
+                open_reasons=walkway_open_reasons,
+            )
+        except Exception:
+            logger.exception("walkway_journal_schedule_failed")
+            return "error"
+
+    app.state.walkway_journal_tick = _walkway_journal_tick
 
     async def _scheduler_loop() -> None:
         nonlocal last_skill_run_monotonic, last_journal_run
@@ -2573,93 +2600,7 @@ async def lifespan(app: FastAPI):
                         else:
                             deduper.release(dedupe_key)
 
-                meta_should_run, meta_local_date = should_run_daily(
-                    now_utc=now_utc,
-                    tz_name=settings.actions_daily_timezone,
-                    hour_local=settings.actions_daily_metacog_hour_local,
-                    minute_local=settings.actions_daily_metacog_minute_local,
-                    last_ran_date=last_daily_run.get(ACTION_DAILY_METACOG_V1),
-                )
-                await _scheduled_daily_tick(
-                    action_name=ACTION_DAILY_METACOG_V1,
-                    due=settings.actions_daily_metacog_enabled and (
-                        meta_should_run or (settings.actions_daily_run_on_startup and ACTION_DAILY_METACOG_V1 not in last_daily_run)
-                    ),
-                    local_date=meta_local_date,
-                    now_utc=now_utc,
-                    forced_date=forced_date,
-                )
-
-                walkway_should_run, walkway_local_date = should_run_daily(
-                    now_utc=now_utc,
-                    tz_name=settings.actions_daily_timezone,
-                    hour_local=settings.actions_walkway_forecast_hour_local,
-                    minute_local=settings.actions_walkway_forecast_minute_local,
-                    last_ran_date=last_daily_run.get(SCHEDULER_CURSOR_WALKWAY_KEY),
-                )
-                if (
-                    settings.actions_walkway_forecast_enabled
-                    and settings.actions_journaling_enabled
-                    and walkway_should_run
-                ):
-                    # Nightly: today's walkway day rollup (plus week on Sunday,
-                    # month on its last day), grade today's expectations, then
-                    # forecast tomorrow's (app/walkway_forecast.py). Never an
-                    # entry about nothing. Own try so a read
-                    # failure cannot cost the daily journal below it.
-                    walkway_corr = str(uuid4())
-
-                    async def _walkway_collect():
-                        return await collect_walkway_jobs(
-                            dsn=settings.postgres_uri,
-                            stream_id=settings.actions_walkway_stream_id,
-                            tz_name=settings.actions_daily_timezone,
-                            now_utc=now_utc,
-                            min_support_days=settings.actions_walkway_forecast_min_support_days,
-                            node=settings.node_name,
-                        )
-
-                    async def _walkway_dispatch(job) -> bool:
-                        walkway_env = BaseEnvelope(
-                            kind="orion.actions.trigger.journal.v1",
-                            source=src,
-                            correlation_id=walkway_corr,
-                            payload=job.trigger.model_dump(mode="json"),
-                        )
-                        return await _dispatch_journal(
-                            walkway_env,
-                            trigger=job.trigger,
-                            audit_action=job.audit_action,
-                            dedupe_key=job.dedupe_key,
-                        )
-
-                    def _walkway_mark(kind: str, local_date: str) -> None:
-                        last_daily_run[kind] = local_date
-                        scheduler_cursor_store.set_last_completed(kind, local_date)
-
-                    walkway_ok, walkway_skips = await run_walkway_tick(
-                        collect=_walkway_collect,
-                        dispatch=_walkway_dispatch,
-                        job_done_on=last_daily_run.get,
-                        mark_job_done=_walkway_mark,
-                        local_date=walkway_local_date,
-                        read_attempts=walkway_read_attempts,
-                    )
-                    logger.info(
-                        "walkway_journal_tick date=%s complete=%s skips=%s",
-                        walkway_local_date,
-                        walkway_ok,
-                        ",".join(walkway_skips) or "none",
-                    )
-                    if walkway_ok:
-                        last_daily_run[SCHEDULER_CURSOR_WALKWAY_KEY] = walkway_local_date
-                        scheduler_cursor_store.set_last_completed(SCHEDULER_CURSOR_WALKWAY_KEY, walkway_local_date)
-                        _scheduler_daily_structured_log(
-                            job_key=SCHEDULER_CURSOR_WALKWAY_KEY,
-                            local_date=walkway_local_date,
-                            correlation_id=walkway_corr,
-                            restart_dedupe_source="durable" if SCHEDULER_CURSOR_WALKWAY_KEY in cursor_keys_at_startup else "memory",
-                        )
+                await _walkway_journal_tick(now_utc=now_utc)
 
                 journal_should_run, journal_local_date = should_run_daily(
                     now_utc=now_utc,

@@ -8,6 +8,7 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 from orion.core.bus.bus_schemas import Envelope, ServiceRef
 from orion.schemas.metacognitive_trace import MetacognitiveTraceV1
+from orion.schemas.said import Door, SaidV1, SpeakerBasis
 
 CHAT_HISTORY_MESSAGE_KIND = "chat.history.message.v1"
 CHAT_HISTORY_TURN_KIND = "chat.history"
@@ -35,6 +36,8 @@ class ChatHistoryMessageV1(BaseModel):
         default=None, validation_alias=AliasChoices("session_id", "conversation_id")
     )
     role: ChatRole = Field(default="user")
+    # A display name for this one line ("user", "Orion", "Claude"), not who spoke the turn: that is ``said`` here and
+    # ChatHistoryTurnV1.speaker.
     speaker: Optional[str] = Field(
         default=None, validation_alias=AliasChoices("speaker", "user", "author")
     )
@@ -50,6 +53,15 @@ class ChatHistoryMessageV1(BaseModel):
     memory_tier: Optional[MemoryTier] = None
     memory_reason: Optional[str] = None
     client_meta: Optional[Dict[str, Any]] = None
+    # On a person's line: who spoke, how we know, which door. The turn event says it too, but a turn that fails, and
+    # Juniper's mirror, never send one, and a row without a speaker reads as Juniper's.
+    said: Optional[SaidV1] = None
+    # Which durable run wrote this reply, and on which attempt (issue #5683). None: live chat wrote it.
+    # orion-sql-writer refuses to replace a saved reply that another writer produced.
+    reply_run_id: Optional[str] = None
+    reply_attempt: Optional[int] = None
+    # The attempt itself: harness_turn_trace.correlation_id (issue #5655). None: the turn id is the message id.
+    reply_turn_id: Optional[str] = None
 
     def to_document(
         self,
@@ -147,7 +159,29 @@ class ChatHistoryTurnV1(BaseModel):
     memory_status: Optional[MemoryStatus] = None
     memory_tier: Optional[MemoryTier] = None
     memory_reason: Optional[str] = None
+    # Written by Hub only.
     client_meta: Optional[Dict[str, Any]] = None
+    # Issue #5034 (explore-talk spec): on a car-session turn row, how the
+    # spoken line entered -- the quiet clock (car_clock), Juniper's voice at
+    # the car (car_voice), or text she typed (typed). None = a lane that does
+    # not stamp (a browser-mic turn, the HTTP fallback, a retro guest) or any
+    # row written before this column existed. This is the durable half of "a
+    # Hub log line is not storage": without it a car turn is indistinguishable
+    # from a laptop turn after the fact.
+    turn_origin: Optional[str] = Field(
+        default=None,
+        description="car_clock | car_voice | typed; None when the lane does not stamp",
+    )
+    # Who spoke `prompt`, how we know, and through which door (orion/schemas/said.py). None: not recorded.
+    speaker: Optional[str] = None
+    speaker_basis: Optional[SpeakerBasis] = None
+    door: Optional[Door] = None
+    # Which durable run wrote this reply, and on which attempt (issue #5683). None: live chat wrote it.
+    # orion-sql-writer refuses to replace a saved reply that another writer produced.
+    reply_run_id: Optional[str] = None
+    reply_attempt: Optional[int] = None
+    # The attempt itself: harness_turn_trace.correlation_id (issue #5655). None: the turn id is the message id.
+    reply_turn_id: Optional[str] = None
 
 
 class ChatHistoryTurnEnvelope(Envelope[ChatHistoryTurnV1]):

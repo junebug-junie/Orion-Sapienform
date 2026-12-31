@@ -66,8 +66,11 @@ def capabilities() -> CapabilitiesResponse:
         llm_enabled=settings.topic_foundry_llm_enable,
         llm_transport=llm_transport,
         llm_bus_route=settings.topic_foundry_llm_bus_route,
-        llm_intake_channel=settings.topic_foundry_llm_intake_channel if llm_transport == "bus" else None,
-        llm_reply_prefix=settings.topic_foundry_llm_reply_prefix if llm_transport == "bus" else None,
+        # The client no longer calls the gateway. These field names are the old
+        # gateway intake. Hub does not read them. Leaving the cortex channel
+        # here would make a gateway-caller census count foundry as still direct.
+        llm_intake_channel=None,
+        llm_reply_prefix=None,
         segmentation_modes_supported=segmentation_modes,
         enricher_modes_supported=enricher_modes,
         defaults=defaults,

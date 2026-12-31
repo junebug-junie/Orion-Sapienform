@@ -53,6 +53,14 @@ def _stored_fingerprint(cur: Any, name: str) -> str | None:
     return str(row[0]) if row and row[0] else None
 
 
+def _can_create_in_schema(cur: Any) -> bool:
+    cur.execute("SELECT has_schema_privilege(current_user, current_schema(), 'CREATE')")
+    row = cur.fetchone()
+    if not row or row[0] is None:
+        return True
+    return bool(row[0])
+
+
 def apply_schema_file_once(
     dsn: str,
     *,
@@ -65,7 +73,10 @@ def apply_schema_file_once(
 ) -> bool:
     """Apply ``sql`` unless its fingerprint is already recorded.
 
-    Returns True when the DDL ran, False when it was skipped as current.
+    Returns True when the DDL ran, False when it was skipped (either because
+    the recorded fingerprint already matches, or because ``force`` is False and
+    the connecting role lacks CREATE on the current schema so boot DDL would
+    always fail — see issue #5505).
     Raises whatever the DDL raises (e.g. ``LockNotAvailable``); the
     fingerprint is written only after the whole file succeeded, so a failed
     or partial apply is retried on the next call.
@@ -75,8 +86,17 @@ def apply_schema_file_once(
     with connect(dsn, options=options) as conn:
         conn.autocommit = True
         with conn.cursor() as cur:
-            if not force and _stored_fingerprint(cur, name) == fingerprint:
+            stored = None if force else _stored_fingerprint(cur, name)
+            if not force and stored == fingerprint:
                 logger.info("schema_apply_skipped name=%s reason=fingerprint_current sha256=%s", name, fingerprint[:12])
+                return False
+            if not force and not _can_create_in_schema(cur):
+                logger.warning(
+                    "schema_apply_skipped name=%s reason=no_create_privilege stored=%s expected=%s",
+                    name,
+                    stored[:12] if stored else "none",
+                    fingerprint[:12],
+                )
                 return False
             cur.execute(sql)
             cur.execute(_CREATE_FINGERPRINT_TABLE)

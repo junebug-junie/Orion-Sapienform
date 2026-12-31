@@ -16,7 +16,6 @@ a test pins the worst case.
 from __future__ import annotations
 
 import json
-from collections import Counter
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -31,8 +30,10 @@ from orion.orion_day.letter_parts import (
     split_carry,
     split_note,
 )
+from orion.dig.day_letter import under_mark
+from orion.orion_day.pursuit_day import letter_mark
 from orion.schemas.introspect import IntrospectItemV1, clip_json_text
-from orion.schemas.orion_day import OrionDayLetterV1
+from orion.schemas.orion_day import OrionDayCorrectionV1, OrionDayLetterV1
 from orion.temporal_self.citations import check_arc_citations
 
 DAY_EXAMPLES_SHOWN = 2
@@ -89,6 +90,12 @@ def fit_list(entries: list[dict[str, Any]], budget: int) -> tuple[list[dict[str,
 def _first_line(text: str, cap: int = OUTLINE_LINE_CHARS) -> str:
     squashed = " ".join((text or "").split())
     return squashed if len(squashed) <= cap else squashed[: cap - 1].rstrip() + "…"
+
+
+def _with_mark(letter: OrionDayLetterV1, text: str) -> str:
+    """The letter's words, under the harness's outside-content mark when a marked pursuit was in what
+    it was written from."""
+    return under_mark(text, letter_mark(letter.material))
 
 
 def part_name(part: LetterPart) -> str:
@@ -148,7 +155,7 @@ def part_item(
     letter: OrionDayLetterV1, part: LetterPart, *, full: bool, n_items: int = 1,
     extra: Optional[dict[str, Any]] = None,
 ) -> IntrospectItemV1:
-    """One numbered note paragraph or carry item, its exact words first.
+    """One numbered note paragraph or carry item: its exact words, under the mark when the letter has one.
 
     ``full`` (one part by index) gets the large budget; otherwise ``n_items`` parts share
     the MANY_* budgets evenly.
@@ -157,7 +164,7 @@ def part_item(
     n = max(n_items, 1)
     text_budget = ONE_TEXT_JSON_BUDGET if full else MANY_TEXT_JSON_BUDGET // n
     extra_budget = ONE_EXTRA_JSON_BUDGET if full else MANY_EXTRA_JSON_BUDGET // n
-    text, truncated = clip_json_text(part.text, text_budget)
+    text, truncated = clip_json_text(_with_mark(letter, part.text), text_budget)
     fields: dict[str, Any] = {"letter_date": date, "part": part_name(part), "index": part.index}
     if part.kind == "paragraph":
         fields.update(claim_check_extra(part.text, letter, extra_budget))
@@ -187,20 +194,19 @@ def outline_items(
     paragraphs = [p for p in note if p.kind == "paragraph"]
     items_ = [p for p in carry if p.kind == "carry"]
     note_text, note_cut = clip_json_text(
-        "\n".join(f"¶{p.index} {_first_line(p.text)}" for p in paragraphs), OUTLINE_JSON_BUDGET,
+        _with_mark(letter, "\n".join(f"¶{p.index} {_first_line(p.text)}" for p in paragraphs)), OUTLINE_JSON_BUDGET,
     )
     carry_text, carry_cut = clip_json_text(
-        "\n".join(f"carry {p.index}: {_first_line(p.text.splitlines()[0] if p.text else '')}" for p in items_),
+        _with_mark(letter, "\n".join(f"carry {p.index}: {_first_line(p.text.splitlines()[0] if p.text else '')}" for p in items_)),
         OUTLINE_JSON_BUDGET,
     )
     cites = [c for p in items_ for c in resolve_citations(p.text, letter.material)]
     unresolved = [c.ref for c in cites if not c.resolved]
     counts = section_counts(letter)
     m = letter.material
-    themes = Counter(c.theme_key for c in m.reverie_chains if c.theme_key)
     counts_text, counts_cut = clip_json_text(
         "\n".join(f"{name}: {n} record(s)" for name, n in counts.items())
-        + f"\nreverie chains: {len(m.reverie_chains)} ({len(themes)} themes)",
+        + f"\nreverie questions: {len(m.reverie_questions)}",
         OUTLINE_JSON_BUDGET,
     )
     return [
@@ -222,7 +228,7 @@ def outline_items(
             id=f"{date} sections", occurred_at=when, kind=RECORD_KIND, epistemic_status="record",
             text=counts_text, truncated=counts_cut,
             extra={"letter_date": date, "part": "section", "section_counts": counts,
-                   "reverie_chains": len(m.reverie_chains), "reverie_themes": len(themes),
+                   "reverie_questions": len(m.reverie_questions),
                    "emailed": letter.emailed_at is not None},
         ),
     ]
@@ -249,7 +255,10 @@ def section_item(
     return IntrospectItemV1(
         id=ref, occurred_at=_record_clock(record, _aware(letter.window_end)), kind=RECORD_KIND,
         epistemic_status=status, text=text, truncated=truncated,
-        extra={"letter_date": letter.letter_date.isoformat(), "section": section, "ref": ref},
+        extra={"letter_date": letter.letter_date.isoformat(), "section": section, "ref": ref,
+               # Corrections sit with the conversations, but Orion may have recorded one alone.
+               **({"agreed_with_juniper": not OrionDayCorrectionV1.model_validate(record).recorded_alone}
+                  if ref.startswith("correction:") else {})},
     )
 
 

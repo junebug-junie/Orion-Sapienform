@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import subprocess
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -46,11 +47,19 @@ def town(tmp_path):
     return svc
 
 
-def _run(svc: Path, tmp_path: Path, script: str = "pre_rebuild.sh") -> subprocess.CompletedProcess:
+def _marker(tmp_path: Path, hours_old: float = 1, text: str | None = None) -> Path:
+    taken = datetime.now(timezone.utc) - timedelta(hours=hours_old)
+    path = tmp_path / "backup-checked.txt"
+    path.write_text(text if text is not None else f"{taken:%Y-%m-%dT%H:%M:%SZ} /backups/one\n")
+    return path
+
+
+def _run(svc: Path, tmp_path: Path, script: str = "pre_rebuild.sh", marker: Path | None = None) -> subprocess.CompletedProcess:
     env = os.environ.copy()
     env.pop("AITOWN_ALLOW_EXAMPLE_CARDS", None)
     env.update(
         AITOWN_BACKUP_ROOT=str(tmp_path / "backups"),
+        AITOWN_TEST_BACKUP_MARKER=str(marker or _marker(tmp_path)),
         # Records each convex call with its cwd, and whether the sim overlay
         # was already in place (codegen must see the patched tree).
         AITOWN_TEST_CONVEX=(
@@ -105,6 +114,28 @@ def test_rebuilds_a_hand_edited_tree_to_the_fresh_chain(town, tmp_path):
     assert _calls(tmp_path) == ["backend-up", f"{up} sim=yes codegen --typecheck disable"] * 2
 
 
+@pytest.mark.parametrize("hours_old, text", [(25, None), (-1, None), (0, ""), (0, "yesterday /backups/one\n"), (None, None)])
+def test_refuses_without_a_fresh_checked_backup(tmp_path, hours_old, text):
+    """Runs without the upstream clone: the check comes before anything is touched."""
+    svc = tmp_path / "orion-ai-town"
+    shutil.copytree(_SERVICE / "scripts", svc / "scripts")
+    (svc / "upstream" / ".git").mkdir(parents=True)
+    marker = tmp_path / "absent" if hours_old is None else _marker(tmp_path, hours_old, text)
+    run = _run(svc, tmp_path, marker=marker)
+    assert run.returncode == 1
+    assert "orion_backup_ai_town.py" in run.stderr and "town_cards" not in run.stderr
+    assert not (tmp_path / "backups").exists() and _calls(tmp_path) == []
+
+
+def test_a_copy_23_hours_old_passes_the_backup_check(tmp_path):
+    svc = tmp_path / "orion-ai-town"
+    shutil.copytree(_SERVICE / "scripts", svc / "scripts")
+    (svc / "upstream" / ".git").mkdir(parents=True)
+    run = _run(svc, tmp_path, marker=_marker(tmp_path, 23))
+    assert "pre_rebuild: town backup from" in run.stdout
+    assert "town_cards.local.yaml missing" in run.stderr  # stopped by the next check, not this one
+
+
 def test_refuses_without_local_cards(town, tmp_path):
     (town / "cards" / "town_cards.local.yaml").unlink()
     run = _run(town, tmp_path)
@@ -145,7 +176,8 @@ def test_seed_render_failure_leaves_no_example_seed(town, tmp_path):
 def test_codegen_failure_fails_pre_rebuild(town, tmp_path):
     env = os.environ.copy()
     env.update(
-        AITOWN_BACKUP_ROOT=str(tmp_path / "backups"), AITOWN_TEST_BACKEND_UP="true", AITOWN_TEST_CONVEX="exit 4"
+        AITOWN_BACKUP_ROOT=str(tmp_path / "backups"), AITOWN_TEST_BACKUP_MARKER=str(_marker(tmp_path)),
+        AITOWN_TEST_BACKEND_UP="true", AITOWN_TEST_CONVEX="exit 4"
     )
     run = subprocess.run(["bash", str(town / "scripts" / "pre_rebuild.sh")], env=env, capture_output=True, text=True)
     assert run.returncode == 4

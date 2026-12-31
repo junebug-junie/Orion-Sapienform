@@ -9,7 +9,7 @@ from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_service_chassis import ChassisConfig, HeartbeatOnly
 
 from .settings import Settings, get_settings
-from .worker import run_consumer
+from .worker import run_consumer, seed_claude_limit_memory
 
 logger = logging.getLogger("orion-curiosity-peer")
 
@@ -64,6 +64,15 @@ async def main_async() -> None:
         await stop.wait()
         return
 
+    # Restart must not forget a fresh "you've hit your limit" (#3655).
+    # Bounded: a hung graph host must not block heartbeat and consumers.
+    try:
+        await asyncio.wait_for(
+            asyncio.to_thread(seed_claude_limit_memory, settings), timeout=10.0
+        )
+    except asyncio.TimeoutError:
+        logger.warning("curiosity_peer_limit_seed_skipped reason=timeout")
+
     heartbeat = build_heartbeat_chassis(settings)
     if settings.ORION_BUS_ENABLED:
         await heartbeat.start_background()
@@ -77,9 +86,10 @@ async def main_async() -> None:
         if settings.ORION_BUS_ENABLED:
             await bus.connect()
             logger.info(
-                "curiosity_peer_listening channel=%s model=%s",
+                "curiosity_peer_listening channel=%s peer=claude_room "
+                "claude_meter_root=%s",
                 settings.CHANNEL_HELP_REQUEST,
-                settings.CURIOSITY_PEER_MODEL,
+                settings.CURIOSITY_PEER_CLAUDE_PROJECTS_PATH,
             )
             await run_consumer(settings, bus, stop)
         else:

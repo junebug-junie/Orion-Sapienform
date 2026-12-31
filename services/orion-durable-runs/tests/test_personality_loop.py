@@ -26,6 +26,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO_ROOT), str(SERVICE_ROOT)]
 
+from orion.durable_runs.open_run_store import MemoryOpenRunStore  # noqa: E402
 from orion.personality.graph import Node, choice_direction  # noqa: E402
 from orion.personality.situation import SituationInputs  # noqa: E402
 from orion.schemas.personality import ChoiceOptionV1, PersonalityChoiceV1  # noqa: E402
@@ -100,7 +101,8 @@ def test_declined_all_reads_as_a_decline_of_every_option():
     c = choice("outreach:o1", T0, lane="outreach", declined=("topic a", "topic b"), declined_all=True)
     assert option_texts(c) == ("say nothing", ["topic a", "topic b"])
     e = choice_evidence(c, {t: vec_for(t) for t in ("say nothing", "topic a", "topic b")})
-    assert e.excerpt == "say nothing over topic a and topic b" and e.weight == 1.0 and e.meta["declined_all"] is True
+    # Labelled with its lane; "say nothing" stays the chosen side of the direction.
+    assert e.excerpt == "Says nothing to Juniper" and e.weight == 1.0 and e.meta["declined_all"] is True
     assert option_texts(choice("prime:x", T0, declined_all=True))[0] == "no move"
 
 
@@ -696,6 +698,7 @@ def test_lifespan_starts_personality_only_when_enabled(main_mod, monkeypatch, en
     class Runner:
         def __init__(self, *a, **k):
             self.active_run_ids = []
+            self._open_runs = MemoryOpenRunStore()
 
         async def sweep_forever(self, stop):
             await stop.wait()
@@ -712,7 +715,8 @@ def test_lifespan_starts_personality_only_when_enabled(main_mod, monkeypatch, en
 
     s = main_mod._settings
     for k, v in dict(enabled=True, orion_bus_enabled=False, resume_on_boot=False, admission_enabled=False,
-                     situation_graph_enabled=False, temporal_self_enabled=False, personality_enabled=enabled).items():
+                     situation_graph_enabled=False, temporal_self_enabled=False, personality_enabled=enabled,
+                     checkpoint_prune_mode="off", call_budget_sweeper_enabled=False).items():
         monkeypatch.setattr(s, k, v)
     monkeypatch.setattr(main_mod, "HeartbeatOnly", Heartbeat)
     monkeypatch.setattr(main_mod, "_open_checkpointer", no_pool)
@@ -969,6 +973,7 @@ def test_choice_channel_is_subscribed_only_with_the_loop_on(main_mod, monkeypatc
             if "patterns" in k:
                 patterns_seen.append(list(k["patterns"]))
             self.active_run_ids = []
+            self._open_runs = MemoryOpenRunStore()
 
         async def start_background(self):
             pass
@@ -1001,7 +1006,7 @@ def test_choice_channel_is_subscribed_only_with_the_loop_on(main_mod, monkeypatc
     s = main_mod._settings
     for k, v in dict(enabled=True, orion_bus_enabled=True, resume_on_boot=False, admission_enabled=False,
                      situation_graph_enabled=False, temporal_self_enabled=False, physiology_bid_enabled=False,
-                     cooling_act_enabled=False, checkpoint_prune_mode="off", personality_enabled=enabled).items():
+                     cooling_act_enabled=False, checkpoint_prune_mode="off", call_budget_sweeper_enabled=False, personality_enabled=enabled).items():
         monkeypatch.setattr(s, k, v)
     for name in ("HeartbeatOnly", "OrionBusAsync", "Hunter"):
         monkeypatch.setattr(main_mod, name, Quiet)
@@ -1020,3 +1025,43 @@ def test_choice_channel_is_subscribed_only_with_the_loop_on(main_mod, monkeypatc
     asyncio.run(go())
     (patterns,) = patterns_seen
     assert (PERSONALITY_CHOICE_CHANNEL in patterns) is enabled
+
+
+def test_option_detail_never_reaches_the_embedded_text_or_the_label():
+    """ChoiceOptionV1.detail (a curiosity-run promise's sentence) is for the Hub card only (S-1.8)."""
+    from orion.schemas.personality import ChoiceOptionV1
+
+    sentence = 'a promise I made in a curiosity run: "I will check the walkway logs."'
+    c = choice("prime:d", T0).model_copy(update={"chosen": ChoiceOptionV1(key="c-p", text="Curiosity run promise",
+                                                                          market_rank=2, detail=sentence)})
+    chosen, declined = option_texts(c)
+    assert all("walkway logs" not in t for t in [chosen, *declined])
+    e = choice_evidence(c, {})
+    assert "walkway logs" not in e.excerpt and "walkway logs" not in e.text
+
+
+def test_relabel_holds_the_tick_lock():
+    """A tick must not load and write nodes while the relabel is writing labels (it would put the old label back)."""
+    import asyncio
+
+    drv, store, *_ = world()
+    gate, entered = asyncio.Event(), asyncio.Event()
+
+    async def slow_relabel(*, apply, expected=None):
+        entered.set()
+        await gate.wait()
+        return {"applied": apply}
+
+    store.relabel_choice_nodes = slow_relabel
+
+    async def scenario():
+        relabel = asyncio.create_task(drv.relabel(apply=True, expected={"d": ["a", "b"]}))
+        await entered.wait()
+        tick = asyncio.create_task(drv.tick())
+        await asyncio.sleep(0.05)
+        assert not tick.done()  # blocked behind the relabel
+        gate.set()
+        assert (await relabel)["applied"] is True
+        await tick
+
+    asyncio.run(scenario())

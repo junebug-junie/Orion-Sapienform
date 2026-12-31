@@ -8,7 +8,6 @@ matching deferred tools" and the turn concluded the server was down
 """
 from __future__ import annotations
 
-GITHUB = "github"
 FIRECRAWL = "firecrawl"
 ORION_READING = "orion-reading"
 ORION_INTROSPECT = "orion-introspect"

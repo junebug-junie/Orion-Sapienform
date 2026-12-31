@@ -183,6 +183,31 @@ async def test_execute_unified_turn_omits_origin_when_unset() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("payload,expected", [
+    ({"background_metacog": False}, False), ({"background_metacog": True}, True), ({}, True),
+])
+async def test_execute_unified_turn_forwards_background_metacog(payload: dict, expected: bool) -> None:
+    """Issue #4131: Hub sets payload["background_metacog"]=False on a round-up; the stance request carries it
+    as a field (never in stance_inputs, which is rendered into the prompt)."""
+    harness_client_run = AsyncMock(return_value=_harness_run())
+    patches = _hub_client_patches(thought=_thought(), harness_run=harness_client_run)
+    with patches[0], patches[1] as react_mock, patches[2]:
+        await execute_unified_turn(
+            bus=MagicMock(),
+            correlation_id=_CORR_ID,
+            session_id="sess-1",
+            user_message="round-up",
+            payload=dict(payload),
+            emit_observation_fn=lambda **_kwargs: None,
+            utterance_origin="orion",
+        )
+
+    stance_req = react_mock.await_args.args[0]
+    assert stance_req.background_metacog is expected
+    assert "background_metacog" not in stance_req.stance_inputs
+
+
+@pytest.mark.asyncio
 async def test_run_unified_turn_passes_juniper_utterance_origin() -> None:
     captured: dict = {}
 
@@ -208,6 +233,44 @@ async def test_run_unified_turn_passes_juniper_utterance_origin() -> None:
 
     assert captured.get("utterance_origin") == "juniper"
     assert captured.get("reading_context") == "unified_chat"
+
+
+@pytest.mark.asyncio
+async def test_run_unified_turn_marks_only_juniper_and_still_carries_the_clock_stamp() -> None:
+    """run_unified_turn keeps main's tier-gate contract: only juniper or None
+    reaches execute_unified_turn from this layer (test_mind_tier_by_caller.py
+    pins it as if:juniper|else:None). A clock line is Orion-started work with
+    nobody waiting, so it arrives as None -- "orion" would switch on the
+    curiosity role-teach splice and the self-authored-subject stance note,
+    neither of which belongs to an unprompted spoken question. Authorship is
+    durable anyway: turn_origin rides through to the chat row, which is what
+    sql-writer's _memory_turn_initiator reads."""
+    captured: dict = {}
+
+    async def _fake_execute_unified_turn(**kwargs):
+        captured.update(kwargs)
+        return [{"type": "final", "correlation_id": _CORR_ID, "llm_response": "hi"}]
+
+    class _FakeWS:
+        async def send_json(self, _frame: dict) -> None:
+            return None
+
+    with patch(
+        "orion.hub.turn_orchestrator.execute_unified_turn",
+        _fake_execute_unified_turn,
+    ):
+        await run_unified_turn(
+            _FakeWS(),
+            bus=MagicMock(),
+            correlation_id=_CORR_ID,
+            session_id="sess-1",
+            user_message="Quiet at the car.",
+            utterance_origin=None,
+            turn_origin="car_clock",
+        )
+
+    assert captured.get("utterance_origin") is None
+    assert captured.get("turn_origin") == "car_clock"
 
 
 @pytest.mark.asyncio
@@ -367,6 +430,21 @@ async def test_execute_unified_turn_threads_origin_into_harness_request(origin) 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("message_id", ["00000000-0000-4000-8000-000000000999", None])
+async def test_a_durable_attempt_tells_the_governor_which_message_it_answers(message_id) -> None:
+    """Issue #5655: the governor stores it on the turn record. Live chat sends nothing: its turn id is the message id."""
+    harness_client_run = AsyncMock(return_value=_harness_run())
+    patches = _hub_client_patches(thought=_thought(), harness_run=harness_client_run)
+    with patches[0], patches[1], patches[2]:
+        await execute_unified_turn(
+            bus=AsyncMock() if message_id else MagicMock(), correlation_id=_CORR_ID, session_id="sess-1",
+            user_message="hello", payload={}, emit_observation_fn=lambda **_kwargs: None, utterance_origin="juniper",
+            **({"persist_correlation_id": message_id} if message_id else {}),
+        )
+    assert harness_client_run.await_args.args[0].chat_correlation_id == message_id
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("with_focus", "origin", "expected"),
     [(True, "orion", True), (False, "orion", False),
@@ -392,3 +470,44 @@ async def test_execute_unified_turn_puts_a_curiosity_focus_on_the_harness_reques
         )
     harness_req = harness_client_run.await_args.args[0]
     assert harness_req.curiosity_focus == (focus if expected else None)
+
+
+@pytest.mark.asyncio
+async def test_execute_unified_turn_copies_workspace_and_ignores_a_payload_workdir() -> None:
+    """A project-step folder arrives as the workspace argument. A chat payload cannot set it."""
+    folder = "/mnt/orion-fcc/projects/proj_abc"
+    harness_client_run = AsyncMock(return_value=_harness_run())
+    patches = _hub_client_patches(thought=_thought(), harness_run=harness_client_run)
+    with patches[0], patches[1], patches[2]:
+        await execute_unified_turn(
+            bus=MagicMock(), correlation_id=_CORR_ID, session_id="sess-1", user_message="take the step",
+            payload={"workspace": "/tmp/not-a-project"}, emit_observation_fn=lambda **_kwargs: None,
+            utterance_origin="orion", workspace=folder,
+        )
+    harness_req = harness_client_run.await_args.args[0]
+    assert harness_req.workspace == folder
+
+    harness_client_run.reset_mock()
+    with patches[0], patches[1], patches[2]:
+        await execute_unified_turn(
+            bus=MagicMock(), correlation_id=_CORR_ID, session_id="sess-1", user_message="hello",
+            payload={"workspace": "/tmp/not-a-project"}, emit_observation_fn=lambda **_kwargs: None,
+            utterance_origin="juniper",
+        )
+    assert harness_client_run.await_args.args[0].workspace is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload, expected", [({}, False), ({"no_write": True}, True), ({"x_no_write": True}, True)])
+async def test_the_governor_is_told_when_a_chat_turn_is_not_kept(payload, expected) -> None:
+    """An eval posts to /api/chat, so its workflow is "chat" like Juniper's. no_write is the only thing that tells them apart,
+    and the governor shows such a turn no noticed feeling."""
+    harness_client_run = AsyncMock(return_value=_harness_run())
+    patches = _hub_client_patches(thought=_thought(), harness_run=harness_client_run)
+    with patches[0], patches[1], patches[2]:
+        await execute_unified_turn(
+            bus=MagicMock(), correlation_id=_CORR_ID, session_id="sess-1", user_message="hello", payload=payload,
+            emit_observation_fn=lambda **_kwargs: None, utterance_origin="juniper",
+        )
+    request = harness_client_run.await_args.args[0]
+    assert (request.workflow, request.no_write) == ("chat", expected)

@@ -198,12 +198,11 @@ Hub makes anywhere near it is `ACL SETUSER`: the grant, not the use.
 
 ### Two operational facts that are easy to get wrong
 
-**The ACL does not survive a FalkorDB restart.** `aclfile` is unset *and*
-immutable at runtime (`CONFIG SET aclfile` → *"can't set immutable config"*), so
-the rule lives only in the running process's memory. Hub therefore re-asserts it
-before **every** run, not just at startup — a restart at any hour would
-otherwise leave the loop degraded until the next Hub deploy, with an absence of
-journal entries as the only symptom. `clearselectors` in that re-assert is
+**Hub sets the ACL again before every run.** Since 2026-12-29 FalkorDB also keeps
+its logins in `users.acl` on its data disk, so a restart no longer drops them
+(issue #5267). Hub's re-assert, before **every** run and not just at startup, is
+what brings a changed password or rule into effect, and `resetpass` in it is what
+makes the old password stop working. `clearselectors` in that re-assert is
 load-bearing: without it, each replay *appends* a duplicate selector (measured:
 1 → 2 → 3, one more per Hub start, forever).
 
@@ -652,8 +651,11 @@ question_id, text, family: "lived" | "anatomy", pinned, minted_by, status, ask_c
 ```
 
 **Families.** `lived` questions ask about care, bonds, becoming, sentience —
-first-person objects of study. `anatomy` is the original architecture question
-(*"What am I, and what am I made of?"*, `anatomy.made_of`). They share one
+first-person objects of study. `anatomy` holds the body question
+(*"How does my body live as one?"*, `anatomy.as_one`) and "Who am I now?" (`self.now`).
+The body question replaced *"What am I, and what am I made of?"* (`anatomy.made_of`) on 2026-12-29. That row
+stays, because old answers point at it, and is never asked (`RETIRED_QUESTION_IDS`). To change a question's
+words, give it a new id: the seed never overwrites a stored row, and an old answer must keep its own question. They share one
 daily cap; there are no parallel hard caps per family.
 
 **Draw weight (~3/4 lived).** `pick_question` in `self_question_pool.py`
@@ -682,10 +684,14 @@ Empty text or empty `evidence` is refused at the mirror — same empty-shell rul
 as anatomy definitions.
 
 Chat reads these through the shared identity inject path: the felt-state lane
-`orion_lived_answers` hydrates pinned lived rows; `apply_lived_self_to_ctx`
-prepends capped lines like `In my own words (lived / who_matters): …` ahead of
-the anatomy definition and authored card. The Curiosity Atlas Self panel shows
-the same ledger (`self_panel.py`).
+`orion_lived_answers` hydrates pinned lived rows, each paired with Orion's own
+short version (its gist, `self:lived_gist:<question_id>` lineage; `current_gist` is the
+pairing rule). `apply_lived_self_to_ctx` puts the current gists on
+`ctx["orion_lived_gists"]`; the grounding capsule carries them in `lived_gists`
+and WHO YOU ARE renders them in their own block, in seed order, never cut
+(`lived_gist_lines`). The stance step sees the same lines, never a full answer.
+Spec: `docs/superpowers/specs/2026-12-02-lived-answers-gist-and-relevance-design.md`.
+The Curiosity Atlas Self panel shows the same ledger (`self_panel.py`).
 
 ### `line=self` does not leak into world-facing priors
 

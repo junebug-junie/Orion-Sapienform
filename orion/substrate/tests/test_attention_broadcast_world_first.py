@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import patch
 
 import pytest
 
@@ -23,6 +22,26 @@ from orion.attention.world_first import (
 )
 from orion.schemas.attention_frame import PredictionErrorMagnitudeV1
 
+
+# node:substrate.execution was retired 2026-11-24 (#3576). Its role here (a live event-written level
+# body node) is played by the test-only EVENT_BODY probe from tests/fixtures/self_readings_history.py.
+import importlib.util as _probe_ilu  # noqa: E402
+from pathlib import Path as _ProbePath  # noqa: E402
+
+_probe_spec = _probe_ilu.spec_from_file_location(
+    "self_readings_history_probe_test_attention_broadcast_world_first",
+    _ProbePath(__file__).resolve().parents[3] / "tests" / "fixtures" / "self_readings_history.py",
+)
+_probe_fx = _probe_ilu.module_from_spec(_probe_spec)
+_probe_spec.loader.exec_module(_probe_fx)
+EVENT_BODY = _probe_fx.EVENT_BODY
+
+
+@pytest.fixture(autouse=True)
+def _install_probe_glossary(monkeypatch):
+    _probe_fx.install_probe_glossary(monkeypatch)
+
+
 NOW = datetime(2026, 10, 9, 12, 0, tzinfo=timezone.utc)
 
 
@@ -33,14 +52,22 @@ def _isolate(monkeypatch):
     ab._transition_history.clear()
     ab._current_active_coalition = None
     ab._dwell_ticks = 0
-    with patch.object(ab, "load_terminal_verdict_loop_ids", return_value=set()):
-        yield
+    yield
+
+
+_CAMERAS = frozenset({"node:substrate.perception", "node:substrate.perception_walkway"})
 
 
 def _node(node_id, label, *, pressure=0.2, pe=0.3, **extra_md):
     md = {"dynamic_pressure": pressure, "dynamic_pressure_reason": "prediction_error_seed"}
     if pe is not None:
-        md["prediction_error"] = pe
+        if node_id in _CAMERAS:
+            # PE retire Patch 3: a camera carries camera scene change in signal_value (nats).
+            md["signal_value"] = pe
+            md["signal_kind"] = "scene_change"
+            md["signal_scale"] = "v2"
+        else:
+            md["prediction_error"] = pe
     md.update(extra_md)
     return SimpleNamespace(
         node_id=node_id, label=label, node_kind="concept", metadata=md,
@@ -64,8 +91,8 @@ def _frame(nodes, mags, external=None):
 
 
 def test_calm_tick_has_no_winner() -> None:
-    nodes = [_node("node:substrate.execution", "Execution PE"), _node("node:substrate.biometrics", "Bio PE")]
-    frame = _frame(nodes, {"node:substrate.execution": _mag(0.7), "node:substrate.biometrics": _mag(0.3)})
+    nodes = [_node(EVENT_BODY, "Execution PE"), _node("node:prediction.body_joint", "Body joint PE")]
+    frame = _frame(nodes, {EVENT_BODY: _mag(0.7), "node:prediction.body_joint": _mag(0.3)})
     assert frame.open_loops == []
     assert frame.selected_action.action_type == "none"
     wf = frame.debug["world_first"]
@@ -75,14 +102,14 @@ def test_calm_tick_has_no_winner() -> None:
 
 
 def test_magnitude_now_decides_who_wins() -> None:
-    """Pressure says biometrics; its own history says execution is the alarm."""
+    """Pressure says the body joint (biometrics retired 2026-11-18, #3575); its own history says the event-written probe (was execution, retired 2026-11-24, #3576) is the alarm."""
     nodes = [
-        _node("node:substrate.execution", "Execution PE", pressure=0.06),
-        _node("node:substrate.biometrics", "Bio PE", pressure=0.9),
+        _node(EVENT_BODY, "Execution PE", pressure=0.06),
+        _node("node:prediction.body_joint", "Body joint PE", pressure=0.9),
     ]
-    frame = _frame(nodes, {"node:substrate.execution": _mag(0.995), "node:substrate.biometrics": _mag(0.6)})
+    frame = _frame(nodes, {EVENT_BODY: _mag(0.995), "node:prediction.body_joint": _mag(0.6)})
     proj = ab.broadcast_projection_from_frame(frame)
-    assert proj.attended_node_ids == ["node:substrate.execution"]
+    assert proj.attended_node_ids == [EVENT_BODY]
     loop = frame.open_loops[0]
     assert loop.salience == 0.995 and loop.provenance["source_kind"] == "internal"
     assert "borda_salience" in loop.provenance
@@ -96,8 +123,8 @@ def test_internal_below_high_cannot_enter_even_with_huge_pressure() -> None:
 def test_chat_external_candidate_wins_on_a_calm_body() -> None:
     turns = [NOW - timedelta(days=d, minutes=30) for d in range(1, 7)] + [NOW - timedelta(minutes=2)]
     frame = _frame(
-        [_node("node:substrate.biometrics", "Bio PE")],
-        {"node:substrate.biometrics": _mag(0.4)},
+        [_node("node:prediction.body_joint", "Body joint PE")],
+        {"node:prediction.body_joint": _mag(0.4)},
         external=[chat_candidate(turns, now=NOW)],
     )
     proj = ab.broadcast_projection_from_frame(frame)
@@ -121,8 +148,8 @@ def test_reading_candidate_attends_recent_concepts() -> None:
     assert candidate.absent is False
     assert len(candidate.evidence_refs[1:]) <= 8
     frame = _frame(
-        [_node("node:substrate.biometrics", "Bio PE")],
-        {"node:substrate.biometrics": _mag(0.4)},
+        [_node("node:prediction.body_joint", "Body joint PE")],
+        {"node:prediction.body_joint": _mag(0.4)},
         external=[candidate],
     )
     attended = ab.broadcast_projection_from_frame(frame).attended_node_ids
@@ -217,14 +244,14 @@ def test_uncalibrated_graph_nodes_are_traced_not_attended() -> None:
 
 
 def test_body_node_without_magnitude_is_absent_not_calm() -> None:
-    frame = _frame([_node("node:substrate.execution", "Execution PE")], {})
+    frame = _frame([_node(EVENT_BODY, "Execution PE")], {})
     (c,) = frame.debug["world_first"]["candidates"]
     assert c["absent"] is True and c["eligible"] is False
 
 
 def test_empty_coalition_never_activates_or_dwells() -> None:
     """Two no-winner ticks used to 'activate' a size-0 coalition."""
-    calm = _frame([_node("node:substrate.execution", "Execution PE")], {"node:substrate.execution": _mag(0.2)})
+    calm = _frame([_node(EVENT_BODY, "Execution PE")], {EVENT_BODY: _mag(0.2)})
     for _ in range(4):
         proj = ab.broadcast_projection_from_frame(calm)
     assert proj.dwell_ticks == 0
@@ -232,8 +259,8 @@ def test_empty_coalition_never_activates_or_dwells() -> None:
 
 
 def test_real_coalition_still_activates_and_decays_across_empty_ticks() -> None:
-    hot = _frame([_node("node:substrate.execution", "Execution PE")], {"node:substrate.execution": _mag(0.995)})
-    calm = _frame([_node("node:substrate.execution", "Execution PE")], {"node:substrate.execution": _mag(0.2)})
+    hot = _frame([_node(EVENT_BODY, "Execution PE")], {EVENT_BODY: _mag(0.995)})
+    calm = _frame([_node(EVENT_BODY, "Execution PE")], {EVENT_BODY: _mag(0.2)})
     ab.broadcast_projection_from_frame(hot)
     proj = ab.broadcast_projection_from_frame(hot)
     assert proj.dwell_ticks == 1 and proj.coalition_history[-1]["event"] == "activated"
@@ -248,18 +275,18 @@ def test_camera_noise_at_its_median_does_not_win() -> None:
 
 
 def test_mid_rank_breaks_a_ceiling_tie_in_the_broadcast() -> None:
-    nodes = [_node("node:substrate.execution", "Execution PE"), _node("node:substrate.codebase", "Codebase PE")]
+    nodes = [_node(EVENT_BODY, "Execution PE"), _node("node:substrate.codebase", "Codebase PE")]
     frame = ab.build_substrate_attention_frame(
         nodes=nodes, now=NOW, world_first=True,
-        magnitude_by_node_id={"node:substrate.execution": _mag(0.965), "node:substrate.codebase": _mag(0.97)},
-        rank_percentile_by_node_id={"node:substrate.execution": 0.982},
+        magnitude_by_node_id={EVENT_BODY: _mag(0.965), "node:substrate.codebase": _mag(0.97)},
+        rank_percentile_by_node_id={EVENT_BODY: 0.982},
     )
-    assert ab.broadcast_projection_from_frame(frame).attended_node_ids == ["node:substrate.execution"]
+    assert ab.broadcast_projection_from_frame(frame).attended_node_ids == [EVENT_BODY]
 
 
 def test_no_winner_tick_reports_no_dwell_while_the_old_coalition_decays() -> None:
-    hot = _frame([_node("node:substrate.execution", "Execution PE")], {"node:substrate.execution": _mag(0.995)})
-    calm = _frame([_node("node:substrate.execution", "Execution PE")], {"node:substrate.execution": _mag(0.2)})
+    hot = _frame([_node(EVENT_BODY, "Execution PE")], {EVENT_BODY: _mag(0.995)})
+    calm = _frame([_node(EVENT_BODY, "Execution PE")], {EVENT_BODY: _mag(0.2)})
     ab.broadcast_projection_from_frame(hot)
     ab.broadcast_projection_from_frame(hot)
     proj = ab.broadcast_projection_from_frame(calm)
@@ -268,8 +295,8 @@ def test_no_winner_tick_reports_no_dwell_while_the_old_coalition_decays() -> Non
 
 
 def test_unreadable_sources_are_named_in_the_trace() -> None:
-    frame = _frame([_node("node:substrate.execution", "Execution PE")], {})
-    assert frame.debug["world_first"]["absent_sources"] == ["node:substrate.execution"]
+    frame = _frame([_node(EVENT_BODY, "Execution PE")], {})
+    assert frame.debug["world_first"]["absent_sources"] == [EVENT_BODY]
 
 
 def test_walkway_wins_only_in_its_own_p99_band() -> None:
@@ -279,14 +306,14 @@ def test_walkway_wins_only_in_its_own_p99_band() -> None:
     legacy salience signals, which judge no band."""
     from orion.schemas.attention_candidate import PERCEPTION_WALKWAY_NODE_ID
 
-    walkway = _node(PERCEPTION_WALKWAY_NODE_ID, "Walkway PE", pressure=1.0, pe=1.0, embedding_staleness=0.0)
-    frame = _frame([walkway], {PERCEPTION_WALKWAY_NODE_ID: _mag(0.999, value=1.0)})
+    walkway = _node(PERCEPTION_WALKWAY_NODE_ID, "Walkway PE", pressure=1.0, pe=3.2, embedding_staleness=0.0)
+    frame = _frame([walkway], {PERCEPTION_WALKWAY_NODE_ID: _mag(0.999, value=3.2)})
     proj = ab.broadcast_projection_from_frame(frame)
     assert proj.attended_node_ids == [PERCEPTION_WALKWAY_NODE_ID]
     (cand,) = frame.debug["world_first"]["candidates"]
     assert cand["source_kind"] == "external" and cand["band"] == "unusual" and cand["eligible"]
 
-    frame = _frame([walkway], {PERCEPTION_WALKWAY_NODE_ID: _mag(0.95, value=0.6)})
+    frame = _frame([walkway], {PERCEPTION_WALKWAY_NODE_ID: _mag(0.95, value=1.4)})
     assert frame.open_loops == []
     (cand,) = frame.debug["world_first"]["candidates"]
     assert cand["band"] == "high" and not cand["eligible"]
@@ -316,8 +343,8 @@ def _chat_frame(minutes_ago, latest=None):
         NOW - timedelta(minutes=m) for m in minutes_ago
     ]
     return _frame(
-        [_node("node:substrate.biometrics", "Bio PE")],
-        {"node:substrate.biometrics": _mag(0.4)},
+        [_node("node:prediction.body_joint", "Body joint PE")],
+        {"node:prediction.body_joint": _mag(0.4)},
         external=[chat_candidate(turns, now=NOW, latest_turn=latest)],
     )
 
@@ -347,12 +374,35 @@ def test_chat_evidence_reaches_the_winning_loop_not_the_trace() -> None:
     assert no_ev.id == loop.id and no_ev.salience == loop.salience
 
 
-def test_a_human_dismiss_on_the_chat_loop_holds_across_conversations() -> None:
-    """Documented trade-off of the fixed label (2026-11-12): world:chat has ONE loop id for all
-    time, so a Hub resolve/dismiss on it excludes chat for the verdict TTL (48 h) in every later
-    conversation too -- as it already did for the old 1-message id, the most common one."""
+def test_a_human_dismiss_no_longer_changes_the_contest(monkeypatch) -> None:
+    """Attention winner design, acceptance check 7. A Resolve or Dismiss used to bar a loop for
+    48 h. Here the database holds a fresh dismissal of the chat loop, and chat still wins.
+    Reading the verdict table at all would be the old coupling, so that is a failure too. Other
+    queries are allowed."""
+    from sqlalchemy.engine import Engine
+
     chat_id = _chat_frame([1]).open_loops[0].id
-    with patch.object(ab, "load_terminal_verdict_loop_ids", return_value={chat_id}):
-        frame = _chat_frame([1, 3])
-    assert all(loop.id != chat_id for loop in frame.open_loops)
-    assert _chat_frame([2]).open_loops[0].id == chat_id  # any later burst maps to the same id
+    statements: list[str] = []
+
+    class _Dismissed:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, statement, *args, **kwargs):
+            statements.append(str(statement))
+            return self
+
+        def mappings(self):
+            return self
+
+        def all(self):
+            return [{"loop_id": chat_id, "verdict": "dismissed", "created_at": NOW}]
+
+    # On the class, not on create_engine: a lookup may hold an engine an earlier test built.
+    monkeypatch.setattr(Engine, "connect", lambda self, *args, **kwargs: _Dismissed())
+    proj = ab.broadcast_projection_from_frame(_chat_frame([1, 3]))
+    assert proj.selected_open_loop_id == chat_id
+    assert not [s for s in statements if "attention_loop_outcome" in s]

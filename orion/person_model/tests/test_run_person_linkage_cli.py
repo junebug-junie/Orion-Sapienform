@@ -21,9 +21,17 @@ def _mentions(text, names, sid="p1"):
     return text, spans_to_mentions(spans, text=text, source_kind="chat_prompt", source_id=sid, version="v")
 
 
-def test_parse_labels_handles_the_ro_query_string_form():
-    assert cli.parse_labels("[SubstrateNode, Concept]") == ("SubstrateNode", "Concept")
-    assert cli.parse_labels(["SubstrateNode", "Entity"]) == ("SubstrateNode", "Entity")
+def test_graph_rows_keep_column_order_and_labels_are_a_real_list():
+    from orion.graph.compact_reply import compact_reply
+
+    class _Redis:
+        def execute_command(self, *args):
+            assert args[-1] == "--compact"
+            return compact_reply(["n.node_id", "labels(n)"], [["zed", ["SubstrateNode", "Entity"]]])
+
+    graph = cli.Graph.__new__(cli.Graph)
+    graph.r = _Redis()
+    assert graph.ro("MATCH (n) RETURN n.node_id, labels(n)") == [["zed", ["SubstrateNode", "Entity"]]]
 
 
 def test_repeated_name_in_a_list_flags_a_split_and_possessives_are_not_names():
@@ -54,7 +62,7 @@ def test_merges_of_a_split_name_are_held_and_folded_into_one_card():
 
 
 def test_duplicate_review_questions_collapse_keeping_the_graph_node():
-    ds = [_d("ref-j", "Juniper Feld", "needs_your_call", kind="mention_cluster"), _d("ref-j", "juniper feld", "needs_your_call"),
+    ds = [_d("ref-j", "Juniper Quill", "needs_your_call", kind="mention_cluster"), _d("ref-j", "juniper quill", "needs_your_call"),
           _d("ref-j", "juniper", "auto_merge")]
     out = cli.collapse_same_question(ds)
     review = [d for d in out if d.group == "needs_your_call"]
@@ -67,7 +75,7 @@ def test_window_snippet():
 
 
 def test_window_masks_email_addresses():
-    w = cli.window("Juniper Feld <someone.x@gmail.com> to zara", "Juniper")
+    w = cli.window("Juniper Quill <someone.x@gmail.com> to zara", "Juniper")
     assert "@" not in w and "[email]" in w
 
 

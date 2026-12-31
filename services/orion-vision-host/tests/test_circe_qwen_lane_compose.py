@@ -64,7 +64,7 @@ def test_circe_qwen_lane_broadcasts_only_camera_streams_and_reads_frames_read_on
     reads the walkway frame by path from a READ-ONLY frames mount."""
     text = COMPOSE_PATH.read_text()
     assert (
-        "VISION_ARTIFACT_BROADCAST_STREAMS=${CIRCE_QWEN_VISION_ARTIFACT_BROADCAST_STREAMS:-walkway,doorbell,cam0}"
+        "VISION_ARTIFACT_BROADCAST_STREAMS=${CIRCE_QWEN_VISION_ARTIFACT_BROADCAST_STREAMS:-walkway,doorbell,cam0,carbon}"
         in text
     )
     assert "- /mnt/telemetry/vision/frames:/mnt/telemetry/vision/frames:ro" in text

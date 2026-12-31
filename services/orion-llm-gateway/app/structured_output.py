@@ -88,10 +88,11 @@ def build_response_format(
 def response_format_for_backend(
     response_format: Dict[str, Any], backend_name: str, *, schema_name: str = "StructuredOutput",
 ) -> Dict[str, Any]:
-    """Strata takes only json_object (no schema) or OpenAI's named json_schema, and checks the answer
-    after generating it: a llama.cpp schema shape would lose its schema or be refused (HTTP 400).
-    Every schema-bearing shape goes to Strata as the OpenAI wrapper; other backends get it unchanged."""
-    if backend_name != "strata" or not isinstance(response_format, dict):
+    """Strata and Lapilli take only json_object (no schema) or OpenAI's named json_schema: a llama.cpp
+    schema shape would lose its schema or be refused (HTTP 400). Every schema-bearing shape goes to them
+    as the OpenAI wrapper; other backends get it unchanged. Strata checks the answer after writing it
+    (strata_structured.py repairs it); Lapilli holds the answer to the schema as it writes."""
+    if backend_name not in ("strata", "lapilli") or not isinstance(response_format, dict):
         return response_format
     inner = response_format.get("json_schema")
     schema = (inner.get("schema") if isinstance(inner, dict) else None) or response_format.get("schema")
@@ -141,6 +142,11 @@ def apply_structured_output_to_payload(
 
     schema = opts.get("structured_output_schema")
     if not isinstance(schema, dict) or not schema:
+        # "one JSON object" needs no schema: without this the request was dropped and only the prompt asked for JSON.
+        if opts.get("structured_output_method") == METHOD_JSON_OBJECT_ONLY and not opts.get("response_format"):
+            opts["response_format"] = build_response_format(METHOD_JSON_OBJECT_ONLY, {})
+            # Requested, so the gateway's "structured_output" log line shows it: the only live evidence that it was sent.
+            diagnostics.update(structured_output_requested=True, structured_output_method=METHOD_JSON_OBJECT_ONLY)
         if isinstance(opts.get("response_format"), dict):
             diagnostics["response_format_shape"] = response_format_shape_label(opts.get("response_format"))
         return opts, diagnostics
@@ -166,7 +172,7 @@ def apply_structured_output_to_payload(
 
     if (
         thinking_policy == "disabled_for_artifact"
-        and backend_name in ("llamacpp", "llama-cola", "strata")
+        and backend_name in ("llamacpp", "llama-cola", "strata", "lapilli")
     ):
         ctk = opts.get("chat_template_kwargs")
         if not isinstance(ctk, dict):

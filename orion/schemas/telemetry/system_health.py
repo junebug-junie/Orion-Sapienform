@@ -67,7 +67,9 @@ class EquilibriumServiceState(BaseModel):
 
     service: str
     node: Optional[str] = None
-    status: Literal["ok", "degraded", "down"]
+    # "resting": silent because its host was powered down on purpose (orion/rest_mode). Not a failure, and left out of
+    # distress_score.
+    status: Literal["ok", "degraded", "down", "resting"]
     last_seen_ts: datetime
     heartbeat_interval_sec: float
     down_for_ms: int
@@ -114,7 +116,7 @@ class EquilibriumSnapshotV1(BaseModel):
 
 class EquilibriumServiceTransitionV1(BaseModel):
     """
-    A single service status transition (ok/degraded/down), emitted by
+    A single service status transition (ok/degraded/down/resting), emitted by
     orion-equilibrium-service the instant it detects `status` changed for a
     tracked service -- NOT a periodic snapshot. `EquilibriumSnapshotV1`
     (`orion:equilibrium:snapshot`) already broadcasts the full rolling-window
@@ -142,8 +144,8 @@ class EquilibriumServiceTransitionV1(BaseModel):
     version: Optional[str] = None
     instance: Optional[str] = None
 
-    from_status: Literal["ok", "degraded", "down", "unknown"] = "unknown"
-    to_status: Literal["ok", "degraded", "down"]
+    from_status: Literal["ok", "degraded", "down", "resting", "unknown"] = "unknown"
+    to_status: Literal["ok", "degraded", "down", "resting"]
     transitioned_at: datetime
 
     # Populated only when from_status == "down" -- when the downtime episode

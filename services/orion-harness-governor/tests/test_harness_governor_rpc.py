@@ -370,6 +370,8 @@ async def test_harness_finalize_chain_failure_preserves_draft_and_partial_finali
         draft_text=motor.draft_text,
         final_text="",
         finalize_changed=False,
+        response_repair_ran=True,
+        response_repair_reason="misaligned",
         finalize_failed=True,
         failure_reason="RPC timeout",
     )
@@ -412,6 +414,10 @@ async def test_harness_finalize_chain_failure_preserves_draft_and_partial_finali
     assert run.verdict_molecule_id == "verdict-fail"
     assert run.quick_lane_skipped_5b is True
     assert "orion_response_repair" in (run.grounding_status or "")
+    # A required repair that failed is recorded as a repair that ran (#3686 review).
+    assert run.response_repair_ran is True
+    assert run.response_repair_reason == "misaligned"
+    assert run.compliance_verdict == "failed"
 
 
 @pytest.mark.asyncio
@@ -991,3 +997,122 @@ async def test_cut_short_turn_keeps_its_marker_through_repair() -> None:
     assert "Here is the complete answer." in run.final_text
     assert run.compliance_verdict == "partial"
     assert run.grounding_status == "fcc_context_ceiling_exceeded"
+
+
+@pytest.mark.asyncio
+async def test_run_artifact_carries_the_requests_workflow_label() -> None:
+    """#3255: the caller's label for the turn's kind rides the request onto the published
+    artifact, which is what sql-writer stores in harness_turn_trace.workflow."""
+    from app import bus_listener
+
+    thought = make_thought(disposition="defer").model_copy(
+        update={"grounding_capsule": make_grounding_capsule()}
+    )
+    req = HarnessRunRequestV1(
+        correlation_id="c-wf",
+        thought_event=thought,
+        user_message="hello",
+        permissions=ContextExecPermissionV1(),
+        answer_contract=AnswerContract(),
+        workflow="endogenous_outreach",
+    )
+    bus = AsyncMock()
+    run = await bus_listener.handle_harness_run_request(bus, req, reply_to="orion:harness:run:result:c-wf")
+    assert run.workflow == "endogenous_outreach"
+    artifacts = [call.args[1] for call in bus.publish.await_args_list
+                 if call.args[0] == bus_listener.settings.channel_harness_run_artifact]
+    assert [env.payload["workflow"] for env in artifacts] == ["endogenous_outreach"]
+
+    # No label on the request (an older Hub): the artifact says unknown, not a guess.
+    bus = AsyncMock()
+    bare = req.model_copy(update={"workflow": None})
+    run = await bus_listener.handle_harness_run_request(bus, bare, reply_to="orion:harness:run:result:c-wf")
+    assert run.workflow is None
+
+
+@pytest.mark.asyncio
+async def test_run_artifact_stamps_what_the_prime_block_left_out() -> None:
+    """What Prime's block left out reaches the stored turn record; 0 stays 0, never "unknown"."""
+    from app import bus_listener
+
+    from orion.schemas.thought import StanceHarnessSliceV1
+
+    thought = make_thought(
+        disposition="defer",
+        stance_harness_slice=StanceHarnessSliceV1(
+            task_mode="identity_dialogue",
+            conversation_frame="reflective",
+            interaction_regime="relational",
+            answer_strategy="direct",
+            needs_self_model_check=True,
+        ),
+    ).model_copy(update={"grounding_capsule": make_grounding_capsule()})
+    req = HarnessRunRequestV1(
+        correlation_id="c-scope",
+        thought_event=thought,
+        user_message="what can't you do right now",
+        permissions=ContextExecPermissionV1(),
+        answer_contract=AnswerContract(),
+        utterance_origin="juniper",
+        workflow="chat",
+        prime_block_dropped_lines=3,
+        prime_block_dropped_concerns=2,
+        prime_block_cut_concerns=0,
+    )
+    bus = AsyncMock()
+    run = await bus_listener.handle_harness_run_request(bus, req, reply_to="orion:harness:run:result:c-scope")
+    assert (run.prime_block_dropped_lines, run.prime_block_dropped_concerns, run.prime_block_cut_concerns) == (3, 2, 0)
+
+
+@pytest.mark.asyncio
+async def test_run_artifact_stamps_stance_contract_and_logs_it(caplog) -> None:
+    """Epic 3, Orion r1 on PR #4680 q1/q9: every turn with a stance carries a
+    readable invites_emergence / motor_discipline, and one log line names them."""
+    import logging
+
+    from app import bus_listener
+
+    from orion.schemas.thought import StanceHarnessSliceV1
+
+    thought = make_thought(
+        disposition="defer",
+        stance_harness_slice=StanceHarnessSliceV1(
+            task_mode="identity_dialogue",
+            conversation_frame="identity_emergence",
+            interaction_regime="relational",
+            answer_strategy="SpeakTheWant",
+            needs_self_model_check=True,
+            invites_emergence=True,
+            invites_emergence_supplied=True,
+        ),
+    ).model_copy(update={"grounding_capsule": make_grounding_capsule()})
+    req = HarnessRunRequestV1(
+        correlation_id="c-emerge",
+        thought_event=thought,
+        user_message="(fixture)",
+        permissions=ContextExecPermissionV1(),
+        answer_contract=AnswerContract(),
+        utterance_origin="juniper",
+        workflow="chat",
+    )
+    bus = AsyncMock()
+    with caplog.at_level(logging.INFO):
+        run = await bus_listener.handle_harness_run_request(bus, req, reply_to="orion:harness:run:result:c-emerge")
+    assert run.invites_emergence is True
+    assert run.motor_discipline == "emergence+self_report"
+    artifacts = [call.args[1] for call in bus.publish.await_args_list
+                 if call.args[0] == bus_listener.settings.channel_harness_run_artifact]
+    assert artifacts[0].payload["invites_emergence"] is True
+    assert artifacts[0].payload["motor_discipline"] == "emergence+self_report"
+    assert artifacts[0].payload["invites_emergence_supplied"] is True
+    assert any(
+        "harness_stance_contract corr=c-emerge invites_emergence=True supplied=True" in rec.getMessage()
+        for rec in caplog.records
+    )
+
+    plain_slice = thought.stance_harness_slice.model_copy(update={"invites_emergence": False})
+    plain = req.model_copy(update={"thought_event": thought.model_copy(update={"stance_harness_slice": plain_slice})})
+    bus = AsyncMock()
+    run = await bus_listener.handle_harness_run_request(bus, plain, reply_to="orion:harness:run:result:c-emerge")
+    assert run.invites_emergence is False
+    assert run.motor_discipline == "self_report"

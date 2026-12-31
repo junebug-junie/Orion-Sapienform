@@ -57,8 +57,10 @@ def test_thought_process_js_registers_execution_steps_panel() -> None:
     assert "function resolveCorrelationId" in thought_js
     assert "function mountExecutionStepsPanel" in thought_js
     assert "Execution Steps" in thought_js
-    assert "#signals" in thought_js
-    assert "open-organ-signals" in thought_js
+    assert "Open in Grafana" in thought_js
+    assert "grafana_explore_trace_url" in thought_js
+    assert "open-organ-signals" not in thought_js
+    assert "#signals" not in thought_js
     assert "correlation_id:" in thought_js
     assert "root_correlation_id" in thought_js
 

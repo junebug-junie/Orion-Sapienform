@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 GrammarEventKind = Literal[
     "trace_started",
@@ -47,6 +47,10 @@ ActVerb = Literal[
     "maintain",
     "regulate",
     "play",
+    # Physical movement of the body car (body car Phase 4, docs/superpowers/specs/2026-12-08-body-car-phase4-
+    # experience-spec.md section 4.4). Its own posterior cell act:traverse, so motion never pools with make/maintain.
+    # Producer: orion-body-runtime, Orion-source actions only (Phase 6); orion/grammar/body_acts.py builds it.
+    "traverse",
 ]
 
 ActLevel = Literal["metabolic", "organ", "faculty", "deliberate"]
@@ -68,7 +72,32 @@ ActLevel = Literal["metabolic", "organ", "faculty", "deliberate"]
 #                        orion-sql-writer from the orion_ask row
 #                        (orion/grammar/camera_ask_acts.py ask_grade, attention
 #                        patch 4a); producers never self-report it.
-ActSignal = Literal["juniper_replied", "artifact_produced", "juniper_answered"]
+#   promise_kept      -- a promise Orion made Juniper was kept by the horizon
+#                        (72 h): a later judged reply quotes the delivering text
+#                        (intention ledger D2,
+#                        docs/superpowers/specs/2026-11-11-intention-ledger-design.md).
+#                        Opened and producer-closed by orion-hub
+#                        (orion/grammar/promise_acts.py); a horizon with no keep is
+#                        a 0, or void (not graded) when Juniper wrote no chat turn
+#                        inside it. SHADOW until #3531: no grader, track record or
+#                        learner reads these acts (promise_acts.SHADOW_ACT_SIGNALS).
+# output_used (act consequence bets, docs/superpowers/specs/2026-11-25-act-consequence-bets-design.md):
+# another organ used this act's output by the horizon; graded by orion/grammar/output_used.py.
+# motor_applied / motion_witnessed (body car Phase 4 section 4.4): resolver-graded by orion-sql-writer from the
+# embodied_action row of the act's action id (orion/grammar/body_acts.py). motor_applied is the Uno acknowledging the
+# setpoint it latched: NOT evidence of motion. motion_witnessed is graded only from a witness independent of the
+# motor path (embodied_action.motion_observed with witness_reason='witnessed'); otherwise not graded (censored).
+# CONSUMER-FIRST: ActExpectV1 forbids unknown values, so sql-writer and substrate-runtime deploy before a producer.
+ActSignal = Literal[
+    "juniper_replied",
+    "artifact_produced",
+    "juniper_answered",
+    "promise_kept",
+    "output_used",
+    "look_face_verdict_possible",
+    "motor_applied",
+    "motion_witnessed",
+]
 
 # Who supplied an act's outcome.
 ActOutcomeSource = Literal["producer", "resolver", "expired"]
@@ -343,13 +372,33 @@ class ActOutcomeV1(BaseModel):
     observed_at: datetime
     source: ActOutcomeSource = "producer"
     note: str = ""
+    # False: the act could not run (no GPU seat, the run's deadline, a cancel, a harness turn that failed). The
+    # producer sets it from its own structured state (exception class, status), never from note text. close_act
+    # keeps the grade (value 0) but writes the KL, not -ln q(y), so the miss cannot wake Prime (#4125).
+    # None: not said; today's behaviour. True is not sent: nothing reads it.
+    # CONSUMER-FIRST: extra="forbid", so every reader of orion:grammar:event (sql-writer, substrate-runtime) must
+    # run this code before a producer sends the field.
+    ran: bool | None = None
 
     @model_validator(mode="after")
     def _binary_value(self) -> "ActOutcomeV1":
         # Every ActSignal is a binary event (see ActSignal above).
         if self.value not in (0.0, 1.0):
             raise ValueError(f"act outcome value must be 0 or 1, got {self.value!r}")
+        if self.ran is False and self.value != 0.0:
+            raise ValueError("an act that could not run cannot have produced its outcome (ran=False needs value 0)")
         return self
+
+    @model_serializer(mode="wrap")
+    def _omit_unsaid_ran(self, handler: Any) -> dict[str, Any]:
+        # A close that does not say "ran" serializes exactly as before the field existed, so a producer rebuilt before
+        # its readers only breaks them when it actually sends ran=False (consumer-first, #4125). Cost: the
+        # serialization-mode JSON schema of this model reads as a free object; the validation schema is unchanged.
+        # (Field(exclude_if=...) would avoid that, but services pin pydantic 2.10.)
+        data = handler(self)
+        if isinstance(data, dict) and data.get("ran") is None:
+            data.pop("ran", None)
+        return data
 
 
 class ActV1(BaseModel):

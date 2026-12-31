@@ -446,6 +446,19 @@ class ConceptInductionTests(unittest.TestCase):
             self.assertIn("triggered", decisions)
             self.assertIn("coalesced", decisions)
 
+    def test_a_line_said_on_autopilot_is_no_event_of_orions(self):
+        for verb, counts in (("quick_ack", False), ("quick_mutter", False), ("stance_react", True)):
+            with self.subTest(verb=verb), tempfile.TemporaryDirectory() as td:
+                worker = ConceptWorker(ConceptSettings(
+                    orion_bus_enabled=False, use_cortex_orch=False, store_path=str(Path(td) / "state.json")))
+                worker.bus = FakeBus()
+                env = BaseEnvelope(
+                    kind="cognition.trace", source=ServiceRef(name="test", version="0.0.0"), correlation_id=uuid4(),
+                    payload={"verb": verb, "mode": "brain", "final_text": "x", "steps": [], "metadata": {}})
+                asyncio.run(worker.handle_envelope(env, "orion:cognition:trace"))
+                kinds = {published.kind for _, published in worker.bus.published}
+                self.assertEqual("memory.identity.snapshot.v1" in kinds, counts)
+
     def test_trigger_invokes_existing_run_for_subject(self):
         with tempfile.TemporaryDirectory() as td:
             worker = ConceptWorker(
@@ -537,6 +550,9 @@ class ConceptInductionTests(unittest.TestCase):
             self.assertTrue(called)
             decisions = [d["decision"] for d in worker.trigger_decisions]
             self.assertIn("skipped_due_to_cooldown", decisions)
+            again = env.model_copy(update={"id": uuid4()})    # Hub sent a lost reply once more
+            asyncio.run(worker.handle_envelope(again, "orion:chat:history:turn"))
+            self.assertEqual({len(events) for events in worker.window.values() if events}, {1})
 
     def test_chat_turn_trigger_local_save_and_falkor_materialization(self):
         with tempfile.TemporaryDirectory() as td:

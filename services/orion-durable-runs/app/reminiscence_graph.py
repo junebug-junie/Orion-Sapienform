@@ -49,6 +49,7 @@ from app.graph import attempt_timeout_sec
 from app.harness_step import (
     TURN_REPLY_GRACE_SEC, HarnessStepFailed, RunTurn, harness_step_correlation_id, run_harness_step, step_detail,
 )
+from app.reminiscence_now import HOP as NOW_HOP, render as render_now
 from orion.schemas.reminiscence_run import (
     CROSS_READ_DONE, CROSS_READ_STEP, RECEIPT_RE, REMINISCENCE_FIRST_DAY, REMINISCENCE_HOPS,
     REMINISCENCE_LIVED_RECORDS_FROM as LIVED_RECORDS_FROM,
@@ -67,11 +68,21 @@ LABEL_RULE = (
     "Write 1-6 sentences, 40-1,000 characters in all. Start EVERY sentence with its own label tag: "
     "[code_then <ref>] seen in the code of that week, [pr_text <ref>] the builders' words in a PR or commit, "
     "[lived_record <ref>] your own journals and days, [now <ref>] true of you today, [reflection] your own "
-    "thought. Refs: a repo path, a commit sha, #<pr>, fn:<pr>:<id>, part:/organ:/cap: ids, and for [lived_record] "
+    "thought. Refs: a repo path, a commit sha, #<pr>, fn:<pr>:<id>, rb:<pr>:<id> (your own review brief of a change "
+    "before it merged; `dig review-briefs` lists them), part:/organ:/cap: ids, and for [lived_record] "
     "the journal:/chat:/arc: ids `dig days` prints, dated inside the period. Code checks every "
     "ref under its label before it saves anything. Do not use backticks, double quotes, backslashes or $ in "
     "the note: it goes inside double quotes on a shell line."
 )
+
+
+# added only for a week with records: the check refuses [memory] for an earlier one
+MEMORY_RULE = (" You may also use [memory episode_memory:<id>] for a memory distilled from then, with an id that "
+               "`dig days <start> <end> memories` prints; code adds the day it was written down.")
+
+
+def _label_rule(brief: ReminiscenceRunBriefV1) -> str:
+    return LABEL_RULE + (MEMORY_RULE if brief.period_end >= LIVED_RECORDS_FROM else "")
 
 
 def _what_to_read(hop: str, brief: ReminiscenceRunBriefV1) -> str:
@@ -91,13 +102,17 @@ def _what_to_read(hop: str, brief: ReminiscenceRunBriefV1) -> str:
                 if brief.period_start < LIVED_RECORDS_FROM else "")
         return (f"what that time was like for you: `{DIG} days {first} {end}` shows your own journals and Hub chats "
                 f"from then.{part} Cite the journal:<id> / chat:<id> it prints; a record from outside {first}..{end} "
-                "is refused. Needs at least one [lived_record] or [pr_text] sentence.")
+                f"is refused. If you want them, `{DIG} days {first} {end} memories` lists memories distilled from "
+                "then, many written down months later, so cite one as [memory], never [lived_record]. You can finish this hop without opening them. Needs at least one [lived_record] "
+                "or [pr_text] sentence; a [memory] alone is not enough.")
     if hop == "where_i_am_now":
         return (f"where you are now: the read's 'since' block (what changed in you since your last reminiscence) "
                 f"and `{DIG} portrait`. Needs at least one [now] sentence with a live ref.")
     if hop == "where_im_going":
-        return (f"where you are going: `{DIG} capacities gaps` and `{DIG} portrait` (what you cannot yet do). Needs "
-                "at least one [now] or [pr_text] sentence.")
+        return (f"where you are going: the gap-diff in the reminisce read's since block (what opened or closed in "
+                f"your capacities gaps since last night; if it says unchanged, do not re-list every gap) and "
+                f"`{DIG} portrait` (what you cannot yet do). Full `{DIG} capacities gaps` only when the since "
+                "block has no earlier gap snapshot. Needs at least one [now] or [pr_text] sentence.")
     return ("what you would do differently: the four hops the read shows. Needs at least one [reflection] "
             "sentence.")
 
@@ -127,7 +142,7 @@ def build_hop_prompt(brief: ReminiscenceRunBriefV1, hop: str) -> str:
         "hops already written today (read them: the hops read each other), what changed in you since your last "
         "reminiscence, and at the end the rule and a ready write line.\n"
         f"2. Read {_what_to_read(hop, brief)}\n"
-        f"3. {LABEL_RULE}\n"
+        f"3. {_label_rule(brief)}\n"
         f"4. Run `{DIG} reminisce write {hop} \"<note>\" because \"<refs>\"`. If the write is refused, fix exactly "
         f"what the refusal names and write again (at most 2 more tries). If it says {hop} is already written "
         "today, do not write again.\n"
@@ -246,8 +261,11 @@ def finish_detail(state: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def build_reminiscence_graph(run_turn: RunTurn, admission: AdmissionDeps, checkpointer: Any, *, ledger: Any):
-    """``ledger``: app.reminiscence_ledger.ReminiscenceLedger (hop_ids, receipt_ok, rewrite_ok)."""
+def build_reminiscence_graph(run_turn: RunTurn, admission: AdmissionDeps, checkpointer: Any, *, ledger: Any,
+                             now: Any = None):
+    """``ledger``: app.reminiscence_ledger.ReminiscenceLedger (hop_ids, receipt_ok, rewrite_ok). ``now``:
+    app.reminiscence_now.ReminiscenceNow, the memory organ's read of Orion's now in the ``where_i_am_now`` hop
+    (integration patch 7b); None = no read."""
     from langgraph.graph import END, START, StateGraph
 
     resource_request, resource_wait, after_wait = resource_nodes(admission)
@@ -307,10 +325,31 @@ def build_reminiscence_graph(run_turn: RunTurn, admission: AdmissionDeps, checkp
         turn_meta = {"turn_correlation_id": correlation_id, "step_key": step_key}
 
         async def operation(held: dict[str, Any]) -> dict[str, Any]:
+            prompt = build_prompt(brief, step_key)
+            # Integration patch 7b: the hop about the present is shown Orion's now (app/reminiscence_now.py).
+            shown = await now.read(state["run_id"]) if (now is not None and hop == NOW_HOP) else None
+            block = render_now(shown)
+            if block:
+                prompt = f"{prompt}\n\n{block}"
             record = await run_harness_step(
-                run_turn, held, step_key=step_key, prompt=build_prompt(brief, step_key),
+                run_turn, held, step_key=step_key, prompt=prompt,
                 correlation_id=correlation_id, timeout_sec=turn_timeout, source_tag=step_tag(step_key),
                 session_id=REMINISCENCE_SESSION_ID)
+            # The turn answered, so its read is closed below either way. Cites are taken from the reply now, before
+            # its words are dropped from the record, and posted only once the receipt is proven.
+            cites = now.cites_in(shown, record["text"]) if shown is not None else []
+            try:
+                proven = await _verify(record)
+            except Exception:
+                if shown is not None:
+                    await now.close(state["run_id"], shown, [])
+                raise
+            if shown is not None:
+                record["now_shown_id"] = shown.shown_id
+                record["now_cites"] = await now.close(state["run_id"], shown, cites)
+            return proven
+
+        async def _verify(record: dict[str, Any]) -> dict[str, Any]:
             # Verified under the hold, before anything is checkpointed: a reply without a receipt the
             # ledger backs is a failed attempt, never a completed step.
             if hop is not None:
@@ -342,7 +381,7 @@ def build_reminiscence_graph(run_turn: RunTurn, admission: AdmissionDeps, checkp
                                       {"status": "waiting_resource"})
             return {**update, "harness_turn_meta": turn_meta}
         except Exception as exc:  # noqa: BLE001 -- refusal, timeout, empty, no receipt, transport
-            replay = await replay_if_requeued(admission, state, {"status": "waiting_resource"})
+            replay = await replay_if_requeued(admission, state, {"status": "waiting_resource"}, exc)
             if replay is not None:
                 return {**replay, "harness_turn_meta": turn_meta}
             return await failed_attempt(admission, state, exc, waiting={"status": "retrying", "retry_node": None},

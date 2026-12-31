@@ -31,13 +31,25 @@ Safe by construction: never deletes a node whose name already survives
 normalization unchanged (real catalog entries, or currently-relevant
 wildcard nodes themselves are always no-ops under normalize_channel_name).
 
+Refuses to delete while any edge on a candidate node has no properties. The
+DETACH DELETE below crashes FalkorDB on a damaged edge, on 4.18.11 and on 4.24.1
+(tested on copies, 2026-12-25), so an upgrade does not make this safe. On
+2026-12-24 this script took the whole server down that way and every graph lost
+about two minutes of writes. An ordinary edge without properties deletes fine,
+but the mirror never writes one, so this refuses on those too. The only repair seen to work is to rebuild the graph without that edge
+and swap the names.
+
 Usage (dry run is the default -- nothing is deleted without --execute):
 
-    docker exec orion-athena-recall python3 \
-        services/orion-bus-mirror/scripts/stale_channel_node_cleanup.py
+    docker exec -e PYTHONPATH=/app orion-athena-bus-mirror \
+        python3 /app/scripts/stale_channel_node_cleanup.py
 
-    docker exec orion-athena-recall python3 \
-        services/orion-bus-mirror/scripts/stale_channel_node_cleanup.py --execute
+    docker exec -e PYTHONPATH=/app orion-athena-bus-mirror \
+        python3 /app/scripts/stale_channel_node_cleanup.py --execute
+
+Run it in the mirror's own container: a pull that changes channels.yaml
+rebuilds that one, so its catalog is current. An old catalog misses new reply
+channels, and can fold a new exact channel into an old wildcard and delete it.
 """
 
 from __future__ import annotations
@@ -107,6 +119,25 @@ def _fetch_channel_rows(client: RedisGraphQueryClient, *, page_size: int = 5000)
         after = int(rows[-1]["nid"])
 
 
+def _fetch_damaged_edges(client: RedisGraphQueryClient, channel_names: list[str], *, batch_size: int) -> list[dict]:
+    """Edges with no properties on the nodes about to be deleted, in either
+    direction, since DETACH DELETE removes both. The mirror always writes some
+    properties, so an empty edge here is suspect. Reading keys() is safe; reading a
+    property of one fails the query, and deleting it crashes FalkorDB."""
+    out: list[dict] = []
+    for i in range(0, len(channel_names), batch_size):
+        out += client.graph_query(
+            """
+            UNWIND $names AS name
+            MATCH (ch:Channel {channel: name})-[e]-()
+            WHERE size(keys(e)) = 0
+            RETURN id(e) AS edge_id, ch.channel AS channel
+            """,
+            {"names": channel_names[i : i + batch_size]},
+        )
+    return out
+
+
 def _delete_channels(client: RedisGraphQueryClient, channel_names: list[str], *, batch_size: int) -> int:
     deleted = 0
     for i in range(0, len(channel_names), batch_size):
@@ -149,6 +180,16 @@ def main() -> None:
         for c in candidates[:10]:
             print(f"  {c['channel']!r} -> {c['normalizes_to']!r} (edge_count={c['edge_count']})")
 
+    names = [c["channel"] for c in candidates]
+    damaged = _fetch_damaged_edges(client, names, batch_size=args.batch_size)
+    if damaged:
+        for d in damaged:
+            print(f"DAMAGED edge {d['edge_id']} into {d['channel']!r}: it has no properties")
+        sys.exit(
+            "REFUSED -- nothing deleted. Deleting a damaged edge crashes FalkorDB. "
+            "Rebuild the graph without it and swap the names; try that on a copy first."
+        )
+
     if not args.execute:
         print("\nDRY RUN -- no nodes deleted. Re-run with --execute to actually delete the above candidates.")
         return
@@ -157,7 +198,6 @@ def main() -> None:
         print("\nNothing to delete.")
         return
 
-    names = [c["channel"] for c in candidates]
     deleted = _delete_channels(client, names, batch_size=args.batch_size)
     print(f"\nDeleted {deleted} stale Channel nodes.")
 

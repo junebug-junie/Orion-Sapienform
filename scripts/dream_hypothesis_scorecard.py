@@ -29,10 +29,9 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from orion.curiosity.worldview import WorldviewReader  # noqa: E402
-from orion.dream.hypotheses import score_hypotheses  # noqa: E402
+from orion.dream.hypotheses import OFFERED_SQL, score_hypotheses  # noqa: E402
 from orion.schemas.dream_cycle import FORMED_FROM_PREFIX  # noqa: E402
 
-OFFERED_SQL = "SELECT hypothesis_id, arm FROM dream_hypothesis WHERE offered_at IS NOT NULL"
 PRIORS_CYPHER = (
     "MATCH (p:Prior) WHERE p.formed_from STARTS WITH '" + FORMED_FROM_PREFIX + "' "
     "RETURN p.prior_id AS prior_id, p.formed_from AS formed_from, "

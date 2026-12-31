@@ -9,8 +9,6 @@ def _make_worker(enable=True):
         s.enable_compression_runtime = enable
         s.compression_batch_size = 5
         s.compression_poll_interval_sec = 0.01
-        s.compression_max_tokens_per_summary = 200
-        s.compression_llm_budget_per_tick = 5000
         s.compression_max_age_sec = 86400
         s.compression_policy_path = "config/compression_policy.v1.yaml"
         s.rdf_store_query_url = "http://fuseki/query"
@@ -20,7 +18,6 @@ def _make_worker(enable=True):
         s.rdf_store_timeout_sec = 5.0
         s.graph_compression_substrate_falkor_enabled = False
         s.graph_compression_episodic_falkor_enabled = False
-        s.llm_gateway_bus_channel = "orion:exec:request:LLMGatewayService"
         s.channel_graph_compression_events = "orion:graph:compression:events"
         s.service_name = "orion-graph-compression"
         s.service_version = "0.1.0"
@@ -58,24 +55,35 @@ def test_worker_empty_federators_no_crash():
         store.delete_stale_queue_items.assert_called_once_with([1])
 
 
-def test_worker_budget_gate_halts_mid_batch():
-    """If LLM token budget is 0, no summarization occurs but regions are still processed structurally."""
-    worker, store, bus = _make_worker(enable=True)
-    worker._settings.compression_llm_budget_per_tick = 0
-
+def test_a_region_is_written_with_the_structural_line_and_asks_no_model():
+    """The real writer and the real event step run against a recording bus and a running loop. The pass may
+    write to Fuseki and announce the region; it sends nothing else, so no cortex or gateway request."""
+    worker, store, _ = _make_worker(enable=True)
+    bus = MagicMock()
+    bus.publish = AsyncMock()
+    worker._bus = bus
     store.drain_stale_queue.return_value = [
         {"id": 1, "region_id": None, "scope": "episodic", "reason": "test", "priority": 0}
     ]
+    triples = [("http://x/A", "http://rel", "http://x/B"), ("http://x/B", "http://rel", "http://x/C")]
 
-    # Federator returns some triples
-    fake_triples = [("http://A", "http://rel", "http://B"), ("http://B", "http://rel", "http://C")]
+    async def tick():
+        worker._loop = asyncio.get_running_loop()
+        await asyncio.to_thread(worker._tick)
 
-    with patch("app.worker.EpisodicFederator") as mock_ep:
-        mock_ep.return_value.fetch.return_value = fake_triples
+    with patch("app.worker.EpisodicFederator") as mock_ep, patch("app.writer.httpx.Client") as mock_http:
+        mock_ep.return_value.fetch.return_value = triples
+        asyncio.run(tick())
 
-        worker._tick()
-        # Should have processed without calling LLM (structural fallback used)
-        store.upsert_artifact.assert_called()
+    post = mock_http.return_value.__enter__.return_value.post
+    assert post.call_count == 1
+    assert "[structural] episodic community cluster: 3 nodes. Sample: A, B, C." in post.call_args.kwargs["data"]["update"]
+    assert store.upsert_artifact.call_args.kwargs["summary_kind"] == "structural"
+    # Every use of the bus, by any method: exactly the one announcement.
+    assert [c[0] for c in bus.mock_calls] == ["publish"]
+    channel, envelope = bus.publish.call_args.args
+    assert channel == "orion:graph:compression:events"
+    assert envelope.kind == "graph.compression.region.materialized.v1"
 
 
 def test_substrate_scope_labels_clusters_hotspot_not_contradiction():

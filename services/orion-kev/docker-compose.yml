@@ -27,6 +27,11 @@ services:
     # orion-affectgpt-worker's index pin "1" put it on a full card, where it
     # crash-looped 601 times (2026-10-14..23). A UUID cannot move. No silent
     # default -- fail loud if unset. Gate: tests/test_gpu_pin.py.
+    # `runtime: nvidia` is what puts the GPU on systemd's device list for this
+    # container. Without it, the next `systemctl daemon-reload` on the host takes
+    # the GPU away while the container keeps running (issue #5345). Gate:
+    # tests/test_compose_gpu_runtime.py.
+    runtime: nvidia
     deploy:
       resources:
         reservations:

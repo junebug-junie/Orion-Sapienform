@@ -18,9 +18,9 @@ except ImportError:  # pragma: no cover - test harness path
     from settings import settings  # type: ignore
 
 try:
-    from .chat_source_tagging import chat_source_tags, render_labeled_chat_text
+    from .chat_source_tagging import SAID_COL, chat_source_tags, render_labeled_chat_text, said_row
 except ImportError:  # pragma: no cover - test harness path
-    from chat_source_tagging import chat_source_tags, render_labeled_chat_text  # type: ignore
+    from chat_source_tagging import SAID_COL, chat_source_tags, render_labeled_chat_text, said_row  # type: ignore
 
 logger = logging.getLogger(__name__)
 
@@ -314,9 +314,10 @@ async def fetch_recent_fragments(
                         {select_client_meta}
                         {prompt_col} AS prompt,
                         {response_col} AS response,
+                        {SAID_COL},
                         {ts_col} AS created_at,
                         '{timeline_table}' AS source_ref
-                    FROM {timeline_table}
+                    FROM {timeline_table} AS t
                     WHERE {ts_col} >= NOW() - INTERVAL '%s minutes'
                       {memory_clause}
                     UNION ALL
@@ -327,9 +328,10 @@ async def fetch_recent_fragments(
                         {select_client_meta}
                         {prompt_col} AS prompt,
                         {response_col} AS response,
+                        {SAID_COL},
                         {ts_col} AS created_at,
                         '{aitown_table}' AS source_ref
-                    FROM {aitown_table}
+                    FROM {aitown_table} AS t
                     WHERE {ts_col} >= NOW() - INTERVAL '%s minutes'
                       {aitown_memory_clause}
                     ORDER BY created_at DESC
@@ -343,7 +345,7 @@ async def fetch_recent_fragments(
                 for row in rows:
                     prompt = (row.get("prompt") or "").strip()
                     response = (row.get("response") or "").strip()
-                    client_meta = row.get("client_meta")
+                    prompt, client_meta = said_row(prompt, row.get("client_meta"), row.get("said"))
                     text = render_labeled_chat_text(prompt, response, client_meta)
                     created_at = row.get("created_at")
                     sid = row.get("sid")
@@ -466,9 +468,10 @@ async def fetch_related_by_entities(
                         {select_client_meta}
                         {prompt_col} AS prompt,
                         {response_col} AS response,
+                        {SAID_COL},
                         {ts_col} AS created_at,
                         '{timeline_table}' AS source_ref
-                    FROM {timeline_table}
+                    FROM {timeline_table} AS t
                     WHERE {ts_col} >= NOW() - INTERVAL '%s hours'
                       AND (
                         {prompt_col} ILIKE ANY (%s)
@@ -482,9 +485,10 @@ async def fetch_related_by_entities(
                         {select_client_meta}
                         {prompt_col} AS prompt,
                         {response_col} AS response,
+                        {SAID_COL},
                         {ts_col} AS created_at,
                         '{aitown_table}' AS source_ref
-                    FROM {aitown_table}
+                    FROM {aitown_table} AS t
                     WHERE {ts_col} >= NOW() - INTERVAL '%s hours'
                       AND (
                         {prompt_col} ILIKE ANY (%s)
@@ -502,7 +506,7 @@ async def fetch_related_by_entities(
                 for row in rows:
                     prompt = (row.get("prompt") or "").strip()
                     response = (row.get("response") or "").strip()
-                    client_meta = row.get("client_meta")
+                    prompt, client_meta = said_row(prompt, row.get("client_meta"), row.get("said"))
                     text = render_labeled_chat_text(prompt, response, client_meta)
                     created_at = row.get("created_at")
                     sid = row.get("sid")
@@ -639,9 +643,10 @@ async def fetch_exact_fragments(
                             {select_client_meta}
                             {prompt_col} AS prompt,
                             {response_col} AS response,
+                            {SAID_COL},
                             {ts_col} AS created_at,
                             '{timeline_table}' AS source_ref
-                        FROM {timeline_table}
+                        FROM {timeline_table} AS t
                         WHERE ({filter_clause})
                           {time_clause}
                           {memory_clause}
@@ -652,9 +657,10 @@ async def fetch_exact_fragments(
                             {select_client_meta}
                             {prompt_col} AS prompt,
                             {response_col} AS response,
+                            {SAID_COL},
                             {ts_col} AS created_at,
                             '{aitown_table}' AS source_ref
-                        FROM {aitown_table}
+                        FROM {aitown_table} AS t
                         WHERE ({filter_clause})
                           {time_clause}
                           {aitown_memory_clause}
@@ -669,7 +675,7 @@ async def fetch_exact_fragments(
                     for row in rows:
                         prompt = (row.get("prompt") or "").strip()
                         response = (row.get("response") or "").strip()
-                        client_meta = row.get("client_meta")
+                        prompt, client_meta = said_row(prompt, row.get("client_meta"), row.get("said"))
                         text = render_labeled_chat_text(prompt, response, client_meta)
                         created_at = row.get("created_at")
                         sid = row.get("sid")

@@ -83,10 +83,50 @@ DECLARED_WRITERS: dict[str, tuple[Optional[str], str]] = {
         "run by Bash in the governor); the governor's Claude tools broker and Hub's /api/claude-tools/grants read "
         "it from the shared /mnt/orion-fcc mount",
     ),
+    "orion.body_atlas.names:OrganNameV1": (
+        "orion-harness-governor",
+        "Orion's turns write $ORION_DIG_HOME/self/organ_names.jsonl with `dig name` (orion/dig, run by Bash in "
+        "the governor); orion-recall cites matching lines from the shared /mnt/orion-fcc/self mount "
+        "(app/self_ledger.py, issue #4546)",
+    ),
+    "orion.body_atlas.organ_ids:OrganIdV1": (
+        "orion-harness-governor",
+        "the live atlas write in Orion's turns appends $ORION_DIG_HOME/self/organ_ids.jsonl (orion/dig, run by "
+        "Bash in the governor); orion-recall cites matching lines from the shared /mnt/orion-fcc/self mount "
+        "(app/self_ledger.py, issue #4546)",
+    ),
+    "orion.body_atlas.reminiscence:BodySnapshotV1": (
+        "orion-harness-governor",
+        "`dig reminisce` in Orion's turns (Bash in the governor) appends $ORION_DIG_HOME/self/reminiscence_body.jsonl; "
+        "orion-durable-runs' body lens ticker reads it (orion/body_atlas/cache.py), and Hub builds the same model from "
+        "the ids in the cache file, never from the ledger",
+    ),
+    "orion.schemas.dream_day:DreamDayReadV1": (
+        "orion-harness-governor",
+        "Orion's dream.day turn writes $ORION_DIG_HOME/self/dream_day/<day>.json with `dig dream-day <day>` "
+        "(orion/dig, run by Bash in the governor); orion-durable-runs' dream_day graph reads it back from the "
+        "shared /mnt/orion-fcc/self mount (app/dream_day_store.py read_receipt)",
+    ),
+    "orion.schemas.dream_day:DreamDayTotalsV1": (
+        "orion-harness-governor",
+        "the same `dig dream-day <day>` writes $ORION_DIG_HOME/self/dream_day/<day>.totals.json beside the receipt; "
+        "orion-durable-runs' dream_day graph reads it back from the shared /mnt/orion-fcc/self mount "
+        "(app/dream_day_store.py read_totals) as the citable dream_day_read:<day> ref",
+    ),
     "orion.prime.state:PrimeStateV1": (
         "orion-mind",
         "app/prime_loop.py writes Redis orion:prime:state every tick; hub's room_claude_context reads it "
         "back via orion.prime.block.parse_prime_redis for the Claude invite's concern count",
+    ),
+    "orion.prime.state:PrimeNeedReachV1": (
+        None,
+        "orion-mind alone: app/prime_loop.py saves guard 6's memory in Redis orion:prime:need_reach and reads it back at its next start. "
+        "It is apart from orion:prime:state so that no other service ever reads these keys",
+    ),
+    "orion.prime.attention_line:PrimeThoughtAttentionV1": (
+        "orion-mind",
+        "app/prime_loop.py posts one per Prime thought as plain JSON to POST /prime/thought-attention on "
+        "orion-durable-runs, which validates and stores it (app/prime_thought_attention.py)",
     ),
     "orion.memory_graph.dto:SuggestDraftV1": (
         "orion-memory-consolidation",
@@ -104,10 +144,25 @@ DECLARED_WRITERS: dict[str, tuple[Optional[str], str]] = {
     # the durable-runs writer is now uncovered by this check (single-writer limit).
     # SelfMonitorStateV1 / FacultyRecordV1 were declared here (writer orion-durable-runs) until the
     # self_monitor node (rung 6 patch 2, PR #3066) became a writer code can see: same rule as above.
+    "orion.schemas.temporal_self:ExperienceCitesV1": (
+        None,
+        "the POST /temporal-self/now/use body on orion-durable-runs (Orion's now, integration patch 1); its "
+        "callers (Prime, reveries, curiosity) are integration patch 3 and send plain JSON over HTTP",
+    ),
+    "orion.schemas.temporal_self:ArcCitesV1": (
+        None,
+        "the POST /temporal-self/arcs/use body on orion-durable-runs (integration patch 7d); its one caller, the "
+        "orion-thought chat stance (app/temporal_self_cue.py post_arc_use), sends plain JSON over HTTP",
+    ),
     "orion.schemas.prediction:ActionBetCountsV1": (
         "orion-prediction",
         "app/action_bets.py backoff() builds the per-level counts at quote/place time and stores them on "
         "prediction_action_bet; the Hub reads them back over HTTP (/action-bets/quote) as part of ActionBetQuoteV1",
+    ),
+    "orion.schemas.prediction:ActionBetForgottenV1": (
+        "orion-prediction",
+        "POST /action-bets/forget (app/main.py) validates the answer of app/action_bets.py forget_car_place; the "
+        "car's planner (orion-body-roam app/clients.py forget_bets) checks the plain JSON by hand",
     ),
     "orion.schemas.prediction:ActionBetQuoteV1": (
         "orion-prediction",
@@ -134,6 +189,12 @@ DECLARED_WRITERS: dict[str, tuple[Optional[str], str]] = {
         "orion-introspect MCP (spawned by the governor's FCC turns) validates the model's curiosity "
         "tool arguments into the bus request; orion-hub's curiosity introspect listener validates them back",
     ),
+    "orion.schemas.introspect:ReadingResultArguments": (
+        "orion-harness-governor",
+        "the governor's Claude tools broker (orion/claude_tools/readers.py) validates Claude's reading_results "
+        "arguments and IntrospectTools turns them into a ReadingToolRequestV1 in the same process; the model "
+        "itself never crosses the bus",
+    ),
     "orion.schemas.introspect:OrionDayArguments": (
         "orion-harness-governor",
         "orion-introspect MCP (spawned by the governor's FCC turns) validates the model's orion_day "
@@ -143,6 +204,11 @@ DECLARED_WRITERS: dict[str, tuple[Optional[str], str]] = {
         "orion-harness-governor",
         "orion-introspect MCP (spawned by the governor's FCC turns) validates the model's record_correction "
         "tool arguments into the bus request; orion-hub's correction listener validates them back",
+    ),
+    "orion.schemas.introspect:WithdrawSelfAnswerArguments": (
+        "orion-harness-governor",
+        "orion-introspect MCP (spawned by the governor's FCC turns) validates the model's withdraw_self_answer "
+        "tool arguments into the bus request; orion-hub's withdrawal listener validates them back",
     ),
     "orion.schemas.introspect:NodeHistoryArguments": (
         "orion-harness-governor",
@@ -154,12 +220,12 @@ DECLARED_WRITERS: dict[str, tuple[Optional[str], str]] = {
         "orion-introspect MCP (spawned by the governor's FCC turns) validates the model's power_attribution "
         "tool arguments into the bus request; orion-hub's power_attribution introspect listener validates them back",
     ),
-    # No cross-service writer.
-    "orion.substrate.neighborhood:NeighborhoodRequestV1": (
-        None,
-        "in-process query-plan arguments / explicit diagnostic request JSON; "
-        "no bus payload or cross-service writer",
+    "orion.schemas.introspect:DaydreamPicturesArguments": (
+        "orion-harness-governor",
+        "orion-introspect MCP (spawned by the governor's FCC turns) validates the model's daydream_pictures "
+        "tool arguments into the bus request; orion-hub's daydream_pictures introspect listener validates them back",
     ),
+    # No cross-service writer.
     "orion/attention/field_attention/policy.py": (None, "policy YAML the reader loads itself"),
     "orion.autonomy.models:CapabilityPolicyV1": (None, "capability policy YAML the reader loads itself"),
     "orion.cognition.verb_physiology:VerbPhysiologyV1": (None, "the verb YAML physiology block cortex-orch loads itself (plan_loader.load_verb_physiology, Patch C3a)"),
@@ -168,6 +234,10 @@ DECLARED_WRITERS: dict[str, tuple[Optional[str], str]] = {
     "orion.autonomy.models:CapabilityPolicyRuleV1": (None, "capability policy YAML the reader loads itself"),
     "orion/reverie/baseline.py": (None, "policy YAML the reader loads itself"),
     "orion/gpu_pool/config.py": (None, "pool YAML the reader loads itself"),
+    "orion.schemas.orion_project_session:HecateSessionConfigV1": (
+        None,
+        "config/projects/hecate_sessions.yaml the reader loads itself (orion.projects.hecate_session.load_config)",
+    ),
     "orion/schemas/world_pulse.py": (None, "source registry YAML the reader loads itself"),
     "orion.memory_graph.dto:CardProjectionDefaultsV1": (None, "hub request body / settings, not another service"),
     "orion/core/contracts/memory_cards.py": (None, "LLM output (cortex-orch) and Hub browser request bodies"),
@@ -175,8 +245,6 @@ DECLARED_WRITERS: dict[str, tuple[Optional[str], str]] = {
     "orion/schemas/actions/daily.py": (None, "LLM output parsed by orion-actions"),
     "orion/schemas/world_pulse_read.py": (None, "LLM output and the hub's own DB round trip"),
     "orion/schemas/consult.py": (None, "Claude's consult reply (LLM output) the hub parses, and the hub's own DB round trip"),
-    "orion/schemas/telemetry/mood_arc.py": (None, "manifest file written by the offline fit script"),
-    "orion/schemas/telemetry/phi_encoder.py": (None, "manifest file written by the offline fit script"),
     "orion/schemas/evidence_index.py": (
         None,
         "channels.yaml producer is '*' (external ingesters); no service in services/ publishes these kinds",

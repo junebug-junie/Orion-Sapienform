@@ -95,6 +95,21 @@ def test_garbage_renders_nothing():
     assert project_recent_arcs({"nope": 1}, TALKING_NOW).text == ""
 
 
+def test_one_bad_arc_or_event_does_not_blank_recent_arcs():
+    clean = project_recent_arcs(frame("talking"), TALKING_NOW)
+    raw = frame("talking")
+    raw["events"] = [{"source_kind": "rhythm_measure", "label": "not a frame field"}]
+    raw["arcs_today"] = [*raw["arcs_today"], {"arc_id": "bad", "kind": "not_a_kind"}]
+    raw["expectations_resolved_today"] = [
+        *raw.get("expectations_resolved_today", []),
+        {"event_id": "nope", "committed_at": "yesterday"},
+    ]
+    block = project_recent_arcs(raw, TALKING_NOW)
+    assert block.skip_reason is None
+    assert block.text == clean.text
+    assert block.arc_ids == clean.arc_ids
+
+
 def test_no_closed_arcs_renders_nothing():
     f = rest_frame()
     from datetime import datetime, timezone

@@ -13,6 +13,8 @@ from orion.schemas.telemetry.biometrics import (
     BiometricsInductionV1,
     BiometricsSummaryV1,
 )
+from orion.rest_mode.state import host_of
+from orion.rest_mode.store import RestReader
 
 logger = logging.getLogger("orion-hub.biometrics")
 
@@ -80,6 +82,7 @@ class BiometricsCache:
         self._lock = asyncio.Lock()
         self._task: Optional[asyncio.Task] = None
         self._bus: Optional[OrionBusAsync] = None
+        self._rest = RestReader()
 
     async def start(self, bus: OrionBusAsync) -> None:
         if not self.enabled:
@@ -168,7 +171,12 @@ class BiometricsCache:
             induction_by_node = dict(self._induction_by_node)
             cluster = self._cluster.copy() if self._cluster else None
             cluster_ts = self._cluster_ts
-        return self._build_snapshot(summary_by_node, induction_by_node, cluster, cluster_ts)
+        snapshot = self._build_snapshot(summary_by_node, induction_by_node, cluster, cluster_ts)
+        resting = await self._rest.refresh(lambda: self._bus.redis)
+        for name, node in snapshot["nodes"].items():
+            if node["status"] in ("STALE", "NO_SIGNAL") and host_of(name) in resting:
+                node.update(status="RESTING", reason="host_resting")
+        return snapshot
 
     def _build_snapshot(
         self,

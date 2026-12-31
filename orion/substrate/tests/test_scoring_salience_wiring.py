@@ -87,3 +87,18 @@ def test_build_open_loops_rank_aggregates_across_the_real_competing_set():
     strong = by_desc["a strong reactor concern"]
     weak = by_desc["a faint side note"]
     assert strong.salience > weak.salience
+
+
+def test_max_open_keeps_the_first_signals_in_order():
+    signals = [
+        AttentionSignalV1(
+            signal_id=f"s{i}", source="current_turn", target_text=text, target_type_hint="concept",
+            signal_kind="test", salience=salience, confidence=0.9, evidence_refs=[f"r{i}"],
+        )
+        for i, (text, salience) in enumerate([("first", 0.9), ("second", 0.8), ("third", 0.7)])
+    ]
+    loops = build_open_loops(
+        signals=signals, ctx={}, inputs={}, belief_lineage=[], direct_turn=False,
+        stale_thread_active=False, max_open=2,
+    )
+    assert {loop.description for loop in loops} == {"first", "second"}

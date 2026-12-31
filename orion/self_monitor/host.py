@@ -16,8 +16,9 @@ The carry, per faculty (all JSON):
 Events (one ``temporal_self_event`` row each, kind ``faculty_status_changed``):
 
 * **change**: the held status differs from ``recorded``. A faculty seen for the first time writes a
-  row only when its status is notable (broken, unreliable, miscalibrated); otherwise its status is
-  simply noted as recorded. A row that failed to write leaves ``recorded`` alone, so the next
+  row when its status is notable (broken, unreliable, miscalibrated), or when it appears with a known
+  status while the carry already holds other faculties; on the first evaluation (empty carry) a quiet
+  status is simply noted as recorded. A row that failed to write leaves ``recorded`` alone, so the next
   evaluation writes it again with the same ``from``.
 * **keepalive**: while a notable status holds, a row at least every ``FACULTY_KEEPALIVE_SEC``. The
   chronology closes a faculty arc with no row for ``faculty_stale_sec`` (2.5x), so a stopped organ
@@ -114,8 +115,12 @@ def evaluate(candidate: SelfMonitorStateV1, carry: Optional[Mapping[str, Mapping
         recorded = entry["recorded"]
         since = held.status_since or now
         if prev is None or "recorded" not in prev:
-            # First sight of this faculty (or a carry from before this field): say only what is notable.
-            if held.status in NOTABLE_STATUSES:
+            # First sight of this faculty (or a carry from before this field): say only what is notable. A faculty
+            # that appears while the organ already holds a carry also says that it appeared (Orion's review of
+            # #4137, round 2: juniper.reachable arrived reliable with no row, so the now never learned of it). The
+            # first evaluation (empty carry) stays quiet, so a fresh carry never floods the chronicle.
+            appeared = prev is None and bool(prev_all) and held.status != "unknown"
+            if held.status in NOTABLE_STATUSES or appeared:
                 changes.append(FacultyChange(held.faculty, None, held.status, since, record=held))
             else:
                 entry["recorded"] = held.status

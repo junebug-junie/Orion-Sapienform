@@ -202,10 +202,18 @@ def test_classify_http_outcome(status, overflow, expected):
 
 
 def _hold_role_busy(pool, role: str, seconds: float) -> None:
-    """Fill ``role``'s slots so an acquire must wait, then free them after ``seconds``."""
+    """Fill ``role``'s slots, and free them ``seconds`` after the first acquire asks. The timer starts there and not
+    here, so a slow runner cannot use up part of the wait before the gateway's clock starts."""
     pool.max_wait_sec = 5.0  # the fake pool gives up after 50 ms by default
     pool.busy[role] = pool.slots[role]
-    threading.Timer(seconds, lambda: pool.busy.__setitem__(role, 0)).start()
+    place = pool._place
+
+    async def _place(kw):
+        pool._place = place
+        threading.Timer(seconds, lambda: pool.busy.__setitem__(role, 0)).start()
+        return await place(kw)
+
+    pool._place = _place
 
 
 @pytest.mark.asyncio

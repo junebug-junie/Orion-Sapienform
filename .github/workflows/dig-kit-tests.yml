@@ -3,18 +3,42 @@ name: dig-kit-tests
 on:
   pull_request:
     paths:
+      - "scripts/sql/**"   # a new orion_scope view must be in SCOPED_VIEWS (issue #5711)
+      - "tests/test_orion_readonly_prediction_action_bet_grant_sql.py"
+      - "orion/grammar/output_used_families.py"   # act-open helper (#3953 Patch 1b)
+      - "config/grammar/**"
       - "orion/dig/**"
+      - "orion/dev_arcs/**"                               # grouping, gather, and render for `dig arcs`
+      - "orion/wants/**"                                  # the life of a want: dig want hold / the story
+      - "orion/schemas/orion_want.py"                     # dig want (issue #4693)
+      - "orion/schemas/tests/test_orion_want_schema.py"
+      - "orion/harness/operator_brief.py"                 # the keep-a-want offer on emergence turns
+      - "orion/harness/tests/test_keep_want_offer.py"
+      - "scripts/check_want_reached_now.py"              # live check: did a want reach a later now
+      - "tests/test_check_want_reached_now.py"
+      - "orion/evals/self_sense.py"                       # keeping a want names no record (issue #4692)
+      - "tests/test_self_sense_scorers.py"
       - "orion/refs.py"
       - "orion/self_inventory.py"
       - "orion/body_atlas/**"
+      - "scripts/backfill_episode_memory_jul_sep.py"   # test_memories.py pins its run_id prefix
       - "orion/privacy/**"
       - "orion/schemas/reminiscence_run.py"   # test_reminisce_cmd.py pins the daily run's receipt contract
+      - "orion/look_back/**"                  # `dig look-back`
+      - "orion/schemas/look_back_run.py"
+      - "orion/schemas/dream_day.py"          # test_dream_day_cmd.py pins the day dream's read receipt
       - "orion/harness/prefix.py"
       - "orion/harness/tests/test_stance_scope_hierarchy.py"
       - "orion/harness/working_notes.py"
       - "orion/harness/runner.py"
+      - "orion/harness/session_resume.py"   # `dig digs` / `dig take-ons` rebuild transcript names with it
       - "orion/harness/evals/turn_repeat_baseline.py"
       - "orion/harness/tests/test_working_notes.py"
+      - "orion/ways/**"                   # Orion's map and ways
+      - "orion/fcc/map_reminder_hook.py"
+      - "orion/harness/last_turn_refs.py"
+      - "orion/harness/tests/test_ways_turn_end.py"
+      - "orion/orion_day/ways_day.py"
       - "orion/cockpit/**"
       - "orion/hub/cockpit_emit.py"
       - "orion/hub/tests/test_cockpit_working_notes_hop.py"
@@ -24,22 +48,57 @@ on:
       - "orion/cognition/verbs/skills.physiology.state.v1.yaml"
       - "services/orion-cortex-exec/app/verb_adapters.py"
       - "services/orion-cortex-exec/tests/test_skill_verbs.py"
+      - "config/integration/**"            # `dig organs` enumerates the organ registry
+      - "orion/integration/**"
+      - "orion/temporal_self/now.py"
+      - "scripts/report_integration_coverage.py"   # test_organs.py pins the roundup's footer to it
+      - "orion/attention/**"               # `dig attention` reads world_first's windows and semantics
+      - "orion/schemas/temporal_self.py"   # test_attention.py pins its event kinds to TemporalSourceKind
+      - "orion/sky_trail/**"               # `dig sky`: the Inner Sky trail resolver
+      - "orion/prime/agenda.py"            # `dig mind-now` / `dig thread` print it through agenda_view.py
+      - "orion/prime/agenda_view.py"
+      - "orion/schemas/agenda.py"
+      - "orion/schemas/sky_dossier.py"
       - ".github/workflows/dig-kit-tests.yml"
   push:
     branches: [main]
     paths:
+      - "scripts/sql/**"   # a new orion_scope view must be in SCOPED_VIEWS (issue #5711)
+      - "tests/test_orion_readonly_prediction_action_bet_grant_sql.py"
+      - "orion/grammar/output_used_families.py"   # act-open helper (#3953 Patch 1b)
+      - "config/grammar/**"
       - "orion/dig/**"
+      - "orion/dev_arcs/**"                               # grouping, gather, and render for `dig arcs`
+      - "orion/wants/**"                                  # the life of a want: dig want hold / the story
+      - "orion/schemas/orion_want.py"                     # dig want (issue #4693)
+      - "orion/schemas/tests/test_orion_want_schema.py"
+      - "orion/harness/operator_brief.py"                 # the keep-a-want offer on emergence turns
+      - "orion/harness/tests/test_keep_want_offer.py"
+      - "scripts/check_want_reached_now.py"              # live check: did a want reach a later now
+      - "tests/test_check_want_reached_now.py"
+      - "orion/evals/self_sense.py"                       # keeping a want names no record (issue #4692)
+      - "tests/test_self_sense_scorers.py"
       - "orion/refs.py"
       - "orion/self_inventory.py"
       - "orion/body_atlas/**"
+      - "scripts/backfill_episode_memory_jul_sep.py"   # test_memories.py pins its run_id prefix
       - "orion/privacy/**"
       - "orion/schemas/reminiscence_run.py"   # test_reminisce_cmd.py pins the daily run's receipt contract
+      - "orion/look_back/**"                  # `dig look-back`
+      - "orion/schemas/look_back_run.py"
+      - "orion/schemas/dream_day.py"          # test_dream_day_cmd.py pins the day dream's read receipt
       - "orion/harness/prefix.py"
       - "orion/harness/tests/test_stance_scope_hierarchy.py"
       - "orion/harness/working_notes.py"
       - "orion/harness/runner.py"
+      - "orion/harness/session_resume.py"   # `dig digs` / `dig take-ons` rebuild transcript names with it
       - "orion/harness/evals/turn_repeat_baseline.py"
       - "orion/harness/tests/test_working_notes.py"
+      - "orion/ways/**"                   # Orion's map and ways
+      - "orion/fcc/map_reminder_hook.py"
+      - "orion/harness/last_turn_refs.py"
+      - "orion/harness/tests/test_ways_turn_end.py"
+      - "orion/orion_day/ways_day.py"
       - "orion/cockpit/**"
       - "orion/hub/cockpit_emit.py"
       - "orion/hub/tests/test_cockpit_working_notes_hop.py"
@@ -49,7 +108,24 @@ on:
       - "orion/cognition/verbs/skills.physiology.state.v1.yaml"
       - "services/orion-cortex-exec/app/verb_adapters.py"
       - "services/orion-cortex-exec/tests/test_skill_verbs.py"
+      - "config/integration/**"            # `dig organs` enumerates the organ registry
+      - "orion/integration/**"
+      - "orion/temporal_self/now.py"
+      - "scripts/report_integration_coverage.py"   # test_organs.py pins the roundup's footer to it
+      - "orion/attention/**"               # `dig attention` reads world_first's windows and semantics
+      - "orion/schemas/temporal_self.py"   # test_attention.py pins its event kinds to TemporalSourceKind
+      - "orion/sky_trail/**"               # `dig sky`: the Inner Sky trail resolver
+      - "orion/prime/agenda.py"            # `dig mind-now` / `dig thread` print it through agenda_view.py
+      - "orion/prime/agenda_view.py"
+      - "orion/schemas/agenda.py"
+      - "orion/schemas/sky_dossier.py"
       - ".github/workflows/dig-kit-tests.yml"
+
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   dig-kit:
@@ -58,17 +134,35 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: requirements-dev.txt
       - name: Install deps
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements-dev.txt
           python -m pip install fastapi==0.111.0 httpx==0.27.2 pydantic==2.11.5 pydantic-settings==2.5.2 \
             SQLAlchemy==2.0.43 aiohttp==3.12.15 python-multipart requests python-dotenv loguru numpy==1.26.4
-      - name: Dig kit + shared inventory
-        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/dig/tests
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: requirements-dev.txt
+      - name: Dig kit + shared inventory (includes test_digs.py, `dig digs`)
+        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/dig/tests orion/dev_arcs/tests orion/wants/tests
+      - name: Play ledger grant shape (named columns, no write)
+        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider tests/test_orion_readonly_prediction_action_bet_grant_sql.py
+      - name: Self-report turns check their own record first, with the same tools as any chat turn
+        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/harness/tests/test_self_report_instruction.py
+      - name: Orion's wants (issue #4693; the event schema and the emergence-turn offer to keep a want)
+        run: |
+          PYTHONPATH=. python -m pytest -q -p no:cacheprovider \
+            orion/schemas/tests/test_orion_want_schema.py orion/harness/tests/test_keep_want_offer.py \
+            tests/test_check_want_reached_now.py tests/test_self_sense_scorers.py
+      - name: Inner Sky trail resolver (refs, hops, blind filter, retention gap; `dig sky` uses it)
+        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/sky_trail/tests
       - name: Harness prefix with the dig line (turn-rules header rules still hold)
         run: |
           PYTHONPATH=. python -m pytest -q -p no:cacheprovider \
@@ -77,6 +171,8 @@ jobs:
         run: |
           PYTHONPATH=. python -m pytest -q -p no:cacheprovider \
             orion/harness/tests/test_working_notes.py orion/hub/tests/test_cockpit_working_notes_hop.py
+      - name: Orion's map and ways (marks, reminders, moments; the turn end through the runner)
+        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/ways/tests orion/harness/tests/test_ways_turn_end.py
       - name: Body-economy skill text + eval on fixture data (dig body-economy end to end)
         run: |
           PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/physiology/tests/test_report_text.py
@@ -89,9 +185,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "off"
       - name: Install cortex-exec deps
         run: |
           python -m pip install --upgrade pip

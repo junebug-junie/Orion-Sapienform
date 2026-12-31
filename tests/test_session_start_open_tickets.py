@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 
 _PATH = Path(__file__).resolve().parents[1] / "scripts" / "hooks" / "session_start_open_tickets.py"
@@ -7,38 +8,46 @@ mod = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(mod)
 
 
-def _issue(n, title, *labels):
-    return {"number": n, "title": title, "labels": [{"name": l} for l in labels]}
+def _data(total, waiting=0, **kinds):
+    data = {f"k{i}": {"issueCount": kinds.get(k.replace("-", "_"), 0)} for i, k in enumerate(mod.KIND_LABELS)}
+    nodes = [{"number": n, "title": f"t{n}"} for n in range(1, waiting + 1)]
+    return {"total": {"issueCount": total}, "waiting": {"issueCount": waiting, "nodes": nodes[:mod.OLDEST]},
+            "newest": {"issueCount": waiting, "nodes": nodes[::-1][:mod.NEWEST]}, **data}
 
 
 def test_empty_board_says_nothing():
-    assert mod.summarize([]) == ""
+    assert mod.summarize(_data(0)) == ""
 
 
 def test_counts_kinds_and_lists_juniper_blockers():
-    out = mod.summarize([
-        _issue(1, "a", "follow-up"),
-        _issue(2, "b", "follow-up", "needs-juniper"),
-        _issue(3, "c", "verify-live"),
-    ])
+    out = mod.summarize(_data(3, waiting=1, follow_up=2, verify_live=1))
     assert out.startswith("Open tickets: 3 (2 follow-up, 1 verify-live)")
-    assert "Waiting on Juniper (1):" in out
-    assert "#2 b" in out
-    assert "#1 a" not in out
+    assert "Waiting on Juniper (1)" in out
+    assert "#1 t1" in out
+    assert "more (gh issue list" not in out
 
 
-def test_long_blocker_list_is_capped():
-    issues = [_issue(n, f"t{n}", "needs-juniper") for n in range(20)]
-    out = mod.summarize(issues)
-    assert f"...and {20 - mod.MAX_LISTED} more" in out
-    assert out.count("\n  #") == mod.MAX_LISTED
+def test_a_board_past_300_is_counted_in_full_and_five_are_named():
+    """Issue #4249: the count stopped at 300, and so did the needs-juniper list."""
+    out = mod.summarize(_data(796, waiting=224, bug=201))
+    assert out.startswith("Open tickets: 796 (201 bug)")
+    assert "Waiting on Juniper (224)" in out
+    assert out.count("\n  #") == 5
+    assert "...and 219 more" in out
+    assert [line.split()[0] for line in out.splitlines() if line.startswith("  #")] == ["#1", "#2", "#3", "#223", "#224"]
 
 
-def test_main_targets_repo_explicitly(monkeypatch, capsys):
+def test_a_short_list_names_each_ticket_once():
+    out = mod.summarize(_data(4, waiting=4))
+    assert out.count("\n  #") == 4
+    assert "more (gh issue list" not in out
+
+
+def test_main_asks_github_for_counts_in_this_repo(monkeypatch, capsys):
     seen = {}
 
     class R:
-        stdout = '[{"number": 7, "title": "x", "labels": [{"name": "needs-juniper"}]}]'
+        stdout = json.dumps({"data": _data(9, waiting=1)})
 
     def fake_run(argv, **kw):
         seen["argv"] = argv
@@ -46,8 +55,10 @@ def test_main_targets_repo_explicitly(monkeypatch, capsys):
 
     monkeypatch.setattr(mod.subprocess, "run", fake_run)
     mod.main()
-    assert seen["argv"][3:5] == ["-R", mod.REPO]
-    assert "#7 x" in capsys.readouterr().out
+    query = seen["argv"][-1]
+    assert query.count(f"repo:{mod.REPO} is:issue is:open") == 3 + len(mod.KIND_LABELS)
+    assert "label:needs-juniper sort:created-asc" in query
+    assert "#1 t1" in capsys.readouterr().out
 
 
 def test_main_is_silent_when_gh_fails(monkeypatch, capsys):

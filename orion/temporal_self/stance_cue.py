@@ -5,13 +5,16 @@ A fixed template over the current ``TemporalSelfFrameV1`` (orion-durable-runs
 ``[arc:<id>]`` it came from; a clause whose data is missing is left out, never filled in.
 
 Render nothing (``text == ""``, with ``skip_reason``) when the frame is missing or invalid, is
-for another local day, or is older than ``max_age_sec``. A fresh frame with no open arc is a
+for another local day, or is older than ``max_age_sec``. A dict that fails
+``TemporalSelfFrameV1`` because one arc or one event ref will not parse drops that
+item and keeps the rest. One bad item does not blank the cue. A fresh frame with no open arc is a
 real rest state and renders as one ("No attention or conversation arc is open right now.").
 A frame warning "broadcast log silent" drops the attention clauses (the record of what Orion
 attends to has stopped) and keeps the rest.
 
 An open ``company`` arc (seam S1: someone at the room camera) adds "Someone has been here since
-21:02 [arc:<id>]", naming the person only when the arc carries a confirmed identity label.
+21:02 [arc:<id>]", or, when the visit's own row says who is there now, "Someone has been here since
+21:02, now Juniper (from the face)": the ground stays beside the name.
 
 A strain arc (strain loop part 1) adds "Strained since Sat 12:07 (GPU jobs backed up, cabinet too
 hot) [arc:<id>]" while it is open, or "Was strained 12:07 to 14:30 (...) [arc:<id>]" for today's
@@ -49,10 +52,13 @@ from pydantic import ValidationError
 from orion.schemas.temporal_self import (
     STANCE_CUE_MAX_CHARS,
     ArcSummaryV1,
+    ExpectationRefV1,
     OpenThreadV1,
     TemporalSelfFrameV1,
     TemporalSelfStanceCueV1,
 )
+from orion.retro.sitting import SITTING_SUBJECT_PREFIX
+from orion.vision.room_visit import NOW_PREFIX
 from orion.temporal_self.day import DEFAULT_TZ, as_utc, day_id_for, day_phase_for, day_window
 
 DEFAULT_MAX_AGE_SEC = 900.0
@@ -123,6 +129,7 @@ _PREVIOUS_WORDS = {
     "curiosity": "a curiosity run",
     "sleep": "a sleep cycle",
     "imagery": "an image attempt",
+    "roam": "a car roam",
 }
 
 
@@ -136,24 +143,30 @@ def _previous_clause(now: datetime, arc: ArcSummaryV1) -> str:
 
 
 def _company_clause(frame: TemporalSelfFrameV1, tz_name: str) -> tuple[str, list[ArcSummaryV1]] | None:
-    """Someone at the room camera right now (an open company arc). Names the person only when the
-    arc's label exists, and the reducer sets it only from a confirmed identity row; otherwise
-    "Someone". A stretch carried over midnight began before the day did: said so, not "00:00"."""
+    """Someone at the room camera right now (an open company arc). Says who only when the arc has a
+    label: a name from a confirmed identity row, or the visit's own words with their ground, "now:
+    Juniper (from the face)", which durable-runs adds while serving the frame. Those are about the last
+    minutes and the stretch may be hours, so they are said apart. Otherwise "Someone". A stretch
+    carried over midnight began before the day did: said so, not "00:00"."""
     arc = frame.active_by_kind.get("company")
     if arc is None or arc.status != "open":
         opened = [a for a in frame.arcs_today if a.kind == "company" and a.status == "open"]
-        arc = max(opened, key=lambda a: (a.began_at, a.arc_id), default=None)
+        arc = min(opened, key=lambda a: (a.began_at, a.arc_id), default=None)
     if arc is None:
         return None
     label = arc.subject_label.strip()
-    who = (label[:1].upper() + label[1:]) if label else "Someone"
+    now_words = label[len(NOW_PREFIX):] if label.startswith(NOW_PREFIX) else ""
+    who = (label[:1].upper() + label[1:]) if label and not now_words else "Someone"
     began = as_utc(arc.began_at)
     assert began is not None
     if began <= day_window(frame.day_id, tz_name)[0]:
         since = "before midnight"
     else:
         since = began.astimezone(ZoneInfo(tz_name)).strftime("%H:%M")
-    return f"{who} has been here since {since} {_ref(arc)}.", [arc]
+    # The laptop travels: someone in front of it is not "here" in any room Orion knows.
+    where = "in front of the laptop" if arc.subject_ref == "carbon" else "here"
+    now_text = f", now {now_words}" if now_words else ""
+    return f"{who} has been {where} since {since}{now_text} {_ref(arc)}.", [arc]
 
 
 # The regulation step's strain causes (``orion.regulation.arousal.STRAIN_CAUSES``) in plain words.
@@ -309,14 +322,25 @@ def _binding_clause(frame: TemporalSelfFrameV1, now: datetime, tz_name: str,
 
 
 def _play_clause(frame: TemporalSelfFrameV1, tz_name: str) -> tuple[str, list[ArcSummaryV1]] | None:
+    """Today's latest play of Orion's own ("Played ...") and today's latest sitting of a person ("On
+    your Retro service: ..."), each when there is one. They are two facts: a person's sitting never
+    pushes Orion's own play out of the cue, and is never worded as Orion's play."""
     plays = [a for a in frame.arcs_today if a.kind == "play" and a.subject_label.strip()]
-    if not plays:
-        return None
-    arc = max(plays, key=lambda a: (a.ended_at or a.began_at, a.arc_id))
     tz = ZoneInfo(tz_name)
-    began = as_utc(arc.began_at).astimezone(tz).strftime("%H:%M")
-    ended = as_utc(arc.ended_at or arc.last_seen_at or arc.began_at).astimezone(tz).strftime("%H:%M")
-    return f"Played {arc.subject_label.strip()} ({began} to {ended}) {_ref(arc)}.", [arc]
+    parts: list[str] = []
+    cited: list[ArcSummaryV1] = []
+    for person in (False, True):
+        mine = [a for a in plays if a.subject_ref.startswith(SITTING_SUBJECT_PREFIX) == person]
+        if not mine:
+            continue
+        arc = max(mine, key=lambda a: (a.ended_at or a.began_at, a.arc_id))
+        began = as_utc(arc.began_at).astimezone(tz).strftime("%H:%M")
+        ended = as_utc(arc.ended_at or arc.last_seen_at or arc.began_at).astimezone(tz).strftime("%H:%M")
+        # A sitting's label says who played (orion.temporal_self.sources.retro_play_label).
+        lead = "On your Retro service: " if person else "Played "
+        parts.append(f"{lead}{arc.subject_label.strip()} ({began} to {ended}) {_ref(arc)}.")
+        cited.append(arc)
+    return (" ".join(parts), cited) if parts else None
 
 
 def _thread_arc(thread: OpenThreadV1, concern: dict[str, ArcSummaryV1]) -> ArcSummaryV1 | None:
@@ -359,6 +383,60 @@ def _threads_clause(frame: TemporalSelfFrameV1, limit: int = MAX_THREAD_REFS) ->
     return f"{n} open thread{'s' if n != 1 else ''} from conversation{cited} {refs}.", listed
 
 
+_FRAME_LISTS = {
+    "arcs_today": ArcSummaryV1,
+    "expectations_pending": ExpectationRefV1,
+    "expectations_resolved_today": ExpectationRefV1,
+    "open_threads": OpenThreadV1,
+}
+_FRAME_ONES = {
+    "active_arc": ArcSummaryV1,
+    "previous_arc": ArcSummaryV1,
+}
+
+
+def _parses(model: type, item: Any) -> bool:
+    try:
+        model.model_validate(item)
+    except ValidationError:
+        return False
+    return True
+
+
+def coerce_temporal_frame(raw: dict[str, Any]) -> TemporalSelfFrameV1 | None:
+    """Parse a frame. Skip an item this model cannot parse instead of rejecting the frame.
+
+    ``TemporalSelfFrameV1`` forbids unknown fields and unknown nested values. One
+    bad arc, one bad expectation (an event ref), or a key this build does not
+    know used to make ``model_validate`` throw and blank the cue. Those items
+    are dropped. A body that is still not a frame returns None.
+    """
+
+    try:
+        return TemporalSelfFrameV1.model_validate(raw)
+    except ValidationError:
+        pass
+    cleaned = {key: value for key, value in raw.items() if key in TemporalSelfFrameV1.model_fields}
+    for key, model in _FRAME_LISTS.items():
+        items = cleaned.get(key)
+        if not isinstance(items, list):
+            continue
+        cleaned[key] = [item for item in items if _parses(model, item)]
+    for key, model in _FRAME_ONES.items():
+        item = cleaned.get(key)
+        if item is not None and not _parses(model, item):
+            cleaned[key] = None
+    by_kind = cleaned.get("active_by_kind")
+    if isinstance(by_kind, dict):
+        cleaned["active_by_kind"] = {
+            name: item for name, item in by_kind.items() if _parses(ArcSummaryV1, item)
+        }
+    try:
+        return TemporalSelfFrameV1.model_validate(cleaned)
+    except ValidationError:
+        return None
+
+
 def project_stance_cue(
     frame: TemporalSelfFrameV1 | dict[str, Any] | None,
     now: datetime,
@@ -371,10 +449,12 @@ def project_stance_cue(
     if frame is None:
         return _skip(now, "fetch_failed")
     if not isinstance(frame, TemporalSelfFrameV1):
-        try:
-            frame = TemporalSelfFrameV1.model_validate(frame)
-        except ValidationError:
+        if not isinstance(frame, dict):
             return _skip(now, "invalid_frame")
+        parsed = coerce_temporal_frame(frame)
+        if parsed is None:
+            return _skip(now, "invalid_frame")
+        frame = parsed
     if frame.day_id != day_id_for(now, tz_name):
         return _skip(now, "wrong_day", frame)
     as_of = as_utc(frame.as_of)

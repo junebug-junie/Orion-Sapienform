@@ -232,6 +232,8 @@ profiles:
       reasoning_format: "deepseek"
       chat_template_kwargs:
         enable_thinking: false
+      # Same GGUF as the shared-32k profile below, so the same patched template.
+      chat_template_file: "chat_templates/qwen3.5-9b.jinja"
       temperature: 0.7
       top_k: 20
       top_p: 0.8
@@ -276,6 +278,11 @@ profiles:
       reasoning_format: "deepseek"
       chat_template_kwargs:
         enable_thinking: false
+      # The GGUF's embedded template raises "No user query found in messages." (HTTP 500) on a
+      # request with no user turn, and "System message must be at the beginning." on a second
+      # leading system message. The shipped file is that template plus two fixes for both
+      # (services/orion-llamacpp-host/tests/qwen35_9b_template_patch.py). Baked in via COPY config.
+      chat_template_file: "chat_templates/qwen3.5-9b.jinja"
       temperature: 0.7
       top_k: 20
       top_p: 0.8
@@ -539,7 +546,7 @@ profiles:
       # operator decision (Juniper) to free the second V100 for fast+metacog
       # -- this was already the documented first fallback step below for OOM
       # avoidance, now used deliberately rather than reactively. HARNESS_FCC_
-      # MAX_CONTEXT_TOKENS and HUB_AGENT_CLAUDE_MAX_CONTEXT_TOKENS were
+      # MAX_CONTEXT_TOKENS and the Hub's agent-claude budget (removed 2026-12-03) were
       # dropped to 65536 in the same changeset (services/orion-harness-
       # governor/.env_example, services/orion-hub/.env_example) -- verify
       # with ATLAS_CHAT_PROFILE_NAME=<this profile key> scripts/
@@ -565,7 +572,7 @@ profiles:
 
       # Native train ctx is 262k; 65536 is the current step (down from 131072
       # on 2026-09-21 to free a GPU -- see the "CHANGED 2026-09-21" note above).
-      # Must stay in lockstep with HARNESS_FCC_MAX_CONTEXT_TOKENS / Hub agent-claude budget.
+      # Must stay in lockstep with HARNESS_FCC_MAX_CONTEXT_TOKENS.
       ctx_size: 65536
       n_gpu_layers: 99
       #97
@@ -670,11 +677,10 @@ profiles:
         131072 ctx to 1x V100 32GB / 65536 ctx, freeing the second V100 for
         fast+metacog. To revert: device_ids [1, 0], num_gpus 2, split_mode "layer",
         tensor_split "3,1", max_model_len/ctx_size back to 131072 -- and raise
-        HARNESS_FCC_MAX_CONTEXT_TOKENS / HUB_AGENT_CLAUDE_MAX_CONTEXT_TOKENS back
-        to 131072 in the same changeset.
+        HARNESS_FCC_MAX_CONTEXT_TOKENS back to 131072 in the same changeset.
       - Target lane: Cortex / planner / introspection / deep repo reasoning / FCC motor.
       - Uses Unsloth dynamic GGUF UD-Q5_K_M (~25GB) — prefer over Q6 so KV headroom survives.
-      - 65536 ctx (n_parallel=1) must match HARNESS_FCC_MAX_CONTEXT_TOKENS / Hub agent Claude budget.
+      - 65536 ctx (n_parallel=1) must match HARNESS_FCC_MAX_CONTEXT_TOKENS.
       - flash_attn on (measured 2026-09-30: 61K-depth decode 85 vs 45 tok/s off; docs/2026-09-30-flash-attention-volta-circe.md); sampling kept cooler than Unsloth chat card for agent stability.
       - If OOM at 65536 on one GPU: go back to 2 GPUs (see revert steps above), not
         further ctx reduction -- single-GPU headroom is already tighter than the
@@ -2370,10 +2376,10 @@ profiles:
       docs/2026-09-30-ternary-bonsai2-27b-1xv100-circe.md.
 
   ternary-bonsai2-27b-pq2-v100-32gb-circe-agent:
-    display_name: "Ternary Bonsai 2 27B – PQ2_0 (PrismML fork, 1x V100 32GB, Circe agent-gpu2, 2 x 131K)"
+    display_name: "Ternary Bonsai 2.5 27B – PQ2_0 (PrismML fork, 1x V100 32GB, Circe agent-gpu2, 2 x 131K)"
     task_type: chat
     backend: llamacpp
-    model_id: "ternary-bonsai-2-27b-pq2_0"
+    model_id: "ternary-bonsai-2-5-27b-pq2_0"
 
     supports_tools: true
     supports_embeddings: false
@@ -2397,8 +2403,8 @@ profiles:
       # orion-llamacpp-host-prism image (Dockerfile.prism); stock llama.cpp rejects PQ2_0.
       server_build: prism
       model_root: "/models/gguf"
-      hf_repo_id: "prism-ml/Ternary-Bonsai-2-27B-gguf"
-      hf_filename: "Ternary-Bonsai-2-27B-PQ2_0.gguf"
+      hf_repo_id: "prism-ml/Ternary-Bonsai-2.5-27B-GGUF"
+      hf_filename: "Ternary-Bonsai-2.5-27B-PQ2_0.gguf"
       host: "0.0.0.0"
       port: 8080
 
@@ -2454,6 +2460,12 @@ profiles:
       presence_penalty: 0.0
 
     notes: |
+      2026-11-30: swapped Bonsai 2 -> Bonsai 2.5 (prism-ml/Ternary-Bonsai-2.5-27B-GGUF, agentic release, same
+      Qwen3.8-27B ternary format, same PQ2_0 packing, so the existing prism build loads it). Profile name kept so
+      the pool/controller digests and rollback entries do not move. Chat template: 2.5 embeds the same template
+      as Bonsai 2, so config/chat_templates/ternary-bonsai-2-27b.jinja still applies (checked by test).
+      Not used: the -mtp files (launcher has no draft-head flags) and PTQ1_0 (needs a newer fork build).
+      Rollback: put the two Bonsai-2 strings back (repo Ternary-Bonsai-2-27B-gguf, file Ternary-Bonsai-2-27B-PQ2_0.gguf).
       GPU pool stage 7.2: agent-gpu2's first launch profile (config/gpu_pool.yaml). The seat's
       previous profile, qwen3.8-27b-udq4kxl-v100-32gb-circe-agent-flex, stays second in that list
       as the rollback: swap the two entries and the pool's next load serves the Q4 27B again, on
@@ -2467,6 +2479,8 @@ profiles:
     backend: vllm
     task_type: chat
     model_id: /models/GLM-5.3-Flash-EXL3
+    # Its template accepts "high" as sent (rendered 2026-12-15).
+    effort: {checked_for: /models/GLM-5.3-Flash-EXL3, aliases: {}}
     supports_tools: true
     supports_embeddings: false
     gpu:
@@ -2503,6 +2517,8 @@ profiles:
     backend: vllm
     task_type: chat
     model_id: /models/Qwen3-4B-Instruct-2507
+    # Instruct model with no thinking levels; nothing to translate. Template not rendered.
+    effort: {checked_for: /models/Qwen3-4B-Instruct-2507, aliases: {}}
     supports_tools: true
     supports_embeddings: false
     gpu:
@@ -2525,3 +2541,135 @@ profiles:
       Single-V100 validation model; no active pool role selects this profile.
       Pin Qwen/Qwen3-4B-Instruct-2507 at cdbee75f17c01a7cc42f958dc650907174af0554.
       See docs/runbooks/hecate-glm53-vllm.md for the explicit Hecate image build.
+
+  qwen38-flash-next-iq3s-strata-2xv100-hecate-eval:
+    display_name: "Hecate challenger — Qwen3.8 Flash-Next IQ3_S / Strata"
+    backend: strata
+    task_type: analysis
+    model_id: qwen3.8-flash-next-iq3_s
+    supports_tools: true
+    supports_embeddings: false
+    gpu:
+      num_gpus: 2
+      tensor_parallel_size: 1
+      device_ids: [0, 1]
+      max_model_len: 262144
+      max_concurrent_requests: 1
+    strata:
+      family: qwen
+      model: IQ3_S
+      model_file: Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf
+      ctx_size: 262144
+      defaults: services/orion-llamacpp-host/strata/agent-defaults.json
+    notes: >-
+      Commissioning comparison only, UNVERIFIED. Two-card layer split (not TP2),
+      int8 KV, one slot, MTP, existing cached IQ3_S. Requires the explicit pool
+      and Gateway Strata evaluation overrides; never selected by default.
+      CPU first-touch follows NUMA1 CPU pinning; actual residency must be measured.
+
+  tinfield-1-q4kxl-lapilli-2xv100-hecate-eval:
+    display_name: "Hecate challenger — Tinfield-1 Q4_K_XL / Lapilli"
+    backend: lapilli
+    task_type: analysis
+    model_id: tinfield-1-q4kxl
+    supports_tools: true
+    supports_embeddings: false
+    gpu:
+      num_gpus: 2
+      tensor_parallel_size: 1
+      device_ids: [0, 1]
+      max_model_len: 262144
+      max_concurrent_requests: 1
+    # Read by the GPU pool's discovery: the file Lapilli's /props reports as model_path. The engine's own
+    # settings are services/orion-lapilli-host/config/hecate-2x.json.
+    lapilli:
+      model_file: Tinfield-1-Q4_K_XL.basalt
+      ctx_size: 262144
+    notes: >-
+      Commissioning comparison only, UNVERIFIED: this pack and engine have not served a request on hecate.
+      Card 0 runs every layer, card 1 holds and computes experts, the rest stay in RAM. int8 KV, one slot.
+      Under a debug lane only: without `serves_role` the pool never gives it Orion's work.
+
+  # The same model and engine as the profile above, allowed to do Orion's work on hecate. To swap, start Lapilli there
+  # with this name (LAPILLI_PROFILE, services/orion-lapilli-host/README.md); to go back, start vLLM again.
+  tinfield-1-q4kxl-lapilli-2xv100-hecate:
+    display_name: "Hecate deep thinker — Tinfield-1 Q4_K_XL / Lapilli"
+    backend: lapilli
+    # The pool role this model may fill although the role's own engine in config/gpu_pool.yaml is another one.
+    # Read by orion/gpu_pool/discovery.py swapped_in_backend: the pool and the gateway then use this backend.
+    serves_role: agent-deep
+    task_type: analysis
+    model_id: tinfield-1-q4kxl
+    supports_tools: true
+    supports_embeddings: false
+    gpu:
+      num_gpus: 2
+      tensor_parallel_size: 1
+      device_ids: [0, 1]
+      max_model_len: 262144
+      max_concurrent_requests: 1
+    lapilli:
+      model_file: Tinfield-1-Q4_K_XL.basalt
+      ctx_size: 262144
+    notes: >-
+      Not served as Orion's model yet. Tried on 30 paired repo tasks in a debug lane on 2026-12-25: 27 passed, the
+      27B passed 22 (exact McNemar p = 0.125, no winner shown). Orion's own JSON steps have not run on it.
+
+  deep.thinker.v1:
+    display_name: "Hecate deep thinker — Qwen3.8 27B QUASAR NVFP4"
+    backend: vllm
+    task_type: analysis
+    model_id: /models/Qwen3.8-27B-QUASAR-NVFP4
+    # Thinking-effort words the gateway rewrites for this model. This template takes low, medium and
+    # xhigh and answers 400 to high and max; Claude Code sends high. Changing model_id? Render the new
+    # template with each level, then update both fields (a gateway test fails until you do).
+    effort:
+      checked_for: /models/Qwen3.8-27B-QUASAR-NVFP4
+      aliases: {high: xhigh, max: xhigh}
+    supports_tools: true
+    supports_embeddings: false
+    gpu:
+      num_gpus: 2
+      tensor_parallel_size: 2
+      device_ids: [0, 1]
+      max_model_len: 262144
+      max_batch_tokens: 4096
+      max_concurrent_requests: 1
+      gpu_memory_fraction: 0.85
+    vllm:
+      pool_discovery: true
+      served_model_name: deep.thinker.v1
+      dtype: half
+      kv_cache_dtype: fp8_e4m3
+      attention_backend: FLASH_ATTN_V100
+      language_model_only: true
+      enable_prefix_caching: true
+      enable_chunked_prefill: true
+      enable_prompt_tokens_details: true
+      block_size: 2048
+      mamba_block_size: 2048
+      mamba_cache_mode: align
+      prefix_cache_retention_interval: 8192
+      reasoning_parser: qwen3
+      tool_call_parser: qwen3_coder
+      enable_auto_tool_choice: true
+      override_generation_config: {max_new_tokens: 32768}
+      default_chat_template_kwargs: {enable_thinking: true}
+      # DFlash2 draft: 2.2-4x decode, same target answers. Rollback = delete this block.
+      speculative_config:
+        method: dflash
+        model: /models/Qwen3.8-27B-DFlash2
+        num_speculative_tokens: 7
+        draft_tensor_parallel_size: 2
+        attention_backend: FLASH_ATTN_V100
+        kv_cache_dtype: auto
+      env:
+        VLLM_WORKER_MULTIPROC_METHOD: spawn
+    notes: >-
+      VERIFIED 2026-11-15 with DFlash2: 36/36 context checks to 245760 prompt tokens,
+      245760+16384 endurance with correct recovery, 12/12 task-quality runs; decode
+      104-190 tokens/s (dense baseline 38-48). Fixed resident agent-deep at hecate:8021
+      through the Gateway; one request plus pool queue. 262144 combined tokens, 229376
+      prompt tokens with a 32768 output reserve (reasoning included). Pinned 1Cat 1.5.3;
+      no CPU offload. See docs/bench/2026-11-14-hecate-deep/RESULTS.md,
+      docs/runbooks/hecate-deep-thinking.md and scripts/deep-thinker.lock.json.

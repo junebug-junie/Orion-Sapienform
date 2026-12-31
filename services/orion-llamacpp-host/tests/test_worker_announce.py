@@ -128,6 +128,12 @@ def test_strata_profile_announces_only_and_launches_no_server(monkeypatch):
     assert _run_main(monkeypatch, settings) == [STRATA_PROFILE]
 
 
+def test_lapilli_profile_announces_only_and_launches_no_server(monkeypatch):
+    profile = "tinfield-1-q4kxl-lapilli-2xv100-hecate-eval"
+    settings = _real_settings(monkeypatch, profile, LLM_REQUIRE_BACKEND="lapilli")
+    assert _run_main(monkeypatch, settings) == [profile]
+
+
 def test_announcer_refuses_a_llamacpp_profile(monkeypatch):
     """circe's ATLAS_CHAT_PROFILE_NAME still names the llama.cpp profile: the announcer must not run it."""
     import pytest

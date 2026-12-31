@@ -267,7 +267,8 @@ def test_biometrics_view_js_charts_more_than_the_original_four_channels() -> Non
 def test_biometrics_view_js_requests_a_denser_gpu_trend_than_the_original_five() -> None:
     """Regression test: the original GPU sparkline read the endpoint's
     default limit=5, which looked nearly flat/empty."""
-    assert "&limit=40" in BIOMETRICS_VIEW_JS
+    assert "var GPU_LIVE_SAMPLES = 100;" in BIOMETRICS_VIEW_JS
+    assert '"&limit=" + GPU_LIVE_SAMPLES' in BIOMETRICS_VIEW_JS
 
 
 def test_gpu_endpoint_default_limit_is_not_the_original_sparse_five() -> None:
@@ -401,7 +402,46 @@ def test_gpu_lane_badge_is_pool_derived_and_loaded_by_the_page() -> None:
     assert '<script src="/static/js/biometrics-view.js?v={{HUB_UI_ASSET_VERSION}}"' in INDEX_HTML
     assert "function laneBadge(gpu)" in BIOMETRICS_VIEW_JS
     assert "gpu.lane_assigned" in BIOMETRICS_VIEW_JS
-    card_fn = BIOMETRICS_VIEW_JS[BIOMETRICS_VIEW_JS.index("function gpuCard(gpu)"):]
-    card_fn = card_fn[: card_fn.index("var memFraction")]
+    card_fn = BIOMETRICS_VIEW_JS[BIOMETRICS_VIEW_JS.index("function gpuCard(gpu,"):]
+    card_fn = card_fn[: card_fn.index("var gpuHistoryCache")]
     assert "laneBadge(gpu)" in card_fn
     assert 'gpu.lane === "unassigned"' not in card_fn
+
+
+# --------------------------------------------------------------------------
+# GPU subview: every node, real-value charts, a window picker
+# --------------------------------------------------------------------------
+
+
+def _gpu_subview_html() -> str:
+    start = INDEX_HTML.index('<div id="biometricsSubviewGpu"')
+    return INDEX_HTML[start:INDEX_HTML.index('<section id="cabinet"', start)]
+
+
+def test_gpu_subview_offers_every_live_node() -> None:
+    """hecate was missing from the node picker while the server already answered for it."""
+    from scripts.biometrics_node_client import LIVE_NODES
+
+    html = _gpu_subview_html()
+    for node in LIVE_NODES:
+        assert f'data-biometrics-gpu-node="{node}"' in html, node
+        assert f"{node}: false" in BIOMETRICS_VIEW_JS[BIOMETRICS_VIEW_JS.index("gpu: {"):][:80], node
+
+
+def test_gpu_subview_has_a_window_picker_and_says_what_the_numbers_mean() -> None:
+    html = _gpu_subview_html()
+    for window in ("live", "24h", "3d", "7d"):
+        assert f'data-biometrics-gpu-window="{window}"' in html, window
+    assert "What these numbers mean" in html
+    for word in ("Temperature", "Busy", "Memory", "Power"):
+        assert word in html, word
+    assert "/api/biometrics/preview/gpu_history" in BIOMETRICS_VIEW_JS
+
+
+def test_gpu_charts_use_the_interactive_chart_and_it_loads_first() -> None:
+    card_fn = BIOMETRICS_VIEW_JS[BIOMETRICS_VIEW_JS.index("function gpuCard("):]
+    card_fn = card_fn[: card_fn.index("\n  var gpuHistoryCache")]
+    assert "chartLib.render(" in card_fn
+    assert "sparkline(" not in card_fn
+    assert INDEX_HTML.index("/static/js/chart-hover.js") < INDEX_HTML.index("/static/js/metric-chart.js")
+    assert INDEX_HTML.index("/static/js/metric-chart.js") < INDEX_HTML.index("/static/js/biometrics-view.js?v=")

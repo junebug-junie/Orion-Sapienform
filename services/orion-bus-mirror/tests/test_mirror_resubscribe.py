@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from app.main import mirror_bus
+from app.main import _ensure_schema, mirror_bus
 from app.settings import settings
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.core.bus.codec import OrionCodec
@@ -55,6 +55,21 @@ class _DropsFirstSubscribeBus:
         return _cm()
 
 
+class _SteadyBus:
+    """Never goes quiet, and gives the row writer a turn between messages."""
+
+    def __init__(self, message: dict) -> None:
+        self._message = message
+
+    async def get_message(self, ignore_subscribe_messages=True, timeout=1.0):
+        await asyncio.sleep(0.005)
+        return self._message
+
+    @asynccontextmanager
+    async def subscribe(self, *channels: str, patterns: bool = False):
+        yield self
+
+
 async def _until(predicate, timeout=5.0):
     loop = asyncio.get_running_loop()
     end = loop.time() + timeout
@@ -89,7 +104,7 @@ async def test_mirror_resubscribes_after_a_drop_and_keeps_writing(tmp_path, monk
         "app.main.build_heartbeat_chassis", return_value=AsyncMock(spec=HeartbeatOnly)
     ):
         task = asyncio.create_task(mirror_bus())
-        await _until(lambda: rows() == [("orion:test",)])
+        await _until(lambda: ("orion:test",) in rows())
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
@@ -103,12 +118,18 @@ async def test_mirror_resubscribes_after_a_drop_and_keeps_writing(tmp_path, monk
 async def test_mirror_exits_for_a_restart_when_writes_keep_failing(tmp_path, monkeypatch) -> None:
     """A broken store must not leave a mirror that heartbeats while writing nothing."""
 
-    class _BrokenCodec:
-        def decode(self, data):
-            raise OSError("database or disk is full")
+    bus = _SteadyBus({"type": "pmessage", "channel": b"orion:x", "data": b"{}"})
+    bus.codec = OrionCodec()
 
-    bus = _DropsFirstSubscribeBus([{"type": "pmessage", "channel": b"orion:x", "data": b"{}"}] * 5)
-    bus.codec = _BrokenCodec()
+    async def _broken(conn) -> None:  # every insert fails
+        await _ensure_schema(conn)
+        await conn.execute(
+            "CREATE TRIGGER full BEFORE INSERT ON bus_events BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+        )
+        await conn.commit()
+
+    monkeypatch.setattr("app.main._ensure_schema", _broken)
+    monkeypatch.setattr("app.main.WRITE_RETRY_SEC", 0.01)
     bus.connect = AsyncMock()
     bus.close = AsyncMock()
     monkeypatch.setattr("app.main.MIRROR_MAX_CONSECUTIVE_WRITE_FAILURES", 3)

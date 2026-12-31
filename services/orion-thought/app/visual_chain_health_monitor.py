@@ -40,11 +40,13 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 from uuid import uuid4
 
 from orion.notify.client import NotifyClient
+from orion.rest_mode.state import LLM_HOST
+from orion.rest_mode.store import RestReader
 from orion.reverie.baseline import AROUSAL_STRAINED_REASON, DEFAULT_RETRY_SEC
 
 from .notify_pending import RECOVERED_PREFIX, open_alert_reasons
@@ -221,6 +223,14 @@ class VisualChainHealthMonitor:
         )
         # Per check key; a missing key means "no observation yet".
         self._last_healthy: dict[str, bool] = {}
+        self._rest = RestReader(self._settings.orion_bus_url)
+
+    def _planned_silence(self, check: HealthCheck) -> bool:
+        """The images are painted on the model host. While it rests (powered down on purpose) no alert opens; hours
+        without a painting are not counted across a rest either."""
+        now = datetime.now(timezone.utc)
+        hours = self._settings.visual_painting_gap_threshold_hours if check.key == _PAINTING_GAP_CHECK_KEY else 0.0
+        return LLM_HOST in self._rest.refresh_sync() or self._rest.llm_rested(now - timedelta(hours=hours), now)
 
     def record_check(self, *, age_min: float | None) -> None:
         """Call once per watchdog tick with the current DB-reported age.
@@ -303,6 +313,8 @@ class VisualChainHealthMonitor:
 
     def _run_tick_for_check(self, check: HealthCheck) -> None:
         key = check.key
+        if not check.healthy and self._planned_silence(check):
+            return   # state untouched: judged again on the next tick
         previous = self._last_healthy.get(key)
 
         if previous is None:

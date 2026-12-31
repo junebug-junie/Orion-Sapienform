@@ -83,6 +83,45 @@ cp .env_example .env
 | `RETINA_RTSP_HEAL_WINDOW_SECONDS` | `120.0` | Corruption must persist this long before a heal |
 | `RETINA_RTSP_HEAL_MIN_SHARE` | `0.8` | Share of checks in the window that must be corrupt |
 
+### Body car camera instance, orion-body (2026-12-08)
+
+`orion-body-retina` (profile `hermes-body`, **Hermes only**) runs `app/body_ring.py`, not `app/main.py`. Spec: `docs/superpowers/specs/2026-12-08-body-car-phase3-perception-spec.md` §3.1, §3.3. Ring mode was decided by Juniper on 2026-12-08 (issue #4746, option A).
+
+1. A capture thread keeps the C920 (`/dev/video0`, 640x480 MJPEG) open and keeps the last 3 s at 10 fps in RAM (`ORION_BODY_RETINA_FPS`). Ring frames are never written to disk, uploaded or announced.
+2. `GET /health` returns `{enabled, ring_last_frame_age_s, ring_frames, fps, witness_threshold, pins, pin_slots, clock_skew_s, clock_skew_age_s, clock_skew_samples_s, clock_skew_min_abs_s, clock_skew_max_abs_s, clock_refusals}`. orion-body-runtime reads it for the body state camera leaf. `witness_threshold` is the value of `ORION_BODY_WITNESS_MIN_STRENGTH`, or null while the witness is uncalibrated; the runtime copies that to the camera leaf as `witness_calibrated` (Phase 6). `pins` is the number of pinned before frames held right now (see 5). `clock_skew_s` / `clock_skew_age_s` are the newest pin-time estimate of (this process's clock minus the runtime's) and its age, null until a pin has been held (see 3 and 5); when present the runtime copies both to the camera leaf, so a permanently skewed clock is visible on body state and cannot read as a car that never moves. `clock_skew_samples_s` is the recent pin-time estimates themselves, oldest first — the newest `SKEW_SAMPLE_WINDOW` (16) of them, each dropped once it is older than `CLOCK_SKEW_TRUST_S` (60 s) — and `clock_skew_min_abs_s` / `clock_skew_max_abs_s` are the floor and ceiling of that window; read them together, because the estimate is one-way ((true offset + request latency), so it bounds the offset from above only): samples straddling the 0.3 s limit, floor inside and ceiling over, is congestion from slow pin calls, a floor over the limit is the clocks disagreeing. `clock_refusals` counts the drives this process refused for each named clock reason (`{}` when it has refused none) — from inside the motion record a guard that refuses every drive looks exactly like a car that never moved, and this is the number that says otherwise without reading a log. The runtime copies `clock_refusals` and both spread keys to the camera leaf too.
+3. `POST /witness {action_id, applied_at, ended_at}` picks the before frame (the action's pinned frame when it has one, see 5; else the newest ring frame older than `applied_at`, at most 1 s older) and the after frame (first ring frame at or after `ended_at` + 300 ms, waiting up to 1 s). It runs `app/motion_witness.py` and answers at once. Then it uploads both frames to orion-percept-store and announces them on `orion:vision:frames` with `selection=drive_window` and the `action_id`. A missing pair answers `late_pair`; an empty or stale ring answers `device_down`; the camera off answers `policy_off`. None of these carries a motion verdict.
+   - Clock-skew guard (filed 2026-12-29). Frame stamps carry this process's clock; `applied_at` / `ended_at` / `at` carry the runtime's over HTTP, and each held pin (see 5) measures the gap between the two. A witness call whose estimate exceeds `AFTER_DELAY_S` (0.3 s) answers `late_pair` with `missing=clock_skew`; one whose arrival predates `ended_at` by more than that proves a lag at witness time and answers `missing=clock_lag` — this direct proof runs whatever the estimate says, so a stale or contradicted estimate cannot smuggle a wrong window through; a before frame that does not predate the drive on the best available reading answers `missing=before_order` (pinned selection lives in the runtime's domain; ring selection under a trusted lagging estimate can land after the start); `ended_at < applied_at` answers `missing=pair_order`; and a pair selected with no estimate bracketing this drive at all is refused `missing=no_estimate` rather than answered — an ahead clock is undetectable from timestamps alone when nothing measured it, and guessing could write "stood still" for a drive that moved. A trusted smaller offset shifts only the after-window — the before side is deliberately unshifted, because the estimate over-reads by request latency and shifting that side later can skip past pre-move frames; the lag direction that leaves is caught by `before_order`. Every refusal keeps `motion_observed` null, and every clock-guard refusal bumps `clock_refusals[missing]` on `/health` (see 2). The offset a call used travels back in the answer as `clock_skew_s` — on a witnessed pair and on a `clock_skew` refusal; the other clock refusals name their own direct proof instead (`clock_lag_s`, `before_ts`). Three things read it — `/health` and the runtime camera leaf for "is the guard live", and the per-drive durable row `embodied_action.witness` for "what was the offset on that drive", which is why it is a response field and not only a log line.
+4. `POST /look` uploads and announces the newest ring frame with `selection=inspect_look` and returns its pointer. Not yet called by `body.inspect`: that verb runs on athena and cannot reach this network.
+5. `POST /witness/pin {action_id, at, kind, duration_ms}` (Phase 6, issue #4791; spec `docs/superpowers/specs/2026-12-09-body-car-phase6-command-mode-spec.md` §6.4). The ring holds 3 s, so a drive longer than that used to lose its before frame and answer `late_pair`. The runtime now calls this when a command is applied or an RC drive starts. Retina keeps the newest ring frame at or before `at` (epoch seconds) for that `action_id`, outside the ring, and answers `{"pinned": true}`. `kind` is `orion` or `rc`; `duration_ms` is the move length for an Orion pin, null for RC.
+   - At most 4 pins exist at once, one per `action_id`. A second pin call for the same action keeps the first frame.
+   - A pin is freed by its own `/witness` call, whatever that call answers. Otherwise it is freed by age, counted from the moment the pin call arrived (not from `at`): an RC pin after 60 s, an Orion pin after `duration_ms` + 5 s and never later than 6 s. The short Orion age frees the pin of an outcome that never came. The age check runs on every pin, witness and health call, so a late `/witness` call finds its pin expired even if nothing else asked in between.
+   - When all 4 slots are full, a new pin takes the slot of an expired pin first, then of the oldest RC pin. An Orion pin inside its age is never evicted. When only such pins are left, the call answers `{"pinned": false, "reason": "slots_full"}`.
+   - A pin is also refused, with nothing kept, when the camera is off (`policy_off`), the ring is empty or stale (`device_down`), or the ring holds no frame within 1 s before `at` (`no_before_frame`). A refused pin's witness uses the ring as in step 3.
+   - A pin that expired or was evicted before its witness call makes that call answer `late_pair` with `missing: before_pin_expired` or `before_pin_evicted`. The ring is not asked in that case.
+   - A witnessed answer carries `before_source`: `pin` or `ring`.
+   - The numbers (4 slots, 60 s, 5 s, 6 s) are constants in `app/body_ring.py`, not env keys: the spec fixes them and the runtime's timing depends on them.
+
+6. Free roam (spec `docs/superpowers/specs/2026-12-25-body-car-free-roam-and-operator-panel-spec.md`). The capture thread runs the camera reflex (`app/floor_nav.py`) once on every frame and keeps the answer.
+   - `GET /nav` returns `{ts, frame_age_ms, free, shift_px, floor_seen, close_up}` (plus `sharpest`, `shift_strength`, `shift_dx`, `shift_dy`, `compute_ms`). A request only reads the kept answer. 503 until the first frame. The caller judges `frame_age_ms`: an old answer means blind, never clear.
+   - `free` is nine numbers, left to right, 0.0 to 1.0: how far the floor runs up from the bumper in that sector, as a share of the way to the horizon. It is appearance-based (Ulrich and Nourbakhsh, 2000): the strip of image just ahead of the bumper is taken as floor, its hue and intensity histograms are the floor model, and each sector is free up to the first rows that do not match. Pure numpy at 160x120.
+   - `floor_seen` is false when the frame or the strip is too dark to build a floor model, or when the frame is one flat surface from edge to edge (grey-level spread under `UNIFORM_STD`: a covered lens, the nose against a plain wall). `free` is then all zeros.
+   - `close_up` is true when a lit frame has no sharp edge anywhere (`sharpest` under `CLOSE_UP_SHARPEST`, and under `CLOSE_UP_SHARE` of the mean brightness, so a dim room does not count): the camera cannot focus on a thing at the nose. `floor_seen` is then false and `free` all zeros. A reader that does not know the field sees `floor_seen` false and holds. `services/orion-body-roam/evals/close_up_replay.py` checks the line on stored looks.
+   - `shift_px` is how far the view moved since the frame before, by phase correlation (whole frame and lower half, the larger wins). Null means not measured (first frame, or a weak peak). Zero is a measured still view.
+   - `GET /frame.jpg` returns the newest ring frame as a JPEG, with its time in the `X-Frame-Ts` header. 503 when the ring is empty or stale. Encoded once per frame.
+   - What the reflex cannot see: a drop that looks like floor, glass, a wall the colour of the floor, a dark room, and a thing against the bumper that still shows sharp lines, such as a steel door (it fills the strip and reads as floor). The body runtime's distance sensor and stuck rule cover the last one. The constants in `app/floor_nav.py` are first guesses, UNVERIFIED on the car's real camera mount.
+   - `/health` adds `nav`, `nav_compute_ms` (what one frame cost) and `nav_error`.
+
+Guards: the profile keeps a plain `up` from starting it; the entry point refuses to start without `RETINA_BODY_RING=1` or on a host other than `ORION_BODY_RETINA_HOST`. Its HTTP is reachable on the `orion-body-net` network that orion-body-runtime's compose creates (deploy that first), and, since free roam, on the Pi's Tailscale address at port 8733 (`ORION_BODY_RETINA_BIND`, default `100.124.50.72`). The roam planner and the Hub panel on athena use that. Never set it to `0.0.0.0`: that would put the camera on the house LAN. Docker cannot bind an address the host does not have yet, so if the container fails to start after a Pi reboot, check that Tailscale is up and start it again.
+
+The ring runs at 10 fps since free roam (`ORION_BODY_RETINA_FPS=10.0`, was 5). The reflex costs about 10 ms a frame on athena; with the MJPEG decode that should stay well under one Pi core at 10 fps, but that is UNVERIFIED until it runs on the Pi (read `nav_compute_ms` from `/health`). If the Pi cannot keep up, set 5.0.
+
+`ORION_BODY_WITNESS_MIN_STRENGTH` is empty on purpose: until the labeled attended pairs set it (issue #4744), the witness answers `uncalibrated` with the peak numbers and no verdict. `scripts/body_witness_calibrate.py` (read-only) reads the stored scores of Juniper's labeled drives, proposes the value and grades it on pairs the fit never saw; Juniper sets the key. An answer given before the key is set keeps `threshold` null and `uncalibrated`: nothing re-scores it. CPU cost on the Pi is UNVERIFIED (see the fps note above).
+
+```bash
+# on Hermes, after orion-body-runtime is up:
+scripts/safe_docker_build.sh orion-vision-retina --profile hermes-body up -d --build orion-body-retina
+```
+
 ### Office camera instance, cam0 (2026-11-04)
 
 `orion-vision-retina-office` (profile `office`) captures the indoor Reolink in the
@@ -354,6 +393,30 @@ does not reset the camera's encoder.
 
 Settings live in `app/settings.py` (Pydantic). Schemas: `orion/schemas/vision.py` (`VisionFramePointerPayload`) — already in `orion/schemas/registry.py`; this service does not register new schema types.
 
+### Laptop webcam instance, carbon (2026-12-22)
+
+Setup and off switch: `docs/operations/carbon-webcam.md`. A webcam (`RETINA_SOURCE_TYPE=webcam`) is often blind
+on purpose, so `app/eye_state.py` decides whether it can see before anything is published:
+
+| `eye_state` in system health | Meaning |
+|---|---|
+| `seeing` | pictures are going out |
+| `paused` | the file `paused` exists in `RETINA_PAUSE_HOST_DIR`; the camera is released, so a video call can have it |
+| `covered` | the picture is black (99th percentile brightness at or below `RETINA_COVERED_MAX_BRIGHTNESS`): lid, shutter, no light |
+| `no_frame` | the camera is missing, busy or failing |
+
+Hub can flip the same file over the bus: `orion:exec:request:RetinaCameraSwitchService` (`off`, `on` or `status`, for one
+named stream), answered on `orion:retina:camera_switch:reply:<corr_id>`. `off` answers `ok` only after the camera was let go.
+Every answer carries the laptop's time and the last requests it carried out (`taken`); a restart forgets that list.
+Only a webcam with `RETINA_PAUSE_FILE` set listens. Contract: `orion/vision/camera_switch.py`.
+
+A paused or busy camera is not reopened: pause is re-checked every tick and after a clip, and a failed open waits
+`SOURCE_RECONNECT_SECONDS`. A clip already recording runs to its end.
+
+A blind webcam publishes no frame. `orion-vision-window` turns 120 s of silence into presence `unknown`, so Orion
+reads "I can't see", never "nobody is there". A black picture would have read as an empty chair. Other source types are
+unchanged and report `eye_state: null`.
+
 ## Run locally
 
 ```bash
@@ -545,6 +608,9 @@ PYTHONPATH=. ./venv/bin/python -m pytest tests/test_vision_retina_*.py -v
 | `app/envelopes.py` | `BaseEnvelope` builder |
 | `app/health.py` | `SystemHealthV1` helper |
 | `app/main.py` | `RetinaService`, FastAPI lifespan |
+| `app/body_ring.py` | Body car camera ring + `/witness`, `/look`, `/nav`, `/frame.jpg` (orion-body-retina only) |
+| `app/floor_nav.py` | Camera reflex for free roam: free floor per sector and view shift, pure numpy |
+| `app/motion_witness.py` | Phase-correlation motion witness (pure numpy) |
 
 ## Docs
 

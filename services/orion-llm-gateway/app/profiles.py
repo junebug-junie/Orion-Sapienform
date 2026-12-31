@@ -3,7 +3,7 @@ from typing import Dict, Literal, Optional, List
 
 from pydantic import BaseModel, Field, ConfigDict
 
-BackendType = Literal["ollama", "vllm", "brain", "llamacpp", "llama-cola", "strata"]
+BackendType = Literal["ollama", "vllm", "brain", "llamacpp", "llama-cola", "strata", "lapilli"]
 
 
 class GPUConfig(BaseModel):
@@ -16,6 +16,17 @@ class GPUConfig(BaseModel):
     max_concurrent_requests: Optional[int] = None
     gpu_memory_fraction: Optional[float] = Field(
         None, description="0-1 fraction hint for vLLM / other backends"
+    )
+
+
+class EffortConfig(BaseModel):
+    """Which thinking-effort words this model's chat template needs translated (app/vllm_effort.py)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    checked_for: str = Field(..., description="The model_id whose chat template the aliases were checked against")
+    aliases: Dict[str, str] = Field(
+        default_factory=dict, description="word a caller sends -> word the template accepts; empty = forward as sent"
     )
 
 
@@ -51,6 +62,9 @@ class LLMProfile(BaseModel):
 
     # Performance & GPU layout (mostly documentation for now)
     gpu: GPUConfig
+
+    # Required on every `backend: vllm` profile by tests/test_vllm_effort_profiles.py
+    effort: Optional[EffortConfig] = None
 
     # Semantic hinting
     preferred_verbs: List[str] = Field(

@@ -32,3 +32,4 @@ def test_load_identity_file_non_mapping_yaml_returns_empty_mapping(tmp_path: Pat
     data = load_identity_file(path)
 
     assert data == {}
+

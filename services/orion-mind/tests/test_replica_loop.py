@@ -521,7 +521,9 @@ def test_beside_prime_on_one_bus_neither_touches_the_other():
     rt.accept(request_envelope())
     asyncio.run(rt.tick())
     assert bus.redis.kv["orion:prime:state"] == prime_saved
-    assert {"orion:prime:state", PRIME_CONCERNS_KEY, STATE_KEY} == set(bus.redis.kv)
+    from orion.prime.project_choice import CHOICE_KEY
+    # Prime saves the choosing clock on its own key. The replica does not write that key.
+    assert {"orion:prime:state", PRIME_CONCERNS_KEY, STATE_KEY, CHOICE_KEY} == set(bus.redis.kv)
     assert [w.family for w in prime.bids] == ["prime"] and [w.family for w in rt.bids] == ["curiosity.replica"]
     # The replica read the concerns view Prime just published.
     assert "PRIME'S CONCERNS (Prime's published view" in rt.llm.calls[0]["user_prompt"]

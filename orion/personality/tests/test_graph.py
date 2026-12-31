@@ -382,3 +382,163 @@ def test_a_yes_revives_only_a_node_retired_before_it():
     retired_by_her = node(disposition_id="d", status="retired", retired_at=t_yes - timedelta(days=1), updated_at=NOW)
     (out,) = apply_fade([retired_by_her], now=NOW, juniper={"d": (g.JUNIPER_YES, t_yes)}).nodes
     assert out.status in ("candidate", "active")
+
+
+# --- subject-first labels (live 2026-11-14) ---------------------------------------------------------------
+LIVE_LETTER = ("a thread from my letter for 2026-11-13: **The walkway render break is unresolved and still live "
+               "each morning.** 59 `http_500` compose failures in 81 minutes on 11-13")
+LIVE_PROMISE = ("a promise I made in a curiosity run (1 promise, "
+                "harness_turn_trace:d98cc64f-0867-5856-a582-f3b232905e65#promises_made[0])")
+LIVE_READ = ('A read, "The Definitive Fine-Tuning Guide for 3D Generation Models": Link made: The guide treats a '
+             'small LoRA adapter as the unit carrying the task-specific geometry knowledge')
+LIVE_DAYDREAM = "A daydream: a room with a white wall and a light-colored floor."
+
+
+def test_gist_drops_a_leading_category_phrase():
+    from orion.personality.graph import gist
+    assert gist(LIVE_LETTER) == "The walkway render break is unresolved"
+    assert gist(LIVE_READ) == "The Definitive Fine-Tuning Guide for 3D"
+    assert gist(LIVE_DAYDREAM) == "a room with a white wall"
+    # Only the category is left: the plain words stay rather than an empty label.
+    assert gist(LIVE_PROMISE) == "a promise I made"
+
+
+def test_gist_of_subject_first_prime_text_is_the_subject():
+    from orion.personality.graph import gist
+    assert gist("Curiosity run promise — the words stay in my own thinking") == "Curiosity run promise"
+    assert gist('"howdy, just saying hi on my way" — a reply I owe Juniper from chat') == "howdy, just saying hi"
+    # A dash inside the quoted line is prose, not the subject's end.
+    assert gist('"how are you — really?" — a reply I owe Juniper from chat') == "how are you — really?"
+
+
+def test_pair_label_names_subjects_not_categories():
+    from orion.personality.graph import pair_label
+    assert pair_label(LIVE_READ, [LIVE_DAYDREAM]) == "The Definitive Fine-Tuning Guide for 3D over a room with a white wall"
+
+
+def test_stored_category_labels_tidy_where_the_subject_is_still_there():
+    from orion.personality.graph import category_led, label_base
+    assert label_base('A read, "The Definitive Fine-Tuning Guide, 1 of 1') == "The Definitive Fine-Tuning Guide"
+    assert label_base("A daydream: an installation over Say nothing to Juniper this time, 1 of 1") \
+        == "an installation over Say nothing to Juniper this time"
+    old = "a thread from my letter over a promise I made and a thread from my letter"
+    assert label_base(old + ", 2 of 2") == old and category_led(old)  # nothing to recover from the label alone
+    assert label_base("turn start context is stale snapshot, 23 of 23") == "turn start context is stale snapshot"
+
+
+def test_category_only_label_gives_way_to_the_next_subject_even_if_less_similar():
+    # Live disp-fba9ebe96512f7f1: label_similarity ~1.0, so a closer choice could never replace it.
+    old = "a thread from my letter over a promise I made and a thread from my letter, 2 of 2"
+    n = node(label=old, label_similarity=0.9999)
+    res = fold([n], [ev(axis(0, 0.5), label="The walkway render break is unresolved over Curiosity run promise")],
+               now=NOW)
+    assert res.nodes[0].label == "The walkway render break is unresolved over Curiosity run promise, 6 of 6"
+    assert res.nodes[0].label_similarity == 0.9999  # the bar is not lowered by a stale swap
+    # A subject label is not displaced by a less similar choice.
+    n = node(label_similarity=0.9999)
+    res = fold([n], [ev(axis(0, 0.5), label="further")], now=NOW)
+    assert res.nodes[0].label == "people over pipeline, 6 of 6"
+    # A category-only excerpt never displaces a category-only label by the stale rule.
+    n = node(label=old, label_similarity=0.9999)
+    res = fold([n], [ev(axis(0, 0.5), label="a promise I made over a thread from my letter")], now=NOW)
+    assert res.nodes[0].label == "a thread from my letter over a promise I made and a thread from my letter, 6 of 6"
+
+
+def test_subject_label_never_flaps_back_to_a_category():
+    # subject (low sim, stale swap) -> category excerpt (high sim) -> the label stays on the subject.
+    n = node(label="a thread from my letter over a promise I made, 2 of 2", label_similarity=0.6)
+    res = fold([n], [ev(axis(0, 0.5), label="walkway render break over chat memory")], now=NOW)
+    n2 = res.nodes[0]
+    assert n2.label.startswith("walkway render break over chat memory")
+    res = fold([n2], [ev(axis(0, 0.001), label="a promise I made over a thread from my letter")], now=NOW)
+    assert res.nodes[0].label.startswith("walkway render break over chat memory")
+
+
+@pytest.mark.parametrize("text", [
+    "A promise I made to fix the cache over no move",
+    "a promise I made in a curiosity run is still open",
+    "Whether caching helps over time", "Read about cats and dogs over Say nothing",
+])
+def test_real_subjects_are_not_read_as_categories(text):
+    from orion.personality.graph import category_led
+    assert not category_led(text) and label_base(text) == text
+
+
+@pytest.mark.parametrize("label", [
+    "a promise I made over a thread from my letter and a thread from my letter, 1 of 3",
+    'A read, "The Definitive Fine-Tuning Guide, 1 of 1', "A read, A daydream: cats, 1 of 1",
+    'A read, "Cats and dogs: a study, 1 of 1', "A daydream: an installation over Say nothing to Juniper this time, 1 of 1",
+])
+def test_label_base_is_idempotent(label):
+    once = label_base(label)
+    assert label_base(once) == once and '"' not in once
+
+
+def test_only_id_shaped_refs_are_removed():
+    from orion.personality.graph import subject_text
+    assert subject_text("See [note: the cache] for details") == "See [note: the cache] for details"
+    assert subject_text("chat memory [juniper_chat:7a286bdd-acc] stalls") == "chat memory stalls"
+
+
+# --- declines of every option, 2026-11-16 ---------------------------------------------------------
+
+
+def decline(direction, lane, **kw) -> Evidence:
+    e = ev(direction, lane, label=g.decline_label(lane), **kw)
+    return Evidence(**{**e.__dict__, "meta": {"declined_all": True}})
+
+
+def test_decline_label_names_the_lane_and_keeps_counts():
+    assert g.choice_excerpt("prime", True, "no move", ["a", "b", "c"]) == "Prime waits instead of acting"
+    assert g.choice_excerpt("outreach", True, "say nothing", ["a"]) == "Says nothing to Juniper"
+    assert g.choice_excerpt("reading", True, "none of these", ["a"]) == "Turns down every link in a reading"
+    assert g.choice_excerpt("curiosity", True, "none of these", []) == "Passes on every question offered"
+    assert g.choice_excerpt("chat", True, "none of these", ["a"]) == "Brings up no open thread"
+    assert g.choice_excerpt("prime", False, "people", ["pipeline"]) == "people over pipeline"
+    assert set(g.DECLINE_LABEL) == set(g.VALID_LANES)
+    assert choice_label(g.decline_label("prime"), 7, 7) == "Prime waits instead of acting, 7 of 7"
+    assert label_base("Turns down every link in a reading, 3 of 3") == "Turns down every link in a reading"
+
+
+def test_a_prime_decline_and_a_reading_decline_found_two_tendencies():
+    # Same direction (the decline phrases embed alike): without the lane rule they would share one node.
+    res = fold([], [decline(axis(0), "prime"), decline(axis(0, 0.1), "reading")], now=NOW)
+    assert len(res.nodes) == 2
+    by_lane = {next(iter(n.lane_counts)): n for n in res.nodes}
+    assert by_lane["prime"].label == "Prime waits instead of acting, 1 of 1"
+    assert by_lane["reading"].label == "Turns down every link in a reading, 1 of 1"
+    # A second Prime decline joins the Prime tendency, not the reading one.
+    res2 = fold(res.nodes, [decline(axis(0, 0.05), "prime", at=NOW + timedelta(minutes=1))],
+                now=NOW + timedelta(minutes=1))
+    [row] = res2.evidence_rows
+    assert row.disposition_id == by_lane["prime"].disposition_id
+    [n] = [x for x in res2.nodes if x.disposition_id == row.disposition_id]
+    assert n.lane_counts == {"prime": 2} and n.label == "Prime waits instead of acting, 2 of 2"
+
+
+def test_a_decline_never_joins_a_mixed_lane_tendency_but_other_choices_still_match_across_lanes():
+    mixed = node(lane_counts={"prime": 3, "reading": 2}, lane_recent={"prime": 2.0, "reading": 2.0})
+    res = fold([mixed], [decline(axis(0), "prime")], now=NOW)
+    assert res.evidence_rows[0].disposition_id != "d1"  # founds its own Prime tendency
+    # A non-decline choice keeps the old rule: it matches by direction alone.
+    res2 = fold([node(lane_counts={"reading": 5}, lane_recent={"reading": 4.0})], [ev(axis(0), "prime")], now=NOW)
+    assert res2.evidence_rows[0].disposition_id == "d1"
+
+
+def test_a_decline_still_opposes_a_tendency_in_another_lane():
+    reading = node(lane_counts={"reading": 5}, lane_recent={"reading": 4.0})
+    res = fold([reading], [decline([-x for x in axis(0)], "prime")], now=NOW)
+    row = next(r for r in res.evidence_rows if r.disposition_id != "d1")
+    assert row.meta.get("opposed") == ["d1"]
+    assert next(n for n in res.nodes if n.disposition_id == "d1").opposed_count == 1
+
+
+def test_a_juniper_no_tendency_still_absorbs_declines_from_any_lane_it_holds():
+    retired = node(status="retired", retired_at=NOW - timedelta(days=1),
+                   lane_counts={"prime": 4, "reading": 3}, lane_recent={"prime": 2.0, "reading": 2.0})
+    res = fold([retired], [decline(axis(0), "prime")], now=NOW, juniper={"d1": g.JUNIPER_NO})
+    [row] = res.evidence_rows
+    assert row.disposition_id == "d1" and row.meta.get("juniper_no") is True
+    # A lane it never held founds its own tendency instead.
+    res2 = fold([retired], [decline(axis(0), "outreach")], now=NOW, juniper={"d1": g.JUNIPER_NO})
+    assert res2.evidence_rows[0].disposition_id != "d1"

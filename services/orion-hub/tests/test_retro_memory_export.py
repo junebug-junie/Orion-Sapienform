@@ -300,6 +300,8 @@ class _Conn:
         self.store.executed.append((sql.strip().split()[0], args))
 
     async def fetchval(self, sql, *args):
+        if "to_regclass" in sql:
+            return args[0] if args else "public.retro_play_sessions"
         assert sql == rx.INSERT_SQL
         if args[0] in self.store.rows:
             return None

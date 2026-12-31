@@ -54,3 +54,19 @@ def test_close_row_is_not_drafted(monkeypatch) -> None:
 def test_other_kinds_with_a_close_phase_still_draft(monkeypatch) -> None:
     """transport's own episode closes keep today's behaviour."""
     assert len(_dispatch(monkeypatch, _payload("close", kind="transport"))) == 1
+
+
+def test_no_draft_while_the_model_host_rests(monkeypatch) -> None:
+    """Rest mode: the draft's model is powered down on purpose, so there is nothing to write it with."""
+
+    class Resting:
+        def __init__(self, hosts):
+            self.hosts = frozenset(hosts)
+
+        async def refresh(self, redis_of):
+            return self.hosts
+
+    monkeypatch.setattr(orchestrator, "_rest", Resting({"circe"}))
+    assert _dispatch(monkeypatch, _payload("open")) == []
+    monkeypatch.setattr(orchestrator, "_rest", Resting({"hecate"}))  # hecate serves no metacog draft
+    assert len(_dispatch(monkeypatch, _payload("open"))) == 1

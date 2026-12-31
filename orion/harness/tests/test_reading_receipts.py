@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any, AsyncIterator
 from unittest.mock import AsyncMock
 
@@ -498,3 +499,532 @@ def test_webfetch_http_error_notice_is_reported_but_not_a_source_read():
     assert fetch.content_text == notice  # Hub sees it and rejects it (read_evidence.py)
     assert [o.source_read for o in dead.outcomes()] == [False]
     assert [o.source_read for o in run("CoreWeave architecture overview. " * 8).outcomes()] == [True]
+
+
+# --- Epic 0b: dig / self-model reads land in source_fetches ------------------
+
+
+def _bash_use(tool_use_id: str, command: str) -> dict[str, Any]:
+    return {
+        "type": "assistant",
+        "raw": {
+            "type": "assistant",
+            "message": {
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": tool_use_id,
+                        "name": "Bash",
+                        "input": {"command": command},
+                    }
+                ]
+            },
+        },
+    }
+
+
+def test_source_fetches_records_dig_bash_with_named_query():
+    """Cognition-walls Epic 0b: dig know appears in source_fetches (not step_count alone)."""
+    from orion.schemas.reading import is_outside_source_fetch
+
+    tracker = ReadingReceiptTracker(None, record_internal_reads=True)
+    cmd = "python -P -m orion.dig know ruperto"
+    tracker.observe(_bash_use("dig-1", cmd))
+    tracker.observe(
+        _tool_result(
+            "dig-1",
+            # Example text: made up.
+            "know: ruperto\n- episode_memory:bf26841e… rename Ruperto Luz → el Pomo\n",
+        )
+    )
+
+    (fetch,) = tracker.source_fetches()
+    assert fetch.kind == "dig"
+    assert fetch.tool_name == "Bash"
+    assert "orion.dig" in fetch.url and "know" in fetch.url and "ruperto" in fetch.url
+    # One Bash output cannot be split by command (Orion r1, PR #4665).
+    assert fetch.content_chars == 0
+    assert is_outside_source_fetch(fetch) is False
+    # Dig must not count as a reading recommendation source_read URL.
+    assert tracker.outcomes() == []
+
+
+def test_source_fetches_ignores_quoted_dig_prose_in_bash():
+    tracker = ReadingReceiptTracker(None, record_internal_reads=True)
+    tracker.observe(
+        _bash_use("note-1", "printf '... python -P -m orion.dig help ...'")
+    )
+    tracker.observe(_tool_result("note-1", "... python -P -m orion.dig help ..."))
+    assert tracker.source_fetches() == []
+
+
+def test_source_fetches_records_self_model_psql_and_introspect():
+    from orion.fcc.mcp_names import ORION_INTROSPECT, mcp_tool
+    from orion.schemas.reading import is_outside_source_fetch
+
+    tracker = ReadingReceiptTracker(None, record_internal_reads=True)
+    psql = (
+        'psql "$ORION_CURIOSITY_PG_DSN" -c '
+        '"SELECT concept_id FROM self_concept_history LIMIT 3"'
+    )
+    tracker.observe(_bash_use("sm-1", psql))
+    tracker.observe(_tool_result("sm-1", " concept_id\n------------\n self:definition\n"))
+
+    introspect = mcp_tool(ORION_INTROSPECT, "curiosity")
+    tracker.observe(
+        {
+            "type": "assistant",
+            "raw": {
+                "type": "assistant",
+                "message": {
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": "sm-2",
+                            "name": introspect,
+                            "input": {"query": "current heat"},
+                        }
+                    ]
+                },
+            },
+        }
+    )
+    tracker.observe(_tool_result("sm-2", '{"ok": true, "items": []}'))
+
+    fetches = tracker.source_fetches()
+    assert [f.kind for f in fetches] == ["self_model", "self_model"]
+    assert fetches[0].tool_name == "Bash" and "ORION_CURIOSITY_PG_DSN" in fetches[0].url
+    assert fetches[1].tool_name == introspect and "current heat" in fetches[1].url
+    assert all(is_outside_source_fetch(f) is False for f in fetches)
+
+
+def test_source_fetches_ignores_echo_of_curiosity_dsn():
+    """echo $ORION_CURIOSITY_PG_DSN is not a self-model read (review finding)."""
+    tracker = ReadingReceiptTracker(None, record_internal_reads=True)
+    tracker.observe(_bash_use("echo-1", 'echo "$ORION_CURIOSITY_PG_DSN"'))
+    tracker.observe(_tool_result("echo-1", "postgresql://orion_readonly@…/orion"))
+    assert tracker.source_fetches() == []
+
+
+def test_source_fetches_ignores_heredoc_that_only_mentions_dsn():
+    tracker = ReadingReceiptTracker(None, record_internal_reads=True)
+    cmd = (
+        "cat <<'EOF'\n"
+        'psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT 1"\n'
+        "EOF"
+    )
+    tracker.observe(_bash_use("note-dsn", cmd))
+    tracker.observe(_tool_result("note-dsn", "wrote note"))
+    assert tracker.source_fetches() == []
+
+
+def test_internal_reads_never_retain_content_text_even_when_retain_flag_on():
+    tracker = ReadingReceiptTracker(None, retain_text=True, record_internal_reads=True)
+    tracker.observe(_bash_use("d-1", "python -P -m orion.dig know ruperto"))
+    tracker.observe(_tool_result("d-1", "know: no matches for ruperto\n"))
+    (fetch,) = tracker.source_fetches()
+    assert fetch.kind == "dig"
+    assert fetch.content_text is None
+    assert fetch.content_chars == 0  # dig-with-no-matches still mints; size is not split per command
+
+
+def test_self_model_url_scrubs_literal_dsn():
+    tracker = ReadingReceiptTracker(None, record_internal_reads=True)
+    cmd = (
+        'psql "postgresql://orion_readonly:secret@db:5432/orion" -c '
+        '"SELECT 1 FROM self_concept_history"'
+    )
+    # Without the env token this is not Patch A's door — require the token.
+    cmd_token = (
+        'psql "$ORION_CURIOSITY_PG_DSN" -c '
+        "\"SELECT 'postgresql://orion_readonly:secret@db:5432/orion'\" "
+    )
+    tracker.observe(_bash_use("sm-scrub", cmd_token))
+    tracker.observe(_tool_result("sm-scrub", " ?column?\n----------\n"))
+    (fetch,) = tracker.source_fetches()
+    assert fetch.kind == "self_model"
+    assert "secret" not in fetch.url
+    assert "postgresql://***" in fetch.url or "ORION_CURIOSITY_PG_DSN" in fetch.url
+    # Bare literal DSN without the env token is not Patch A self-model.
+    dead = ReadingReceiptTracker(None, record_internal_reads=True)
+    dead.observe(_bash_use("sm-lit", cmd))
+    dead.observe(_tool_result("sm-lit", "ok"))
+    assert dead.source_fetches() == []
+
+
+@pytest.mark.asyncio
+async def test_harness_runner_reports_dig_in_source_fetches_on_motor_result(
+    monkeypatch,
+):
+    """Path proof: ReadingReceiptTracker → HarnessMotorResult.source_fetches."""
+    from orion.harness.reading_receipts import INTERNAL_SOURCE_FETCHES_ENV
+
+    monkeypatch.setenv(INTERNAL_SOURCE_FETCHES_ENV, "true")
+
+    async def dig_turn(**_: Any) -> AsyncIterator[dict[str, Any]]:
+        yield {
+            "type": "step",
+            "step": _bash_use("d-1", "python -P -m orion.dig capacities"),
+        }
+        yield {
+            "type": "step",
+            "step": _tool_result("d-1", "capacities: speech, dig, look\n"),
+        }
+        yield {
+            "type": "final",
+            "llm_response": "I can dig my capacities.",
+            "metadata": {"exit_code": 0},
+        }
+
+    request = HarnessRunRequestV1(
+        correlation_id="epic-0b-dig",
+        thought_event=make_thought(),
+        user_message="what can't you do right now",
+        permissions=ContextExecPermissionV1(),
+        answer_contract=AnswerContract(),
+    )
+    result = await HarnessRunner(AsyncMock(), fcc_runner=dig_turn).run(request)
+
+    assert len(result.source_fetches) == 1
+    fetch = result.source_fetches[0]
+    assert fetch.kind == "dig"
+    assert "capacities" in fetch.url
+    # Do not treat grounding_status as dig proof (spec).
+    assert result.grounding_status == "grounded"
+    assert result.step_count >= 1
+
+
+def test_self_model_requires_dsn_token_on_same_psql_argv():
+    """Orion r2: token anywhere in the compound command is not enough."""
+    tracker = ReadingReceiptTracker(None, record_internal_reads=True)
+    for i, cmd in enumerate((
+        'psql -c "SELECT 1" ; echo "$ORION_CURIOSITY_PG_DSN"',
+        "psql --version; grep -r ORION_CURIOSITY_PG_DSN .env",
+    )):
+        tracker.observe(_bash_use(f"fp-{i}", cmd))
+        tracker.observe(_tool_result(f"fp-{i}", "ok\n"))
+    assert tracker.source_fetches() == []
+
+
+def test_internal_reads_off_when_env_switch_false(monkeypatch):
+    from orion.harness.reading_receipts import INTERNAL_SOURCE_FETCHES_ENV
+
+    monkeypatch.setenv(INTERNAL_SOURCE_FETCHES_ENV, "false")
+    tracker = ReadingReceiptTracker(None)  # record_internal_reads=None → env switch
+    tracker.observe(_bash_use("d-1", "python -P -m orion.dig know ruperto"))
+    tracker.observe(_tool_result("d-1", "know: ruperto\n"))
+    assert tracker.source_fetches() == []
+
+
+def test_reading_results_introspect_is_not_self_model():
+    from orion.fcc.mcp_names import ORION_INTROSPECT, mcp_tool
+
+    tracker = ReadingReceiptTracker(None, record_internal_reads=True)
+    name = mcp_tool(ORION_INTROSPECT, "reading_results")
+    tracker.observe(
+        {
+            "type": "assistant",
+            "raw": {
+                "type": "assistant",
+                "message": {
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": "rr-1",
+                            "name": name,
+                            "input": {"query": "cabinet"},
+                        }
+                    ]
+                },
+            },
+        }
+    )
+    tracker.observe(_tool_result("rr-1", '{"ok": true, "items": []}'))
+    assert tracker.source_fetches() == []
+
+
+def _internal_rows(cmd: str, body: str = "ok\n", tool_use_id: str = "inv-1"):
+    tracker = ReadingReceiptTracker(None, record_internal_reads=True)
+    tracker.observe(_bash_use(tool_use_id, cmd))
+    tracker.observe(_tool_result(tool_use_id, body))
+    return tracker.source_fetches()
+
+
+def test_one_bash_with_dig_and_psql_yields_one_row_per_invocation():
+    """Issue #4506: dig + self-model psql on one line are two invocations."""
+    cmd = (
+        'python -P -m orion.dig look office; '
+        'psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT 1"'
+    )
+    body = "look: …\n ?column?\n"
+    dig, self_model = _internal_rows(cmd, body, "mix-1")
+    assert (dig.kind, self_model.kind) == ("dig", "self_model")
+    assert "orion.dig look office" in dig.url
+    assert self_model.url.startswith("psql ") and "SELECT 1" in self_model.url
+    assert {dig.tool_use_id, self_model.tool_use_id} == {"mix-1"}
+    assert (dig.invocation_index, self_model.invocation_index) == (0, 1)
+    # Neither row claims bytes another command may have produced.
+    assert dig.content_chars == self_model.content_chars == 0
+
+
+def test_one_bash_with_two_digs_yields_two_dig_rows_with_distinct_identity():
+    rows = _internal_rows(
+        "python -P -m orion.dig know ruperto && python -P -m orion.dig look office"
+    )
+    assert [r.kind for r in rows] == ["dig", "dig"]
+    assert [r.url for r in rows] == [
+        "python -P -m orion.dig know ruperto",
+        "python -P -m orion.dig look office",
+    ]
+    assert [(r.tool_use_id, r.invocation_index) for r in rows] == [("inv-1", 0), ("inv-1", 1)]
+
+
+def test_psql_before_dig_keeps_line_order():
+    rows = _internal_rows(
+        'psql "$ORION_CURIOSITY_PG_DSN" -At -c "SELECT 1"\n'
+        "python -P -m orion.dig know ruperto"
+    )
+    assert [r.kind for r in rows] == ["self_model", "dig"]
+    assert [r.invocation_index for r in rows] == [0, 1]
+
+
+def test_same_dig_twice_on_one_line_is_two_rows_keyed_by_invocation_index():
+    rows = _internal_rows("python -P -m orion.dig know ruperto; python -P -m orion.dig know ruperto")
+    assert len(rows) == 2
+    assert rows[0].url == rows[1].url
+    assert {(r.tool_use_id, r.invocation_index) for r in rows} == {("inv-1", 0), ("inv-1", 1)}
+
+
+def test_pipe_between_two_digs_counts_both_and_a_pipe_filter_counts_none():
+    rows = _internal_rows(
+        "python -P -m orion.dig know ruperto 2>&1 | head -40 | python -P -m orion.dig look office | tail -5"
+    )
+    assert [r.url for r in rows] == [
+        "python -P -m orion.dig know ruperto",
+        "python -P -m orion.dig look office",
+    ]
+
+
+def test_dig_and_psql_in_a_pipeline_are_two_rows():
+    rows = _internal_rows(
+        'psql "$ORION_CURIOSITY_PG_DSN" -At -c "SELECT 1" | python -P -m orion.dig know ruperto'
+    )
+    assert [r.kind for r in rows] == ["self_model", "dig"]
+
+
+def test_loop_body_counts_each_invocation_site_once():
+    """The line is read, not run: a loop's dig is one invocation site."""
+    rows = _internal_rows(
+        "for p in ruperto juniper; do python -P -m orion.dig know \"$p\"; done; "
+        'psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT 1"'
+    )
+    assert [r.kind for r in rows] == ["dig", "self_model"]
+    assert rows[0].url == "python -P -m orion.dig know '$p'"
+
+
+def test_two_digs_inside_bash_c_are_two_rows():
+    rows = _internal_rows(
+        "bash -lc 'python -P -m orion.dig know ruperto; python -P -m orion.dig look office'"
+    )
+    assert [r.url for r in rows] == [
+        "python -P -m orion.dig know ruperto",
+        "python -P -m orion.dig look office",
+    ]
+
+
+def test_quoted_dig_words_still_do_not_count_per_invocation():
+    rows = _internal_rows(
+        "printf 'python -P -m orion.dig know x\\n'; python -P -m orion.dig look office"
+    )
+    assert [r.url for r in rows] == ["python -P -m orion.dig look office"]
+
+
+def test_failed_bash_with_two_digs_yields_no_rows():
+    tracker = ReadingReceiptTracker(None, record_internal_reads=True)
+    tracker.observe(_bash_use("err-1", "python -P -m orion.dig a; python -P -m orion.dig b"))
+    tracker.observe(_tool_result("err-1", "boom", is_error=True))
+    assert tracker.source_fetches() == []
+
+
+def test_internal_reads_per_invocation_still_off_when_switch_false(monkeypatch):
+    from orion.harness.reading_receipts import INTERNAL_SOURCE_FETCHES_ENV
+
+    monkeypatch.setenv(INTERNAL_SOURCE_FETCHES_ENV, "false")
+    tracker = ReadingReceiptTracker(None)
+    tracker.observe(_bash_use("off-1", "python -P -m orion.dig a; python -P -m orion.dig b"))
+    tracker.observe(_tool_result("off-1", "ok\n"))
+    assert tracker.source_fetches() == []
+
+
+def test_web_fetch_row_serializes_without_invocation_fields():
+    """Web-fetch evidence stays byte-identical to before #4506."""
+    from orion.schemas.reading import SourceFetchEvidenceV1
+
+    row = SourceFetchEvidenceV1(url="https://example.com/a", tool_name="WebFetch", content_chars=10)
+    assert row.model_dump(mode="json") == {
+        "url": "https://example.com/a", "tool_name": "WebFetch", "content_chars": 10,
+    }
+
+
+def test_introspect_self_model_row_carries_tool_use_id():
+    from orion.fcc.mcp_names import ORION_INTROSPECT, mcp_tool
+
+    tracker = ReadingReceiptTracker(None, record_internal_reads=True)
+    name = mcp_tool(ORION_INTROSPECT, "curiosity")
+    tracker.observe({"type": "assistant", "raw": {"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": "cur-1", "name": name, "input": {"kind": "focus"}},
+    ]}}})
+    tracker.observe(_tool_result("cur-1", '{"ok": true}'))
+    (row,) = tracker.source_fetches()
+    assert (row.kind, row.tool_use_id, row.invocation_index) == ("self_model", "cur-1", 0)
+
+
+def test_argumentless_introspect_does_not_mint_self_model():
+    """Orion r3: bare tool name is not a named query for Epic 1."""
+    from orion.fcc.mcp_names import ORION_INTROSPECT, mcp_tool
+
+    tracker = ReadingReceiptTracker(None, record_internal_reads=True)
+    name = mcp_tool(ORION_INTROSPECT, "curiosity")
+    tracker.observe(
+        {
+            "type": "assistant",
+            "raw": {
+                "type": "assistant",
+                "message": {
+                    "content": [
+                        {"type": "tool_use", "id": "bare-1", "name": name, "input": {}}
+                    ]
+                },
+            },
+        }
+    )
+    tracker.observe(_tool_result("bare-1", '{"ok": true, "items": []}'))
+    assert tracker.source_fetches() == []
+
+
+def test_self_model_and_dig_share_invocation_lexing_helpers():
+    """Orion r3: one Python truth for command-position (no second lexer copy)."""
+    from orion.dig import invocation as inv
+    from orion.harness import reading_receipts as rr
+
+    assert rr.shell_tokens is inv.shell_tokens
+    assert rr.command_position is inv.command_position
+
+
+def test_internal_source_fetches_default_is_on_when_env_unset():
+    """PR #4665 r2: live runs with the switch on; a recreate without the key
+    must not silently close the Epic 1 self-model receipt lane."""
+    from orion.harness.reading_receipts import internal_source_fetches_enabled
+
+    assert internal_source_fetches_enabled({}) is True
+    assert internal_source_fetches_enabled({"HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED": "false"}) is False
+
+
+def test_result_chars_is_the_whole_output_of_a_dig_that_ran_alone():
+    [row] = _internal_rows("python -P -m orion.dig day-letter 2026-12-19 2", body="part 2 of 3\nwords\n")
+    assert row.result_chars == len("part 2 of 3\nwords") and row.content_chars == 0
+    assert row.model_dump(mode="json")["result_chars"] == 17
+
+
+@pytest.mark.parametrize("how", ["sub-agent", "background"])
+def test_result_chars_is_left_out_when_the_turn_did_not_receive_the_output(how):
+    """A sub-agent's output went to the sub-agent; a background call answers with a notice."""
+    use = _bash_use("inv-1", "python -P -m orion.dig day-letter 2026-12-19 2")
+    if how == "sub-agent":
+        use["raw"]["parent_tool_use_id"] = "task-1"
+    else:
+        use["raw"]["message"]["content"][0]["input"]["run_in_background"] = True
+    tracker = ReadingReceiptTracker(None, record_internal_reads=True)
+    tracker.observe(use)
+    tracker.observe(_tool_result("inv-1", "x" * 5000))
+    [row] = tracker.source_fetches()
+    assert row.result_chars is None
+
+
+@pytest.mark.parametrize("command", [
+    "python -P -m orion.dig day-letter 2026-12-19 2 | head -5",
+    "python -P -m orion.dig day-letter 2026-12-19 2 | cat",
+    "python -P -m orion.dig day-letter 2026-12-19 1; python -P -m orion.dig day-letter 2026-12-19 2",
+    "python -P -m orion.dig day-letter 2026-12-19 2 && cat /tmp/other",
+    "python -P -m orion.dig day-letter 2026-12-19 2 &",
+    "cd /tmp && python -P -m orion.dig day-letter 2026-12-19 2",
+    "python -P -m orion.dig day-letter 2026-12-19 2 > /tmp/x",
+    "python -P -m orion.dig day-letter 2026-12-19 2 2>&1",
+    "python -P -m orion.dig day-letter 2026-12-19 2\ncat /tmp/other",
+    "bash -c 'python -P -m orion.dig day-letter 2026-12-19 2'",
+    "python -P -m orion.dig day-letter 2026-12-19 $(echo 2)",
+])
+def test_result_chars_is_left_out_when_the_output_may_not_be_the_digs_own(command):
+    rows = _internal_rows(command, body="x" * 5000)
+    assert rows and all(r.result_chars is None and "result_chars" not in r.model_dump(mode="json") for r in rows)
+
+
+_SQL = 'psql "$ORION_CURIOSITY_PG_DSN" -At -c "SELECT count(*) FROM grammar_acts WHERE a > 1; "'
+
+
+def test_result_chars_is_the_whole_output_of_one_plain_query():
+    """The live check of a merged fix (orion/chores/letter_verify.py) may name a query as its evidence."""
+    for command in (_SQL, "PGOPTIONS='-c statement_timeout=5s' " + _SQL):  # the second is the self-report brief's form
+        [row] = _internal_rows(command, body="42\n")
+        assert (row.kind, row.result_chars) == ("self_model", 2)
+
+
+@pytest.mark.parametrize("command", [
+    _SQL + " | head -1", _SQL + " > /tmp/x", _SQL + "; echo 42", _SQL + " &", "PGOPTIONS=x " + _SQL,
+    "PGOPTIONS='-c statement_timeout=5s -c search_path=x' " + _SQL,
+    'psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT 1$(echo 2)"', _SQL + "\n" + _SQL])
+def test_result_chars_is_left_out_when_the_output_may_not_be_the_querys_own(command):
+    rows = _internal_rows(command, body="42")
+    assert rows and all(r.result_chars is None for r in rows)
+
+
+# --- a sub-agent's reads are not the turn's own ---
+
+SUB_AGENT_STEPS = Path(__file__).parent / "fixtures" / "sub_agent_real_steps_2026-12-23.jsonl"
+
+
+def _real_sub_agent_steps(*, marked: bool = True):
+    """Claude Code 2.1.357's own stream (captured 2026-12-23, the version the governor runs): the turn starts a
+    sub-agent, then each runs one Bash command. Only the two commands are swapped for a part of a letter."""
+    part = {"echo own-ran": 1, "echo sub-agent-ran": 2}
+    for line in SUB_AGENT_STEPS.read_text().splitlines():
+        raw = json.loads(line)
+        for block in raw["message"]["content"]:
+            command = (block.get("input") or {}).get("command")
+            if command:
+                block["input"]["command"] = f"python -P -m orion.dig day-letter 2026-12-19 {part[command]}"
+        if not marked:
+            raw.pop("parent_tool_use_id")
+        yield {"type": raw["type"], "raw": raw}
+
+
+def _received(steps):
+    tracker = ReadingReceiptTracker(None, record_internal_reads=True)
+    for step in steps:
+        tracker.observe(step)
+    return {row.url.split()[-1]: row.result_chars for row in tracker.source_fetches()}
+
+
+def test_a_real_sub_agents_call_is_marked_and_does_not_count_as_the_turns_own():
+    steps = list(_real_sub_agent_steps())
+    assert [bool(s["raw"]["parent_tool_use_id"]) for s in steps] == [False] * 4 + [True] * 4
+    # The turn's own call came before the first mark. The mark seen later still proves whose it was.
+    assert _received(steps) == {"1": len("own-ran"), "2": None}
+
+
+def test_without_claude_codes_mark_no_call_after_a_sub_agent_starts_counts():
+    """If Claude Code stops marking a sub-agent's messages, its reads must not turn into the turn's own."""
+    assert _received(_real_sub_agent_steps(marked=False)) == {"1": None, "2": None}
+
+
+def test_an_unmarked_sub_agent_does_not_undo_what_was_read_before_it_started():
+    before = [_bash_use("b", "python -P -m orion.dig day-letter 2026-12-19 3"), _tool_result("b", "before")]
+    assert _received([*before, *_real_sub_agent_steps(marked=False)]) == {"3": len("before"), "1": None, "2": None}
+
+
+def test_the_turns_own_reads_count_before_and_after_a_marked_sub_agent():
+    dig = "python -P -m orion.dig day-letter 2026-12-19 "
+    before = [_bash_use("b", dig + "3"), _tool_result("b", "before")]
+    after = [_bash_use("a", dig + "4"), _tool_result("a", "after")]
+    got = _received([*before, *_real_sub_agent_steps(), *after])
+    assert (got["3"], got["2"], got["4"]) == (len("before"), None, len("after"))

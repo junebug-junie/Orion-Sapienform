@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from orion.schemas.orion_day import (
+    BodyChangeReviewLetterV1,
     OrionDayCondensationV1,
     OrionDayCorrectionV1,
     OrionDayLlmViewV1,
@@ -57,10 +58,15 @@ REVERIE_PER_CHAIN = 1
 REVERIE_FRAME_CHARS = 400
 MIN_CLIP_CHARS = 400
 
-_REF_RE = re.compile(r"\[((?:curiosity|curiosity_failed|self_sense|reading|reading_journal|dream|dream_offered|"
-                     r"chat_compactor|github_compactor|world_pulse_digest|walkway_day|visual_reverie|reverie|reverie_theme|correction|"
-                     r"arc|day|event|juniper_chat)"
+_REF_RE = re.compile(r"\[((?:rb|curiosity|curiosity_failed|self_sense|reading|reading_journal|dream|dream_offered|"
+                     r"chat_compactor|github_compactor|world_pulse_digest|walkway_day|visual_reverie|reverie|reverie_theme|reverie_question|correction|"
+                     r"arc|day|event|juniper_chat|experience|act|dream_day|rm|pr|self_definition|pursuit)"
                      r":[^\]\s]+)\]")
+
+
+def body_review_words(r: BodyChangeReviewLetterV1) -> str:
+    """Orion's own words in a review brief, or "" (a refused claim, an empty impact or a missing fence is not a review)."""
+    return "" if r.code_record else " ".join((r.impact or "").split())
 
 
 def extract_refs(text: str) -> list[str]:
@@ -117,6 +123,8 @@ def _correction_parts(c: OrionDayCorrectionV1) -> list:
         "I wrote:", _Body(c.claim),
         "What is actually true:", _Body(c.correction),
         f"Evidence: {evidence}.",
+        "I recorded this alone; Juniper has not agreed to it." if c.recorded_alone
+        else "I recorded that Juniper agreed to this, in a chat with her.",
         correction_outcome_text(c),
     ]
 
@@ -136,7 +144,7 @@ def reading_change_lines(r: ReadingItemV1, material: OrionDayMaterialV1) -> list
            if beliefs is not None and beliefs.status == "error" else None)
     resonance = material.sources.get("reading_resonance")
     if resonance is not None and resonance.status == "error":
-        gap = "; ".join(x for x in (gap, f"reading connections not checked ({resonance.error})") if x)
+        gap = "; ".join(x for x in (gap, "reading connections not checked") if x)
     if r.findings:
         return [f.headline for f in r.findings] + ([gap] if gap else [])
     if gap:
@@ -191,7 +199,8 @@ def _full_text_blocks(material: OrionDayMaterialV1) -> list[tuple[str, list]]:
     if material.self_sense:
         sections.append(("## Self-sense answers", [[
             f"### [self_sense:{a.run_id or 'na'}:{a.question_key}] {a.question}",
-            f"Scores: self-label {a.self_label_score}, grounded-record {a.grounded_record_score}.",
+            ("Not scored." if a.self_label_score is None and a.grounded_record_score is None
+             else f"Scores: self-label {a.self_label_score}, grounded-record {a.grounded_record_score}."),
             _Body(a.answer_text),
         ] for a in material.self_sense]))
 
@@ -222,7 +231,7 @@ def _full_text_blocks(material: OrionDayMaterialV1) -> list[tuple[str, list]]:
                          f"{len(material.dream_hypotheses)} hypotheses offered to me)", dreams))
 
     if material.corrections:
-        sections.append(("## Corrections from conversations with Juniper",
+        sections.append(("## Corrections to my letters",
                          [_correction_parts(c) for c in material.corrections]))
     if material.chat_compactor is not None:
         c = material.chat_compactor
@@ -281,6 +290,8 @@ def _norm(text: str) -> str:
 
 
 def _render_reveries(material: OrionDayMaterialV1, budget_chars: int, cond: OrionDayCondensationV1) -> str:
+    """REPLAY ONLY (with build_llm_view): the retired narration's thoughts and chains, as stored in letter
+    rows from before 2026-11-24. New material never carries them."""
     thoughts, chains = material.reverie_thoughts, material.reverie_chains
     cond.reverie_thoughts_total = len(thoughts)
     cond.reverie_chains_total = len(chains)
@@ -428,7 +439,8 @@ def material_ref_records(material: OrionDayMaterialV1) -> dict[str, dict[str, An
     if material.walkway_day is not None:
         records[f"walkway_day:{material.walkway_day.day.isoformat()}"] = dump(material.walkway_day)
     records |= {f"visual_reverie:{v.sha256[:16]}": dump(v) for v in material.visual_reveries}
-    records |= {f"reverie:{t.thought_id[:8]}": dump(t) for t in material.reverie_thoughts}
+    records |= {f"reverie:{t.thought_id[:8]}": dump(t) for t in material.reverie_thoughts}  # stored letters only
+    records |= {f"reverie_question:{q.question_id[:12]}": dump(q) for q in material.reverie_questions}
     records |= {f"correction:{c.correction_id}": dump(c) for c in material.corrections}
     records |= {f"juniper_chat:{juniper_chat_ref(t.turn_id)}": dump(t) for t in material.juniper_chat}
     if material.temporal_core is not None:
@@ -437,6 +449,27 @@ def material_ref_records(material: OrionDayMaterialV1) -> dict[str, dict[str, An
         records |= dict(material.temporal_day.records)  # "arc:<id>" / "day:<id>" -> compact stored row
     for c in material.reverie_chains:
         records.setdefault(f"reverie_theme:{c.theme_key or 'unthemed'}", dump(c))
+    if material.dream_day is not None and material.dream_day.status == "produced":  # day-dream Patch 3
+        records[f"dream_day:{material.dream_day.day.isoformat()}"] = dump(material.dream_day)
+    records |= {r.brief_id: dump(r) for r in material.body_change_reviews}
+    if material.prime_day is not None:
+        records |= {f"act:{x.act_id}": dump(x) for x in (*material.prime_day.thoughts, *material.prime_day.events)}
+    if material.pursuits is not None:
+        records |= {f"pursuit:{i.pursuit_id}": dump(i) for i in material.pursuits.items}
+    if material.reminiscence is not None:
+        records |= {h.hop_id: dump(h) for h in material.reminiscence.hops}
+    if material.self_description is not None:
+        for v in (material.self_description.before, material.self_description.after):
+            if v is not None:
+                records[f"self_definition:{v.version}"] = dump(v)
+    if material.built is not None:
+        records |= {f"pr:{p.number}": dump(p) for p in material.built.prs}
+    if material.organ_roundup is not None:  # integration patch 4: the roundup line that showed each ref
+        lines = material.organ_roundup.lines
+        for ref in material.organ_roundup.refs:
+            line = next((x for x in lines if f"[{ref}]" in x), None)
+            if line is not None:
+                records.setdefault(ref, {"roundup_day": material.organ_roundup.day.isoformat(), "line": line.strip()})
     return records
 
 

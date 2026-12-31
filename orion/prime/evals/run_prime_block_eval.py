@@ -6,7 +6,7 @@ concerns re-opened (real concern words, real arc ids), and checks:
 
 * grounded: every concern id and arc id in the block is in the state; the last-thought ref is the
   state's own thought count or an open move's thought id;
-* bounded: <= 600 chars, every ref intact, every body line ends with a ref;
+* bounded: <= BLOCK_CAP chars, every ref intact, every body line ends with a ref;
 * honest gaps: the same state ticked 11 min ago renders only "has not ticked since"; no state renders absent;
 * tending (personality rev 4): two tending lines fit the quiet block with their disposition refs; on the busy
   block they are the lines dropped first (every other ref the busy block shows is still shown);
@@ -64,7 +64,8 @@ def _grounded(block, state: PrimeStateV1) -> tuple[bool, str]:
 
 def _bounded(block) -> tuple[bool, str]:
     lines = block.text.splitlines()[1:]
-    uncited = [ln for ln in lines if not ln.rstrip().endswith("]")]
+    uncited = [ln for ln in lines if not ln.rstrip().endswith("]")
+               and ln != f"({block.dropped_lines} line{'' if block.dropped_lines == 1 else 's'} did not fit)"]
     missing = [r for r in block.refs if f"[{r}]" not in block.text]
     ok = len(block.text) <= BLOCK_CAP and not uncited and not missing
     return ok, f"chars={len(block.text)} uncited_lines={len(uncited)} cut_refs={missing}"

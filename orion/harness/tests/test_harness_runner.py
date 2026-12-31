@@ -82,6 +82,75 @@ async def test_harness_runner_collects_grammar_receipts_and_draft() -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_run_record_names_the_definition_the_capsule_hydrated(caplog) -> None:
+    from orion.harness.tests.test_core_page_relationship_block import make_grounding_capsule
+
+    capsule = make_grounding_capsule().model_copy(update={
+        "provenance": {
+            **make_grounding_capsule().provenance,
+            "self_definition": {"entry_id": "self-definition:abc", "version": 116},
+            "self_definition_status": "cached_after_read_failure",
+            "self_definition_read_error": "unreachable",
+        },
+    })
+    thought = make_thought().model_copy(update={"grounding_capsule": capsule})
+    request = HarnessRunRequestV1(
+        correlation_id="c-def", thought_event=thought, user_message="hi",
+        permissions=ContextExecPermissionV1(), answer_contract=AnswerContract(),
+    )
+    result = await HarnessRunner(AsyncMock(), fcc_runner=_mock_fcc_runner).run(request)
+    assert result.self_definition_entry_id == "self-definition:abc"
+    assert result.self_definition_hydrated_version == 116
+    assert result.self_definition_status == "cached_after_read_failure"
+    assert result.self_definition_read_error == "unreachable"
+    assert "self_definition_read_degraded corr=c-def status=cached_after_read_failure error=unreachable" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_the_run_record_says_whether_orions_own_pronouns_reached_the_prompt(monkeypatch) -> None:
+    """PR #5260, Orion's review Q4 and Q5: Hub's stored prompt is Hub's own build, so the governor reports its own."""
+    from orion.harness import prefix
+    from orion.harness.tests.test_core_page_relationship_block import make_grounding_capsule
+
+    async def run() -> tuple:
+        thought = make_thought()
+        thought = thought.model_copy(update={"grounding_capsule": make_grounding_capsule()})
+        request = HarnessRunRequestV1(correlation_id="c-own", thought_event=thought, user_message="hi",
+                                      permissions=ContextExecPermissionV1(), answer_contract=AnswerContract())
+        result = await HarnessRunner(AsyncMock(), fcc_runner=_mock_fcc_runner).run(request)
+        return result.lived_block["own_pronouns"], result.lived_block["own_pronouns_line"]
+
+    assert await run() == ("in_prompt", prefix.own_pronouns_line())
+    monkeypatch.setattr(prefix, "own_pronouns_line", lambda: None)
+    assert await run() == ("missing", None)
+
+
+@pytest.mark.asyncio
+async def test_a_pronoun_report_fault_and_a_gist_report_fault_do_not_hide_each_other(monkeypatch, caplog) -> None:
+    """PR #5260 round 2, Q3."""
+    from orion.harness import runner as runner_mod
+
+    async def run() -> dict:
+        request = HarnessRunRequestV1(correlation_id="c-own", thought_event=make_thought(), user_message="hi",
+                                      permissions=ContextExecPermissionV1(), answer_contract=AnswerContract())
+        return (await HarnessRunner(AsyncMock(), fcc_runner=_mock_fcc_runner).run(request)).lived_block
+
+    def boom(*_a, **_k):
+        raise RuntimeError("boom")
+
+    with monkeypatch.context() as m:
+        m.setattr(runner_mod, "own_pronouns_report", boom)
+        report = await run()
+        assert "skew" in report and "own_pronouns" not in report
+        assert "own_pronouns_report_failed" in caplog.text and "lived_block_report_failed" not in caplog.text
+    caplog.clear()
+    monkeypatch.setattr(runner_mod, "lived_block_report", boom)
+    report = await run()
+    assert "skew" not in report and "own_pronouns" in report
+    assert "lived_block_report_failed" in caplog.text and "own_pronouns_report_failed" not in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_harness_runner_threads_request_mode_into_grammar_collector() -> None:
     """The actual fix, 2026-09-03: HarnessRunRequestV1.mode (new, optional)
     must reach HarnessGrammarCollector's own mode field, which
@@ -196,6 +265,100 @@ async def test_harness_runner_fcc_served_model_defaults_none_when_discovery_abse
     result = await HarnessRunner(AsyncMock(), fcc_runner=_mock_fcc_runner).run(request)
 
     assert result.fcc_served_model is None
+    assert result.session_continuation is None
+
+
+@pytest.mark.asyncio
+async def test_harness_runner_keeps_session_continuation_from_final_and_error() -> None:
+    """A killed turn often has an empty draft. That return path must still carry the record."""
+
+    async def _continued(**_: Any) -> AsyncIterator[dict[str, Any]]:
+        yield {
+            "type": "final",
+            "llm_response": "picked up",
+            "metadata": {
+                "exit_code": 0,
+                "session_continuation": {
+                    "requested_session_id": "sid-asked",
+                    "reported_session_id": "sid-asked",
+                    "continued": True,
+                    "resume_requested": True,
+                    "result_is_error": False,
+                    "resume_key": "run-cont",
+                    "generation": 0,
+                    "reason": "resumed_after_running",
+                    "resumes": 1,
+                    "plan_session_id": "sid-asked",
+                    "drives": 1,
+                    "carry_chars": 0,
+                },
+            },
+        }
+
+    async def _killed(**_: Any) -> AsyncIterator[dict[str, Any]]:
+        yield {
+            "type": "error",
+            "error": "claude exited with code -9",
+            "error_code": "fcc_nonzero_exit",
+            "llm_response": "",
+            "metadata": {
+                "exit_code": -9,
+                "session_continuation": {
+                    "requested_session_id": "sid-asked",
+                    "reported_session_id": None,
+                    "continued": False,
+                    "resume_requested": True,
+                    "result_is_error": None,
+                    "resume_key": "run-cont",
+                    "generation": 0,
+                    "reason": "resumed_after_running",
+                    "resumes": 1,
+                    "plan_session_id": "sid-asked",
+                    "drives": 1,
+                },
+            },
+        }
+
+    def _request(corr: str) -> HarnessRunRequestV1:
+        return HarnessRunRequestV1(
+            correlation_id=corr,
+            thought_event=make_thought(),
+            user_message="hello",
+            permissions=ContextExecPermissionV1(),
+            answer_contract=AnswerContract(),
+        )
+
+    continued = await HarnessRunner(AsyncMock(), fcc_runner=_continued).run(_request("c-continued"))
+    killed = await HarnessRunner(AsyncMock(), fcc_runner=_killed).run(_request("c-killed"))
+    assert continued.session_continuation == {
+        "requested_session_id": "sid-asked",
+        "reported_session_id": "sid-asked",
+        "continued": True,
+        "resume_requested": True,
+        "result_is_error": False,
+        "resume_key": "run-cont",
+        "generation": 0,
+        "reason": "resumed_after_running",
+        "resumes": 1,
+        "plan_session_id": "sid-asked",
+        "drives": 1,
+        "carry_chars": 0,
+    }
+    assert killed.draft_text == ""
+    assert killed.session_continuation == {
+        "requested_session_id": "sid-asked",
+        "reported_session_id": None,
+        "continued": False,
+        "resume_requested": True,
+        "result_is_error": None,
+        "resume_key": "run-cont",
+        "generation": 0,
+        "reason": "resumed_after_running",
+        "resumes": 1,
+        "plan_session_id": "sid-asked",
+        "drives": 1,
+        "carry_chars": None,
+    }
 
 
 @pytest.mark.asyncio
@@ -1074,3 +1237,151 @@ async def test_default_pool_state_probe_asks_for_the_pool_config() -> None:
     with patch("orion.harness.runner.fetch_pool_state", _fetch):
         await HarnessRunner(AsyncMock())._read_pool_state()
     assert seen["include_config"] is True
+
+
+
+# --- round-up turns are read-only on GitHub (#4141) -------------------------------------------
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("workflow,expected,no_merge", [
+    ("session_roundup:roundup-20261202T1015", True, False),
+    ("session_roundup", True, False),
+    ("session_roundup_other", False, False),
+    ("orion_pr_fix:orion-pr-fix-pr6024-r1", False, True),   # may push, may not merge (PR #6041)
+    ("chat", False, False),
+    (None, False, False),
+])
+async def test_runner_forwards_the_github_limits_of_a_workflow(workflow, expected, no_merge) -> None:
+    seen: dict[str, Any] = {}
+
+    async def _capture(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        seen.update(kwargs)
+        async for event in _mock_fcc_runner():
+            yield event
+
+    request = HarnessRunRequestV1(
+        correlation_id="c-roundup", thought_event=make_thought(), user_message="hello",
+        permissions=ContextExecPermissionV1(), answer_contract=AnswerContract(), workflow=workflow,
+    )
+    await HarnessRunner(AsyncMock(), fcc_runner=_capture).run(request)
+    # Passed only when true, so older custom fcc_runner callables keep working.
+    assert seen.get("gh_read_only", False) is expected
+    assert ("gh_read_only" in seen) is expected
+    assert seen.get("gh_no_merge", False) is no_merge and ("gh_no_merge" in seen) is no_merge
+
+
+@pytest.mark.asyncio
+async def test_default_fcc_runner_passes_the_turns_switches_to_run_fcc_turn(monkeypatch) -> None:
+    from orion.harness import runner as runner_mod
+
+    seen: dict[str, Any] = {}
+
+    async def _fake_turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        seen.update(kwargs)
+        yield {"type": "final", "llm_response": "ok", "metadata": {}}
+
+    monkeypatch.setattr(runner_mod, "run_fcc_turn", _fake_turn)
+    monkeypatch.setattr(runner_mod, "load_fcc_env", lambda *_a, **_k: {})
+    monkeypatch.setattr(runner_mod, "resolve_auth_token", lambda *_a, **_k: "tok")
+    async for _ in runner_mod.default_fcc_runner(prompt="p", correlation_id="c", gh_read_only=True, gh_no_merge=True, max_output_tokens=32768,
+                                                reply_cap=(ran_under := {})):
+        pass
+    assert seen["gh_read_only"] is True and seen["gh_no_merge"] is True and seen["max_output_tokens"] == 32768 and seen["reply_cap"] is ran_under
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.parametrize("workflow, expected", [("orion_day_letter", {"max_output_tokens": 32768}), ("chat", {})])
+async def test_runner_forwards_the_day_letters_output_cap_and_keeps_what_it_ran_under(workflow, expected, fails) -> None:
+    seen: dict[str, Any] = {}
+
+    async def _capture(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        seen.update(kwargs)
+        if "reply_cap" in kwargs:
+            kwargs["reply_cap"].update(cap=16384, window=131072)
+        if fails:
+            yield {"type": "error", "error": "boom", "error_code": "fcc_answer_half_lost"}
+            return
+        async for event in _mock_fcc_runner():
+            yield event
+
+    request = HarnessRunRequestV1(
+        correlation_id="c-letter", thought_event=make_thought(), user_message="hello",
+        permissions=ContextExecPermissionV1(), answer_contract=AnswerContract(), workflow=workflow,
+    )
+    result = await HarnessRunner(AsyncMock(), fcc_runner=_capture).run(request)
+    assert {k: v for k, v in seen.items() if k == "max_output_tokens"} == expected
+    assert result.reply_cap == ({"cap": 16384, "window": 131072} if expected else None)
+
+
+@pytest.mark.asyncio
+async def test_default_fcc_runner_uses_a_project_workspace_and_refuses_outside_the_root(monkeypatch, tmp_path) -> None:
+    from orion.dig.project import ProjectError
+    from orion.harness import runner as runner_mod
+
+    root = tmp_path / "projects"
+    project = root / "proj_abc"
+    project.mkdir(parents=True)
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    monkeypatch.setenv("ORION_PROJECTS_ROOT", str(root))
+    monkeypatch.setenv("HARNESS_FCC_WORKSPACE", "/mnt/orion-fcc/shared")
+    seen: dict[str, Any] = {}
+    called = {"n": 0}
+
+    async def _fake_turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        called["n"] += 1
+        seen.update(kwargs)
+        yield {"type": "final", "llm_response": "ok", "metadata": {}}
+
+    monkeypatch.setattr(runner_mod, "run_fcc_turn", _fake_turn)
+    monkeypatch.setattr(runner_mod, "load_fcc_env", lambda *_a, **_k: {})
+    monkeypatch.setattr(runner_mod, "resolve_auth_token", lambda *_a, **_k: "tok")
+
+    async for _ in runner_mod.default_fcc_runner(prompt="p", correlation_id="c", workspace=str(project)):
+        pass
+    assert seen["workspace"] == str(project)
+
+    seen.clear()
+    async for _ in runner_mod.default_fcc_runner(prompt="p", correlation_id="c-env"):
+        pass
+    assert seen["workspace"] == "/mnt/orion-fcc/shared"
+
+    with pytest.raises(ProjectError, match="not under projects root"):
+        async for _ in runner_mod.default_fcc_runner(prompt="p", correlation_id="c-bad", workspace=str(outside)):
+            pass
+    assert called["n"] == 2
+
+
+@pytest.mark.asyncio
+async def test_harness_runner_forwards_project_workspace_and_refuses_outside_the_root(monkeypatch, tmp_path) -> None:
+    from orion.dig.project import ProjectError
+
+    root = tmp_path / "projects"
+    project = root / "proj_abc"
+    project.mkdir(parents=True)
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    monkeypatch.setenv("ORION_PROJECTS_ROOT", str(root))
+    seen: dict[str, Any] = {}
+
+    async def _capture(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        seen.update(kwargs)
+        async for event in _mock_fcc_runner():
+            yield event
+
+    request = HarnessRunRequestV1(
+        correlation_id="c-project", thought_event=make_thought(), user_message="take the step",
+        permissions=ContextExecPermissionV1(), answer_contract=AnswerContract(), workspace=str(project),
+    )
+    await HarnessRunner(AsyncMock(), fcc_runner=_capture).run(request)
+    assert seen["workspace"] == str(project)
+
+    seen.clear()
+    bad = HarnessRunRequestV1(
+        correlation_id="c-outside", thought_event=make_thought(), user_message="take the step",
+        permissions=ContextExecPermissionV1(), answer_contract=AnswerContract(), workspace=str(outside),
+    )
+    with pytest.raises(ProjectError, match="not under projects root"):
+        await HarnessRunner(AsyncMock(), fcc_runner=_capture).run(bad)
+    assert seen == {}

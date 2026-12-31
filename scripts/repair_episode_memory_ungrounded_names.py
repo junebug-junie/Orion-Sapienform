@@ -6,7 +6,7 @@ that Juniper never said in its episode and that none of its own quotes contain
 (orion/memory/episode/validate.py ``ungrounded_names``; spec
 docs/superpowers/specs/2026-10-07-situation-graph-design.md section 7). Rows stored before that
 check are re-run here with the SAME function. Live case: c0dc86c8 "Juniper corrected me that she
-lives in [home city], not Chicago", whose "Chicago" came from Orion's own reply.
+lives in [home city], not [trip city]" (private detail redacted), whose trip city came from Orion's own reply.
 
 A flagged row is not rewritten or deleted. It moves from settled (low / auto) to asked
 (high / "ungrounded_name" / pending_confirmation), so the existing confirmation loop asks
@@ -44,31 +44,37 @@ from orion.memory.episode.validate import (  # noqa: E402
     UNGROUNDED_NAME_STAKES_LABEL,
     ungrounded_names,
 )
+from orion.schemas.said import words_are_junipers_sql  # noqa: E402
 
 OUT = Path(os.getenv("EPISODE_NAME_REPAIR_OUT", "/tmp/episode-ungrounded-name-repair"))
 ACTOR = "repair:ungrounded_name"
 SNAPSHOT_ROW_LIMIT = 100_000
 
-CANDIDATES_SQL = """
+CANDIDATES_SQL = f"""
 SELECT m.memory_id::text AS memory_id, m.episode_id, m.statement, m.stakes, m.stakes_reason,
        m.confirmation_state, m.status,
        m.voice,
        COALESCE((SELECT array_agg(e.quote) FROM episode_memory_evidence e
-                 WHERE e.memory_id = m.memory_id AND e.verified AND e.source_kind = 'chat_response'), '{}')
+                 WHERE e.memory_id = m.memory_id AND e.verified AND e.source_kind = 'chat_response'), '{{}}')
          AS reply_quotes,
        COALESCE((SELECT array_agg(h.prompt)
                  FROM memory_episode_shadow s, jsonb_array_elements(s.turns) t
                  JOIN chat_history_log h ON h.correlation_id::text = t->>'correlation_id'
-                 WHERE s.episode_id = m.episode_id AND NOT COALESCE((t->>'is_command')::boolean, false)), '{}')
+                 WHERE s.episode_id = m.episode_id AND NOT COALESCE((t->>'is_command')::boolean, false) AND {words_are_junipers_sql('h')}), '{{}}')
          AS juniper_prompts
 FROM episode_memory m
 WHERE m.status = 'active' AND m.stakes = 'low' AND m.confirmation_state = 'auto'
+  -- July-September backfill rows (#3537) never queue a confirmation ask (Juniper, 2026-11-19).
+  AND m.run_id NOT LIKE 'backfill3537-%'
 ORDER BY m.created_at
 """
 KEYS_SQL = "SELECT DISTINCT referent_key FROM episode_memory_referent"
 UPDATE_SQL = """
 UPDATE episode_memory
-SET stakes = 'high', stakes_reason = %s, confirmation_state = 'pending_confirmation', updated_at = %s
+SET stakes = 'high', stakes_reason = %s,
+    -- Orion's own thought is never asked (issue #3840; validate.initial_confirmation_state).
+    confirmation_state = CASE WHEN voice = 'orion_thought' THEN 'own_thought' ELSE 'pending_confirmation' END,
+    updated_at = %s
 WHERE memory_id = %s::uuid AND status = 'active' AND stakes = 'low' AND confirmation_state = 'auto'
 """
 EVENT_SQL = """

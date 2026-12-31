@@ -21,6 +21,7 @@ import pytest
 
 from app.cuda_watchdog import (
     cuda_watchdog_loop,
+    gpu_opens_in_a_new_process,
     restart_process,
     should_trigger_restart,
 )
@@ -212,6 +213,58 @@ def test_two_consecutive_failures_triggers_restart():
     assert triggered == [1]
     # Fired on the 2nd failure, not the 1st or 3rd -- exact threshold match.
     assert calls["n"] == 2
+
+
+def _run_without_a_gpu_at_start(answers):
+    """Feed ``answers`` to a loop whose process booted without a GPU."""
+    from app.cuda_watchdog import cuda_watchdog_loop
+
+    triggered = []
+    left = list(answers)
+
+    async def _run():
+        task = None
+
+        def _check():
+            if not left:
+                task.get_loop().call_soon_threadsafe(task.cancel)
+                return True
+            return left.pop(0)
+
+        task = asyncio.ensure_future(
+            cuda_watchdog_loop(
+                poll_sec=0.001,
+                failure_threshold=2,
+                is_cuda_available=_check,
+                on_trigger=lambda: triggered.append(1),
+                check_timeout_sec=5.0,
+                worked_at_start=False,
+            )
+        )
+        try:
+            await asyncio.wait_for(task, timeout=10.0)
+        except asyncio.CancelledError:
+            pass
+
+    asyncio.run(_run())
+    return triggered, left
+
+
+def test_a_process_that_never_had_a_gpu_stays_up_and_says_so(caplog):
+    """A card that is gone for good must not restart speech every minute."""
+    with caplog.at_level("CRITICAL"):
+        triggered, left = _run_without_a_gpu_at_start([False] * 10)
+    assert triggered == []
+    assert left == []  # it kept checking
+    said = [r for r in caplog.records if "staying_up_without_gpu" in r.getMessage()]
+    assert len(said) == 1
+
+
+def test_a_gpu_that_comes_back_restarts_once_to_load_onto_it():
+    """Speech-to-text loaded on the CPU stays there; only a new process moves it."""
+    triggered, left = _run_without_a_gpu_at_start([False, False, False, True, True])
+    assert triggered == [1]
+    assert left == [True]  # the loop ended at the restart
 
 
 def test_recovery_resets_the_counter_so_a_later_blip_is_not_pre_escalated():
@@ -448,3 +501,44 @@ def test_loop_stops_cleanly_on_cancellation():
         await task
 
     asyncio.run(_run())
+
+
+# ------------------------------------------------ the new-process GPU check --
+
+def _fake_nvidia_smi(tmp_path, monkeypatch, body: str) -> None:
+    tool = tmp_path / "nvidia-smi"
+    tool.write_text("#!/bin/bash\n" + body + "\n", encoding="utf-8")
+    tool.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ.get('PATH', '')}")
+
+
+def test_new_process_check_is_true_when_a_card_is_listed(tmp_path, monkeypatch):
+    _fake_nvidia_smi(tmp_path, monkeypatch, "echo 'GPU 0: Tesla P4 (UUID: GPU-49b63420)'")
+    assert gpu_opens_in_a_new_process() is True
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # What the container printed for 42 hours (issue #5345).
+        "echo 'Failed to initialize NVML: Unknown Error'; exit 255",
+        "echo 'Failed to initialize NVML: Unknown Error'",
+        "echo 'No devices found.'",
+        "exit 0",
+    ],
+)
+def test_new_process_check_is_false_when_no_card_opens(tmp_path, monkeypatch, body):
+    _fake_nvidia_smi(tmp_path, monkeypatch, body)
+    assert gpu_opens_in_a_new_process() is False
+
+
+def test_new_process_check_that_hangs_is_false(tmp_path, monkeypatch):
+    _fake_nvidia_smi(tmp_path, monkeypatch, "exec sleep 3")
+    assert gpu_opens_in_a_new_process(timeout_sec=0.2) is False
+
+
+def test_new_process_check_raises_when_the_tool_is_missing(tmp_path, monkeypatch):
+    """A broken check is not a broken GPU: the loop does not count it."""
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(FileNotFoundError):
+        gpu_opens_in_a_new_process()

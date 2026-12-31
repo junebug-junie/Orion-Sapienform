@@ -793,7 +793,7 @@ class FileResult:
         return f"migration:{self.name}"
 
     def apply_command(self, repo_rel_dir: str = str(MIGRATION_SUBDIR)) -> str:
-        cmd = (f"docker exec -i {SQL_DB_CONTAINER} psql -U postgres -d conjourney -v ON_ERROR_STOP=1 "
+        cmd = (f"docker exec -u postgres -i {SQL_DB_CONTAINER} psql -U postgres -d conjourney -v ON_ERROR_STOP=1 "
                f"< {repo_rel_dir}/{self.name}")
         if self.apply_with_error:
             return f"none until the marker is fixed: {self.apply_with_error}"

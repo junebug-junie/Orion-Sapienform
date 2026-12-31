@@ -29,7 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_orion_day_graph as base  # noqa: E402
 
 HARNESS = "2ce0b486a356bbd2"
-PAD = " I sat with that for a while, and I am not sure what to make of it yet." * 8
+PAD = " I sat with that for a while, and I am not sure what to make of it yet." * 48
 
 
 def brief_1009(*, with_block: bool = True) -> OrionDayRunBriefV1:
@@ -94,6 +94,18 @@ def test_letter_row_stores_the_checks_in_sources():
     assert "carry_forward" not in sources.arc_citations
     assert finish_detail({**state, "brief": {}})["arc_citations"] == {
         "note": {"label": "verified", "cited": 1, "rejected": 0, "uncited": 0}}
+
+
+def test_a_stored_letter_carries_the_map_only_on_a_day_it_changed():
+    """A Hub from before the field refuses even a null when it reads the letter back."""
+    brief = brief_1009()
+    state = {"run_id": "r", "note_md": "x" + PAD, "carry_forward_md": "- x"}
+    now = datetime.now(timezone.utc)
+    assert brief.material.ways is None and "ways" not in letter_row(state, brief, now)["material"]
+    changed = type(brief.material).model_validate({**brief.material.model_dump(), "ways": {
+        "moments": [{"slug": "a-way", "verdict": "rested", "at": brief.window_start}]}})
+    stored = letter_row(state, brief.model_copy(update={"material": changed}), now)["material"]
+    assert stored["ways"]["moments"][0]["slug"] == "a-way"
 
 
 def test_full_run_never_retries_for_citations_and_persists_them():
@@ -214,3 +226,33 @@ def test_an_event_ref_the_core_did_not_show_is_removed_and_recorded():
     state = {"run_id": "r", "carry_forward_md": "- x", **out}
     sources = OrionDayLetterSourcesV1.model_validate(letter_row(state, brief, datetime.now(timezone.utc))["sources"])
     assert sources.rejected_event_refs == {"note": ["action_outcome:999999"]}
+
+
+# --- integration patch 4: did the letter cite its organ roundup? ----------------------------------------
+
+
+def _with_roundup(brief):
+    from orion.schemas.orion_day import OrganRoundupV1
+
+    m = brief.material.model_copy(update={"organ_roundup": OrganRoundupV1(
+        day=brief.letter_date, lines=['  "dream cycle: pressure" [experience:dream_cycle:dc-1] salience none'],
+        refs=["experience:dream_cycle:dc-1", "act:act_abc"])})
+    return brief.model_copy(update={"material": m})
+
+
+def test_roundup_refs_count_valid_and_unknown_and_reach_finish_detail():
+    from app.orion_day_graph import roundup_refs
+
+    brief = _with_roundup(brief_1009(with_block=False))
+    note = ("The dream cycle kept returning to pressure [experience:dream_cycle:dc-1], twice "
+            "[experience:dream_cycle:dc-1], and [act:act_abc] closed; [experience:made_up:1] is not mine." + PAD)
+    assert roundup_refs(note, brief) == {"valid": 2, "unknown": 1}
+    out = check_note(note, brief)
+    assert out["note_roundup_refs"] == {"valid": 2, "unknown": 1}
+    assert out["note_md"] == note  # reported, never removed
+    assert finish_detail({"brief": {}, "note_roundup_refs": out["note_roundup_refs"]})["note_roundup_refs"] == \
+        {"valid": 2, "unknown": 1}
+
+
+def test_no_roundup_means_no_roundup_count():
+    assert "note_roundup_refs" not in check_note("Plain note." + PAD, brief_1009(with_block=False))

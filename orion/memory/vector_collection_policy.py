@@ -115,6 +115,20 @@ POLICIES: dict[str, CollectionPolicy] = {
             ),
         ),
         CollectionPolicy(
+            name="orion_lived_memory",
+            source="derived",
+            writer="orion-recall lived-memory index loop (services/orion-recall/app/lived_memory.py)",
+            rebuild="services/orion-recall/scripts/backfill_lived_memory_index.py (from Postgres)",
+            recall_backing=True,
+            retention=None,
+            reason=(
+                "Chat lived-memory recall index over episode_memory, stance crystallizations and "
+                "person_fact (issue #3533). Rebuildable, but recall reads it every chat turn. The "
+                "index loop removes a doc once its record is no longer servable (superseded, "
+                "rejected, expired, removed); Postgres keeps every row, so nothing is lost."
+            ),
+        ),
+        CollectionPolicy(
             name="orion_reading_results",
             source="derived",
             writer="orion-hub reading search (HUB_READING_SEARCH_COLLECTION)",
@@ -141,6 +155,13 @@ POLICIES: dict[str, CollectionPolicy] = {
             writer="orion/world_pulse_read/resonance_retrieval.py worldview_index",
             rebuild="re-run worldview_index over FalkorDB", recall_backing=False, retention=None,
             reason="One vector per worldview record; stale or retired records are excluded by authoritative reads.",
+        ),
+        CollectionPolicy(
+            name="orion_reading_open_threads", source="derived",
+            writer="orion/world_pulse_read/resonance_retrieval.py open_thread_pool",
+            rebuild="re-run open_thread_pool over world_pulse_read_seed (Postgres keeps every thread)",
+            recall_backing=False, retention=None,
+            reason="One vector per open thread a read left behind, ~300 rows/day; a search only looks back 60 days.",
         ),
         CollectionPolicy(
             name="orion_atlas_concepts",

@@ -17,6 +17,7 @@ from contextlib import asynccontextmanager
 import pytest
 
 from app import bus_listener
+from orion.llm.routes import DEEP_THINKER_FCC_MODEL_LABEL
 from app.settings import HarnessGovernorSettings
 
 
@@ -98,7 +99,7 @@ async def test_worker_only_reacts_to_its_own_channel(monkeypatch) -> None:
 
     seen: list[tuple[str, dict]] = []
 
-    async def _record(_bus, msg) -> None:
+    async def _record(_bus, msg, **_kw) -> None:
         seen.append((msg["lane_marker"], msg))
 
     monkeypatch.setattr(bus_listener, "_handle_bus_message", _record)
@@ -132,7 +133,7 @@ async def test_a_slow_agent_lane_turn_does_not_delay_the_chat_lane(monkeypatch) 
 
     order: list[str] = []
 
-    async def _handle(_bus, msg) -> None:
+    async def _handle(_bus, msg, **_kw) -> None:
         lane = msg["lane_marker"]
         if lane == "agent":
             # Stands in for curiosity's real 20-40 minute turn.
@@ -179,7 +180,7 @@ async def test_lane_alone_resolves_the_correct_channel_with_no_explicit_channel(
 
     seen: list[dict] = []
 
-    async def _record(_bus, msg) -> None:
+    async def _record(_bus, msg, **_kw) -> None:
         seen.append(msg)
 
     monkeypatch.setattr(bus_listener, "_handle_bus_message", _record)
@@ -265,7 +266,7 @@ async def test_admitted_lanes_share_intake_without_serializing_execution(monkeyp
     entered = set()
     both = asyncio.Event()
     release = asyncio.Event()
-    async def handle(_bus, msg):
+    async def handle(_bus, msg, **_kw):
         entered.add(msg["data"]["correlation_id"])
         if len(entered) == 2:
             both.set()
@@ -305,7 +306,7 @@ async def test_hold_carrying_turns_are_admitted_and_deduped_like_durable_ones(mo
     both = asyncio.Event()
     release = asyncio.Event()
 
-    async def handle(_bus, msg):
+    async def handle(_bus, msg, **_kw):
         entered.append(msg["data"]["correlation_id"])
         if len(set(entered)) == 2:
             both.set()
@@ -326,3 +327,38 @@ async def test_hold_carrying_turns_are_admitted_and_deduped_like_durable_ones(mo
         release.set()
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_a_deep_thinker_turn_and_a_chat_turn_run_at_the_same_time(monkeypatch) -> None:
+    """Issue #5154: both arrive on the chat queue, but they use different machines. Two deep
+    thinker turns still take turns: hecate has one slot."""
+    queue: asyncio.Queue = asyncio.Queue()
+    bus = _FakeBus({"chat:channel": queue})
+    monkeypatch.setattr(bus_listener, "OrionBusAsync", lambda url: bus)
+    monkeypatch.setattr(bus_listener.settings, "orion_bus_enabled", True)
+    monkeypatch.setattr(bus_listener.settings, "orion_harness_governor_enabled", True)
+    events: list[str] = []
+
+    async def _handle(_bus, msg, **_kw) -> None:
+        name = msg["data"]["name"]
+        events.append(f"{name} start")
+        await asyncio.sleep(0.2 if name.startswith("deep") else 0.02)
+        events.append(f"{name} end")
+
+    monkeypatch.setattr(bus_listener, "_handle_bus_message", _handle)
+    for name, label in (("deep1", DEEP_THINKER_FCC_MODEL_LABEL), ("deep2", DEEP_THINKER_FCC_MODEL_LABEL),
+                        ("chat1", "MODEL_SONNET"), ("chat2", None)):
+        await queue.put({"type": "message", "data": {"name": name, "fcc_model_label": label}})
+
+    stop_event = asyncio.Event()
+
+    async def _stop_soon() -> None:
+        await asyncio.sleep(0.7)
+        stop_event.set()
+
+    await asyncio.gather(bus_listener.run_bus_worker("chat:channel", stop_event, lane="chat"), _stop_soon())
+
+    assert events.index("chat2 end") < events.index("deep1 end")      # chat never waits for hecate
+    assert events.index("deep1 end") < events.index("deep2 start")    # deep turns one at a time
+    assert events.index("chat1 end") < events.index("chat2 start")    # chat turns as before

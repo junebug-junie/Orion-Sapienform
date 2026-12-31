@@ -109,7 +109,7 @@ def test_process_recall_diagnostic_contains_gating_suppression_and_selection(mon
     bundle, decision = asyncio.run(worker.process_recall(q, corr_id="corr-diagnostic", diagnostic=True))
     assert any(item.id == "stable-memory-2" for item in bundle.items)
     assert "corr-diagnostic" not in decision.selected_ids
-    assert decision.recall_debug.get("source_gating", {}).get("vector") == "enabled"
+    assert decision.recall_debug.get("source_gating", {}).get("vector") == "removed_from_orion_recall"
     assert decision.recall_debug.get("source_gating", {}).get("sql_timeline") == "disabled_by_profile_or_global"
     assert "self_hit_suppressed" in (decision.recall_debug.get("active_turn", {}) or {})
     assert isinstance(decision.recall_debug.get("selected_summary"), list)

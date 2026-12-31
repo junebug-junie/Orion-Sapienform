@@ -114,6 +114,17 @@ def test_type_change_does_not_block(tmp_path):
     assert blocking == []
 
 
+def test_empty_env_for_a_named_service_is_not_parity(tmp_path, monkeypatch, capsys):
+    root = tmp_path / "primary"
+    services = root / "services"
+    services.mkdir(parents=True)
+    _svc(services, "A=1\n", "")
+    monkeypatch.setattr(mod, "main_worktree_root", lambda: root)
+    monkeypatch.setattr(mod.sys, "argv", ["check_env_template_parity.py", "svc"])
+    assert mod.main() == 1
+    assert "has no .env" in capsys.readouterr().out
+
+
 def test_absent_env_is_skipped_not_failed(tmp_path):
     """A service with no local .env is not deployable here; do not invent a
     failure for it."""

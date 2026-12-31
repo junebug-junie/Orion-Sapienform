@@ -73,13 +73,9 @@ def max_context_tokens(n_ctx: int | None = None) -> int:
     """
     if isinstance(n_ctx, int) and not isinstance(n_ctx, bool) and n_ctx > 0:
         return n_ctx
-    for key in (
-        "HARNESS_FCC_MAX_CONTEXT_TOKENS",
-        "HUB_AGENT_CLAUDE_MAX_CONTEXT_TOKENS",
-    ):
-        val = _env_int(key, 0)
-        if val > 0:
-            return val
+    val = _env_int("HARNESS_FCC_MAX_CONTEXT_TOKENS", 0)
+    if val > 0:
+        return val
     return DEFAULT_MAX_CONTEXT_TOKENS
 
 
@@ -92,27 +88,25 @@ def max_context_chars(n_ctx: int | None = None) -> int:
 
 
 def fcc_max_output_tokens() -> int:
-    for key in ("HARNESS_FCC_MAX_OUTPUT_TOKENS", "HUB_AGENT_CLAUDE_MAX_OUTPUT_TOKENS"):
-        val = _env_int(key, 0)
-        if val > 0:
-            return val
+    val = _env_int("HARNESS_FCC_MAX_OUTPUT_TOKENS", 0)
+    if val > 0:
+        return val
     return DEFAULT_FCC_MAX_OUTPUT_TOKENS
 
 
-def autocompact_trigger_chars(n_ctx: int | None = None) -> int | None:
-    trigger = autocompact_trigger_tokens(n_ctx)
+def autocompact_trigger_chars(n_ctx: int | None = None, max_output_tokens: int | None = None) -> int | None:
+    trigger = autocompact_trigger_tokens(n_ctx, max_output_tokens)
     return trigger * chars_per_token_estimate() if trigger is not None else None
 
 
 def autocompact_pct_override() -> float:
-    for key in ("HARNESS_FCC_AUTOCOMPACT_PCT_OVERRIDE", "HUB_AGENT_CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"):
-        val = _env_float(key, 0.0)
-        if 0 < val <= 100:
-            return val
+    val = _env_float("HARNESS_FCC_AUTOCOMPACT_PCT_OVERRIDE", 0.0)
+    if 0 < val <= 100:
+        return val
     return 100.0
 
 
-def autocompact_trigger_tokens(n_ctx: int | None = None) -> int | None:
+def autocompact_trigger_tokens(n_ctx: int | None = None, max_output_tokens: int | None = None) -> int | None:
     """Token count at which the claude CLI auto-compacts on this lane.
 
     Model: usable = window - min(max_output, 20k); compact at
@@ -123,21 +117,18 @@ def autocompact_trigger_tokens(n_ctx: int | None = None) -> int | None:
     trusted where it lands at 40%+ of the window (live: 49% on 64k, 59% on
     128k). Below that (the 32768 lane: 3384 tokens, under the ~24k fixed
     overhead) it would mark every step critical; None falls back to the % line.
+    ``max_output_tokens`` is the turn's own cap, when it has one.
     """
     window = max_context_tokens(n_ctx)
-    usable = window - min(fcc_max_output_tokens(), CLI_AUTOCOMPACT_OUTPUT_RESERVE_CAP)
+    usable = window - min(max_output_tokens or fcc_max_output_tokens(), CLI_AUTOCOMPACT_OUTPUT_RESERVE_CAP)
     trigger = min(int(usable * autocompact_pct_override() / 100.0), usable - CLI_AUTOCOMPACT_MARGIN_TOKENS)
     return trigger if trigger >= window * 2 // 5 else None
 
 
 def context_pressure_threshold_pct() -> float:
-    for key in (
-        "HARNESS_FCC_CONTEXT_PRESSURE_PCT",
-        "HUB_AGENT_CLAUDE_CONTEXT_PRESSURE_PCT",
-    ):
-        val = _env_float(key, 0.0)
-        if 0 < val <= 100:
-            return val
+    val = _env_float("HARNESS_FCC_CONTEXT_PRESSURE_PCT", 0.0)
+    if 0 < val <= 100:
+        return val
     return DEFAULT_PRESSURE_THRESHOLD_PCT
 
 
@@ -167,20 +158,14 @@ def orion_fcc_claude_config_dir() -> str | None:
     default) means "inherit, don't override" -> None. Set to a real path
     means override.
 
-    orion-hub has no equivalent volume, so HUB_AGENT_CLAUDE_CONFIG_DIR
-    always carries a real default in its own .env_example/settings.py --
-    there is no "inherit" case for hub.
-
-    Do NOT point either override at ~/.fcc: both orion-hub and
-    orion-harness-governor bind-mount ${HOME}/.fcc:/root/.fcc:ro (operator
-    secrets, read-only by design), so `claude` couldn't write its own
-    session state there from inside either container -- confirmed live
-    (mkdir/touch both fail with "Read-only file system").
+    Do NOT point the override at ~/.fcc: orion-harness-governor bind-mounts
+    ${HOME}/.fcc:/root/.fcc:ro (operator secrets, read-only by design), so
+    `claude` couldn't write its own session state there from inside the
+    container -- confirmed live (mkdir/touch both fail with "Read-only file
+    system"). (The Hub's HUB_AGENT_CLAUDE_CONFIG_DIR went away with its
+    agent-claude mode, 2026-12-03.)
     """
-    if "HARNESS_FCC_CLAUDE_CONFIG_DIR" in os.environ:
-        raw = os.environ["HARNESS_FCC_CLAUDE_CONFIG_DIR"].strip()
-        return str(Path(raw).expanduser()) if raw else None
-    raw = str(os.environ.get("HUB_AGENT_CLAUDE_CONFIG_DIR") or "").strip()
+    raw = str(os.environ.get("HARNESS_FCC_CLAUDE_CONFIG_DIR") or "").strip()
     return str(Path(raw).expanduser()) if raw else None
 
 
@@ -192,7 +177,6 @@ def extend_fcc_subprocess_env(
     for candidate in (
         workspace,
         os.environ.get("HARNESS_FCC_WORKSPACE"),
-        os.environ.get("HUB_AGENT_CLAUDE_WORKSPACE"),
         "/app",
         os.getcwd(),
     ):
@@ -219,12 +203,12 @@ def extend_fcc_subprocess_env(
             env["CLAUDE_CONFIG_DIR"] = config_dir
 
 
-def context_pressure_threshold_chars(n_ctx: int | None = None) -> int:
+def context_pressure_threshold_chars(n_ctx: int | None = None, max_output_tokens: int | None = None) -> int:
     """Warn line: the configured % of the window, but never past 90% of the
     CLI's own compaction line -- a warning that lands after compaction is not
     a warning."""
     pct_line = int(max_context_chars(n_ctx) * (context_pressure_threshold_pct() / 100.0))
-    trigger = autocompact_trigger_tokens(n_ctx)
+    trigger = autocompact_trigger_tokens(n_ctx, max_output_tokens)
     if trigger is None:
         return pct_line
     return min(pct_line, int(trigger * 0.9) * chars_per_token_estimate())
@@ -449,6 +433,7 @@ def is_context_overflow_text(text: str) -> bool:
         "exceed_context_size_error" in lowered
         or "exceeds the available context size" in lowered
         or "prompt is too long" in lowered
+        or "request exceeds the context window" in lowered   # Lapilli
     )
 
 
@@ -473,6 +458,14 @@ def is_provider_error_envelope(text: str) -> bool:
     """
     head = str(text or "").strip()[:200].lower()
     return head.startswith("upstream provider ") and "returned http" in head
+
+
+def is_cli_error_line(text: str) -> bool:
+    """True when a reply opens with "API Error:", the line Claude Code writes in place of an answer when its model call
+    failed. A status code may follow ("API Error: 503 GPU pool could not place route ...", passed on as Orion's words on
+    2026-12-15) or not ("API Error: Claude's response exceeded the 16384 output token maximum. ...", stored as Orion's day
+    letter on 2026-12-22 and 12-23). Ask this only about text no model wrote: a model may open an answer with these words."""
+    return str(text or "").lstrip().startswith("API Error:")
 
 
 #: Stable prefix of the operator hint, used to detect "already hinted".

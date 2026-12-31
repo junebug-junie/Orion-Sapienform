@@ -17,8 +17,10 @@ No new bus event: the hand-back is a second consumer of an existing one.
 The fold is deterministic: the same hops in the same order give the same state (a turn's concern id is derived
 from its correlation id, ``turn_concern_id``). Per finished turn Prime keeps:
 
-* who: ``chat_juniper`` (a turn Juniper typed), ``curiosity``, ``consult``, ``letter`` or ``intention`` (the carry
-  turn of a concern Prime took on, orion/prime/intention.py; its promises open no concern). Every other session
+* who: ``chat_juniper`` (a turn Juniper sent from a Hub browser surface; an /api/chat post from an eval or a
+  coding session is not handed back, #3602), ``curiosity``, ``consult``, ``letter`` or ``intention`` (the carry
+  turn of a concern Prime took on, orion/prime/intention.py; its promises open no concern) or ``play`` (a line
+  Orion spoke while someone played, or a guest's message from the game page; game company patch 3). Every other session
   (world-pulse reads, self-sense evals, PR field notes, reminiscence, outreach) is not handed back: those are
   ~90% of turns (live 11-09..11-12) and are not threads of Orion's own life with anyone;
 * a one-line gist, cut from the prompt and the reply (code, not a model);
@@ -42,12 +44,17 @@ decides whether Prime actually thinks):
   and the turn completed with a reply (verdict ``completed``; a ``partial`` turn was cut short). The concern
   settles, produced = 1 (``CONCERN_BASIS`` names this path). Only the PROMPT counts, never the reply: the Prime
   block (Part 1) puts concern ids into every turn's prefix, so a reply that lists what Prime holds would
-  otherwise settle every concern it names.
+  otherwise settle every concern it names. A day letter's prompt counts for nothing either
+  (``NO_PROMPT_SETTLE_WHO``, #3644): it is the day's record, so it quotes earlier replies, refs and all.
 
 Loop guard (turns open concerns, concerns steer turns). On top of ``MAX_CONCERNS`` and ``CONCERN_TTL``:
 at most ``TURN_CONCERNS_MAX_OPEN`` turn-opened concerns held at once (so at least two slots stay for Prime's own
-thoughts), and at most ``TURN_CONCERNS_PER_DAY`` opened in any 24 hours. A thread refused by a bound is recorded
-on the turn, never silently dropped.
+thoughts), and at most ``TURN_CONCERNS_PER_DAY`` opened in any 24 hours. A promise held back by a
+bound waits in ``state.waiting`` and opens when the bound clears (2026-11-24, #3656); the turn record says so. A promise
+made in a chat with Juniper is not held back by a promise made outside one (in a curiosity run,
+consult, letter or game sitting), issue #3777. With
+every slot full a promise pushes out the weakest held concern that is not a promise and not taken on
+(orion/prime/slots.py). Never silently dropped.
 
 Turns Prime started (its curiosity question) still close the act that started them through the existing
 nomination grading (orion/prime/acts.py ``settle_nomination``); the runtime links the run's turn correlation id
@@ -66,20 +73,18 @@ from typing import Any, Literal, Optional, Sequence
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from orion.prime.acts import settle_concern
-from orion.prime.state import (CONCERN_TTL, MAX_CONCERNS, PROMISE_EVENT_PREFIX, PROMISE_TEXT_CAP, PrimeConcernV1,
-                               PrimeStateV1, note_change)
+from orion.prime.found import found_line
+from orion.prime.slots import known_ids, queue, seat_promise
+from orion.prime.state import (CARRIED_PROMISE_WHO, CONCERN_TTL, MAX_CONCERNS, PROMISE_CONCERN_LEAD,
+                               PROMISE_EVENT_PREFIX, PROMISE_TEXT_CAP, WHO_WORDS, PrimeConcernV1, PrimeStateV1,
+                               concern_turn_who, note_change, promise_concern_who, promise_not_to_juniper)
+from orion.regulation.juniper_turns import is_browser_surface_turn
+from orion.schemas.orion_pursuit import PURSUIT_SESSION_ID
 
 TURNS_KEY = "orion:prime:turns"
 HANDBACK_CHANNEL = "orion:cockpit:hop"
 
-TurnWho = Literal["chat_juniper", "curiosity", "consult", "letter", "intention"]
-WHO_WORDS: dict[str, str] = {
-    "chat_juniper": "chat with Juniper",
-    "curiosity": "curiosity run",
-    "consult": "consult with Claude",
-    "letter": "day letter",
-    "intention": "carry turn for something I took on",
-}
+TurnWho = Literal["chat_juniper", "curiosity", "consult", "letter", "intention", "play", "pursuit"]
 
 CURIOSITY_SESSION_ID = "orion_curiosity"
 # orion/consult/core.py ORION_SESSION_PREFIX (a test pins the two together).
@@ -88,14 +93,29 @@ CONSULT_SESSION_PREFIX = "consult-"
 LETTER_SESSION_ID = "orion_day_letter"
 # The carry turn of an intention Prime took on (orion/schemas/intention.py INTENTION_SESSION_ID; a test pins the two).
 INTENTION_SESSION_ID = "orion_intention"
-# Loop guard (choice-as-EFE design Step -1, "Dangerous failure"): a carry turn's own promises open no concern.
-NO_THREAD_WHO = frozenset({"intention"})
-# Orion's own system sessions are named orion_*; a Hub chat turn Juniper typed carries ``mode`` on ingress.
+# Game company patch 3: the ingress raw of a line turn carries source "retro_commentary"; a guest's message from the
+# game page carries chat_history_source "retro_guest" (the chat_history_log source Hub writes for it).
+PLAY_LINE_SOURCE = "retro_commentary"
+PLAY_GUEST_SOURCE = "retro_guest"
+# Loop guard (choice-as-EFE design Step -1, "Dangerous failure"): a carry turn's own promises open no concern. Nor do those of a pursuit's turn:
+# the work would go on outside the pursuit's own limits (docs/superpowers/specs/2026-12-25-orion-pursuit-design.md, Prime).
+NO_THREAD_WHO = {"intention": "a promise made inside a carry turn opens no concern (loop guard)",
+                 "pursuit": "a promise made while working on a pursuit opens no concern: it belongs to that pursuit"}
+# Orion's own system sessions are named orion_*; a Hub chat turn Juniper sent from a browser surface carries
+# ``surface_context`` on ingress (``classify_who``).
 SYSTEM_SESSION_PREFIX = "orion_"
+# Turns whose prompt is a record of earlier text, so a ``prime_concern:<id>`` in it is a quote, never an answer
+# (#3644: the 11-17 day letter quoted Orion's own "[prime_concern:438e69ed6bb3d798]" from the day's record and
+# settled that promise). Their prompt citations settle nothing; the turn is still handed back.
+# A pursuit's prompt is its trail, which quotes earlier turns in the same way.
+NO_PROMPT_SETTLE_WHO = frozenset({"letter", "pursuit"})
 
 # A turn concern is a promise concern (orion/prime/state.py ``concern_ttl``: 72 h unkept, not 24 h).
 TURN_EVENT_PREFIX = PROMISE_EVENT_PREFIX
 CONCERN_REF = re.compile(r"prime_concern:([0-9a-f]{16})\b")
+# A carry turn's prompt STARTS with the concern it carries (orion/schemas/intention.py); only that id settles. Other
+# refs further down (the quoted exchange, Orion's own earlier words) are quotes, not answers.
+LEADING_CONCERN_REF = re.compile(r"\A\s*\[?prime_concern:([0-9a-f]{16})\b")
 COUNTED_VERDICTS = frozenset({"completed"})
 
 MAX_PENDING = 30
@@ -205,7 +225,20 @@ def classify_who(session_id: Optional[str], raw: dict[str, Any]) -> Optional[Tur
         return "letter"
     if sid == INTENTION_SESSION_ID:
         return "intention"
-    if sid and "mode" in raw and not sid.startswith(SYSTEM_SESSION_PREFIX):
+    if sid == PURSUIT_SESSION_ID:
+        return "pursuit"
+    # Game company patch 3 (spec rev 4 section 6 seam 3): a line Orion spoke while someone played, and a guest's
+    # message from the game page, are play. Checked BEFORE Juniper's chat: a line runs in her chat session and a
+    # guest types on a browser surface, so without this order either would be recorded as Juniper speaking.
+    if raw.get("source") == PLAY_LINE_SOURCE or raw.get("chat_history_source") == PLAY_GUEST_SOURCE:
+        return "play"
+    # Juniper's chat is a turn a Hub browser surface sent (#3602): the same rule the promise ledger and the
+    # report use (orion/regulation/juniper_turns.py ``is_browser_surface_turn``). ``mode`` alone is not enough:
+    # an eval script or a coding session posting to /api/chat carries ``mode`` but no ``surface_context``
+    # (live 11-17: session memory-scoreboard-eval was handed back as chat_juniper with a promise ref).
+    # ``mode`` is not required either: the Hub skill-runner's deterministic browser send carries surface_context and
+    # no ``mode``, and Juniper starts those sends, so it is her turn (intended).
+    if sid and not sid.startswith(SYSTEM_SESSION_PREFIX) and is_browser_surface_turn(raw):
         return "chat_juniper"
     return None
 
@@ -244,12 +277,18 @@ def signal_from_hop(hop: dict[str, Any]) -> Optional[TurnSignalV1]:
         if who is None:
             return None
         prompt = str(raw.get("user_message") or "")
+        if who == "intention":
+            lead = LEADING_CONCERN_REF.match(prompt)
+            cited = [lead.group(1)] if lead else []
+        else:
+            cited = _concern_ids(prompt)
         return TurnSignalV1(correlation_id=corr[:200], stage="ingress", at=at, who=who,
-                            prompt_excerpt=prompt[:PROMPT_EXCERPT_CAP], prompt_concern_ids=_concern_ids(prompt))
+                            prompt_excerpt=prompt[:PROMPT_EXCERPT_CAP], prompt_concern_ids=cited)
     indices, quotes, kept = _counted_promises(raw.get("reflection"))
     verdict = raw.get("compliance_verdict")
     return TurnSignalV1(correlation_id=corr[:200], stage="finalize", at=at,
-                        final_excerpt=str(raw.get("final_text") or "")[:FINAL_EXCERPT_CAP],
+                        # A take-on's reply says what it found at its end, which the first characters would miss.
+                        final_excerpt=(found_line(str(raw.get("final_text") or "")) or str(raw.get("final_text") or ""))[:FINAL_EXCERPT_CAP],
                         verdict=str(verdict)[:40] if verdict else None, promise_indices=indices,
                         promise_quotes=quotes, promises_kept=kept)
 
@@ -303,6 +342,8 @@ PROMISE_TO: dict[str, str] = {
     "consult": "in a consult with Claude",
     "letter": "in a day letter",
     "intention": "in a carry turn",
+    "play": "during a game sitting",
+    "pursuit": "while working on a pursuit",
 }
 
 
@@ -329,25 +370,38 @@ def turn_concern_id(correlation_id: str) -> str:
 
 def holds_turn_slot(c: PrimeConcernV1, now: datetime) -> bool:
     """Whether an open turn concern holds the turn-concern slot (``TURN_CONCERNS_MAX_OPEN``). Only while it is
-    within ``CONCERN_TTL`` (24 h) of last being kept, exactly as long as it lived before promise concerns got 72 h
+    within ``CONCERN_TTL`` (24 h) of its last evidence (``last_evidence_at``). With the evidence clock on
+    (PRIME_CONCERN_EVIDENCE_CLOCK_ENABLED, #3574) a keep no longer renews it, so an untouched promise frees the slot
+    24 h after it opened (or after Prime last asked about it or took it on) while it is still held for up to 72 h;
+    before, every keep held the slot as long as Prime held the promise. This is the rule's stated intent: 24 h is
+    exactly as long as it lived before promise concerns got 72 h
     (2026-11-13): the longer life gives Prime more time to keep a promise, not one promise 3 days of blocking
     every later one (on the live 3-day replay a slot held 72 h refused a thread that 24 h opened)."""
     return (c.graded is None and (c.event_ref or "").startswith(TURN_EVENT_PREFIX)
             and now - c.last_evidence_at <= CONCERN_TTL)
 
 
-def _open_turn_concerns(state: PrimeStateV1, now: datetime, exempt: frozenset[str] = frozenset()) -> int:
+def _open_turn_concerns(state: PrimeStateV1, now: datetime, exempt: frozenset[str] = frozenset(), *,
+                        for_who: Optional[str] = None) -> int:
     """Turn concerns holding the slot, leaving out ``exempt`` ones: a concern Prime took on is Prime's own
-    commitment now (orion/prime/intention.py) and must not hold the one turn-concern slot for up to its 72 h horizon."""
-    return sum(1 for c in state.concerns if c.concern_id not in exempt and holds_turn_slot(c, now))
+    commitment now (orion/prime/intention.py) and must not hold the one turn-concern slot for up to its 72 h horizon.
+    For a promise made in a chat with Juniper (``for_who``), a promise made outside one does not count
+    (issue #3777, live 12-08: two curiosity-run promises held the slot and Orion's "I'm going to build it." waited
+    behind them)."""
+    skip_others = for_who == CARRIED_PROMISE_WHO
+    return sum(1 for c in state.concerns if c.concern_id not in exempt and holds_turn_slot(c, now)
+               and not (skip_others and promise_not_to_juniper(c)))
 
 
 def thread_refusal(state: PrimeStateV1, turns: PrimeTurnsStateV1, now: datetime, *,
-                   exempt: frozenset[str] = frozenset()) -> Optional[str]:
-    """Why a thread a turn opened may not become a concern now (the loop guard), or None."""
-    if len(state.concerns) >= MAX_CONCERNS:
+                   exempt: frozenset[str] = frozenset(), room: bool = True,
+                   for_who: Optional[str] = None) -> Optional[str]:
+    """Why a thread a turn opened may not become a concern now (the loop guard), or None. ``room`` False: leave out
+    the free-slot check (the hand-back seats a promise through orion/prime/slots.py ``seat_promise`` instead, #3656).
+    ``for_who``: the kind of turn that made the promise (see ``_open_turn_concerns``)."""
+    if room and len(state.concerns) >= MAX_CONCERNS:
         return f"already holding {MAX_CONCERNS} concerns"
-    if _open_turn_concerns(state, now, exempt) >= TURN_CONCERNS_MAX_OPEN:
+    if _open_turn_concerns(state, now, exempt, for_who=for_who) >= TURN_CONCERNS_MAX_OPEN:
         return f"already holding {TURN_CONCERNS_MAX_OPEN} concern opened by a turn"
     recent = [t for t in turns.turn_concerns_opened_at if now - t < TURN_CONCERN_WINDOW]
     if len(recent) >= TURN_CONCERNS_PER_DAY:
@@ -361,11 +415,17 @@ def _push_seen(seen: list[str], corr: str) -> list[str]:
 
 def fold_turn_signals(
     state: PrimeStateV1, turns: PrimeTurnsStateV1, signals: Sequence[TurnSignalV1], now: datetime, *,
-    taken_on: frozenset[str] = frozenset(),
+    taken_on: frozenset[str] = frozenset(), contest: bool = True,
 ) -> tuple[PrimeStateV1, PrimeTurnsStateV1, list[PrimeTurnV1]]:
     """Fold hops, in arrival order, into Prime's state and the hand-back record. Returns the turns folded now.
     Pure and deterministic; a hop seen twice, or a finalize with no ingress, changes nothing. ``taken_on``:
-    concerns Prime took on, which do not count toward ``TURN_CONCERNS_MAX_OPEN``."""
+    concerns Prime took on, which do not count toward ``TURN_CONCERNS_MAX_OPEN``.
+
+    A promise is never lost for lack of room (#3656; orion/prime/slots.py ``seat_promise``): with every slot full it
+    pushes out the weakest held concern that is not a promise and not taken on (``contest`` on), else it waits in
+    ``state.waiting``. A promise the loop guard holds back (one turn concern held, or 4 opened in 24 h) waits too and
+    opens when the bound clears (the runtime's contest, ``promise_bound``). The turn record says which
+    (``thread_refused`` starts with "waiting:"). A promise inside a carry turn still opens nothing (loop guard)."""
     pending = list(turns.pending)
     recent = list(turns.recent)
     seen = list(turns.seen)
@@ -393,22 +453,25 @@ def fold_turn_signals(
         gist = turn_gist(start.who, start.prompt_excerpt, sig.final_excerpt)
         replied = bool(sig.final_excerpt.strip()) and (sig.verdict or "") in COUNTED_VERDICTS
         settled: list[str] = []
-        if replied:
+        if replied and start.who not in NO_PROMPT_SETTLE_WHO:
             for cid in start.prompt_concern_ids:
                 state, line = settle_concern(state, cid, arm="treated", produced=True, now=now,
                                              note=f"answered in {words} turn {corr}")
                 if line:
                     settled.append(cid)
-                    state = note_change(state, f"a {words} turn ({corr}) answered my concern: {line}")
+                    state = note_change(state, f"a {words} turn ({corr}) answered my concern: {line}",
+                                        code="concern_answered", ref=f"prime_concern:{cid}", at=now, detail=start.who)
         refs = promise_refs(corr, sig.promise_indices)
         opened: Optional[str] = None
         refused: Optional[str] = None
         if refs and start.who in NO_THREAD_WHO:
-            refused = "a promise made inside a carry turn opens no concern (loop guard)"
+            refused = NO_THREAD_WHO[start.who]
         elif refs:
-            refused = thread_refusal(state, turns.model_copy(update={"turn_concerns_opened_at": opened_at}), now,
-                                     exempt=taken_on)
-            if refused is None:
+            bound = thread_refusal(state, turns.model_copy(update={"turn_concerns_opened_at": opened_at}), now,
+                                   exempt=taken_on, room=False, for_who=start.who)
+            if turn_concern_id(corr) in known_ids(state):
+                refused = f"already held, waiting or ended as concern {turn_concern_id(corr)}"
+            else:
                 n = len(refs)
                 # Live 11-12 (concern d8db9d7b1bba4cf7) the old words "a thread I opened" read to Prime as "a new
                 # chat thread opened": say it is a promise. The sentence itself goes in promise_text (frame only).
@@ -416,17 +479,30 @@ def fold_turn_signals(
                 # Prime block (S-1.8). Juniper's opening line is kept for context; the sentence is promise_text.
                 asked = (f': Juniper: "{_cut(_first_line(start.prompt_excerpt), 120)}"'
                          if start.who == "chat_juniper" and _first_line(start.prompt_excerpt) else "")
-                text = _cut(f"a promise I made in a {words} ({n} promise{'s' if n != 1 else ''}, "
+                text = _cut(f"{PROMISE_CONCERN_LEAD}{words} ({n} promise{'s' if n != 1 else ''}, "
                             f"{refs[0]}{' ...' if n > 1 else ''}){asked}", 300)
                 concern = PrimeConcernV1(concern_id=turn_concern_id(corr), text=text,
                                          event_ref=f"{TURN_EVENT_PREFIX}{corr}", opened_at=now, last_evidence_at=now,
-                                         promise_text=promise_text(start.who, sig.promise_quotes, sig.at))
-                state = state.model_copy(update={"concerns": [*state.concerns, concern]})
-                state = note_change(state, f"a {words} turn ({corr}) made a promise, now concern "
-                                           f"{concern.concern_id}")
-                opened = concern.concern_id
-                opened_at.append(now)
-                no_bet = [*no_bet, opened][-MAX_NO_BET_IDS:]
+                                         promise_text=promise_text(start.who, sig.promise_quotes, sig.at),
+                                         turn_who=start.who)
+                no_bet = [*no_bet, concern.concern_id][-MAX_NO_BET_IDS:]
+                if bound is not None:
+                    state = queue(state, concern, now=now)
+                    refused = f"waiting: {bound}"
+                else:
+                    state, seated, why = seat_promise(state, concern, now, taken_on=taken_on, contest=contest)
+                    if seated:
+                        state = note_change(state, f"a {words} turn ({corr}) made a promise, now concern "
+                                                   f"{concern.concern_id}", code="promise_made",
+                                            ref=f"prime_concern:{concern.concern_id}", at=now, detail=start.who)
+                        opened = concern.concern_id
+                        opened_at.append(now)
+                    else:
+                        refused = why
+                if refused is not None:
+                    state = note_change(state, f"a {words} turn ({corr}) made a promise; it waits for a slot as "
+                                               f"concern {concern.concern_id} ({refused})", code="promise_made",
+                                        ref=f"prime_concern:{concern.concern_id}", at=now, detail=start.who)
         turn = PrimeTurnV1(correlation_id=corr, who=start.who, gist=gist, started_at=start.started_at,
                            finished_at=sig.at, verdict=sig.verdict, promise_refs=refs,
                            promises_kept=list(sig.promises_kept), opened_concern_id=opened, thread_refused=refused,
@@ -457,6 +533,15 @@ def link_started_turn(turns: PrimeTurnsStateV1, correlation_id: Optional[str], a
     return turns.model_copy(update={"recent": recent})
 
 
+def note_opened_later(turns: PrimeTurnsStateV1, concern_id: str) -> PrimeTurnsStateV1:
+    """A promise that waited for a slot opened later (orion/prime/slots.py ``run_contest``): its turn's record says
+    so, instead of still reading "waiting"."""
+    recent = [t.model_copy(update={"opened_concern_id": concern_id, "thread_refused": None})
+              if turn_concern_id(t.correlation_id) == concern_id and t.opened_concern_id is None else t
+              for t in turns.recent]
+    return turns.model_copy(update={"recent": recent})
+
+
 def turn_lines(turns: PrimeTurnsStateV1, now: datetime, *, limit: int = 5) -> list[str]:
     """Frame lines: the latest finished turns, newest first (shown when Prime thinks; never a wake)."""
     out = []
@@ -466,7 +551,9 @@ def turn_lines(turns: PrimeTurnsStateV1, now: datetime, *, limit: int = 5) -> li
         bits = []
         if t.opened_concern_id:
             bits.append(f"opened concern {t.opened_concern_id}")
-        if t.thread_refused:
+        if t.thread_refused and t.thread_refused.startswith("waiting:"):
+            bits.append(f"made {len(t.promise_refs)} promise(s), {t.thread_refused}")
+        elif t.thread_refused:
             bits.append(f"made {len(t.promise_refs)} promise(s), no concern: {t.thread_refused}")
         if t.settled_concern_ids:
             bits.append(f"answered concern {', '.join(t.settled_concern_ids)}")
@@ -490,6 +577,10 @@ __all__ = [
     "classify_who",
     "fold_turn_signals",
     "link_started_turn",
+    "note_opened_later",
+    "PROMISE_CONCERN_LEAD",
+    "promise_concern_who",
+    "concern_turn_who",
     "promise_refs",
     "promise_text",
     "holds_turn_slot",

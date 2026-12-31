@@ -77,7 +77,7 @@ def test_cap_drops_lowest_priority_lines_and_says_so():
     block = render_closed_day_block(day_1009(), max_chars=900)
     assert len(block.text) <= 900 and block.lines_dropped > 0
     assert block.text.startswith("Closed day 2026-10-09")
-    assert "left out to fit) [day:2026-10-09]" in block.text.splitlines()[-1]
+    assert re.search(r"lines cut to fit: .+\) \[day:2026-10-09\]$", block.text.splitlines()[-1])
     assert set(re.findall(r"\[((?:arc|day):[^\]]+)\]", block.text)) == set(block.records)
 
 
@@ -181,3 +181,396 @@ def test_stuck_gauges_never_evict_attention_or_conversation():
     assert "Talked with Juniper" in block.text and "Attention, most time first:" in block.text
     shown = sum("gauge looked stuck" in ln for ln in block.text.splitlines())
     assert len(block.records["day:2026-10-09"]["immune_findings"]) == shown
+
+
+def test_company_seen_by_two_cameras_is_not_counted_as_two_visits():
+    """Issue #5770: one sit-down, two cameras. One camera alone keeps the plain count."""
+    def header(*streams):
+        day = day_1009()
+        some = [a.model_copy(update={"kind": "company", "subject_ref": s, "arc_id": f"c{i}"})
+                for i, s in enumerate(streams) for a in day.arcs[:1]]
+        return render_closed_day_block(day.model_copy(update={"arcs": some})).text.splitlines()[0]
+
+    assert "2 company (counted per camera)" in header("cam0", "carbon")
+    assert "2 company [day" in header("cam0", "cam0")
+
+
+def _heavy_day():
+    """The live 2026-12-24..28 shape: many strains, bindings, threads and faculties on one day."""
+    from datetime import timedelta
+    from orion.schemas.temporal_self import ArcBindingV1, TemporalSelfArcV1
+
+    base = day_1009()
+    t0 = base.arcs[0].began_at
+    extra: list[TemporalSelfArcV1] = []
+    # 9 strain arcs (1 still strained at midnight, plus 8 shorter spells)
+    for i in range(9):
+        b = t0 + timedelta(minutes=i * 30)
+        dur = 90 if i == 4 else 15
+        extra.append(TemporalSelfArcV1(
+            arc_id=f"st{i:014x}", day_id=base.day_id, kind="strain",
+            subject_ref="arousal:strained", subject_label="gpu_queue_sustained",
+            status="closed", closed_reason="day_boundary" if i == 8 else "process_ended",
+            began_at=b, episode_began_at=b, ended_at=b + timedelta(minutes=dur),
+            last_seen_at=b + timedelta(minutes=dur),
+        ))
+    # 18 binding arcs across 4 constraints (repeated lane:agent + midnight-open energy & chat)
+    constraints = ["lane:agent"] * 12 + ["lane:agent-gpu2"] * 4 + ["energy", "lane:chat"]
+    for i, c in enumerate(constraints):
+        b = t0 + timedelta(minutes=i * 20)
+        dur = 120 if c == "energy" else (60 if c == "lane:chat" else 20 + i)
+        extra.append(TemporalSelfArcV1(
+            arc_id=f"bd{i:014x}", day_id=base.day_id, kind="binding",
+            subject_ref=f"binding:{c}", subject_label=c,
+            status="closed", closed_reason="day_boundary" if c in ("energy", "lane:chat") else "process_ended",
+            began_at=b, episode_began_at=b, ended_at=b + timedelta(minutes=dur),
+            last_seen_at=b + timedelta(minutes=dur),
+            binding=ArcBindingV1(
+                constraint=c, bind_state="binding", price=0.8, level=1.0, line=1.0, unit="jobs",
+            ),
+        ))
+    # 6 additional concern threads (8 total with day_1009's 2)
+    for i in range(6):
+        b = t0 + timedelta(minutes=10 + i * 15)
+        extra.append(TemporalSelfArcV1(
+            arc_id=f"th{i:014x}", day_id=base.day_id, kind="concern",
+            subject_ref=f"open-loop-{i:012x}", subject_label=f"topic {i}",
+            status="closed", closed_reason="day_boundary" if i == 5 else "verdict",
+            began_at=b, ended_at=b + timedelta(minutes=10), last_seen_at=b + timedelta(minutes=10),
+            attention_returns=i,
+        ))
+    # 8 faculty arcs
+    for i in range(8):
+        b = t0 + timedelta(minutes=5 + i * 10)
+        extra.append(TemporalSelfArcV1(
+            arc_id=f"fa{i:014x}", day_id=base.day_id, kind="faculty",
+            subject_ref=f"faculty:act.durable.sample_{i}.run",
+            subject_label=f"act.durable.sample_{i}.run miscalibrated",
+            status="closed", closed_reason="day_boundary",
+            began_at=b, episode_began_at=b, ended_at=b + timedelta(hours=1),
+            last_seen_at=b + timedelta(hours=1),
+        ))
+    # 2 pursuit arcs
+    for i in range(2):
+        b = t0 + timedelta(hours=2 + i)
+        extra.append(TemporalSelfArcV1(
+            arc_id=f"pu{i:014x}", day_id=base.day_id, kind="pursuit",
+            subject_ref=f"pursuit:p{i}", subject_label=f"verify chronology layout {i}",
+            status="closed", closed_reason="day_boundary",
+            began_at=b, ended_at=b + timedelta(minutes=30), last_seen_at=b + timedelta(minutes=30),
+        ))
+
+    return base.model_copy(update={"arcs": list(base.arcs) + extra})
+
+
+def test_heavy_binding_strain_threads_and_faculties_cap_and_preserve_day_sections():
+    """Regression for live 2026-12-24..28 cliff: uncapped binding/strain lines (>1200 chars) used to
+    evict Sleep, Expectations, Refusals, Threads, Play, Track record, and Pursuits, then drop
+    themselves leaving >1000 empty chars."""
+    block = render_closed_day_block(_heavy_day())
+    assert len(block.text) <= DAY_BLOCK_MAX_CHARS
+    assert len(block.text) > 1900, f"unexpected empty cliff: {len(block.text)}/2400\n{block.text}"
+    lines = block.text.splitlines()
+    for heading in ("Strained:", "Body limits binding:", "Sleep cycles:", "Expectations resolved:",
+                    "Refused or made to wait:", "Conversation threads:", "Track record:", "Pursuits (2):"):
+        assert any(ln.startswith(heading) for ln in lines), f"missing {heading}\n{block.text}"
+    strain_ln = next(ln for ln in lines if ln.startswith("Strained:"))
+    binding_ln = next(ln for ln in lines if ln.startswith("Body limits binding:"))
+    thread_ln = next(ln for ln in lines if ln.startswith("Conversation threads:"))
+    faculty_ln = next(ln for ln in lines if ln.startswith("Track record:"))
+    assert "; and 7 more [day:2026-10-09]." in strain_ln and "still strained at midnight" in strain_ln
+    assert "; and 16 more [day:2026-10-09]." in binding_ln
+    assert "electricity allowance" in binding_ln and "chat GPU lane full" in binding_ln
+    assert "; and 6 more [day:2026-10-09]." in thread_ln
+    assert "; and 6 more [day:2026-10-09]." in faculty_ln
+    # Every ref resolves and no orphaned list heading ("...:") remains without a bullet under it.
+    assert set(re.findall(r"\[((?:arc|day):[^\]]+)\]", block.text)) == set(block.records)
+    for i, ln in enumerate(lines):
+        if ln.endswith(":") and not ln.startswith("- "):
+            assert i + 1 < len(lines) and lines[i + 1].startswith("- "), f"orphan heading: {ln}"
+
+
+def test_binding_cap_keeps_two_spells_when_only_one_constraint_binds():
+    from datetime import timedelta
+    from orion.schemas.temporal_self import ArcBindingV1, TemporalSelfArcV1
+
+    base = day_1009()
+    t0 = base.arcs[0].began_at
+    arcs = [
+        TemporalSelfArcV1(
+            arc_id=f"ba{i:014x}", day_id=base.day_id, kind="binding",
+            subject_ref="binding:lane:agent", subject_label="lane:agent",
+            status="closed", closed_reason="process_ended",
+            began_at=t0 + timedelta(minutes=i * 30), episode_began_at=t0 + timedelta(minutes=i * 30),
+            ended_at=t0 + timedelta(minutes=i * 30 + (10 + i * 5)),
+            last_seen_at=t0 + timedelta(minutes=i * 30 + (10 + i * 5)),
+            binding=ArcBindingV1(
+                constraint="lane:agent", bind_state="binding", price=0.5, level=1.0, line=1.0, unit="jobs",
+            ),
+        )
+        for i in range(5)
+    ]
+    block = render_closed_day_block(base.model_copy(update={"arcs": arcs}))
+    binding_ln = next(ln for ln in block.text.splitlines() if ln.startswith("Body limits binding:"))
+    assert binding_ln.count("[arc:") == 2 and "; and 3 more [day:2026-10-09]." in binding_ln
+
+
+def test_priority_first_packing_keeps_smaller_same_priority_line_and_drops_orphan_heading():
+    from datetime import timedelta
+    from orion.schemas.temporal_self import TemporalSelfArcV1
+
+    base = day_1009()
+    t0 = base.arcs[0].began_at
+    # Give Track record two long faculty names, plus a compact Pursuits line at the same priority 3.
+    facs = [
+        TemporalSelfArcV1(
+            arc_id=f"fl{i:014x}", day_id=base.day_id, kind="faculty",
+            subject_ref=f"faculty:act.durable.very_long_faculty_name_for_packing_test_{i}.execute",
+            subject_label=f"act.durable.very_long_faculty_name_for_packing_test_{i}.execute miscalibrated",
+            status="closed", closed_reason="day_boundary",
+            began_at=t0 + timedelta(minutes=i), episode_began_at=t0 + timedelta(minutes=i),
+            ended_at=t0 + timedelta(hours=1), last_seen_at=t0 + timedelta(hours=1),
+        )
+        for i in range(2)
+    ]
+    pursuit = TemporalSelfArcV1(
+        arc_id="pu00000000000099", day_id=base.day_id, kind="pursuit",
+        subject_ref="pursuit:p99", subject_label="short pursuit",
+        status="closed", closed_reason="day_boundary",
+        began_at=t0 + timedelta(hours=1), ended_at=t0 + timedelta(hours=2), last_seen_at=t0 + timedelta(hours=2),
+    )
+    # Strip attention/conversation/warnings so only header, Curiosity runs, Sleep, Expectations,
+    # Refusals, Track record (~250 chars), and Pursuits (~60 chars) compete under a tight cap.
+    small_arcs = [a for a in base.arcs if a.kind in ("curiosity", "sleep")] + facs + [pursuit]
+    day = base.model_copy(update={
+        "arcs": small_arcs,
+        "frame": base.frame.model_copy(update={"warnings": []}),
+    })
+    full = render_closed_day_block(day)
+    # Pick a cap where Track record won't fit after Sleep/Expectations/Refusals, but Pursuits DOES fit.
+    track_ln = next(ln for ln in full.text.splitlines() if ln.startswith("Track record:"))
+    pursuit_ln = next(ln for ln in full.text.splitlines() if ln.startswith("Pursuits (1):"))
+    # Baseline size up through Refusals + footer + Pursuits, strictly less than adding Track record.
+    kept_before_track = [ln for ln in full.text.splitlines()
+                         if ln.startswith(("Closed day", "Sleep cycles:", "Expectations resolved:", "Refused"))]
+    tight_cap = len("\n".join(kept_before_track)) + len(pursuit_ln) + 100
+    assert tight_cap < len("\n".join(kept_before_track)) + len(track_ln) + 60
+    tight = render_closed_day_block(day, max_chars=tight_cap)
+    assert "Pursuits (1):" in tight.text and "Track record:" not in tight.text
+    assert "Curiosity runs" not in tight.text or any(ln.startswith("- ") for ln in tight.text.splitlines())
+
+
+def test_curiosity_more_bullet_never_renders_orphan_or_skips_earlier_runs():
+    """A curiosity list the cap stops early always says how many runs are missing (Orion, PR #6043 q3: live
+    2026-12-22..25 showed "Curiosity runs (N):" with a few bullets and no count), the count line never stands
+    alone, and bullet #1 never jumps ahead of bullet #0."""
+    from datetime import timedelta
+    from orion.schemas.temporal_self import TemporalSelfArcV1
+
+    base = day_1009()
+    t0 = base.arcs[0].began_at
+    # First curiosity run carries a long warning; 13 shorter runs follow (14 total).
+    runs = [
+        TemporalSelfArcV1(
+            arc_id="cu00000000000000", day_id=base.day_id, kind="curiosity",
+            subject_ref="curiosity:0", subject_label="long warned run",
+            status="closed", closed_reason="process_ended",
+            began_at=t0, ended_at=t0 + timedelta(hours=5), last_seen_at=t0 + timedelta(hours=5),
+            warnings=["process longer than 4 h: its start column may predate a stall or retry"],
+        ),
+        *(
+            TemporalSelfArcV1(
+                arc_id=f"cu{i:014x}", day_id=base.day_id, kind="curiosity",
+                subject_ref=f"curiosity:{i}", subject_label=f"run {i}",
+                status="closed", closed_reason="process_ended",
+                began_at=t0 + timedelta(minutes=i * 10),
+                ended_at=t0 + timedelta(minutes=i * 10 + 12),
+                last_seen_at=t0 + timedelta(minutes=i * 10 + 12),
+            )
+            for i in range(1, 14)
+        ),
+    ]
+    day = base.model_copy(update={
+        "arcs": runs,
+        "frame": base.frame.model_copy(update={
+            "expectations_resolved_today": [], "expectations_resolved_total": 0, "expectations_pending": [],
+            "constraint_event_ids": [], "warnings": [],
+        }),
+    })
+    header_len = len(render_closed_day_block(day).text.splitlines()[0])
+    seen = set()
+    for extra in range(40, 800, 10):
+        blk = render_closed_day_block(day, max_chars=header_len + extra)
+        lines = blk.text.splitlines()
+        shown = sum("[arc:cu" in ln for ln in lines)
+        counts = [int(ln.split()[2]) for ln in lines if ln.startswith("- and ")]
+        assert counts == ([14 - shown] if shown else []), blk.text
+        assert any(ln.startswith("Curiosity runs (14):") for ln in lines) == bool(shown)
+        if shown:
+            assert "[arc:cu00000000000000]" in blk.text, f"bullet #0 skipped under cap={header_len + extra}:\n{blk.text}"
+        seen.add(shown)
+    assert {0, 1, 5, 10} <= seen  # the sweep really stopped the list at different places
+
+
+def test_stopped_stuck_gauge_list_counts_what_is_missing():
+    many = [_finding(node=f"node:substrate.n{i}", kind="constant",
+                     start=f"2026-10-09T0{i}:00:00+00:00") for i in range(8)]
+    seen = set()
+    for cap in range(1300, 2400, 20):
+        lines = render_closed_day_block(day_1009(), immune_findings=many, max_chars=cap).text.splitlines()
+        shown = sum("gauge looked stuck" in ln for ln in lines)
+        assert [ln for ln in lines if ln.startswith("And ")] == (
+            [f"And {8 - shown} more stuck gauges [day:2026-10-09]."] if shown else [])
+        seen.add(shown)
+    assert len(seen) > 2
+
+
+def test_one_line_too_long_for_the_cap_never_takes_the_lines_below_it():
+    """Orion, PR #6043 q2: a skipped high-priority line used to drop every line of lower priority."""
+    from datetime import timedelta
+
+    base = day_1009()
+    talk = next(a for a in base.arcs if a.kind == "conversation")
+    talks = [talk.model_copy(update={
+        "arc_id": f"ta{i:014x}", "began_at": talk.began_at + timedelta(minutes=i),
+        "last_seen_at": talk.last_seen_at + timedelta(minutes=i)}) for i in range(90)]
+    text = render_closed_day_block(base.model_copy(update={"arcs": list(base.arcs) + talks})).text
+    for heading in ("Attention, most time first:", "Sleep cycles:", "Expectations resolved:",
+                    "Refused or made to wait:", "Conversation threads:", "Curiosity runs (8):"):
+        assert heading in text, f"missing {heading}\n{text}"
+    assert "\nTalked with Juniper:" not in text
+    assert "cut to fit: Talked with Juniper" in text.splitlines()[-1]
+
+
+def test_at_any_cap_every_reference_is_whole_and_every_missing_section_is_named():
+    """Orion, PR #6043 q2 and q6."""
+    day = _heavy_day()
+    sections = {"Talked with Juniper:": "Talked with Juniper", "Attention, most": "attention",
+                "Curiosity runs (": "curiosity", "Strained:": "Strained", "Body limits binding:": "body limits",
+                "Sleep cycles:": "Sleep cycles", "Expectations resolved:": "expectations",
+                "Refused or made to wait:": "refusals", "Conversation threads:": "threads",
+                "Instrument warnings:": "Instrument warnings", "Track record:": "Track record",
+                "Pursuits (": "Pursuits"}
+    for cap in range(40, DAY_BLOCK_MAX_CHARS + 1, 7):
+        block = render_closed_day_block(day, max_chars=cap)
+        assert len(block.text) <= cap
+        assert block.text.count("[") == block.text.count("]"), f"cut inside a reference at cap={cap}:\n{block.text}"
+        assert set(re.findall(r"\[((?:arc|day):[^\]]+)\]", block.text)) <= set(block.records)
+        footer = block.text.splitlines()[-1]
+        if cap < 700:  # too small for the first line plus all the names
+            continue
+        whole = footer.split("cut to fit: ")[1].split(")")[0].split("some ")[0]
+        for heading, name in sections.items():
+            present = any(ln.startswith(heading) for ln in block.text.splitlines())
+            assert present != (name in whole), f"{name} at cap={cap}: {footer}"
+
+
+def test_faculty_severity_covers_every_status_a_faculty_arc_can_hold():
+    """One order, worst first; a new or renamed status fails here instead of ranking as harmless."""
+    from orion.self_monitor.cue import NOTABLE
+    from orion.self_monitor.host import NOTABLE_STATUSES
+    from orion.temporal_self.arcs import FACULTY_ARC_STATUSES
+    from orion.temporal_self.day_block import _faculty_severity
+
+    assert set(NOTABLE) == FACULTY_ARC_STATUSES == NOTABLE_STATUSES
+    arc = day_1009().arcs[0]
+    rank = {s: _faculty_severity(arc.model_copy(update={"subject_label": f"act.hub.x.look {s}"}))
+            for s in FACULTY_ARC_STATUSES}
+    assert rank["broken"] > rank["unreliable"] > rank["miscalibrated"] > 0
+
+
+def test_attention_heading_packs_atomically_and_preserves_rank_order():
+    """Review Findings 2 & 3: 'Attention, most time first:' never appears without its #1 bullet,
+    and a shorter lower-ranked attention bullet never jumps over an unkept higher-ranked bullet."""
+    base = day_1009()
+    # Even under extreme caps (< header + attention heading + #1), no orphan Attention heading.
+    for cap in (200, 320, 420, 520, 700, 900):
+        b = render_closed_day_block(base, max_chars=cap)
+        lines = b.text.splitlines()
+        for i, ln in enumerate(lines):
+            if ln.endswith(":") and not ln.startswith("- "):
+                assert i + 1 < len(lines) and lines[i + 1].startswith("- "), f"orphan at cap={cap}:\n{b.text}"
+        full = [ln for ln in BLOCK_1009.splitlines() if " prediction error: " in ln]
+        shown = [ln for ln in lines if ln in full]
+        assert shown == full[:len(shown)], f"hole in the attention list at cap={cap}:\n{b.text}"
+
+
+def test_track_record_prioritizes_midnight_broken_faculty_over_earlier_miscalibrated():
+    """Review Finding 4: when >2 faculties exist, a still-broken midnight faculty beats two brief
+    earlier miscalibrated spells."""
+    from datetime import timedelta
+    from orion.schemas.temporal_self import TemporalSelfArcV1
+
+    base = day_1009()
+    t0 = base.arcs[0].began_at
+    facs = [
+        TemporalSelfArcV1(
+            arc_id="fm00000000000001", day_id=base.day_id, kind="faculty",
+            subject_ref="faculty:act.hub.early_one.look", subject_label="act.hub.early_one.look miscalibrated",
+            status="closed", closed_reason="process_ended",
+            began_at=t0, episode_began_at=t0, ended_at=t0 + timedelta(minutes=15),
+            last_seen_at=t0 + timedelta(minutes=15),
+        ),
+        TemporalSelfArcV1(
+            arc_id="fm00000000000002", day_id=base.day_id, kind="faculty",
+            subject_ref="faculty:act.hub.early_two.look", subject_label="act.hub.early_two.look miscalibrated",
+            status="closed", closed_reason="process_ended",
+            began_at=t0 + timedelta(minutes=20), episode_began_at=t0 + timedelta(minutes=20),
+            ended_at=t0 + timedelta(minutes=35), last_seen_at=t0 + timedelta(minutes=35),
+        ),
+        TemporalSelfArcV1(
+            arc_id="fb00000000000003", day_id=base.day_id, kind="faculty",
+            subject_ref="faculty:act.hub.camera_sight.look", subject_label="act.hub.camera_sight.look broken",
+            status="closed", closed_reason="day_boundary",
+            began_at=t0 + timedelta(hours=5), episode_began_at=t0 + timedelta(hours=5),
+            ended_at=t0 + timedelta(hours=6), last_seen_at=t0 + timedelta(hours=6),
+        ),
+    ]
+    blk = render_closed_day_block(base.model_copy(update={"arcs": facs}))
+    track_ln = next(ln for ln in blk.text.splitlines() if ln.startswith("Track record:"))
+    assert "[arc:fb00000000000003]" in track_ln and "still so at midnight" in track_ln
+    assert "; and 1 more [day:2026-10-09]." in track_ln
+
+
+def test_threads_cap_keeps_orphans_and_source_stale_binding_renders_cleanly():
+    """Review Finding 5: Conversation threads keeps frame orphans alongside capped threads, and
+    source_stale binding arcs still render their 'last read binding at' wording."""
+    from datetime import timedelta
+    from orion.schemas.temporal_self import ArcBindingV1, OpenThreadV1, TemporalSelfArcV1
+
+    base = day_1009()
+    t0 = base.arcs[0].began_at
+    threads = [
+        TemporalSelfArcV1(
+            arc_id=f"tc{i:014x}", day_id=base.day_id, kind="concern",
+            subject_ref=f"open-loop-{i:012x}", subject_label=f"thread {i}",
+            status="closed", closed_reason="day_boundary" if i == 3 else "verdict",
+            began_at=t0 + timedelta(minutes=i * 10), ended_at=t0 + timedelta(minutes=i * 10 + 5),
+            last_seen_at=t0 + timedelta(minutes=i * 10 + 5), attention_returns=i,
+        )
+        for i in range(4)
+    ]
+    stale_binding = TemporalSelfArcV1(
+        arc_id="bs00000000000001", day_id=base.day_id, kind="binding",
+        subject_ref="binding:lane:chat", subject_label="lane:chat",
+        status="closed", closed_reason="source_stale",
+        began_at=t0, episode_began_at=t0, ended_at=t0 + timedelta(minutes=30),
+        last_seen_at=t0 + timedelta(minutes=30),
+        binding=ArcBindingV1(
+            constraint="lane:chat", bind_state="binding", price=0.7, level=1.0, line=1.0, unit="jobs",
+        ),
+    )
+    orphan = OpenThreadV1(
+        subject_ref="open-loop-orphan", subject_label="missing loop",
+        arc_id="deadbeef00000001", first_seen_today=t0, last_returned=t0,
+    )
+    day = base.model_copy(update={
+        "arcs": threads + [stale_binding],
+        "frame": base.frame.model_copy(update={"open_threads": [orphan]}),
+    })
+    blk = render_closed_day_block(day)
+    thread_ln = next(ln for ln in blk.text.splitlines() if ln.startswith("Conversation threads:"))
+    binding_ln = next(ln for ln in blk.text.splitlines() if ln.startswith("Body limits binding:"))
+    assert "missing loop, open at close, arc deadbeef00000001 not in the day record [day:2026-10-09]" in thread_ln
+    assert "; and 2 more [day:2026-10-09]." in thread_ln
+    assert "last read binding at" in binding_ln

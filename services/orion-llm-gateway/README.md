@@ -55,6 +55,7 @@ Provenance: `.env_example` → `docker-compose.yml` → `settings.py`
 | `LLM_GATEWAY_POOL_WAIT_SEC` | `300` | Max wait for a pool grant (interactive/system); capped by the caller's own `gateway_read_timeout_sec`. |
 | `LLM_GATEWAY_POOL_BACKGROUND_WAIT_SEC` | `900` | Same, for background-priority routes. |
 | (option) `gateway_pool_wait_sec` | none | Per call, in a bus request's `options` (2026-11-03): the caller's own pool seat wait, **on top of** its `gateway_read_timeout_sec`. The pool wait is this number (capped at 900 s) instead of the priority's, and each upstream call still gets at most `gateway_read_timeout_sec`. Absent: the old rule (one budget for wait + generation). Caller today: Orion Prime (orion-mind `PRIME_SEAT_WAIT_SEC`). |
+| (option) `gateway_lease_turn_id` | none | Per call, in a bus request's `options` (issue #4740): the caller's act id, stamped on the GPU lease as `turn_correlation_id` instead of the envelope's correlation id. The act ledger charges an act the leases that carry its correlation id, so a multi-call act names itself here while each call keeps a fresh envelope id. Ignored if empty, not a string, or over 128 characters. Trusted as sent (not checked against any act); each override logs `gateway_lease_turn_override env_corr=... lease_turn=...`. orion-cortex-exec forwards it. Callers today: topic-foundry runs, Hub's leisure Zelda planner. |
 | `LLM_GATEWAY_POOL_PASSTHROUGH_WAIT_SEC` | `60` | Max pool wait for the HTTP passthroughs (OpenAI/Anthropic); the queued acquire is withdrawn if the client disconnects. |
 | `LLM_GATEWAY_EXECUTOR_WORKERS_PER_ROLE` | `8` | Threads per granted role URL (one executor per GPU role). |
 | `LLM_ROUTE_DEFAULT` | `quick` | Default routing key when none provided. |
@@ -69,21 +70,53 @@ Provenance: `.env_example` → `docker-compose.yml` → `settings.py`
 | `LLM_LOGPROB_UNSTABLE_SPAN_MIN_LEN` | `3` | Consecutive low-margin run length for unstable spans. |
 | `LLM_LOGPROB_NATIVE_COMPLETION_ENABLED` | `false` | Allow aligned `POST /apply-template` + `POST /completion` path. |
 | `LLM_LOGPROB_NATIVE_COMPLETION_MAX_TOKENS` | `256` | Default `n_predict` when native path omits `max_tokens`. |
+| `LLM_GATEWAY_STRATA_MISSING_BRACE_REPAIR_ENABLED` | `true` | Repair a single missing final root `}` on completed (`finish_reason=stop`) Strata JSON replies (issue #5560); set `false` to roll back without a rebuild (recreate the container so it reads the new value). |
 
 ### HTTP endpoints
 
 | Path | Description |
 | :--- | :--- |
-| `GET /health` | Service liveness and configured route keys. |
+| `GET /health` | Service liveness, configured route keys, and `not_embedded_routes`: routes whose replies are never sent to `orion:embedding:generate` (`wonder`). Hub writes no rival of wonders test 2 until `wonder` is listed. |
 | `GET /routes` | **Compatibility view generated from orion-gpu-pool state** (removed in stage 6). Same shape as before: per-route `id`, `served_by`, `backend`, `status` (`up`/`down`/`operator_closed`/`unknown`), `model` (discovered model file), `n_ctx` (discovered ctx per slot), `vision`, `upstream`, `gate_open`. `unknown` for every route when the pool cannot be reached -- never a fabricated `up`. |
 | `GET /debug/lane-senders` | GPU pool stage 6.4 census, in-process since boot: every bus call that carries a lane (`options.llm_lane` / `options.execution_lane`) or that lane routing re-routes, by caller `source` + lane + `route_in` + `route_chosen` (today) + `route_without_lane_routing` (after `lane_routes.py` is deleted). `rerouted_total == 0` with `uptime_sec >= 86400` means deleting lane routing changes nothing; otherwise every `rerouted: true` row needs an answer first. Each recorded call also logs `llm_gateway_lane_sender` (survives a restart). |
 | `GET /v1/models` | Anthropic-compatible model list from configured route keys (FCC / Claude Code). |
 | `GET /v1/messages` | Anthropic Messages endpoint liveness (same as HEAD). |
-| `POST /v1/messages` | Anthropic Messages passthrough to the pool-granted llama.cpp role's `/v1/messages` (lease holder `http:anthropic`). |
-| `POST /v1/chat/completions` | OpenAI chat passthrough to the pool-granted role's `/v1/chat/completions` (lease holder `http:openai`; AI Town, OpenAI clients). |
+| `POST /v1/messages` | Anthropic Messages passthrough to the pool-granted llama.cpp role's `/v1/messages` (lease holder `http:anthropic`, or `http:anthropic/<caller>` when `X-Orion-Caller` is set). |
+| `POST /v1/chat/completions` | OpenAI chat passthrough to the pool-granted role's `/v1/chat/completions` (lease holder `http:openai`, or `http:openai/<caller>` when `X-Orion-Caller` is set; AI Town, OpenAI clients). |
 | `POST /v1/embeddings` | OpenAI embeddings passthrough to `orion-vector-host` `POST /embedding`. |
 | `HEAD /v1/messages` | Liveness probe for Anthropic Messages endpoint. |
 | `OPTIONS /v1/messages` | CORS/method discovery for Anthropic clients. |
+
+### Who sent an HTTP call (#4260)
+
+`llm_call_usage.holder` and the GPU-pool lease use the same string.
+
+Send this header on `POST /v1/chat/completions` and `POST /v1/messages`:
+
+```text
+X-Orion-Caller: ai-town
+```
+
+The name is 1 to 64 characters: a letter or digit, then letters, digits, `.`, `_`, or `-`. The stored holder is the door plus that name: `http:openai/ai-town` or `http:anthropic/my-script`. The gateway stores the name as the client sent it. Names stay free: there is no allowlist, and case is kept. A real service's name is refused with HTTP 400 (issue #4641), with or without `orion-`, in any case, with `_` for `-`, and with a dotted part (`orion-mind`, `mind`, `orion_mind`, `orion-hub.retro_watch`). The list is `app/caller_names.py`; `tests/test_caller_names_cover_services.py` fails when a service is missing from it. `fcc` and `ai-town` are the two service names a caller may use, in exactly that spelling: `FCC` is refused, because it would be stored as sent and miss the reports. Each refusal logs `passthrough_caller_refused door=... caller=... route=... corr=...`. No header, or a name that does not match the character rule, keeps the door label `http:openai` or `http:anthropic`. The gateway does not guess a caller, and it does not require a separate API key.
+
+FCC / harness chat sends `X-Orion-Caller: fcc` on the Anthropic door (issue #4260).
+
+This header is for a program that calls the door itself: curl, a service, or Claude Code. It is not for a page in a browser. The Anthropic door's OPTIONS response allows `content-type`, `x-api-key`, `anthropic-version`, and `anthropic-beta`. It does not allow `x-orion-caller` or `x-orion-operator-holder`. The OpenAI door has no OPTIONS handler. A browser preflight cannot attach the name. The curl below is the client this contract is for.
+
+The `http:` prefix stays. Cortex-exec's admission cue skips holders matching `http:%`, so a named HTTP caller is still not counted as Orion's own wait.
+
+A call with no header is unchanged: holder stays `http:openai` or `http:anthropic`. Reports that match those strings exactly keep matching unnamed calls. FCC chat sends `X-Orion-Caller: fcc`, and the heat and physiology reports treat `http:anthropic/fcc` as harness. AI Town still omits the header (issue #4616); both reports already read `http:openai/ai-town` as AI Town. `TOWN_NPC_LEASE` in `services/orion-prediction/app/family_c.py` does not yet, and must be widened and deployed before AI Town sends the header.
+
+Operator evals on an operator work class send `X-Orion-Operator-Holder: operator:<name>` instead. When that header is accepted, it wins over `X-Orion-Caller`.
+
+`POST /v1/embeddings` does not take this lease holder. It proxies to the vector host.
+
+```bash
+curl -s http://127.0.0.1:8210/v1/chat/completions \
+  -H 'content-type: application/json' \
+  -H 'X-Orion-Caller: my-script' \
+  -d '{"model":"quick","max_tokens":8,"messages":[{"role":"user","content":"Say OK."}]}'
+```
 
 ### Claude Code / free-claude-code (FCC) passthrough
 
@@ -190,8 +223,9 @@ Every LLM call -- bus RPC, `/v1/chat/completions`, `/v1/messages` -- goes throug
 1. **Route -> class.** `config/gpu_pool.yaml` `routes:` gives the pool class and priority. A route
    not listed is refused with `route_not_in_gpu_pool`; the gateway never guesses a GPU.
 2. **Lease.** `orion.gpu_pool.client.gpu_lease(work_class, priority, holder, min_ctx_tokens,
-   deadline_sec, turn_correlation_id)`. `holder` is the calling service's name on the bus path,
-   `http:openai` / `http:anthropic` on the passthroughs. `min_ctx_tokens` =
+   deadline_sec, turn_correlation_id)`. `holder` is the calling service's name on the bus path.
+   On the passthroughs it is `http:openai` / `http:anthropic`, or `<door>/<caller>` when the
+   client sends `X-Orion-Caller` (see below). `min_ctx_tokens` =
    ceil(prompt chars / 4) + `max_tokens`, so the pool never places a prompt on a role whose
    per-slot context is smaller. The wait is capped by `LLM_GATEWAY_POOL_[BACKGROUND_]WAIT_SEC`
    and by the caller's own budget; what is left after the grant bounds the whole upstream call
@@ -202,6 +236,9 @@ Every LLM call -- bus RPC, `/v1/chat/completions`, `/v1/messages` -- goes throug
 3. **Run on the grant.** The call goes to `grant.url` on a per-role thread pool
    (`LLM_GATEWAY_EXECUTOR_WORKERS_PER_ROLE`), never one executor shared across lanes. Streams
    hold the lease until the stream ends, errors, or the client leaves.
+   HTTP disconnects also cancel an in-flight non-streaming reply or the wait for initial
+   stream headers. The upstream connection closes before the lease is released as
+   `cancelled` with detail `http_client_disconnected` (499 in Gateway logs).
 4. **Release.** `ok` on success; `upstream_error` when the upstream failed (an exception, an HTTP
    error, or a returned `[Error: ...]`/`raw.error` result); `cancelled` when the gateway stopped
    the call because the pool took the lease back (below); `timeout` when the caller's budget ran
@@ -464,6 +501,19 @@ OpenAI passthrough preserves streaming, tool payloads and the existing lease
 lifecycle. Anthropic passthrough refuses a vLLM grant with HTTP 400
 `unsupported_backend_protocol` and releases it. The pinned fork has an
 Anthropic endpoint, but Orion's integration with it has not been validated.
+The verified deep worker (`deep.thinker.v1`) is the exception: it accepts Anthropic Messages.
+
+The deep worker's chat template accepts `low`, `medium` and `xhigh` thinking effort; `high` and
+`max` return HTTP 400. Claude Code sends `high`. The map from a caller's
+word to the template's word lives with the model: `effort.aliases` on its profile in
+`config/llm_profiles.yaml` (`high` and `max` become `xhigh` today). On a vLLM grant both the HTTP
+passthrough and the bus path apply the granted profile's map (`app/vllm_effort.py`); no map means the
+request is forwarded as sent. Each rewrite logs `vllm_effort_rewritten` with the correlation id, profile,
+field, word in and word out. llama.cpp and Strata grants are never touched. The profile file is baked
+into this image, so a map change needs a gateway rebuild. Every `backend: vllm` profile must state
+`effort`, and `effort.checked_for` must equal its `model_id`, so changing
+`model_id` without rechecking the map fails a test. New weights under the same path are not noticed.
+
 The model-list backend is `mixed` when a route can be granted different backend
 types; it is not a promise that every role supports Anthropic.
 
@@ -485,9 +535,22 @@ So for Strata the gateway does both steps itself (`app/strata_structured.py`, wi
 1. It sends Strata's own instruction, word for word, without `response_format`.
 2. It runs Strata's own extraction and strict parse, so a valid reply comes back exactly as before
    (canonical JSON).
-3. A Python-style dict (`{'key': ...}`, the "Expecting property name enclosed in double quotes"
-   error) is converted only when the meaning cannot change: adjacent strings, escapes Python reads
-   differently (`\a`, `\x41`, ...), prefixed or triple-quoted strings and repeated keys are refused.
+3. Exact repairs that never guess content:
+   - Missing final root `}` (`missing_closing_brace`, issue #5560): only when `finish_reason == "stop"`,
+     strict parsing fails at EOF expecting `,` or `}`, all strings/escapes/nested `{}`/`[]` are closed
+     with exact `depth == 1`, and appending `}` produces a valid non-empty strict JSON object (still
+     refusing duplicate keys, `NaN`, overflow floats, and objects missing any `required` keys when the
+     caller supplied a `json_schema`, or missing `reading`/`concerns`/`move` before brace-repairing
+     `json_object` replies on `route=prime` / `route=prime_starved` until issue #5588 — complete
+     valid JSON on those routes is never rejected by route name so `curiosity_replica` and wrapped
+     answers keep working). Never fires on `finish_reason="length"`, `None`, or deeper
+     unclosed nesting. Controlled by rollback kill switch
+     `LLM_GATEWAY_STRATA_MISSING_BRACE_REPAIR_ENABLED` (default `true`; set `false` to disable
+     the brace repair without rebuilding the image; the container must be recreated to read it).
+   - Python-style dict (`python_literal`, `{'key': ...}`, the "Expecting property name enclosed in
+     double quotes" error): converted only when the meaning cannot change; adjacent strings, escapes
+     Python reads differently (`\a`, `\x41`, ...), prefixed or triple-quoted strings and repeated keys
+     are refused.
 4. Otherwise, one corrective retry: the model sees its own reply and the parser's error. It runs only
    when the first call used at most half the read timeout. A cut-off reply (`finish_reason` other
    than `stop`) is not retried.
@@ -495,6 +558,9 @@ So for Strata the gateway does both steps itself (`app/strata_structured.py`, wi
    (`upstream_http_5xx:http_502: model did not return valid JSON: ...`). If the retry itself fails
    (overflow, 5xx), the caller still gets that original JSON failure.
 
-Logs: `strata_json_recovered` (repaired, or fixed by the retry), `strata_json_rejected` (with up to
-1,500 chars of the raw reply, so the prompts that cause bad JSON can be fixed),
-`strata_json_retry_failed`, `strata_json_retry_skipped`.
+Logs: `strata_json_recovered` (repaired -- `missing_closing_brace` or `python_literal` -- or fixed by
+the retry, with `finish_reason`, `raw_len` before extraction, `key_count`, and sorted top-level
+`keys`), `strata_json_rejected` (with `finish_reason`, `raw_len`, and up to 1,500 chars of the raw
+reply, so the prompts that cause bad JSON can be fixed), `strata_json_retry_failed`,
+`strata_json_retry_skipped`. `structured_output_diagnostics` also records `strata_json_attempts`,
+`strata_json_repaired`, and `strata_json_key_count` on served Strata structured calls.

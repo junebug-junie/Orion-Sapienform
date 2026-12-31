@@ -15,9 +15,11 @@ def _rows():
             {"id": "m2", "summary": "Latency spike on the chat lane", "severity": "degraded",
              "trigger_kind": "latency", "tags": ["latency"]},
         ],
-        "compaction_request": [{"request_id": "r1", "theme": "juniper's sleep schedule", "reason": "recurs"}],
-        "resonance": [{"alert_id": "a1", "theme_key": "being watched", "violation_count": 4}],
         "crystallization": [
+            {"crystallization_id": "r1", "subject": "juniper's sleep schedule", "summary": "recurs",
+             "salience": 0.5, "tags": ["sleep"]},
+            {"crystallization_id": "a1", "subject": "being watched", "summary": "comes back",
+             "salience": 0.7, "tags": ["camera"]},
             {"crystallization_id": "c1", "subject": "Juniper prefers plain English",
              "summary": "dense answers get re-said", "salience": 0.8, "tags": ["style"]},
         ],
@@ -101,7 +103,8 @@ def test_completed_sleep_opens_once_and_closes_once_produced():
     assert opened.correlation_id == closed.correlation_id == corr
     # Every recombination call carried the act's correlation id (the GPU lease join) ...
     assert f.call_corrs and set(f.call_corrs) == {corr}
-    assert opened.act.expect.signal_id == "artifact_produced"
+    # dream.cycle is listed in config/grammar/output_used_families.yaml (act consequence bets, Patch 1b).
+    assert opened.act.expect.signal_id == "output_used" and opened.act.expect.horizon_sec == 86400.0
     assert closed.act.expect == opened.act.expect
 
 

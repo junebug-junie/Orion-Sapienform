@@ -74,14 +74,89 @@ def _ensure_office_env_columns() -> None:
     )
 
 
+def _missing_model_tables(bind) -> list[str]:
+    """Model tables absent from public on Postgres; empty list skips create_all."""
+    if bind.dialect.name != "postgresql":
+        return sorted(Base.metadata.tables)
+    if not Base.metadata.tables:
+        return []
+    from sqlalchemy import text
+
+    missing: list[str] = []
+    with bind.connect() as conn:
+        for table in Base.metadata.tables.values():
+            if conn.execute(text("SELECT to_regclass(:rel)"), {"rel": f"public.{table.name}"}).scalar() is None:
+                missing.append(table.name)
+    return sorted(missing)
+
+
+def _needs_create_all(bind) -> bool:
+    """True when Base.metadata.create_all should run.
+
+    On Postgres, CREATE TABLE IF NOT EXISTS still needs CREATE on schema public even
+    for tables that already exist; orion_sql_writer has no CREATE privilege.
+    """
+    if bind.dialect.name != "postgresql":
+        return True
+    if not Base.metadata.tables:
+        return True
+    return bool(_missing_model_tables(bind))
+
+
+def _ensure_base_schema(bind) -> None:
+    """Run Base.metadata.create_all only when needed; re-raise 42501 on missing Postgres tables."""
+    if bind.dialect.name == "postgresql" and Base.metadata.tables:
+        missing = _missing_model_tables(bind)
+        if not missing:
+            logger.info("boot_ddl_skipped store=sql_writer_create_all reason=objects_present")
+            return
+        logger.error(
+            "boot_ddl_missing store=sql_writer_create_all missing_tables=%s",
+            ",".join(missing),
+        )
+    try:
+        Base.metadata.create_all(bind=bind)
+        logger.info("🛠️  Ensured DB schema is present")
+    except Exception as e:
+        pgcode = getattr(getattr(e, "orig", None), "pgcode", None)
+        if pgcode == "42501" or "permission denied" in str(e).lower():
+            raise
+        logger.warning("Schema init warning: %s", e)
+
+
+def check_chat_columns(db_engine) -> None:
+    """Tell the worker which boot-checked columns each chat table has: turn_origin
+    (manual_migration_explore_talk_v1.sql) and speaker, speaker_basis, door
+    (manual_migration_chat_history_speaker_v1.sql). Until a column is there, chat turns still write and
+    its stamp is omitted: a missing column must not fail the whole insert. A failed check omits them all."""
+    from app import worker as _worker
+
+    present: dict[str, set[str]] = {"chat_history_log": set(), "aitown_chat_history_log": set()}
+    try:
+        with db_engine.connect() as conn:
+            for table, column in conn.exec_driver_sql(
+                "SELECT table_name, column_name FROM information_schema.columns "
+                "WHERE table_name IN ('chat_history_log', 'aitown_chat_history_log')"
+            ).fetchall():
+                present[table].add(column)
+    except Exception as e:
+        logger.error("chat column check failed, stamps are omitted: %s", e)
+        _worker.set_chat_columns_ready(chat=(), town=())
+        return
+    _worker.set_chat_columns_ready(chat=present["chat_history_log"], town=present["aitown_chat_history_log"])
+    missing = [c for c in _worker.BOOT_CHECKED_CHAT_COLUMNS if c not in present["chat_history_log"]]
+    if missing:
+        logger.error(
+            "chat_history_log columns MISSING: %s -- turns still write, the stamps are omitted; apply "
+            "manual_migration_explore_talk_v1.sql and manual_migration_chat_history_speaker_v1.sql "
+            "in services/orion-sql-db", ", ".join(missing)
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Ensure schema exists
-    try:
-        Base.metadata.create_all(bind=engine)
-        logger.info("🛠️  Ensured DB schema is present")
-    except Exception as e:
-        logger.warning("Schema init warning: %s", e)
+    _ensure_base_schema(engine)
 
     _ensure_office_env_columns()
 
@@ -904,6 +979,8 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error("vision_events.stream_id check failed: %s", e)
 
+    check_chat_columns(engine)
+
     # Deliberately NOT inside the long bootstrap transaction above, and
     # verified rather than assumed. Backs
     # orion/substrate/metacog_trend_signals.py::latest_biometrics_induction_by_node,
@@ -943,6 +1020,35 @@ async def lifespan(app: FastAPI):
             )
     except Exception as e:
         logger.error("biometrics induction index migration failed: %s", e)
+
+    # Own transaction + verify (same hazard as biometrics induction index above).
+    # Backs orion/grammar/act_ledger.py::_juniper_chat_in_window (issue #4295 quiet void):
+    # EXISTS over ingress hops in (opened_at, horizon_at]. Live 2026-12-07: seq scan of
+    # ~198k rows took 227s (Orion PR #4532 r2); SQL_WRITER_DB_STATEMENT_TIMEOUT_MS=30000
+    # cancels the probe, _isolated returns unread, quiet void never fires. Partial index
+    # on ingress seq-0 by ts makes the window probe an index range.
+    try:
+        with engine.begin() as conn:
+            ddl = GuardedDDL(conn.exec_driver_sql, lambda q: conn.exec_driver_sql(q).fetchall())
+            ddl(
+                "CREATE INDEX IF NOT EXISTS cockpit_turn_sighting_ingress_ts_idx "
+                "ON cockpit_turn_sighting (ts) "
+                "WHERE stage = 'ingress' AND seq = 0;"
+            )
+        with engine.connect() as conn:
+            present = conn.exec_driver_sql(
+                "SELECT 1 FROM pg_indexes "
+                "WHERE indexname = 'cockpit_turn_sighting_ingress_ts_idx';"
+            ).first()
+        if present:
+            logger.info("🔎 cockpit_turn_sighting_ingress_ts_idx present")
+        else:
+            logger.error(
+                "cockpit_turn_sighting_ingress_ts_idx MISSING after CREATE INDEX -- "
+                "output_used quiet-void probe will hit statement_timeout and never void"
+            )
+    except Exception as e:
+        logger.error("cockpit_turn_sighting ingress ts index migration failed: %s", e)
 
     # Deliberately NOT inside the long bootstrap transaction above (review
     # finding). That block runs ~700 statements under one engine.begin() with a
@@ -1013,6 +1119,55 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning("chat_stance_belief_log interaction_regime/task_mode migration warning: %s", e)
 
+    # Epic 0a: raw classifier vs effective regime/mode. Same UndefinedColumn
+    # hazard as the block above — a missing column fails every insert, not
+    # just the classification rows. Literals here (not a loop over an import)
+    # so test_boot_ddl_guarded can see every guarded statement.
+    try:
+        with engine.begin() as conn:
+            ddl = GuardedDDL(conn.exec_driver_sql, lambda q: conn.exec_driver_sql(q).fetchall())
+            ddl(
+                "ALTER TABLE IF EXISTS chat_stance_belief_log "
+                "ADD COLUMN IF NOT EXISTS raw_interaction_regime TEXT;"
+            )
+            ddl(
+                "ALTER TABLE IF EXISTS chat_stance_belief_log "
+                "ADD COLUMN IF NOT EXISTS raw_task_mode TEXT;"
+            )
+            ddl(
+                "ALTER TABLE IF EXISTS chat_stance_belief_log "
+                "ADD COLUMN IF NOT EXISTS classification_mutated BOOLEAN;"
+            )
+    except Exception as e:
+        logger.warning("chat_stance_belief_log classification mutation migration warning: %s", e)
+
+    # Epic 1: needs_self_model_check. Same UndefinedColumn hazard — a missing
+    # column fails every belief insert. Literal here so the boot guard can
+    # see the statement. Matches NEEDS_SELF_MODEL_CHECK_COLUMN_DDL.
+    # Fail boot loud (Orion PR #4533 r3): warn-and-continue left every stance
+    # belief insert dark if the ALTER never landed.
+    try:
+        with engine.begin() as conn:
+            ddl = GuardedDDL(conn.exec_driver_sql, lambda q: conn.exec_driver_sql(q).fetchall())
+            ddl(
+                "ALTER TABLE IF EXISTS chat_stance_belief_log "
+                "ADD COLUMN IF NOT EXISTS needs_self_model_check BOOLEAN;"
+            )
+            present = conn.exec_driver_sql(
+                "SELECT 1 FROM information_schema.columns "
+                "WHERE table_name = 'chat_stance_belief_log' "
+                "AND column_name = 'needs_self_model_check'"
+            ).fetchone()
+            if present is None:
+                raise RuntimeError(
+                    "chat_stance_belief_log.needs_self_model_check missing after ALTER"
+                )
+    except Exception as e:
+        logger.error(
+            "chat_stance_belief_log needs_self_model_check migration failed: %s", e
+        )
+        raise
+
     # drive_audits retention startup job removed 2026-08-13 (same patch that
     # fully untangled DriveAuditSQL's write path) -- the table and its boot
     # DDL are both gone, so a DELETE against it was dead weight even guarded
@@ -1043,11 +1198,50 @@ async def lifespan(app: FastAPI):
     # retention path, not two.
     task: asyncio.Task | None = None
     write_health_task: asyncio.Task | None = None
+    gpu_pool_event_stream_task: asyncio.Task | None = None
+    gpu_pool_event_queue = None
     if settings.orion_bus_enabled:
         svc = build_hunter()
         logger.info("🚀 starting Hunter")
         logger.info("🧲 sql-writer subscribing to channels: %s", settings.effective_subscribe_channels)
         task = asyncio.create_task(svc.start())
+        # #3920: gpu_pool_events from the durable stream, not pub/sub (app/durable_stream_intake.py).
+        if settings.gpu_pool_event_stream_enabled:
+            from app.durable_stream_intake import DurableStreamIntake
+            from app.worker import handle_envelope as _handle_envelope
+            from orion.core.bus.work_queue import RedisStreamWorkQueue
+
+            # RedisStreamWorkQueue logs every read and ack at INFO; ~33k pool events a day.
+            _quiet = logging.getLogger("sql-writer.durable_stream_intake.queue")
+            _quiet.setLevel(logging.WARNING)
+            # Socket timeouts + keepalive: a half-open connection must not hang XREADGROUP (BLOCK 5 s)
+            # forever with no error. socket_timeout stays above the block time.
+            import redis.asyncio as _aioredis
+            _pool_event_client = _aioredis.from_url(
+                settings.orion_bus_url, decode_responses=False, socket_timeout=15, socket_connect_timeout=5,
+                socket_keepalive=True, health_check_interval=30,
+            )
+            gpu_pool_event_queue = RedisStreamWorkQueue(settings.orion_bus_url, client=_pool_event_client,
+                                                        logger_=_quiet)
+
+            async def _gpu_pool_event_handler(env):
+                await _handle_envelope(env, bus=svc.bus)
+
+            gpu_pool_event_intake = DurableStreamIntake(
+                queue=gpu_pool_event_queue,
+                stream=settings.gpu_pool_event_stream_key,
+                group=settings.gpu_pool_event_stream_group,
+                consumer=f"sql-writer-{settings.node_name or 'athena'}",
+                dlq_stream=settings.gpu_pool_event_stream_dlq,
+                handler=_gpu_pool_event_handler,
+                dlq_after_sec=settings.gpu_pool_event_stream_dlq_after_sec,
+            )
+            gpu_pool_event_stream_task = asyncio.create_task(gpu_pool_event_intake.run_forever())
+            logger.info("gpu_pool_event stream intake ON stream=%s group=%s",
+                        settings.gpu_pool_event_stream_key, settings.gpu_pool_event_stream_group)
+        else:
+            logger.info("gpu_pool_event stream intake OFF: pub/sub orion:gpu_pool:event "
+                        "(SQL_WRITER_GPU_POOL_EVENT_STREAM_ENABLED=false)")
         # Storage-write organ: the writer's own per-window write outcomes on
         # orion:grammar:event (app/write_health.py). Publishes through the
         # Hunter's own bus connection; a window published before it connects is
@@ -1110,6 +1304,22 @@ async def lifespan(app: FastAPI):
     configure_act_ledger(bool(getattr(settings, "sql_writer_act_ledger_enabled", True)))
     configure_act_workspace_binding(bool(getattr(settings, "sql_writer_act_workspace_binding_enabled", True)))
     configure_act_energy_cost(bool(getattr(settings, "sql_writer_act_energy_cost_enabled", True)))
+    from orion.grammar.act_ledger import configure_body_traverse_posterior
+
+    configure_body_traverse_posterior(bool(getattr(settings, "orion_body_traverse_posterior", False)))
+    from orion.grammar.act_ledger import configure_world_body_stamp_max_age
+
+    configure_world_body_stamp_max_age(
+        float(getattr(settings, "attention_world_body_stamp_max_age_sec", 360.0))
+    )
+    from orion.grammar.reply_base_rate import configure_reply_base_rate
+
+    configure_reply_base_rate(bool(getattr(settings, "sql_writer_act_reply_base_rate_enabled", True)))
+    from orion.grammar.act_ledger import set_rest_lookup
+    from orion.rest_mode.store import RestReader
+
+    # Rest mode (orion/rest_mode): an act that made nothing while Orion's model host was powered down on purpose is void.
+    set_rest_lookup(RestReader(settings.orion_bus_url).llm_rest_share)
     act_resolver_task: asyncio.Task | None = None
     if bool(getattr(settings, "sql_writer_act_ledger_enabled", True)) and float(
             getattr(settings, "sql_writer_act_resolver_interval_sec", 0.0) or 0.0) > 0:
@@ -1138,6 +1348,12 @@ async def lifespan(app: FastAPI):
     from app.act_downstream_use import act_downstream_use_loop
 
     act_downstream_use_task: asyncio.Task | None = asyncio.create_task(act_downstream_use_loop(settings))
+
+    # Goal episode verdicts (act consequence bets Patch 2): completed / failed / void + the failure discount state.
+    # The loop itself logs DISABLED and returns when FIELD_GOAL_VERDICT_INTERVAL_SEC <= 0.
+    from app.field_goal_verdict import field_goal_verdict_loop
+
+    field_goal_verdict_task: asyncio.Task | None = asyncio.create_task(field_goal_verdict_loop(settings))
 
     # Replays events shed with error='grammar queue full' back into the ledger once the
     # grammar lanes are idle. See app/grammar_fallback_drain.py.
@@ -1176,6 +1392,10 @@ async def lifespan(app: FastAPI):
         vision_individuals_task = asyncio.create_task(vision_individuals_loop(settings))
     else:
         logger.info("vision individuals reducer DISABLED (VISION_INDIVIDUALS_INTERVAL_SEC=0)")
+    # Hub's "delete saved pictures" and the per-camera expiry (app/vision_saved_delete_loop.py, issue #5753).
+    from app.vision_saved_delete_loop import vision_saved_delete_loop
+
+    vision_saved_delete_task = asyncio.create_task(vision_saved_delete_loop(settings))
     vision_rhythm_task: asyncio.Task | None = None
     if float(getattr(settings, "vision_rhythm_interval_sec", 0.0) or 0.0) > 0:
         from app.vision_rhythm_loop import vision_rhythm_loop
@@ -1257,11 +1477,12 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         pending = [
-            t for t in (task, write_health_task, watch_task, retention_task, drain_task, vision_permanence_task,
-                        vision_individuals_task, vision_rhythm_task, vision_expect_task, act_resolver_task, world_settlement_task,
+            t for t in (task, gpu_pool_event_stream_task, write_health_task, watch_task, retention_task, drain_task, vision_permanence_task,
+                        vision_individuals_task, vision_saved_delete_task, vision_rhythm_task, vision_expect_task, act_resolver_task, world_settlement_task,
                         vision_motion_task, vision_rollup_task, vision_handoff_task, orion_energy_rollup_task,
                         orion_energy_attribution_task, vision_hourly_frames_task,
-                        act_downstream_use_task, ask_event_wants_task, vision_office_sessions_task)
+                        act_downstream_use_task, ask_event_wants_task, vision_office_sessions_task,
+                        field_goal_verdict_task)
             if t is not None
         ]
         for background in pending:
@@ -1274,6 +1495,12 @@ async def lifespan(app: FastAPI):
             # re-raised out of the loop and the SECOND task was never cancelled
             # at all -- left pending at loop close, possibly mid-DB-query.
             await asyncio.gather(*pending, return_exceptions=True)
+        if gpu_pool_event_queue is not None:
+            try:
+                await gpu_pool_event_queue.close()
+                await gpu_pool_event_queue.client.aclose()   # our own client: the queue does not own it
+            except Exception:  # noqa: BLE001 -- shutdown best-effort
+                logger.warning("gpu_pool_event stream queue close failed", exc_info=True)
 
 
 app = FastAPI(
@@ -1289,9 +1516,11 @@ def health():
     from app.grammar_truth import build_grammar_operational_snapshot
 
     snap = build_grammar_operational_snapshot()
+    route_map_degraded = settings.route_map_degraded
     return {
-        "ok": snap["ok"],
-        "degraded": snap["degraded"],
+        "ok": snap["ok"] and not route_map_degraded,
+        "degraded": bool(snap["degraded"] or route_map_degraded),
+        "route_map_degraded": route_map_degraded,
         "service": settings.service_name,
         "version": settings.service_version,
     }

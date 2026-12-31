@@ -38,17 +38,30 @@ on:
       - "services/orion-cortex-exec/app/chat_stance.py"
       - ".github/workflows/model-replay-eval-tests.yml"
 
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   model-replay:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: services/orion-hub/tests/requirements-reading.txt
       - name: Install
         run: python -m pip install -r services/orion-hub/tests/requirements-reading.txt
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: services/orion-hub/tests/requirements-reading.txt
       - name: Gate tests
         env:
           PYTHONPATH: ${{ github.workspace }}

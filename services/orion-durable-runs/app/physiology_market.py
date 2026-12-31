@@ -5,7 +5,12 @@
 1. the latest ``PhysiologyStateV1`` from Redis ``orion:physiology:latest`` (the posted prices);
 2. the act history: ``grammar_acts`` for the last 30 days plus each actor's newest close, and
    ``act_downstream_use`` for the same window -- cached for ``ORION_PHYSIOLOGY_BID_HISTORY_TTL_SEC``
-   (default 300 s; weights move at most 0.1 per day, appetite by minutes);
+   (default 300 s; weights move at most 0.1 per day, appetite by minutes). The cache is kept warm in the
+   background (``Market.run_refresher``) and served stale-while-revalidate, so a bid never waits on these
+   reads or the weights replay while any snapshot is servable (issue #3382). The weights replay runs in a
+   worker process (``app.weights_worker``), so its CPU work cannot hold the bid loop's GIL, and only the
+   refresher starts one (a history refresh, a personality refresh, a new UTC day); a bid uses the last
+   weights. The per-bid appetite is built for the want's own family only (the only one a decision reads);
 3. the pure decision (``orion.physiology.choice.decide_priced``, after the consent gate) against the in-memory reservation book;
 4. the decision published on ``orion:physiology:want:decision`` (sql-writer -> ``want_ledger``).
 
@@ -49,20 +54,21 @@ Personality values (rev 4 Move 2, binding, no shadow; ``app.personality_values``
 ``bid(..., object_text=...)``) or ``holdback`` (20%: care 0, weights without (c)). Both arms bind. The arm,
 care and endorsement are in the decision's ``warnings``. Off: no read, no term, decided exactly as before.
 
-Read-only on Postgres. A failed history read is ``physiology_unavailable`` for that bid, never a
-fund. SHADOW: the decision is returned and logged; nobody obeys it yet.
+Read-only on Postgres. A failed history refresh keeps the last snapshot (up to ``MAX_STALE_TTLS`` TTLs old);
+with no servable snapshot, a failed read is ``physiology_unavailable`` for that bid, never a fund. SHADOW: the decision is returned and logged; nobody obeys it yet.
 """
 
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import copy
 import json
 import logging
 import dataclasses
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from orion.physiology.appetite import ActRecord
 from orion.physiology.choice import (
@@ -82,13 +88,27 @@ from orion.physiology import prime_charge as pc
 from orion.physiology.binding import BINDING_PRODUCERS
 from orion.physiology.families import FamiliesConfig
 from orion.physiology.personality_values import trace_arm, trace_care
-from orion.physiology.weights import UseRecord, endorsement_exclusions, weights_now
+from orion.physiology.weights import UseRecord
 from orion.schemas.physiology import PhysiologyStateV1, parse_physiology_state
 from orion.schemas.physiology_want import WantDecisionV1, WantV1
+
+from app import weights_worker
 
 logger = logging.getLogger("orion-durable-runs.physiology_market")
 
 HISTORY_WINDOW = timedelta(days=30)
+
+# History cache (issue #3382). A bid never waits on a database read while a snapshot is servable: past the
+# TTL the last one is served and one background refresh runs. A snapshot older than MAX_STALE_TTLS TTLs
+# (30 min at the 300 s default: five missed refreshes in a row) is not served; the bid waits on the
+# refresh and a failure is physiology_unavailable, as before. run_refresher refreshes every
+# REFRESH_FRACTION of the TTL so a bid after a quiet gap finds a fresh snapshot. After a failed refresh,
+# bids retry it at most once per RETRY_SEC.
+MAX_STALE_TTLS = 6.0
+REFRESH_FRACTION = 0.8
+RETRY_SEC = 60.0
+# A refresh that hangs (a stuck connection) is abandoned after this, so single-flight cannot wedge forever.
+REFRESH_TIMEOUT_SEC = 60.0
 
 ACTS_SQL = """
 SELECT act_id, actor, opened_at, closed_at, outcome_value, outcome_source, signal_id, cost_json
@@ -108,9 +128,12 @@ SELECT act_id, actor, started_at, link_status, used, window_closed
 """
 
 
-# The first decision per event want (a re-bid of the same want is not a new event).
+# The first decision per event want (a re-bid of the same want is not a new event), with the family's grading
+# when it was decided (``graded``; NULL when the decision did not say): a want ranks only against past events
+# decided with the same grading (``orion.physiology.appetite.same_grading_events``, issue #3364).
 EVENT_HISTORY_SQL = """
-SELECT DISTINCT ON (want_id) family, (decision->>'intensity')::float AS intensity
+SELECT DISTINCT ON (want_id) family, (decision->>'intensity')::float AS intensity,
+       CASE jsonb_typeof(decision->'graded') WHEN 'boolean' THEN (decision->>'graded')::boolean END AS graded
   FROM want_ledger
  WHERE decided_at >= %(since)s AND decision->'want' ? 'salience' AND decision->>'intensity' IS NOT NULL
    AND NOT (producer = ANY(%(synthetic)s))
@@ -152,15 +175,16 @@ async def read_history(pool: Any, now: datetime) -> tuple[list[ActRecord], list[
     return acts, uses
 
 
-async def read_event_history(pool: Any, now: datetime) -> dict[str, list[float]]:
-    """family -> intensities of its past event wants (30 days). Raises on a failed read."""
+async def read_event_history(pool: Any, now: datetime) -> dict[str, list[tuple[float, Optional[bool]]]]:
+    """family -> (intensity, graded) of its past event wants (30 days). Raises on a failed read."""
     async with pool.connection() as conn:
         rows = await (await conn.execute(EVENT_HISTORY_SQL, {"since": now - HISTORY_WINDOW,
                                                              "synthetic": sorted(SYNTHETIC_PRODUCERS)})).fetchall()
-    out: dict[str, list[float]] = {}
+    out: dict[str, list[tuple[float, Optional[bool]]]] = {}
     for r in rows:
         if r["intensity"] is not None:
-            out.setdefault(str(r["family"]), []).append(float(r["intensity"]))
+            g = r.get("graded")
+            out.setdefault(str(r["family"]), []).append((float(r["intensity"]), g if isinstance(g, bool) else None))
     return out
 
 
@@ -169,7 +193,7 @@ class _Cached:
     at: datetime
     acts: list[ActRecord]
     uses: list[UseRecord]
-    events: Optional[dict[str, list[float]]] = None
+    events: Optional[dict[str, list[tuple[float, Optional[bool]]]]] = None
 
 
 class Market:
@@ -179,7 +203,11 @@ class Market:
                  redis_getter, publish, history_ttl_sec: float = 300.0, lane_window_sec: float = 3600.0,
                  stale_after_sec: float = 360.0, prime_regulation: bool = False,
                  consent_rules: Optional[ConsentRules] = None, consent_error: Optional[str] = None,
-                 personality: Optional[Any] = None) -> None:
+                 personality: Optional[Any] = None,
+                 weights_executor: Optional[Callable[[], concurrent.futures.Executor]] = None,
+                 energy_charge: bool = True) -> None:
+        # needs-not-cost M5 (ORION_PHYSIOLOGY_ENERGY_CHARGE): charge a want its family's measured energy.
+        self.energy_charge = bool(energy_charge)
         self.families = families
         self.families_error = families_error
         # The consent gate (attention patch 3d): config/physiology/consent.yaml. None (missing or malformed):
@@ -198,34 +226,157 @@ class Market:
         self._weights: Optional[tuple[Any, dict, dict, dict]] = None
         # Personality values (rev 4 Move 2): app.personality_values.PersonalityValues, or None (off).
         self.personality = personality
-        self._lock = asyncio.Lock()
+        # Stale-while-revalidate (issue #3382): the one history refresh in flight, and when the last refresh
+        # was started (bid-path retries after a failure are spaced by RETRY_SEC).
+        self._refresh_task: Optional[asyncio.Task] = None
+        self._last_attempt: Optional[datetime] = None
+        # The weights replay's worker process (issue #3382): a factory (app.weights_worker.process_executor),
+        # built on first use and rebuilt after the worker dies. None: the replay runs in a thread (tests).
+        self._executor_factory = weights_executor
+        self._executor: Optional[concurrent.futures.Executor] = None
+        # The replay the worker runs: a module-level function (pickled by name).
+        self._replay = weights_worker.compute_weights
         self.book = ReservationBook()
         # Orion Prime step 3: apply Prime's regulate charges (ORION_PHYSIOLOGY_PRIME_REGULATION). Off: the
         # signal is never read; bids are exactly as before.
         self.prime_regulation = bool(prime_regulation)
         self.counts = {"funded": 0, "deferred": 0, "publish_failed": 0, "prime_applied": 0, "prime_control": 0,
                        "prime_refused": 0,
-                       "prime_read_failed": 0, "consent_allow": 0, "consent_refuse": 0, "consent_needs_consent": 0}
+                       "prime_read_failed": 0, "consent_allow": 0, "consent_refuse": 0, "consent_needs_consent": 0,
+                       "history_served_stale": 0, "history_refresh_failed": 0,
+                       "weights_refresh_failed": 0}
+
+    def _kick_refresh(self, now: datetime) -> asyncio.Task:
+        """The one history refresh in flight, started if none is (issue #3382: never two at once).
+        Its failure is logged here and keeps the last snapshot."""
+        t = self._refresh_task
+        if t is not None and not t.done():
+            return t
+        self._last_attempt = now
+        t = asyncio.create_task(self._refresh_bounded(now))
+        t.add_done_callback(self._refresh_done)
+        self._refresh_task = t
+        return t
+
+    async def _refresh_bounded(self, now: datetime) -> _Cached:
+        # The refresh coroutine is created inside the task, so a task cancelled before it starts (shutdown)
+        # leaves no never-awaited coroutine behind.
+        return await asyncio.wait_for(self._refresh(now), timeout=min(REFRESH_TIMEOUT_SEC, self._ttl))
+
+    def _refresh_done(self, t: asyncio.Task) -> None:
+        if t.cancelled():
+            return
+        exc = t.exception()       # retrieved here, so a background failure is never "never retrieved"
+        if exc is not None:
+            self.counts["history_refresh_failed"] += 1
+            logger.warning("physiology_bid_history_refresh_failed kept_snapshot_at=%s err=%r",
+                           self._cache.at.isoformat() if self._cache is not None else None, exc)
+
+    async def _refresh(self, now: datetime) -> _Cached:
+        """Read the history and compute its weights, then swap both in together. Raises on a failed act
+        read or weights replay: the last snapshot (and its weights) stays."""
+        acts, uses = await read_history(self._pool_getter(), now)
+        if not acts:
+            # An act ledger read that returns nothing is not "no hunger anywhere": unknown.
+            raise RuntimeError("grammar_acts returned no rows")
+        try:
+            events = await read_event_history(self._pool_getter(), now)
+        except Exception:  # noqa: BLE001 -- keep the last one; none yet: event wants rank as any want
+            logger.warning("physiology_bid_event_history_read_failed", exc_info=True)
+            events = self._cache.events if self._cache is not None else None
+        hist = _Cached(at=now, acts=acts, uses=uses, events=events)
+        weights = await self._compute_weights_entry(hist, now)
+        self._cache, self._weights = hist, weights
+        # Attention patch 3b: the exploration floor counts acts started (this same act read),
+        # not funded bids. No separate query, so no separate failure: no history, no bid.
+        self.book.seed_started(acts_started(acts, self.families, now), now)
+        return hist
 
     async def _history(self, now: datetime) -> _Cached:
-        async with self._lock:
-            c = self._cache
-            if c is not None and 0 <= (now - c.at).total_seconds() <= self._ttl:
+        """The history snapshot for a bid. Stale-while-revalidate (issue #3382): past the TTL the last
+        snapshot is served at once and ONE background refresh starts; a bid waits on a database read only
+        when there is no servable snapshot (none yet, or older than ``MAX_STALE_TTLS`` TTLs because every
+        refresh since has failed -- then it waits on the refresh, and a failure is physiology_unavailable)."""
+        c = self._cache
+        if c is not None:
+            age = (now - c.at).total_seconds()
+            # A negative age (a caller's ``now`` taken before the refresher stamped the snapshot) is fresh:
+            # refreshing on it would move the snapshot time backwards.
+            if age <= self._ttl:
                 return c
-            acts, uses = await read_history(self._pool_getter(), now)
-            if not acts:
-                # An act ledger read that returns nothing is not "no hunger anywhere": unknown.
-                raise RuntimeError("grammar_acts returned no rows")
+            if age <= self._ttl * MAX_STALE_TTLS:
+                self.counts["history_served_stale"] += 1
+                last = self._last_attempt
+                # After a failed refresh, retry at most once per RETRY_SEC from bids, not on every bid.
+                if last is None or (now - last).total_seconds() >= min(RETRY_SEC, self._ttl):
+                    self._kick_refresh(now)
+                return c
+        # Nothing servable: wait on the refresh (shielded: a caller that gives up does not cancel it).
+        return await asyncio.shield(self._kick_refresh(now))
+
+    async def run_refresher(self, stop: asyncio.Event) -> None:
+        """Keep the snapshot warm (issue #3382): refresh at boot, then every ``REFRESH_FRACTION`` of the
+        TTL, so a bid after a quiet gap finds a fresh snapshot instead of paying a cold read. A failed
+        refresh keeps the last snapshot and is retried next interval. Each cycle: the personality read
+        first (its TTL decides whether it reads), then the history (whose replay then uses that personality),
+        then ``reconcile_weights`` (a new UTC day or personality read the history refresh did not cover).
+        The only place a weights replay starts once weights exist: never a bid."""
+        if self.families is None:
+            return
+        interval = max(1.0, self._ttl * REFRESH_FRACTION)
+        while not stop.is_set():
+            # At boot (no snapshot yet) the personality read is started but not awaited: a cold read (empty
+            # embedding cache) must not delay the first snapshot; reconcile_weights picks it up next cycle.
+            await self._refresh_personality(datetime.now(timezone.utc), wait=self._cache is not None)
             try:
-                events = await read_event_history(self._pool_getter(), now)
-            except Exception:  # noqa: BLE001 -- keep the last one; none yet: event wants rank as any want
-                logger.warning("physiology_bid_event_history_read_failed", exc_info=True)
-                events = self._cache.events if self._cache is not None else None
-            self._cache = _Cached(at=now, acts=acts, uses=uses, events=events)
-            # Attention patch 3b: the exploration floor counts acts started (this same act read),
-            # not funded bids. No separate query, so no separate failure: no history, no bid.
-            self.book.seed_started(acts_started(acts, self.families, now), now)
-            return self._cache
+                await asyncio.shield(self._kick_refresh(datetime.now(timezone.utc)))
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 -- logged by _refresh_done; keep the loop alive
+                pass
+            await self.reconcile_weights(datetime.now(timezone.utc))
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=interval)
+            except asyncio.TimeoutError:
+                pass
+
+    async def _refresh_personality(self, now: datetime, *, wait: bool = True) -> None:
+        """Start the personality read when its TTL is up (``PersonalityValues.kick``) and wait for it, bounded.
+        Never raises: a failed or slow read keeps the last personality snapshot."""
+        if self.personality is None:
+            return
+        t = self.personality.kick(now)
+        if t is None or not wait:
+            return
+        try:
+            await asyncio.wait_for(asyncio.shield(t), timeout=REFRESH_TIMEOUT_SEC)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 -- the read logs its own failure; a slow one finishes in the background
+            logger.warning("personality_values_refresh_wait_failed", exc_info=True)
+
+    async def reconcile_weights(self, now: datetime) -> None:
+        """Replay the weights when the current snapshot's key moved (a new UTC day, a new personality read) and
+        no history refresh is in flight (that one brings its own). Called by the refresher only. Never raises:
+        a failure keeps the last weights."""
+        hist = self._cache
+        if hist is None or (self._refresh_task is not None and not self._refresh_task.done()):
+            return
+        if self._weights is not None:
+            if self._weights[0] == self._weights_key(hist, now):
+                return
+            if now.astimezone(timezone.utc).date() < self._weights[0][1]:
+                return          # a late caller's earlier day must not replace today's weights
+        try:
+            w = await self._compute_weights_entry(hist, now)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            self.counts["weights_refresh_failed"] += 1
+            logger.warning("physiology_bid_weights_refresh_failed err=%r (kept the last weights)", exc)
+            return
+        if self._cache is hist:             # a refresh that landed meanwhile brought its own weights
+            self._weights = w
 
     async def _state(self) -> Optional[PhysiologyStateV1]:
         from orion.schemas.physiology import PHYSIOLOGY_STATE_REDIS_KEY
@@ -239,7 +390,10 @@ class Market:
             logger.warning("physiology_bid_state_read_failed", exc_info=True)
             return None
 
-    async def context(self, state: Optional[PhysiologyStateV1], now: datetime) -> Optional[MarketContext]:
+    async def context(self, state: Optional[PhysiologyStateV1], now: datetime,
+                      family: Optional[str] = None) -> Optional[MarketContext]:
+        """``family``: build the appetite for that family only (a bid reads only its own; ~40 ms instead of
+        ~0.2 s on the live history, 2026-11-16). None: every bidding family."""
         if self.families is None:
             return None
         try:
@@ -250,21 +404,41 @@ class Market:
         await self._ensure_weights(hist, now)
         with_c, without_c = self._weights[1], self._weights[2]
         ctx = build_context(self.families, hist.acts, hist.uses, state, now, lane_window_sec=self._lane_window,
-                            weights=with_c, event_history=hist.events)
+                            weights=with_c, event_history=hist.events,
+                            only_families=None if family is None else (family,))
         # dataclasses.replace keeps every field (C1 rebuilt the context by hand and dropped
         # tier1_recent_use, so Tier 2's line forgot Tier 1's measured use).
         return dataclasses.replace(ctx, stale_after_sec=self._stale,
-                                   weights_holdback=without_c if with_c is not without_c else None)
+                                   weights_holdback=without_c if with_c is not without_c else None,
+                                   energy_charge=self.energy_charge)
+
+    def _weights_key(self, hist: "_Cached", now: datetime) -> tuple:
+        return (hist.at, now.astimezone(timezone.utc).date(),
+                self.personality.snapshot_at() if self.personality is not None else None)
 
     async def _ensure_weights(self, hist: "_Cached", now: datetime) -> None:
-        """Today's weights, with and without source (c), once per history snapshot, day and personality read.
-        The replay (~0.6 s each on a live 30-day history, 2026-11-13) runs in a worker thread, off the loop."""
-        choices = self.personality.choices() if self.personality is not None else None
-        key = (hist.at, now.astimezone(timezone.utc).date(),
-               self.personality.snapshot_at() if self.personality is not None else None)
-        if self._weights is not None and self._weights[0] == key:
+        """Weights exist: use them, whatever their key (issue #3382). A bid never starts a replay: a new UTC
+        day or a new personality read is replayed by the refresher (``reconcile_weights``), and a history
+        refresh brings its own. Only when there are no weights at all (boot) is the replay awaited here."""
+        if self._weights is not None:
             return
-        base, with_c, checks = await asyncio.to_thread(self._compute_weights, hist, now, choices)
+        w = await self._compute_weights_entry(hist, now)
+        if self._weights is None or self._cache is hist:    # never overwrite a newer snapshot's weights
+            self._weights = w
+
+    async def _compute_weights_entry(self, hist: "_Cached", now: datetime) -> tuple[Any, dict, dict, dict]:
+        """(key, with source (c), without it, endorsement checks). The replay (~1.8-3.3 s on the live 30-day
+        history) runs in the worker process when there is one (``app.weights_worker``), else in a thread."""
+        choices = self.personality.choices() if self.personality is not None else None
+        key = self._weights_key(hist, now)
+        if self._executor_factory is not None:
+            base, with_c, checks = await self._replay_in_process(hist, now, choices)
+        else:
+            base, with_c, checks = await asyncio.to_thread(self._compute_weights, hist, now, choices)
+        if choices is None:
+            # No source (c): one set of weights. Said here, not left to object identity surviving a pickle
+            # (context() reads ``with_c is not without_c`` to decide whether the holdback arm has its own).
+            with_c = base
         if choices is not None:
             for f, w in sorted(with_c.items()):
                 chk = checks.get(f)
@@ -275,17 +449,30 @@ class Market:
                             None if w.evidence.endorsement_rate is None else round(w.evidence.endorsement_rate, 3),
                             w.evidence.endorsement_n, chk.correlation if chk else None,
                             chk.paired_days if chk else 0, bool(chk and chk.excluded), w.weight, base[f].weight)
-        self._weights = (key, with_c, base, checks)
+        return (key, with_c, base, checks)
+
+    async def _replay_in_process(self, hist: "_Cached", now: datetime,
+                                 choices: Optional[list]) -> tuple[dict, dict, dict]:
+        """Pack the inputs in a thread (chunked pickles: the GIL goes back to the loop between chunks), then
+        replay in the worker process. A dead worker is dropped, so the next replay starts a new one."""
+        packed = await asyncio.to_thread(weights_worker.pack, self.families, hist.acts, hist.uses, now, choices)
+        if self._executor is None:
+            self._executor = self._executor_factory()
+        ex = self._executor
+        try:
+            return await asyncio.wait_for(
+                asyncio.get_running_loop().run_in_executor(ex, weights_worker.run_packed, self._replay, packed),
+                timeout=REFRESH_TIMEOUT_SEC)
+        except (concurrent.futures.BrokenExecutor, asyncio.TimeoutError):
+            # Dead or stuck: drop it (a stuck one is killed, which a thread could not be), so the next replay
+            # starts a new worker instead of queueing behind it.
+            if self._executor is ex:
+                self._executor = None
+                weights_worker.kill(ex)
+            raise
 
     def _compute_weights(self, hist: "_Cached", now: datetime, choices: Optional[list]) -> tuple[dict, dict, dict]:
-        base = weights_now(self.families, hist.acts, hist.uses, now)
-        if choices is None:
-            return base, base, {}
-        checks = endorsement_exclusions(self.families, hist.acts, choices, now)
-        excluded = frozenset(f for f, c in checks.items() if c.excluded)
-        with_c = weights_now(self.families, hist.acts, hist.uses, now, choices=choices,
-                             endorsement_excluded=excluded)
-        return base, with_c, checks
+        return weights_worker.compute_weights(self.families, hist.acts, hist.uses, now, choices)
 
     async def _personality_term(self, want: WantV1, object_text: Optional[str], ctx: MarketContext,
                                 checks: dict, embed_wait_sec: Optional[float] = None) -> Optional[Any]:
@@ -311,13 +498,11 @@ class Market:
         topic), for the care term. None: care 0 (``no_object_text``). ``embed_wait_sec``: the most this bid
         waits for that text's embedding (HTTP callers have a short budget); past it, care 0."""
         now = now or datetime.now(timezone.utc)
-        if self.personality is not None:
-            self.personality.kick(now)
         # The consent gate first (patch 3d): a refused or unconsented act is deferred before any read, so no
         # missing market ("no answer", which binding producers admit) can let it through.
         verdict, deferral = consent_gate(want, self.consent_rules, now, families=self.families)
         state = await self._state() if deferral is None else None
-        ctx = await self.context(state, now) if deferral is None else None
+        ctx = await self.context(state, now, family=want.family) if deferral is None else None
         checks = self._weights[3] if self._weights is not None else {}
         if deferral is not None:
             decision = deferral
@@ -454,6 +639,16 @@ class Market:
                     "signal=%s act=%s", sig.family, want.want_id, sig.arm, sig.direction, eff, net_with, net_without,
                     sig.signal_id, sig.act_id)
 
+    async def aclose(self) -> None:
+        """Cancel the refresh in flight (shutdown, before the pool closes) and stop the replay worker."""
+        tasks = [t for t in (self._refresh_task,) if t is not None and not t.done()]
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        if self._executor is not None:
+            weights_worker.kill(self._executor)
+            self._executor = None
+
     def release(self, want_id: str) -> int:
         return self.book.release(want_id)
 
@@ -474,8 +669,15 @@ class Market:
         now = now or datetime.now(timezone.utc)
         return {"families": len(self.families.families) if self.families else 0,
                 "families_error": self.families_error, "history_cached_at": self._cache.at.isoformat() if self._cache else None,
+                # The weights' key (issue #3382): which snapshot, UTC day and personality read they were replayed for.
+                "weights_history_at": self._weights[0][0].isoformat() if self._weights else None,
+                "weights_day": self._weights[0][1].isoformat() if self._weights else None,
+                "weights_personality_at": (self._weights[0][2].isoformat()
+                                           if self._weights and self._weights[0][2] is not None else None),
+                "weights_worker": self._executor is not None,
                 "reservations": len(self.book.snapshot(now)), "funded_seeded": self.book.funded_seeded,
                 "prime_regulation": self.prime_regulation,
+                "energy_charge": self.energy_charge,
                 "consent_rules": len(self.consent_rules.rules) if self.consent_rules else 0,
                 "consent_standing": len(self.consent_rules.standing) if self.consent_rules else 0,
                 "consent_error": self.consent_error,

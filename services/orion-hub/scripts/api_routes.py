@@ -25,15 +25,16 @@ from pydantic import BaseModel, ConfigDict, Field
 import requests
 
 from orion.hub.chat_route import (
-    CHAT_ROUTE_AGENT_CLAUDE,
     CHAT_ROUTE_CLASSIC_PLANRUNNER,
     CHAT_ROUTE_UNIFIED_TURN_HARNESS,
 )
 from .settings import settings
+from .docker_caller_guard import is_docker_network_caller
 from . import vision_affect_ambient
 from . import vision_frame_cache
 from . import vision_live_frame
 from .grafana_tempo_link import build_grafana_tempo_trace_explore_url
+from orion.observability.otel_ids import valid_trace_id
 from .otel_trace_id import is_valid_otel_trace_id, normalize_otel_trace_id
 from .session import ensure_session
 from .chat_history import (
@@ -59,10 +60,6 @@ from .cortex_request_builder import (
     validate_single_verb_override,
 )
 from .mutation_cognition_context import build_mutation_cognition_context
-from .agent_claude_input import prepare_agent_claude_input
-from .fcc_claude_bridge import build_harness_reasoning_trace, run_turn_from_settings
-from .fcc_env_catalog import catalog_from_settings
-from .fcc_model_mapping import DEFAULT_FCC_MODEL_LABEL
 from .substrate_effect_pipeline import run_substrate_effect_pipeline
 from .repair_pressure_wiring import attach_repair_pressure_contract
 from orion.substrate.appraisal.view_model import build_substrate_effect_view
@@ -179,13 +176,11 @@ from .grammar_atlas_routes import router as grammar_atlas_router
 from .substrate_biometrics_routes import router as substrate_biometrics_router
 from .substrate_field_routes import router as substrate_field_router
 from .substrate_attention_routes import router as substrate_attention_router
-from .attention_loops_routes import router as attention_loops_router
 from .sentience_program_routes import router as sentience_program_router
 from .substrate_observability_routes import router as substrate_observability_router
 from .substrate_lattice_routes import router as substrate_lattice_router
 from .self_brain_routes import router as self_brain_router
 from .field_channel_glossary_routes import router as field_channel_glossary_router
-from .mood_arc_status_routes import router as mood_arc_status_router
 from .bus_synaptic_graph_routes import router as bus_synaptic_graph_router
 from .attention_organ_routes import router as attention_organ_router
 from .cocreation_signals_routes import router as cocreation_signals_router
@@ -197,24 +192,24 @@ from .cabinet_cooling_routes import router as cabinet_cooling_router
 from .office_env_routes import router as office_env_router
 from .closet_env_routes import router as closet_env_router
 from .cabinet_climate_routes import router as cabinet_climate_router
+from .energy_bill_routes import router as energy_bill_router
 from .energy_routes import router as energy_router
 from .biometrics_preview_routes import router as biometrics_preview_router
 from .reverie_routes import router as reverie_router
 from .dream_routes import router as dream_router
 from .hub_attention_routes import router as hub_attention_router
+from .hub_presence_routes import router as hub_presence_routes_router
 router.include_router(grammar_atlas_router)
 router.include_router(chat_turn_trace_router)
 router.include_router(chat_cockpit_router)
 router.include_router(substrate_biometrics_router)
 router.include_router(substrate_field_router)
 router.include_router(substrate_attention_router)
-router.include_router(attention_loops_router)
 router.include_router(sentience_program_router)
 router.include_router(substrate_observability_router)
 router.include_router(substrate_lattice_router)
 router.include_router(self_brain_router)
 router.include_router(field_channel_glossary_router)
-router.include_router(mood_arc_status_router)
 router.include_router(bus_synaptic_graph_router)
 router.include_router(attention_organ_router)
 router.include_router(cocreation_signals_router)
@@ -225,10 +220,12 @@ router.include_router(office_env_router)
 router.include_router(closet_env_router)
 router.include_router(cabinet_climate_router)
 router.include_router(energy_router)
+router.include_router(energy_bill_router)
 router.include_router(biometrics_preview_router)
 router.include_router(reverie_router)
 router.include_router(dream_router)
 router.include_router(hub_attention_router)
+router.include_router(hub_presence_routes_router)
 
 
 def _hub_uses_host_network_mode() -> bool:
@@ -568,6 +565,9 @@ class ChatMessageReceiptRequest(BaseModel):
 
 class ChatTurnCancelRequest(BaseModel):
     connection_id: str
+    # Which of the connection's turns to stop. Neither: all of them.
+    correlation_id: Optional[str] = None
+    client_turn_id: Optional[str] = None
 
 
 class RoomClaudeInviteRequest(BaseModel):
@@ -1029,7 +1029,19 @@ def health():
         "listeners_down": listeners["down"],
         "listeners": listeners["listeners"],
         "retro_leisure_self_start": _retro_leisure_self_start_health(),
+        "curiosity_finding_bets": _curiosity_finding_bets_health(),
     }
+
+
+def _curiosity_finding_bets_health() -> dict[str, int] | None:
+    """Finding-bet placements since boot (scripts/curiosity_investigation.py): scheduled vs skipped_no_pool."""
+    try:
+        import scripts.main as hub_main
+
+        inv = getattr(hub_main, "curiosity_investigation", None)
+        return inv.finding_bet_health() if inv is not None else None
+    except Exception:  # noqa: BLE001 -- health never fails on a status block
+        return None
 
 
 def _retro_leisure_self_start_health() -> dict[str, Any] | None:
@@ -1219,7 +1231,7 @@ class ContainerBringupRequest(BaseModel):
 
 
 @router.post("/api/debug/container-bringup")
-async def api_debug_container_bringup(req: ContainerBringupRequest) -> Dict[str, Any]:
+async def api_debug_container_bringup(req: ContainerBringupRequest, request: Request) -> Dict[str, Any]:
     """Operator-triggered `docker compose build` + `up -d` for one services/<name> dir.
 
     Dispatches directly to cortex-exec's ``skills.docker.compose_service_bringup.v1`` verb via the
@@ -1230,8 +1242,12 @@ async def api_debug_container_bringup(req: ContainerBringupRequest) -> Dict[str,
     ``GET /api/service-logs/services`` endpoint (``collect_service_inventory`` -- same live discovery
     the skill itself uses server-side), not a hand-maintained list.
     """
+    from .docker_caller_guard import refuse_docker_network_caller
     from .main import cortex_client
 
+    # Changes containers: never for a caller inside a Docker network (Orion's governor reaches this
+    # host as host.docker.internal; spec 2026-12-03 A1).
+    refuse_docker_network_caller(request)
     if cortex_client is None:
         raise HTTPException(status_code=503, detail="Cortex client unavailable")
 
@@ -1284,7 +1300,7 @@ def api_debug_self_experiments_status(
 
 
 class SelfExperimentsTriggerRequest(BaseModel):
-    action: Literal["pulse", "metacog"] = "pulse"
+    action: Literal["pulse"] = "pulse"
     date: str | None = None
 
 
@@ -1568,12 +1584,8 @@ def api_debug_autonomy_goal_archive(req: AutonomyGoalArchiveRequest) -> Dict[str
 @router.post("/api/debug/self-experiments/trigger-daily")
 async def api_debug_self_experiments_trigger_daily(req: SelfExperimentsTriggerRequest) -> Dict[str, Any]:
     corr_id = str(uuid4())
-    if req.action == "pulse":
-        channel = "orion:actions:trigger:daily_pulse.v1"
-        kind = "orion.actions.trigger.daily_pulse.v1"
-    else:
-        channel = "orion:actions:trigger:daily_metacog.v1"
-        kind = "orion.actions.trigger.daily_metacog.v1"
+    channel = "orion:actions:trigger:daily_pulse.v1"
+    kind = "orion.actions.trigger.daily_pulse.v1"
     env = BaseEnvelope(
         kind=kind,
         source=ServiceRef(name=settings.SERVICE_NAME, version=settings.SERVICE_VERSION, node=settings.NODE_NAME),
@@ -1796,48 +1808,27 @@ async def api_llm_routes():
     return await fetch_routes()
 
 
-@router.get("/api/fcc-model-labels")
-async def api_fcc_model_labels():
-    from scripts.fcc_env_catalog import catalog_from_settings
-    from scripts.fcc_claude_bridge import _preflight_fcc_server
-
-    payload = catalog_from_settings(
-        env_path=settings.HUB_FCC_ENV_PATH,
-        auth_override=settings.HUB_FCC_AUTH_TOKEN,
-    )
-    fcc_server_ok = False
-    try:
-        _preflight_fcc_server(settings.HUB_FCC_SERVER_URL, timeout_sec=2.0)
-        fcc_server_ok = True
-    except RuntimeError:
-        fcc_server_ok = False
-    payload["fcc_server_ok"] = fcc_server_ok
-    return payload
+# Where the governor's sandbox lands inside this container: docker-compose.yml mounts
+# HUB_ORION_FCC_SANDBOX_HOST at /mnt/orion-fcc read-only, and the clone is its repo/ folder.
+FCC_SANDBOX_WORKSPACE = "/mnt/orion-fcc/repo"
 
 
 @router.get("/api/fcc-sandbox-sync")
 def api_fcc_sandbox_sync():
-    """Orion capability: report whether Orion's FCC sandbox is current with main.
+    """Orion capability: say where the FCC sandbox sync lives now.
 
-    The sandbox (``HUB_AGENT_CLAUDE_WORKSPACE``, /mnt/orion-fcc/repo) is refreshed
-    to origin/main on every Hub WebSocket connect. When that refresh declines --
-    an FCC turn in flight, or dirty work the rescue stash could not capture --
-    Orion keeps reasoning from a stale checkout with no outward sign. This exposes
-    the last attempt's verdict so "the sync isn't happening" is answerable without
-    tailing container logs, which is how it went unnoticed for two days.
-
-    Runtime evidence: ``result`` is written by orion/fcc/sandbox_sync.py on every
-    attempt; ``behind_main`` is read from the sandbox's own git refs.
+    The Hub no longer runs git in the sandbox (issue #4358, spec 2026-12-03 A1): Orion can write
+    its ``.git/config``, so git here would run Orion's config next to the Hub's socket. The
+    harness governor syncs it and writes each verdict to ``/mnt/orion-fcc/.fcc-sandbox-sync.json``;
+    this route reads that file (a plain read, no git). The governor's ``GET /sandbox-sync`` (port
+    7156) shows the same.
     """
-    from orion.fcc.sandbox_sync import last_sync_state
+    from orion.fcc.sandbox_sync import read_sync_state_file
 
-    # `configured_workspace`, and spread last, deliberately: spreading the state over
-    # a leading "workspace" key let its own None override the configured value, so a
-    # freshly booted hub reported workspace=null -- precisely when an operator checks
-    # this route, and precisely when the sandbox is most likely stale.
     return {
-        **last_sync_state(),
-        "configured_workspace": settings.HUB_AGENT_CLAUDE_WORKSPACE,
+        "synced_by": "orion-harness-governor",
+        "state": read_sync_state_file(FCC_SANDBOX_WORKSPACE),
+        "configured_workspace": FCC_SANDBOX_WORKSPACE,
     }
 
 
@@ -2330,6 +2321,8 @@ def api_chat_messages(
     status: Optional[str] = None,
     session_id: Optional[str] = None,
     tag: Optional[str] = None,
+    before: Optional[str] = None,
+    before_id: Optional[str] = None,
 ):
     # The notification tray reads Orion's open (not yet dismissed) outreach
     # here: status=open&tag=endogenous_outreach. Durable in notify_requests,
@@ -2342,12 +2335,16 @@ def api_chat_messages(
     try:
         resp = requests.get(
             f"{settings.NOTIFY_BASE_URL}/chat/messages",
-            params={"limit": limit, "status": status, "session_id": session_id, "tag": tag},
+            # requests leaves a None out of the URL. before + before_id: the next older page.
+            params={"limit": limit, "status": status, "session_id": session_id, "tag": tag,
+                    "before": before, "before_id": before_id},
             headers=headers,
             timeout=10,
         )
         resp.raise_for_status()
-        return resp.json()
+        from scripts.chat_pictures import add_pictures
+
+        return add_pictures(resp.json())
     except Exception as exc:
         # 502, not []: the tray treats an empty list as "nothing is open" and
         # would hide live Orion messages while orion-notify is down.
@@ -2565,16 +2562,16 @@ async def _recent_room_transcript(session_id: Optional[str], limit: int) -> list
 
 @router.post("/api/chat/turn/cancel")
 async def api_chat_turn_cancel(payload: ChatTurnCancelRequest):
-    """Stop/kill whichever turn the caller's WS connection currently has in flight
-    (Orion unified-harness turn or agent-claude turn). No-ops if nothing is active
-    for that connection — this is a general "stop chat" control, not an error path.
+    """Stop one of the caller's WS connection's turns, by the page's own id for the message or by
+    correlation id, or every one of them when neither is given. A message still waiting for its lane
+    never starts. No-ops if nothing matches — this is a general "stop chat" control, not an error path.
 
     Keyed by connection_id (from the WS "connection_ready" frame), not session_id:
     session_id is shared across every browser tab via localStorage, so keying on it
     would let a stop click in one tab cancel another tab's turn.
     """
     from .main import bus, rpc_bus
-    from .websocket_handler import cancel_active_turn_for_connection
+    from .websocket_handler import cancel_turns_for_connection
 
     connection_id = str(payload.connection_id or "").strip()
     if not connection_id:
@@ -2582,15 +2579,27 @@ async def api_chat_turn_cancel(payload: ChatTurnCancelRequest):
     if not bus or not getattr(bus, "enabled", False):
         raise HTTPException(status_code=503, detail="Bus unavailable")
 
-    cancelled_corr = await cancel_active_turn_for_connection(
-        connection_id, bus=rpc_bus or bus, reason="user_stop"
-    )
-    logger.info(
-        "chat_turn_cancel_requested connection_id=%s cancelled_correlation_id=%s",
+    stopped = await cancel_turns_for_connection(
         connection_id,
-        cancelled_corr,
+        bus=rpc_bus or bus,
+        correlation_id=str(payload.correlation_id or "").strip() or None,
+        client_turn_id=str(payload.client_turn_id or "").strip() or None,
+        reason="user_stop",
     )
-    return {"cancelled": bool(cancelled_corr), "correlation_id": cancelled_corr}
+    cancelled_corrs = [m.correlation_id for m in stopped if m.correlation_id]
+    logger.info(
+        "chat_turn_cancel_requested connection_id=%s stopped=%d cancelled_correlation_ids=%s",
+        connection_id,
+        len(stopped),
+        cancelled_corrs,
+    )
+    return {
+        "cancelled": bool(stopped),
+        "correlation_id": cancelled_corrs[0] if cancelled_corrs else None,
+        "stopped": len(stopped),
+        # Which ones, by either id: a running Quick or Story turn of the same page goes on.
+        "stopped_ids": [i for m in stopped for i in (m.client_turn_id, m.correlation_id) if i],
+    }
 
 
 @router.post("/api/chat/response-feedback")
@@ -3100,66 +3109,6 @@ def _chat_turn_trace_linkage(
     }
 
 
-async def _run_agent_claude_http(
-    *,
-    prompt: str,
-    fcc_model_label: str,
-    correlation_id: str,
-) -> dict:
-    if not bool(settings.HUB_AGENT_CLAUDE_ENABLED):
-        return {
-            "error": "Agent Claude mode is disabled",
-            "error_code": "agent_claude_disabled",
-            "mode": "agent-claude",
-            "correlation_id": correlation_id,
-        }
-
-    turn = prepare_agent_claude_input(prompt)
-    steps = []
-    async for event in run_turn_from_settings(
-        prompt=turn.prompt,
-        fcc_model_label=fcc_model_label,
-        correlation_id=correlation_id,
-    ):
-        etype = str(event.get("type") or "")
-        if etype == "step":
-            steps.append(event.get("step"))
-        elif etype == "error":
-            return {
-                "error": str(event.get("error") or "agent-claude failed"),
-                "error_code": str(event.get("error_code") or "fcc_claude_nonzero_exit"),
-                "mode": "agent-claude",
-                "correlation_id": correlation_id,
-                "claude_steps": steps,
-                "llm_response": str(event.get("llm_response") or ""),
-                "metadata": event.get("metadata"),
-            }
-        elif etype == "final":
-            harness_trace = build_harness_reasoning_trace(
-                steps=[s for s in steps if isinstance(s, dict)],
-                correlation_id=correlation_id,
-                model_label=fcc_model_label,
-            )
-            return {
-                "mode": "agent-claude",
-                "correlation_id": correlation_id,
-                "llm_response": str(event.get("llm_response") or ""),
-                "text": str(event.get("llm_response") or ""),
-                "claude_steps": steps,
-                "metadata": event.get("metadata"),
-                "fcc_model_label": fcc_model_label,
-                "reasoning_trace": harness_trace,
-                "thinking_source": "agent_claude_harness" if harness_trace else "none",
-            }
-    return {
-        "error": "agent-claude produced no final frame",
-        "error_code": "fcc_claude_nonzero_exit",
-        "mode": "agent-claude",
-        "correlation_id": correlation_id,
-        "claude_steps": steps,
-    }
-
-
 async def _augment_thin_history_from_persisted(
     *,
     session_id: str,
@@ -3235,10 +3184,14 @@ async def handle_chat_request(
     http_request: Optional[Request] = None,
     no_write: bool,
     client_meta: Optional[Dict[str, Any]] = None,
+    user_sent_at: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Core chat handler used by both HTTP /api/chat and (optionally) WebSocket.
     Delegate strict typed requests to orion-cortex-gateway via Bus.
+
+    ``user_sent_at``: when the request came in (ISO, UTC), for the unified turn's saved user row. None means now,
+    before the history reads below (issue #5797).
 
     ``client_meta`` (2026-09-23): threaded straight into `execute_unified_turn`
     for the unified (`mode in ("orion", "agent")`) lane only -- the same
@@ -3251,6 +3204,7 @@ async def handle_chat_request(
     Has no effect on the legacy (non-unified) chat path below -- that path
     does not call `execute_unified_turn` at all.
     """
+    user_sent_at = user_sent_at or datetime.now(timezone.utc).isoformat()
     user_messages = payload.get("messages", [])
 
     # Respect client toggle; default to True if missing
@@ -3276,24 +3230,6 @@ async def handle_chat_request(
 
     corr_id = str(uuid4())
 
-    if str(payload.get("mode") or "").strip().lower() == "agent-claude":
-        catalog = catalog_from_settings(
-            env_path=settings.HUB_FCC_ENV_PATH,
-            auth_override=settings.HUB_FCC_AUTH_TOKEN,
-        )
-        fcc_label = str(
-            payload.get("fcc_model_label")
-            or catalog.get("default_label")
-            or DEFAULT_FCC_MODEL_LABEL
-        )
-        agent_claude_result = await _run_agent_claude_http(
-            prompt=user_prompt,
-            fcc_model_label=fcc_label,
-            correlation_id=corr_id,
-        )
-        agent_claude_result["chat_route"] = CHAT_ROUTE_AGENT_CLAUDE
-        return agent_claude_result
-
     # "agent" joined this branch 2026-09-02, same reasoning and same
     # widened condition as websocket_handler.py's "orion"/"agent" FCC
     # branch: Agent mode used to fall through to a context-exec agent lane
@@ -3305,7 +3241,26 @@ async def handle_chat_request(
     # through the plain cortex_client.chat() path below instead (a
     # different, untested behavior change, not the FCC fix this PR claims)
     # -- caught before merge, fixed here to match.
-    if str(payload.get("mode") or "").strip().lower() in ("orion", "agent") and settings.ORION_UNIFIED_TURN_ENABLED:
+    _chat_mode = str(payload.get("mode") or "").strip().lower()
+    if _chat_mode in ("orion", "agent"):
+        from .pr_review_claim_chat import handle_pr_review_claim_chat
+
+        claim_reply = await handle_pr_review_claim_chat(
+            user_prompt, correlation_id=corr_id, requested_by=f"chat:http:{_chat_mode}")
+        if claim_reply is not None:
+            return {
+                "type": "chat_response",
+                "llm_response": claim_reply.get("text"),
+                "text": claim_reply.get("text"),
+                "chat_route": claim_reply.get("chat_route"),
+                "pr_review_claim": {
+                    "ok": claim_reply.get("ok"),
+                    "outcome": claim_reply.get("outcome"),
+                    "pr_number": claim_reply.get("pr_number"),
+                    "claim": claim_reply.get("claim"),
+                },
+            }
+    if _chat_mode in ("orion", "agent") and settings.ORION_UNIFIED_TURN_ENABLED:
         if not settings.ORION_HARNESS_GOVERNOR_ENABLED:
             return {
                 "type": "turn_error",
@@ -3332,6 +3287,21 @@ async def handle_chat_request(
             user_messages=user_messages,
             max_turns=context_turns,
         )
+        # Cross-chat blend runs AFTER the thin restore, not inside it: a page
+        # turn whose list was already restored must still blend. The Hub page's
+        # fallback posts one untimed line; the blend sorts the timed phone
+        # lines in with the timed restored lines and keeps that current line
+        # last (chat_history_rehydrate.blend_other_chats).
+        from scripts.chat_history_rehydrate import blend_history_with_other_chats
+
+        effective_messages = await blend_history_with_other_chats(
+            effective_messages,
+            session_id=session_id,
+            max_turns=context_turns,
+            max_age_hours=float(getattr(settings, "HUB_HISTORY_REHYDRATE_MAX_AGE_HOURS", 48.0)),
+            enabled=bool(getattr(settings, "HUB_HISTORY_ALL_CHATS_ENABLED", False)),
+            correlation_id=corr_id,
+        )
         continuity_messages = build_continuity_messages(
             history=effective_messages,
             latest_user_prompt=user_prompt,
@@ -3345,13 +3315,18 @@ async def handle_chat_request(
             correlation_id=corr_id,
             session_id=session_id,
             user_message=user_prompt,
-            payload=payload,
+            # Asked for in the X-Orion-No-Write header alone, it counts for the turn as well.
+            payload={**payload, "no_write": True} if no_write else payload,
             continuity_messages=continuity_messages,
             harness_rpc_bus=rpc_bus or bus,
             harness_step_relay=harness_step_relay,
             # A relayed external social-room message is a third party, not Juniper.
             utterance_origin=None if is_third_party_room(payload) else "juniper",
             client_meta=client_meta,
+            user_sent_at=user_sent_at,
+            # Orion's sandbox reaches /api/chat from a Docker network: never her browser (issue #4932).
+            caller_outside_docker=http_request is not None and not is_docker_network_caller(
+                getattr(getattr(http_request, "client", None), "host", None)),
         )
         final_frame = frames[-1] if frames else {
             "type": "turn_error",
@@ -3458,6 +3433,20 @@ async def handle_chat_request(
         session_id=session_id,
         user_messages=user_messages,
         max_turns=context_turns,
+    )
+    # Same blend as the unified HTTP branch above. On this legacy path the
+    # other_chat mark is dropped by build_continuity_messages (keep_timestamps
+    # False feeds CortexChatRequest.messages, a list[LLMMessage] that forbids
+    # unknown keys) -- the lines still merge in time order.
+    from scripts.chat_history_rehydrate import blend_history_with_other_chats
+
+    effective_messages = await blend_history_with_other_chats(
+        effective_messages,
+        session_id=session_id,
+        max_turns=context_turns,
+        max_age_hours=float(getattr(settings, "HUB_HISTORY_REHYDRATE_MAX_AGE_HOURS", 48.0)),
+        enabled=bool(getattr(settings, "HUB_HISTORY_ALL_CHATS_ENABLED", False)),
+        correlation_id=corr_id,
     )
     continuity_messages = build_continuity_messages(
         history=effective_messages,
@@ -3779,7 +3768,14 @@ async def api_chat(
     Main LLM chat endpoint.
     Delegates to Cortex Gateway via Bus RPC.
     """
+    from .docker_caller_guard import refuse_docker_network_caller
     from .main import bus, cortex_client
+
+    received_at = datetime.now(timezone.utc).isoformat()
+    # Direct skill dispatch (Skill Runner or a single verb) can change containers (prune, bring-up).
+    # Never for a caller inside a Docker network (spec 2026-12-03 A1). Ordinary chat stays open.
+    if _normalize_bool(payload.get("skill_runner_origin"), default=False) or payload.get("verbs"):
+        refuse_docker_network_caller(request)
     if not bus or not cortex_client:
         raise RuntimeError("OrionBus/Client not initialized.")
 
@@ -3791,7 +3787,7 @@ async def api_chat(
 
     # Core chat handling
     result = await handle_chat_request(
-        cortex_client, payload, session_id, http_request=request, no_write=no_write
+        cortex_client, payload, session_id, http_request=request, no_write=no_write, user_sent_at=received_at
     )
 
     # ─────────────────────────────────────────────
@@ -3851,6 +3847,7 @@ async def api_chat(
                         speaker=payload.get("user_id") or "user",
                         tags=[result.get("mode", "brain")],
                         client_meta=social_meta or None,
+                        timestamp=received_at,
                     )
                 )
             envelopes.append(
@@ -4157,35 +4154,45 @@ def _serialize_slice(result) -> Dict[str, Any]:
     }
 
 
+# Contradictions are out of what the substrate graph represents, by choice (#3544):
+# nothing produces them and the durable store refuses the kind. Say so instead of
+# returning an empty slice that reads as "no contradictions".
+_CONTRADICTIONS_UNAVAILABLE: Dict[str, Any] = {
+    "available": False,
+    "reason": "the substrate graph does not represent contradictions (#3544); "
+    "falkor_codec.DURABLE_NODE_KINDS excludes the kind and nothing produces it",
+}
+
+
 def _graphdb_overview_payload(*, limit: int = 10) -> Dict[str, Any]:
     hotspot = SUBSTRATE_SEMANTIC_STORE.query_hotspot_region(limit_nodes=limit, limit_edges=max(20, limit * 2))
-    contradiction = SUBSTRATE_SEMANTIC_STORE.query_contradiction_region(limit_nodes=limit, limit_edges=max(20, limit * 2))
     concept = SUBSTRATE_SEMANTIC_STORE.query_concept_region(limit_nodes=limit, limit_edges=max(20, limit * 2))
 
     source_kind = hotspot.source_kind
-    degraded = bool(hotspot.degraded or contradiction.degraded or concept.degraded)
-    error = hotspot.error or contradiction.error or concept.error
+    degraded = bool(hotspot.degraded or concept.degraded)
+    error = hotspot.error or concept.error
 
     return {
         "source": {
             **_source_meta(kind=source_kind, degraded=degraded, limit=limit, error=error),
             "query_kind": "overview",
             "semantic_backend": store_type_name(SUBSTRATE_SEMANTIC_STORE),
-            "truncated": bool(hotspot.truncated or contradiction.truncated or concept.truncated),
+            "truncated": bool(hotspot.truncated or concept.truncated),
         },
         "data": {
             "coherence": None,
             "identity_conflict": None,
             "goal_pressure": None,
             "concept_drift": None,
-            "contradiction_count": len(contradiction.slice.nodes),
+            # None, not 0: the substrate graph does not represent contradictions (#3544).
+            "contradiction_count": None,
             "top_hotspots": [node.model_dump(mode="json") for node in hotspot.slice.nodes[:limit]],
             "top_tensions": [node.model_dump(mode="json") for node in hotspot.slice.nodes if node.node_kind == "tension"][:limit],
             "top_stabilizers": [node.model_dump(mode="json") for node in concept.slice.nodes[:limit]],
             "metacog_brief": None,
             "regions": {
                 "hotspot": _serialize_slice(hotspot),
-                "contradiction": _serialize_slice(contradiction),
+                "contradiction": _CONTRADICTIONS_UNAVAILABLE,
                 "concept": _serialize_slice(concept),
             },
         },
@@ -4194,22 +4201,22 @@ def _graphdb_overview_payload(*, limit: int = 10) -> Dict[str, Any]:
 
 def _graphdb_hotspots_payload(*, limit: int = 20) -> Dict[str, Any]:
     hotspot = SUBSTRATE_SEMANTIC_STORE.query_hotspot_region(limit_nodes=limit, limit_edges=max(40, limit * 2))
-    contradiction = SUBSTRATE_SEMANTIC_STORE.query_contradiction_region(limit_nodes=limit, limit_edges=max(40, limit * 2))
     concept = SUBSTRATE_SEMANTIC_STORE.query_concept_region(limit_nodes=limit, limit_edges=max(40, limit * 2))
+    parts = [hotspot, concept]
 
-    degraded = bool(hotspot.degraded or contradiction.degraded or concept.degraded)
-    error = hotspot.error or contradiction.error or concept.error
+    degraded = any(r.degraded for r in parts)
+    error = next((r.error for r in parts if r.error), None)
 
     return {
         "source": {
             **_source_meta(kind=hotspot.source_kind, degraded=degraded, limit=limit, error=error),
             "query_kind": "hotspots",
             "semantic_backend": store_type_name(SUBSTRATE_SEMANTIC_STORE),
-            "truncated": bool(hotspot.truncated or contradiction.truncated or concept.truncated),
+            "truncated": any(r.truncated for r in parts),
         },
         "data": {
             "active_regions": _serialize_slice(hotspot),
-            "contradiction_hotspots": _serialize_slice(contradiction),
+            "contradiction_hotspots": _CONTRADICTIONS_UNAVAILABLE,
             "pressure_hotspots": _serialize_slice(hotspot),
             "drift_hotspots": _serialize_slice(concept),
         },
@@ -4268,7 +4275,7 @@ def _causal_geometry_row_to_dict(row: Any) -> Dict[str, Any]:
 
 
 async def _causal_geometry_snapshot_payload() -> Dict[str, Any]:
-    """Latest CausalGeometrySnapshotV1 read live from Postgres, or a gracefully-degraded stub.
+    """Latest CausalGeometrySnapshotV2 (or leftover V1 jsonb) read live from Postgres, or a gracefully-degraded stub.
 
     Reads from the `causal_geometry_snapshots` table that orion-field-digester persists into
     (one row per measurement cycle). This must never 500; on any failure it reports
@@ -4394,6 +4401,59 @@ async def _causal_geometry_history_payload(*, limit: int = 20) -> Dict[str, Any]
         "source": _source_meta(kind="postgres", degraded=False, limit=limit, error=None),
         "data": data,
     }
+
+
+# Causal geometry Layer 2 (Patch 4, issue #3291): hourly whole-body structure rows written by
+# orion-sql-writer from orion:causal_geometry:structure. Column list shared with the writer.
+from orion.schemas.causal_geometry import WHOLE_BODY_STRUCTURE_SQL_COLUMNS as _WBS_COLUMN_TUPLE
+
+_WBS_COLUMNS = ", ".join(_WBS_COLUMN_TUPLE)
+
+
+def _structure_row_to_dict(row: Any) -> Dict[str, Any]:
+    def ts(v: Any) -> Optional[str]:
+        return v.isoformat() if v is not None else None
+
+    return {
+        "structure_id": row["structure_id"],
+        "generated_at": ts(row["generated_at"]),
+        "window_start": ts(row["window_start"]),
+        "window_end": ts(row["window_end"]),
+        "span_start": ts(row["span_start"]),
+        "insufficient_data": row["insufficient_data"],
+        "body_coupling": _causal_geometry_parse_jsonb(row["body_coupling"]),
+        "body_mind_coupling": _causal_geometry_parse_jsonb(row["body_mind_coupling"]),
+        "source_row_counts": _causal_geometry_parse_jsonb(row["source_row_counts"]),
+        "notes": _causal_geometry_parse_jsonb(row["notes"]),
+    }
+
+
+async def _causal_geometry_structure_payload(*, limit: int = 48) -> Dict[str, Any]:
+    """Newest `limit` hourly Layer 2 rows. An empty table is an honest empty list, not degraded."""
+    from .main import app
+
+    pool = getattr(app.state, "memory_pg_pool", None)
+    if pool is None:
+        return {
+            "source": _source_meta(kind="unavailable", degraded=True, limit=limit, error="memory_pg_pool_unavailable"),
+            "data": [],
+        }
+    try:
+        async with pool.acquire() as conn:
+            rows = await conn.fetch(
+                f"SELECT {_WBS_COLUMNS} FROM whole_body_structure_hourly ORDER BY window_end DESC LIMIT $1",
+                limit,
+            )
+        data = [_structure_row_to_dict(row) for row in rows]
+    except Exception as exc:  # noqa: BLE001 - must degrade gracefully, never 500
+        if _CausalGeometryUndefinedTableError is not None and isinstance(exc, _CausalGeometryUndefinedTableError):
+            logger.warning("causal_geometry_structure_table_missing error=%s", exc)
+            error = "whole_body_structure_hourly table does not exist yet"
+        else:
+            logger.warning("causal_geometry_structure_query_failed error=%s", exc)
+            error = str(exc)
+        return {"source": _source_meta(kind="unavailable", degraded=True, limit=limit, error=error), "data": []}
+    return {"source": _source_meta(kind="postgres", degraded=False, limit=limit, error=None), "data": data}
 
 
 def _causal_geometry_proposals_payload(*, limit: int = 50) -> Dict[str, Any]:
@@ -6615,8 +6675,15 @@ async def api_signals_active() -> Dict[str, Any]:
 
     cache = getattr(hub_main, "signals_inspect_cache", None)
     if cache is None or not cache.enabled:
-        return {"as_of": datetime.now(timezone.utc).isoformat(), "signals": {}, "layers": {}}
+        return {
+            "as_of": datetime.now(timezone.utc).isoformat(),
+            "cache_status": "unavailable" if cache is None else "disabled",
+            "window_sec": getattr(cache, "window_sec", None),
+            "signals": {},
+            "layers": {},
+        }
     body = await cache.get_active()
+    body["cache_status"] = "running"
     signals = body.get("signals") if isinstance(body.get("signals"), dict) else {}
     body["layers"] = {oid: organ_layer(oid) for oid in signals}
     return body
@@ -6657,18 +6724,19 @@ async def api_signals_correlation(correlation_id: str) -> Dict[str, Any]:
     from scripts.correlation_chain_fallback import correlation_chain_from_cognition_trace
 
     cache = getattr(hub_main, "signals_inspect_cache", None)
-    if cache is None or not cache.enabled:
+    ctc = getattr(hub_main, "cognition_trace_cache", None)
+    signals_ready = cache is not None and cache.enabled
+    cognition_ready = ctc is not None and ctc.enabled
+    if not signals_ready and not cognition_ready:
         raise HTTPException(status_code=503, detail="signals_inspect_cache_disabled")
-    body = await cache.get_correlation(correlation_id)
-    if body is None:
-        ctc = getattr(hub_main, "cognition_trace_cache", None)
-        if ctc is not None and ctc.enabled:
-            trace = await ctc.get_redacted(correlation_id)
-            if trace is not None:
-                try:
-                    body = correlation_chain_from_cognition_trace(trace)
-                except ValueError:
-                    body = None
+    body = await cache.get_correlation(correlation_id) if signals_ready else None
+    if body is None and cognition_ready:
+        trace = await ctc.get_redacted(correlation_id)
+        if trace is not None:
+            try:
+                body = correlation_chain_from_cognition_trace(trace)
+            except ValueError:
+                body = None
     if body is None:
         raise HTTPException(status_code=404, detail="correlation_not_cached")
     return body
@@ -6686,7 +6754,33 @@ async def api_cognition_trace(correlation_id: str) -> Dict[str, Any]:
     body = await cache.get_debug(correlation_id) if debug else await cache.get_redacted(correlation_id)
     if body is None:
         raise HTTPException(status_code=404, detail="cognition_trace_not_cached")
+    url = _cognition_trace_grafana_url(body)
+    if url:
+        body = {**body, "grafana_explore_trace_url": url}
     return body
+
+
+def _cognition_trace_grafana_url(body: Dict[str, Any]) -> str | None:
+    """Explore link for this turn. Empty when the base URL or the trace id is missing.
+
+    Uses the strict id check. Thirty-two zeros are not a trace. The older
+    observability route still uses the looser Hub check.
+    """
+    tid = valid_trace_id(body.get("otel_trace_id"))
+    if not tid:
+        meta = body.get("metadata")
+        tid = valid_trace_id(meta.get("otel_trace_id")) if isinstance(meta, dict) else None
+    if not tid:
+        return None
+    base = str(settings.HUB_OTEL_GRAFANA_BASE_URL or "").strip()
+    if not base:
+        return None
+    return build_grafana_tempo_trace_explore_url(
+        grafana_base_url=base,
+        trace_id=tid,
+        datasource_uid=str(settings.HUB_OTEL_GRAFANA_DATASOURCE_UID or "tempo"),
+        grafana_org_id=int(settings.HUB_OTEL_GRAFANA_ORG_ID or 1),
+    )
 
 
 @router.get("/api/observability/grafana-tempo-trace/{trace_id}")
@@ -6855,7 +6949,7 @@ def api_substrate_review_runtime_smoke_check(request: SubstrateReviewSmokeCheckR
 
 @router.get("/api/causal-geometry/snapshot")
 async def api_causal_geometry_snapshot() -> Dict[str, Any]:
-    """Latest CausalGeometrySnapshotV1. Degrades gracefully (never 500) if no live source exists."""
+    """Latest CausalGeometrySnapshotV2 (V1 jsonb still readable). Degrades gracefully (never 500) if no live source exists."""
     return await _causal_geometry_snapshot_payload()
 
 
@@ -6863,6 +6957,12 @@ async def api_causal_geometry_snapshot() -> Dict[str, Any]:
 async def api_causal_geometry_history(limit: int = Query(default=20, ge=1, le=200)) -> Dict[str, Any]:
     """Bounded snapshot history. Degrades gracefully (never 500) if no live store exists."""
     return await _causal_geometry_history_payload(limit=limit)
+
+
+@router.get("/api/causal-geometry/structure")
+async def api_causal_geometry_structure(limit: int = Query(default=48, ge=1, le=720)) -> Dict[str, Any]:
+    """Hourly Layer 2 rows (whole_body_structure_hourly), newest first. Never 500s."""
+    return await _causal_geometry_structure_payload(limit=limit)
 
 
 @router.get("/api/causal-geometry/proposals")

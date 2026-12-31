@@ -78,3 +78,91 @@ def test_cognition_trace_cache_api_redacted_default() -> None:
     assert body["metadata"]["repair_pressure_contract"]["mode"] == "concrete_bias"
     assert body["metadata"]["substrate_effect_attached"] is True
     assert body["steps"][0]["error_present"] is False
+
+
+def test_cache_stores_otel_trace_id_from_metadata() -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from orion.schemas.telemetry.cognition_trace import CognitionTracePayload
+
+    cache = CognitionTraceCache(
+        enabled=True,
+        subscribe_channel="orion:cognition:trace",
+        max_entries=10,
+        ttl_sec=300.0,
+        api_debug=False,
+    )
+    tid = "ab" * 16
+    trace = CognitionTracePayload(
+        correlation_id="corr-9",
+        mode="brain",
+        verb="chat_general",
+        metadata={"otel_trace_id": tid.upper(), "kept": True},
+    )
+
+    class _Bus:
+        class codec:
+            @staticmethod
+            def decode(_raw):
+                return SimpleNamespace(
+                    ok=True,
+                    envelope=SimpleNamespace(
+                        kind="cognition.trace",
+                        correlation_id="corr-9",
+                        payload=trace.model_dump(mode="json"),
+                    ),
+                )
+
+    cache._bus = _Bus()
+
+    async def _run():
+        await cache._handle_message({"type": "message", "data": b"1"})
+        return await cache.get_redacted("corr-9")
+
+    body = asyncio.run(_run())
+    assert body["otel_trace_id"] == tid
+    assert body["metadata"]["kept"] is True
+
+
+def test_cache_drops_an_invalid_otel_trace_id() -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from orion.schemas.telemetry.cognition_trace import CognitionTracePayload
+
+    cache = CognitionTraceCache(
+        enabled=True,
+        subscribe_channel="orion:cognition:trace",
+        max_entries=10,
+        ttl_sec=300.0,
+        api_debug=False,
+    )
+    trace = CognitionTracePayload(
+        correlation_id="corr-bad",
+        mode="brain",
+        verb="chat_general",
+        metadata={"otel_trace_id": "nope"},
+    )
+
+    class _Bus:
+        class codec:
+            @staticmethod
+            def decode(_raw):
+                return SimpleNamespace(
+                    ok=True,
+                    envelope=SimpleNamespace(
+                        kind="cognition.trace",
+                        correlation_id="corr-bad",
+                        payload=trace.model_dump(mode="json"),
+                    ),
+                )
+
+    cache._bus = _Bus()
+
+    async def _run():
+        await cache._handle_message({"type": "message", "data": b"1"})
+        return await cache.get_redacted("corr-bad")
+
+    body = asyncio.run(_run())
+    assert body["otel_trace_id"] is None

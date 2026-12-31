@@ -27,7 +27,11 @@ from orion.gpu_pool.client import (
 )
 from orion.gpu_pool.config import PoolConfig, load_pool_config
 from orion.schemas.gpu_pool import GpuLeaseRefV1, GpuLeaseReplyV1
-from orion.schemas.gpu_pool import URGENT_PREEMPT as URGENT_PREEMPT  # re-exported for the graphs
+from orion.schemas.gpu_pool import (  # re-exported for the graphs
+    BACKGROUND_MAX_HOLD as BACKGROUND_MAX_HOLD,
+    BODY_SESSION as BODY_SESSION,
+    URGENT_PREEMPT as URGENT_PREEMPT,
+)
 
 # What a checkpointed ``state["lease"]`` holds once the pool granted the run: the GpuLeaseRefV1
 # fields. A pre-cutover checkpoint may still carry a legacy ResourceLeaseV1 dict (lane,
@@ -40,6 +44,7 @@ HELD = frozenset({"granted", "recall"})
 WAITING = frozenset({"queued", "backlogged"})
 # URGENT_PREEMPT (imported above): the reason on a queued reply for a hold the pool paused for an
 # urgent run. It went back in line in its original place; the node replays, not a failed attempt.
+# BODY_SESSION: the same shape, for a hold that stepped aside for a live car session. Not urgent.
 
 
 # --- Which pool refusals end a run, and which only mean "the pool cannot answer right now" ------
@@ -105,6 +110,15 @@ def refusal_is_terminal(cfg: PoolConfig, reason: str, work_class: str) -> bool:
 class UnknownRoute(ValueError):
     """The run names a route the pool does not know: it can never be placed, so the run fails
     with that reason instead of waiting forever (the gateway refuses such a route the same way)."""
+
+
+# The ``lease`` of a granted run that holds no GPU (admission.lease_scope "call", chat.orion_turn): each of its model
+# calls asks the pool itself. It is truthy, so a restarted driver still sees that a turn was running, and never a hold ref.
+NO_HOLD = {"lease_scope": "call"}
+
+
+def takes_no_hold(state: dict[str, Any]) -> bool:
+    return (state.get("admission") or {}).get("lease_scope") == "call"
 
 
 def is_hold_ref(value: Any) -> bool:

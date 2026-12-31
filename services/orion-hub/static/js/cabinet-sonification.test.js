@@ -87,4 +87,48 @@ test('stop during asynchronous resume cannot re-arm', async () => {
   const start = instrument.listen(); instrument.stop(); finish(); await start;
   assert.equal(instrument.armed, false); assert.equal(instrument.timer, null);
 });
+test('audible certifies sound, not intent: suspended context and all-muted are silent', async () => {
+  // Review Q6: the pill's emerald state must mean "sound is leaving a device now".
+  const instrument = new Instrument({contextFactory: () => fakeContext(), now: () => now});
+  assert.equal(instrument.audible, false); // not armed at all
+  instrument.receive(payload());
+  await instrument.listen();
+  assert.equal(instrument.armed, true);
+  assert.equal(instrument.audible, true); // running context, an unmuted voice
+  for (const v of approved.voices) instrument.mute(v.voice, true);
+  instrument.tick();
+  assert.equal(instrument.armed, true);   // still armed...
+  assert.equal(instrument.audible, false); // ...but every voice muted: silent, not playing
+  instrument.mute(approved.voices[0].voice, false);
+  instrument.tick();
+  assert.equal(instrument.audible, true);
+  const suspended = fakeContext(); suspended.state = 'suspended';
+  const s2 = new Instrument({contextFactory: () => suspended, now: () => now});
+  s2.receive(payload()); await s2.listen(); // resume() no-ops; state stays suspended
+  assert.equal(s2.armed, false); assert.equal(s2.audible, false);
+  instrument.stop(); // clear the 25 ms tick interval so node:test can exit
+});
+test('a history buffer that finishes sets finished so an arming watcher stands down', async () => {
+  // Review Q2/Q4 follow-through: finish is a natural stop, not a dropout to re-arm.
+  const instrument = new Instrument({contextFactory: () => fakeContext(), now: () => now});
+  instrument.setMode('history');
+  instrument.receiveHistory({window: '24h', series: {}}, now); // empty -> history null
+  assert.equal(instrument.finished, false);
+  // Drive the flag the way tick() does at DURATION_SEC, then confirm stop clears armed.
+  instrument.finished = true;
+  instrument.stop('History complete — Replay to restart');
+  assert.equal(instrument.armed, false);
+  assert.equal(instrument.finished, true); // survives stop: the watcher must see it
+  // A history listen with no buffer refuses early and leaves finished set; a Listen
+  // that actually arms clears it (cabinet-sonification.js listen() line).
+  await instrument.listen();
+  assert.equal(instrument.armed, false);
+  assert.equal(instrument.finished, true);
+  instrument.setMode('live');
+  instrument.receive(payload());
+  await instrument.listen();
+  assert.equal(instrument.armed, true);
+  assert.equal(instrument.finished, false);
+  instrument.stop(); // clear the tick interval so node:test can exit
+});
 module.exports = {payload, approved};

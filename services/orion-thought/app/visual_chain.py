@@ -16,8 +16,9 @@ fixed seed prompt for the very first run), not a fabricated stand-in for the
 context-seeding that patch did not own.
 
 Patch 3 (shipped 2026-08-26): real context-seeding. `build_visual_prompt` now
-also takes `context_text` -- the text reverie chain's own most recent, real
-(non-hollow) narration (`store.load_latest_reverie_interpretation`), a
+also takes `context_text` -- since 2026-11-24 the newest accepted reverie
+question (`store.load_latest_reverie_question_context`; the narrated-thought
+seed it replaced was retired with the narration chain), a
 deliberately narrow first slice of the design doc's full "recent activity /
 chat / dream" list (§1): already-summarized content that already reaches the
 same Hub Reverie tab this feeds, so no new privacy surface (see that store
@@ -164,8 +165,7 @@ chain's ladder — there is no coalition/pressure signal to climb here.
 
 Single-flight, no backlog (design doc §4): achieved structurally by
 `run_visual_chain_worker`'s own sequential loop (run, then sleep, then run
-again -- the same shape `chain.py`'s `run_reverie_chain_worker` and
-`reverie.py`'s `run_reverie_worker` already use), not by a persisted
+again -- the same shape `reverie.py`'s `run_reverie_worker` already uses), not by a persisted
 `running_since` marker. A trigger literally cannot exist while a run is in
 flight, since there is no separate scheduler event outside this loop. On top
 of that structural guarantee, `run_visual_chain_once` also holds a
@@ -244,7 +244,7 @@ from .store import (
     acknowledge_visual_production,
     load_episode_memory_seed,
     load_latest_memory_crystallization,
-    load_latest_reverie_interpretation,
+    load_latest_reverie_question_context,
     load_latest_self_study_reflection,
     load_latest_visual_chain_continuity_state,
     persist_reverie_visual_chain,
@@ -487,6 +487,7 @@ def build_visual_interpretation_plan_request(
     source_text: str,
     prior_description: str | None,
     correlation_id: str,
+    orion_now: str = "",
 ) -> PlanExecutionRequest:
     """Plan request for the `visual_context_interpret` verb (Patch 8, module
     docstring). Always plain `metacog`, never `metacog_background` -- see
@@ -509,6 +510,9 @@ def build_visual_interpretation_plan_request(
             "source_label": source_label,
             "source_text": source_text,
             "prior_description": (prior_description or "").strip() or None,
+            # Integration patch 7b: the painting's now, rendered (app/temporal_self_cue.py render_now_block),
+            # or None when this run read none. The template shows it with its [experience:<id>] tags.
+            "orion_now": (orion_now or "").strip() or None,
             "options": _METACOG_LLM_LANE_OPTIONS,
         },
     )
@@ -523,6 +527,7 @@ async def interpret_context_for_visual(
     prior_description: str | None,
     correlation_id: str,
     timeout_sec: float,
+    orion_now: str = "",
 ) -> str | None:
     """Turn the selected context-seed clause into a concrete visual metaphor
     via one metacog-routed cortex-exec call (Patch 8, module docstring).
@@ -541,6 +546,7 @@ async def interpret_context_for_visual(
         source_text=slot_text,
         prior_description=prior_description,
         correlation_id=correlation_id,
+        orion_now=orion_now,
     )
     try:
         exec_result = await client.execute_plan(
@@ -967,6 +973,10 @@ class VisualPlan:
     memory_text: str | None
     memory_source_kind: str | None
     context_selection: VisualContextSelectionV1 | None
+    # Integration patch 7b: the now this run's interpret call was shown (its experience_shown id) and the
+    # shown ids the call cited. None/None: no now was read (off, unavailable, no interpret call this run).
+    now_shown_id: str | None = None
+    now_cites: list[str] | None = None
 
     def chain_fields(self) -> dict[str, Any]:
         """The plan keys every chain row that reached a prompt records in chain_json."""
@@ -981,6 +991,8 @@ class VisualPlan:
             "context_slot_interpreted": self.context_slot_interpreted,
             "continuity_streak": self.continuity_streak,
             "continuity_reset": self.continuity_reset,
+            "now_shown_id": self.now_shown_id,
+            "now_cites": list(self.now_cites or []),
         }
 
     def to_json(self) -> dict[str, Any]:
@@ -1030,7 +1042,7 @@ async def compute_visual_plan(
     ) = await asyncio.gather(
         asyncio.to_thread(load_latest_visual_chain_continuity_state, with_identity=True),
         asyncio.to_thread(
-            load_latest_reverie_interpretation,
+            load_latest_reverie_question_context,
             char_limit=settings.reverie_context_char_limit,
             max_age_sec=settings.reverie_context_max_age_sec,
         ),
@@ -1116,7 +1128,16 @@ async def compute_visual_plan(
     # gets context_slot_text unchanged, exactly Patch 7's behavior, so a metacog outage
     # degrades this run's imagery, never breaks the chain.
     context_slot_interpreted: str | None = None
+    now_shown_id: str | None = None
+    now_cites: list[str] | None = None
     if context_slot_used and context_slot_text and settings.visual_chain_interpretation_enabled:
+        # Integration patch 7b: the interpret call is the painting's one model step, so it is the one place
+        # the now is shown. Read only when that call runs; closed only when it answered (the reverie's rule).
+        from . import temporal_self_cue as cue
+
+        now_read = await cue.read_painting_now(f"visual_run:{chain_id}", correlation_id=chain_id)
+        now_view = now_read.now if now_read.ok else None
+        orion_now = cue.render_now_block(now_view) if now_view is not None else ""
         context_slot_interpreted = await interpret_context_for_visual(
             bus,
             cortex_client=cortex_client,
@@ -1125,7 +1146,18 @@ async def compute_visual_plan(
             prior_description=effective_prior,
             correlation_id=chain_id,
             timeout_sec=settings.visual_chain_interpretation_timeout_sec,
+            orion_now=orion_now,
         )
+        if context_slot_interpreted is not None:
+            # Tags never reach the diffusion prompt (77-token budget). A sentence that was only tags is none: the
+            # raw slot text is painted, so nothing shown shaped the picture and no cite is kept.
+            shown = [i.event_id for i in now_view.items] if now_view is not None else []
+            context_slot_interpreted, cites = cue.painting_cites(context_slot_interpreted, shown)
+            context_slot_interpreted = context_slot_interpreted or None
+            if now_view is not None:
+                # Kept on the plan, NOT posted here: the caller posts once this plan is the one that will be
+                # painted (close_plan_now; the durable prepare only after its own freeze won).
+                now_shown_id, now_cites = now_view.shown_id, (cites if context_slot_interpreted else [])
     prompt = build_visual_prompt(
         effective_prior, context_slot_used, context_slot_interpreted or context_slot_text
     )
@@ -1145,7 +1177,20 @@ async def compute_visual_plan(
         memory_text=memory_text,
         memory_source_kind=memory_source_kind if memory_text else None,
         context_selection=context_selection,
+        now_shown_id=now_shown_id,
+        now_cites=now_cites,
     )
+
+
+async def close_plan_now(plan: VisualPlan, chain_id: str, *, act_id: str | None = None) -> None:
+    """Integration patch 7b: post the plan's cites (possibly none) against the now its interpret call was shown,
+    which closes that read. Call only for the plan that will be painted. No now on the plan: nothing. Never raises."""
+    if not plan.now_shown_id:
+        return
+    from . import temporal_self_cue as cue
+
+    await cue.close_painting_now(plan.now_shown_id, list(plan.now_cites or []), chain_id, correlation_id=chain_id,
+                                 act_id=act_id)
 
 
 # The lease every generate takes (gpu_pool.yaml class `diffusion`): attached under the run's hold, or its own.
@@ -1269,25 +1314,33 @@ def build_resource_deferred_chain(
 def build_production_chain(
     chain_id: str, plan: VisualPlan, *, artifact_sha256: str, description: str | None,
     thermal_gate: dict | None, run_request: dict | None, now_fn: Any = _now,
+    asked_turn: str | None = None,
 ) -> ReverieVisualChainV1:
     # Only advance continuity on a real, non-empty description -- a failed
     # re-observation forwards `continuity_fallback` (the previous
     # prior_description unchanged on a normal run, or None on a reset run
     # -- see compute_visual_plan) rather than propagating a stale value on a
     # reset run or losing continuity entirely on a normal one.
+    # An asked picture keeps the caption in `description` and does not become
+    # the next clock prompt: prior_description stays empty, and chain_json
+    # marks asked_turn so the continuity reader and last-success query skip it.
+    chain_json = {
+        **plan.chain_fields(),
+        "thermal_gate": thermal_gate, "run_request": run_request,
+        "artifact_sha256": artifact_sha256,
+        "production_receipt": None,
+        "description": description,
+    }
+    if asked_turn:
+        chain_json["asked_turn"] = True
+        chain_json["turn_correlation_id"] = asked_turn
     return ReverieVisualChainV1(
         chain_id=chain_id,
         created_at=now_fn(),
         terminal_reason="max_steps",
         context_selection=plan.context_selection,
-        prior_description=description or plan.continuity_fallback,
-        chain_json={
-            **plan.chain_fields(),
-            "thermal_gate": thermal_gate, "run_request": run_request,
-            "artifact_sha256": artifact_sha256,
-            "production_receipt": None,
-            "description": description,
-        },
+        prior_description=None if asked_turn else (description or plan.continuity_fallback),
+        chain_json=chain_json,
     )
 
 
@@ -1400,6 +1453,7 @@ async def _run_visual_chain_body(
     chain_id = attempt_id or str(uuid4())
     _visual_chain_body_chain_id = chain_id
     plan = await compute_visual_plan(bus, chain_id=chain_id, cortex_client=cortex_client)
+    await close_plan_now(plan, chain_id)
 
     async def _generation_failed(error: BaseException) -> ReverieVisualChainV1:
         logger.warning("visual chain generation failed chain=%s err=%s", chain_id, error)
@@ -1411,6 +1465,7 @@ async def _run_visual_chain_body(
         return chain
 
     try:
+        # This run-once route opens no act (acts open in visual_steps.py), so the chain id is the lease's turn.
         png_bytes = await generate_visual_bytes(plan.prompt, correlation_id=chain_id, bus=bus)
     except DiffusionResourceDeferred as exc:
         chain = build_resource_deferred_chain(

@@ -213,6 +213,9 @@ select coalesce(json_agg(r order by r.day), '[]'::json) from (
          count(*) filter (where event = 'granted') as granted
   from gpu_pool_events
   where priority = 'background' and generated_at >= timestamptz '{start}' and generated_at < timestamptz '{end}'
+    -- not a call made inside a hold (they read background since #4217; orion/gpu_pool/priority_ceiling.py)
+    and not exists (select 1 from gpu_pool_events ha where ha.lease_id = gpu_pool_events.lease_id
+                     and ha.event = 'admitted' and ha.detail->>'hold_lease_id' is not null)
   group by 1
 ) r;"""
 

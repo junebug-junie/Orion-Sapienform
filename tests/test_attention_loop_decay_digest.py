@@ -16,14 +16,7 @@ import attention_loop_decay_digest as digest  # noqa: E402
 
 
 def test_select_traces_sql_is_scoped_to_chat_only():
-    # Regression (code review, 2nd pass): substrate_reverie_refractory -- the
-    # table a decay-driven suppression lands in -- is ALSO read by
-    # services/orion-thought/app/chain.py::theme_key_for()/is_suppressed() to
-    # gate real reverie-chain reignition (deliberate pre-existing design, not
-    # something this digest gets to override). Auto-decaying a chronic_pressure
-    # (reverie-scope) loop would silently suppress real cognition, exactly the
-    # false-closure-of-live-pressure failure this whole feature-arc exists to
-    # prevent. This digest must only ever touch scope='chat' rows.
+    # Reverie-scope rows are standing system pressure: "nobody engaged" does not mean it is over.
     assert "scope = 'chat'" in digest._SELECT_TRACES_SQL
 
 
@@ -98,7 +91,7 @@ async def test_dry_run_reports_but_writes_nothing():
 
 
 @pytest.mark.asyncio
-async def test_live_run_writes_outcome_and_refractory():
+async def test_live_run_writes_only_the_outcome():
     now = datetime.now(timezone.utc)
     conn = FakeConn(trace_rows=_rows("loop-a", [now - timedelta(hours=48)]), verdict_rows=[])
     with patch("asyncpg.connect", new=AsyncMock(return_value=conn)):
@@ -106,15 +99,12 @@ async def test_live_run_writes_outcome_and_refractory():
             "postgresql://fake/db", now=now, min_silence=timedelta(hours=24), dry_run=False
         )
     assert len(report.decayed) == 1
-    assert len(conn.executed) == 2  # one outcome insert + one refractory upsert
+    assert len(conn.executed) == 1  # the label, and no suppression row (its reader is gone)
     outcome_sql, outcome_args = conn.executed[0]
     assert "attention_loop_outcome" in outcome_sql
     assert "decayed_unattended" in outcome_sql
     assert "system:implicit_decay" in outcome_sql
     assert outcome_args[1] == "loop-a"  # loop_id positional arg
-    refractory_sql, refractory_args = conn.executed[1]
-    assert "substrate_reverie_refractory" in refractory_sql
-    assert refractory_args[0] == "loop-a"
 
 
 @pytest.mark.asyncio

@@ -272,7 +272,7 @@ def test_template_has_button_above_send_and_modal_and_assets():
     stack = re.search(r'<div id="sendStack"[^>]*>(.*?)</div>', html, re.S)
     assert stack, "the Send button lost its stack"
     inner = stack.group(1)
-    assert inner.index('id="orionAbilitiesButton"') < inner.index('id="sendButton"'), "Ask Orion must sit above Send"
+    assert inner.index('id="orionAbilitiesButton"') < inner.index('id="sendButton"'), "Ask Orion must come before Send"
     for needed in ('id="orionAbilitiesModalRoot"', 'role="dialog"', 'aria-modal="true"', 'id="orionAbilitiesSearch"',
                    'id="orionAbilitiesList"'):
         assert needed in html, needed

@@ -18,7 +18,6 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 NOW = datetime(2026, 10, 9, 12, 0, tzinfo=timezone.utc)
@@ -124,11 +123,7 @@ def run_broadcast() -> dict:
         _node("node:concept.calm", "calm concept", 0.01),
     ]
     out = {}
-    with patch(
-        "orion.substrate.attention_broadcast.load_terminal_verdict_loop_ids",
-        return_value=set(),
-    ):
-        frame = build_substrate_attention_frame(nodes=nodes, min_salience=0.05, now=NOW)
+    frame = build_substrate_attention_frame(nodes=nodes, min_salience=0.05, now=NOW)
     dumped = frame.model_dump(mode="json")
     out["mixed"] = dumped
     return out

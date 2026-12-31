@@ -531,13 +531,13 @@ def display_line(line: Any, rollup: Any) -> str:
         version = 1
     stored = str(line or "").strip()
     if version >= REGULARS_RULES_VERSION:
-        return stored
+        return _stored_with_parked_note(stored, r)
     if version >= LIVING_RANGE_RULES_VERSION or (
             version >= COUNT_RANGE_RULES_VERSION and not bare_living_counts(stored)):
         # Before v5 the line said "68 unnamed regulars": swap that clause in place, so the rest
         # of the stored line reads exactly as before.
         try:
-            return _fix_regulars_clause(stored, r)
+            return _stored_with_parked_note(_fix_regulars_clause(stored, r), r)
         except Exception:  # noqa: BLE001 -- malformed regulars: nothing, never the bare stored count
             return ""
     try:
@@ -727,6 +727,7 @@ def build_hour(inp: HourInputs, tz: ZoneInfo) -> dict[str, Any]:
         "period_start": p.start.isoformat(), "period_end": p.end.isoformat(), "label": period_label(p, tz),
         "tz": tz.key, "local": local_fields(p, tz), "complete": True,
         "kinds": kinds, "total": _totals(kinds), "excluded": excluded,
+        "parked_not_counted": _parked_sum(excluded),
         "peak_at_once": peaks,
         "named": named, "belongings": belongings, "individuals": individuals,
         "person_record": {"available": inp.persons is not None,
@@ -1067,6 +1068,7 @@ def build_parent(
         "complete": bool(complete),
         "covered_until": (min(covered_until, period.end) if covered_until else period.end).isoformat(),
         "kinds": kinds, "total": _totals(kinds), "excluded": excluded,
+        "parked_not_counted": _parked_sum(excluded),
         "peak_at_once": _max_peaks(rows),
         "named": named_out, "belongings": belongings_out, individuals_key: ind_out,
         "person_record": {"available": persons is not None},
@@ -1121,6 +1123,45 @@ def _parse(ts: str) -> datetime:
     return _utc(datetime.fromisoformat(ts))
 
 
+def parked_not_counted(rollup: Mapping[str, Any]) -> int:
+    """Sightings left out of the count because the subject was parked:
+    ``excluded.stationary`` plus ``excluded.parked_repeat``. Props and the
+    patio zone are other reasons and are not in this number."""
+    stored = rollup.get("parked_not_counted")
+    if isinstance(stored, int) and not isinstance(stored, bool):
+        return max(0, stored)
+    return _parked_sum(rollup.get("excluded") or {})  # a row from before the field existed
+
+
+def _parked_sum(excluded: Mapping[str, Any]) -> int:
+    n = 0
+    for key in ("stationary", "parked_repeat"):
+        try:
+            n += int(excluded.get(key) or 0)
+        except (TypeError, ValueError):
+            continue
+    return max(0, n)
+
+
+def _stored_with_parked_note(stored: str, rollup: Mapping[str, Any]) -> str:
+    """A line stored before the parked note existed (2026-11-15) gets it at read time, from
+    the row's own ``excluded`` tally. A line that already has it is returned unchanged."""
+    note = _parked_note(rollup).strip()
+    if not stored or not note or "not counted)" in stored:
+        return stored
+    # render_line gives no count for these, so it gives no note either.
+    if str((rollup.get("camera") or {}).get("status")) in ("down", "missing"):
+        return stored
+    return f"{stored} {note}."
+
+
+def _parked_note(rollup: Mapping[str, Any]) -> str:
+    """" (N parked sightings not counted)", or "" when there were none. Printed so
+    "nobody passed" beside a caption that names a vehicle is not a contradiction."""
+    n = parked_not_counted(rollup)
+    return f" ({n} parked sighting{'' if n == 1 else 's'} not counted)" if n else ""
+
+
 def render_line(rollup: Mapping[str, Any]) -> str:
     """One short plain-English line. Every number in it is a field of ``rollup``."""
     tz = ZoneInfo(str(rollup.get("tz") or "America/Denver"))
@@ -1164,6 +1205,7 @@ def render_line(rollup: Mapping[str, Any]) -> str:
         base = (rollup.get("baseline") or {}).get("mean_passings")
         if base is not None and cam.get("status") == "ok":
             body += f" (usual for this hour at most {_fmt_num(base)} passing{'' if base == 1 else 's'})"
+        body += _parked_note(rollup)
         if cam.get("status") == "partial":
             body += f". Camera up {up} of {expected} minutes"
         return f"{head}: {body}{unknown_note}."
@@ -1212,7 +1254,7 @@ def render_line(rollup: Mapping[str, Any]) -> str:
     base = (rollup.get("baseline") or {}).get("mean_passings")
     if base is not None:
         parts.append(f"usual {grain} at most {_fmt_num(base)} passing{'' if base == 1 else 's'}")
-    line = f"{head}: " + "; ".join(parts) + "."
+    line = f"{head}: " + "; ".join(parts) + _parked_note(rollup) + "."
     gaps = []
     for word, key in (("Camera down", "down_spans"), ("No record", "missing_spans")):
         spans = cam.get(key) or []
@@ -1259,7 +1301,7 @@ _NUM_RE = re.compile(r"\d+(?:\.\d+)?")
 _WORD_RE = re.compile(r"[a-z]+")
 
 
-def _strip_calendar(text: str) -> str:
+def strip_calendar(text: str) -> str:
     for rx in (_ISO_WEEK_RE, _ISO_RE, _TIME_RE, _DAY_MONTH_RE, _YEAR_RE):
         text = rx.sub(" ", text)
     return text
@@ -1286,7 +1328,7 @@ def allowed_numbers(facts: Any) -> set[float]:
             out.add(round(float(v), 1))
         elif isinstance(v, str):
             if key == "lines":
-                for m in _NUM_RE.findall(_strip_calendar(v)):
+                for m in _NUM_RE.findall(strip_calendar(v)):
                     out.add(round(float(m), 1))
         elif isinstance(v, Mapping):
             for k, x in v.items():
@@ -1327,7 +1369,7 @@ def unsupported_numbers(prose: str, facts: Any) -> list[str]:
     allowed = allowed_numbers(facts)
     times = allowed_times(facts)
     bad: list[str] = [t for t in sorted(_times(text)) if t not in times]
-    stripped = _strip_calendar(text)
+    stripped = strip_calendar(text)
     for m in _NUM_RE.findall(stripped):
         if round(float(m), 1) not in allowed:
             bad.append(m)
@@ -1343,7 +1385,7 @@ def unsupported_numbers(prose: str, facts: Any) -> list[str]:
 # people is refused even when the number is in the facts (it is the top of the range).
 _PEOPLE_NOUN = r"(?:people|persons?|passers-?by|pedestrians|walkers)"
 _COUNT_WORD = "|".join(sorted((w for w in _NUMBER_WORDS if w != "twice"), key=len, reverse=True))
-_BARE_PEOPLE_RE = re.compile(rf"\b(?:\d+|{_COUNT_WORD})\s+(?:[a-z-]+\s+)?{_PEOPLE_NOUN}\b", re.IGNORECASE)
+_BARE_PEOPLE_RE = re.compile(rf"\b(?:\d+|{_COUNT_WORD})\s+(?:(?!percent\b)[a-z-]+\s+)?{_PEOPLE_NOUN}\b", re.IGNORECASE)
 # A range word right before the number ("at most 79 people"), or the low end of a pair right
 # before it ("at least 5, at most 79 people", "between 5 and 79", "2 to 5 people"), or a range
 # word right after it ("79 people at most"). Anything further away belongs to another phrase.
@@ -1354,7 +1396,7 @@ _RANGE_AFTER_RE = re.compile(r"^\s*(?:at most|or fewer|or less|at the most)\b", 
 
 
 def _bare(regex: "re.Pattern[str]", prose: str) -> list[str]:
-    text = _strip_calendar(prose or "")
+    text = strip_calendar(prose or "")
     out: list[str] = []
     for m in regex.finditer(text):
         if not (_RANGE_BEFORE_RE.search(text[max(0, m.start() - 40):m.start()])
@@ -1372,7 +1414,7 @@ def bare_people_counts(prose: str) -> list[str]:
 # "dog" / "dogs" for each other living kind the rollup counts.
 _LIVING_NOUN = "(?:" + "|".join([_PEOPLE_NOUN[3:-1]] + [
     rf"{re.escape(KIND_SINGULAR[k])}s?|{re.escape(KIND_PLURAL[k])}" for k in RANGE_KINDS if k != "person"]) + ")"
-_BARE_LIVING_RE = re.compile(rf"\b(?:\d+|{_COUNT_WORD})\s+(?:[a-z-]+\s+)?{_LIVING_NOUN}\b", re.IGNORECASE)
+_BARE_LIVING_RE = re.compile(rf"\b(?:\d+|{_COUNT_WORD})\s+(?:(?!percent\b)[a-z-]+\s+)?{_LIVING_NOUN}\b", re.IGNORECASE)
 
 
 def bare_living_counts(prose: str) -> list[str]:

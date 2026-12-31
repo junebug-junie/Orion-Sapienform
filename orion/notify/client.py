@@ -29,18 +29,29 @@ class NotifyClient:
         self.timeout = timeout
 
     def send(self, request: NotificationRequest) -> NotificationAccepted:
-        url = f"{self.base_url}/notify"
+        try:
+            return self.post(request)
+        except Exception as exc:
+            logger.error("[NOTIFY] Failed to send notify request to %s/notify: %s", self.base_url, exc)
+            return NotificationAccepted(ok=False, detail=str(exc))
+
+    def post(self, request: NotificationRequest) -> NotificationAccepted:
+        """``send`` for a caller that must know why there was no answer: it raises. ``never_reached`` tells whether orion-notify
+        can have received the request."""
         headers = {"Content-Type": "application/json"}
         if self.api_token:
             headers["X-Orion-Notify-Token"] = self.api_token
+        response = requests.post(f"{self.base_url}/notify", json=request.model_dump(mode="json"), headers=headers, timeout=self.timeout)
+        response.raise_for_status()
+        return NotificationAccepted(**response.json())
 
-        try:
-            response = requests.post(url, json=request.model_dump(mode="json"), headers=headers, timeout=self.timeout)
-            response.raise_for_status()
-            return NotificationAccepted(**response.json())
-        except Exception as exc:
-            logger.error("[NOTIFY] Failed to send notify request to %s: %s", url, exc)
-            return NotificationAccepted(ok=False, detail=str(exc))
+    @staticmethod
+    def never_reached(exc: BaseException) -> bool:
+        """No connection was ever made, so nothing was received. False when unsure: a connection that broke may have carried it."""
+        if isinstance(exc, requests.exceptions.ConnectTimeout):
+            return True
+        reason = getattr(exc.args[0], "reason", None) if isinstance(exc, requests.exceptions.ConnectionError) and exc.args else None
+        return type(reason).__name__ in ("NewConnectionError", "NameResolutionError")
 
     def attention_request(
         self,

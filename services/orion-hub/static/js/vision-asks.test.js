@@ -23,6 +23,36 @@ test('status line is plain English and counts', () => {
   assert.equal(asks.statusLine([{}, {}]), 'Orion has 2 questions for you.');
 });
 
+test('the asked time is on Juniper\'s clock, so an evening card is not the next day', () => {
+  const plain = (v) => asks.askedAtText(v).replace(/\s/g, ' '); // newer ICU puts U+202F before PM
+  assert.equal(plain('2026-12-17T02:48:00+00:00'), 'Dec 16, 7:48 PM MST'); // winter
+  assert.equal(plain('2026-07-09T05:30:00+00:00'), 'Jul 8, 11:30 PM MDT'); // summer time
+  assert.equal(asks.askedAtText(null), '');
+  assert.equal(asks.askedAtText('not a date'), 'not a date');
+});
+
+test('an "Orion wants to know" card shows why and what was found, takes a long answer, and can be passed', async () => {
+  const doc = fakeDoc();
+  const seen = [];
+  const card = asks.renderAsk(doc, {
+    ask_id: 'curiosity-question-r1', source_kind: 'curiosity_question', question: 'What did the garden smell like?',
+    why: 'I only have the picture.', found: 'Two old memories, neither says.',
+  }, async (id, action, text) => { seen.push([id, action, text]); });
+  const all = (n) => [n, ...(n.children || []).flatMap(all)];
+  const nodes = all(card);
+  const texts = nodes.map((n) => n.textContent);
+  assert.ok(texts.includes('Orion wants to know'));
+  assert.ok(texts.includes('Why it matters to Orion: I only have the picture.'));
+  assert.ok(texts.includes('What Orion says they found so far: Two old memories, neither says.'));
+  const by = (k, v) => nodes.find((n) => n.getAttribute && n.getAttribute(k) === v);
+  const box = by('data-ask-input', 'curiosity-question-r1');
+  assert.equal(box.getAttribute('maxlength'), '2000');
+  box.value = 'Wet soil.\n\nAnd mint.';
+  await by('data-ask-action', 'answer').listeners.click();
+  await by('data-ask-action', 'dismiss').listeners.click();
+  assert.deepEqual(seen, [['curiosity-question-r1', 'answer', 'Wet soil.\n\nAnd mint.'], ['curiosity-question-r1', 'dismiss', '']]);
+});
+
 test('409 explains that it was already answered or expired', () => {
   assert.match(asks.errorLine(409), /already answered|expired/);
 });
@@ -101,7 +131,7 @@ test('mount renders open asks and Answer posts then refreshes', async () => {
   const card = doc.byId.visionAsksList.children[0];
   assert.equal(card.attrs['data-ask-id'], 'a1');
   assert.ok(find(card, (n) => n.textContent === 'Picture: /mnt/x.jpg'));
-  const input = find(card, (n) => n.attrs && n.attrs['data-ask-input'] === 'a1');
+  const input = find(card, (n) => n.attrs && n.attrs['data-ask-input'] === 'a1' && !n.attrs['data-ask-why']);
   input.value = 'the mail carrier';
   const answerBtn = find(card, (n) => n.attrs && n.attrs['data-ask-action'] === 'answer');
   await answerBtn.listeners.click();
@@ -139,7 +169,7 @@ test('poll is suppressed while an answer is being typed', async () => {
   await handle.refresh();
   assert.equal(handle.isTyping(), false);
   const card = doc.byId.visionAsksList.children[0];
-  const input = find(card, (n) => n.attrs && n.attrs['data-ask-input'] === 'a1');
+  const input = find(card, (n) => n.attrs && n.attrs['data-ask-input'] === 'a1' && !n.attrs['data-ask-why']);
   input.value = 'half-typ';
   assert.equal(handle.isTyping(), true);
   input.value = '';
@@ -175,6 +205,11 @@ test('buttons are disabled while the request is in flight', async () => {
 
 test('a non-string error detail (FastAPI 422 list) is not shown as [object Object]', () => {
   assert.equal(asks.errorLine(422, [{ msg: 'x' }]), 'Something went wrong.');
+});
+
+test('an answer to a question Orion took back says it was not kept', () => {
+  assert.equal(asks.errorLine(409, 'ask_not_open:withdrawn'), 'I no longer ask this about them. Your answer was not kept.');
+  assert.match(asks.errorLine(409, 'ask_not_open:answered'), /already answered/);
 });
 
 test('a thumb ask renders an <img> pointing at the Hub thumbnail route', () => {
@@ -433,7 +468,7 @@ test('a who-is-this card with three pictures asks about pictures 2 and 3', async
   selects[1].listeners.change();
   assert.equal(thirdWrap.hidden, false);
   third.value = ' Other kid ';
-  find(card, (n) => n.attrs && n.attrs['data-ask-input'] === 'w3' && n.attrs.placeholder).value = 'Theo';
+  find(card, (n) => n.attrs && n.attrs['data-ask-input'] === 'w3' && n.attrs.placeholder && !n.attrs['data-ask-why']).value = 'Theo';
   await find(card, (n) => n.attrs && n.attrs['data-ask-action'] === 'answer').listeners.click();
   assert.deepEqual(calls, [['w3', 'answer', 'Theo', { pictures: [
     { image_ref: b, verdict: 'same' },
@@ -447,7 +482,7 @@ test('a who-is-this card with one picture sends no picture list', async () => {
   const card = asks.renderAsk(doc, { ask_id: 'w1', question: 'Who?', source_kind: 'vision_individual',
     image_refs: ['thumb:' + 'a3'.repeat(32)] }, (id, action, text, _n, _r, extra) => { calls.push(extra); });
   assert.equal(find(card, (n) => n.tagName === 'select'), null);
-  find(card, (n) => n.attrs && n.attrs['data-ask-input'] === 'w1').value = 'Theo';
+  find(card, (n) => n.attrs && n.attrs['data-ask-input'] === 'w1' && !n.attrs['data-ask-why']).value = 'Theo';
   await find(card, (n) => n.attrs && n.attrs['data-ask-action'] === 'answer').listeners.click();
   assert.deepEqual(calls, [undefined]);
 });
@@ -573,4 +608,52 @@ test('an empty Answer on a who-is-this card points at I don\'t know', async () =
   assert.equal(posted, false);
   assert.match(card.children[card.children.length - 1].textContent, /press I don't know/);
   handle.stop();
+});
+
+// "How could you tell?" (2026-11-25).
+const whyBox = (card) => find(card, (n) => n.attrs && n.attrs['data-ask-why']);
+
+test('a who-is-this card sends its "How could you tell?" with the answer', async () => {
+  const doc = fakeDoc();
+  const calls = [];
+  const card = asks.renderAsk(doc, { ask_id: 'w1', question: 'Who?', source_kind: 'vision_individual',
+    image_refs: ['thumb:' + 'a3'.repeat(32)] }, (id, action, text, _n, _r, extra) => { calls.push([action, extra]); });
+  assert.equal(whyBox(card).tagName, 'textarea');
+  assert.equal(whyBox(card).attrs['data-ask-input'], 'w1'); // the poll leaves it alone while typed in
+  find(card, (n) => n.attrs && n.attrs['data-ask-input'] === 'w1' && !n.attrs['data-ask-why']).value = 'Theo';
+  whyBox(card).value = '  his red cap ';
+  await find(card, (n) => n.attrs && n.attrs['data-ask-action'] === 'answer').listeners.click();
+  await find(card, (n) => n.attrs && n.attrs['data-ask-action'] === 'dismiss').listeners.click();
+  assert.deepEqual(calls, [['answer', { why: 'his red cap' }], ['dismiss', undefined]]);
+});
+
+test('an is-this card sends the reason with yes/no, never with Can\'t tell', async () => {
+  const doc = fakeDoc();
+  const calls = [];
+  const card = asks.renderAsk(doc, { ask_id: 'c1', question: 'Is this Sam?', source_kind: 'vision_person_confirm',
+    source_ref: 'ind-1|Sam', image_refs: ['thumb:' + 'a4'.repeat(32)] },
+  (id, action, text, _n, _r, extra) => { calls.push([action, text, extra]); });
+  whyBox(card).value = 'Sam never wears a hat';
+  const radio = (v) => find(card, (n) => n.attrs && n.attrs['data-ask-choice'] === v);
+  const send = find(card, (n) => n.attrs && n.attrs['data-ask-action'] === 'send');
+  radio('no').listeners.change();
+  await send.listeners.click();
+  radio('unsure').listeners.change();
+  await send.listeners.click();
+  assert.deepEqual(calls, [['answer', 'no', { why: 'Sam never wears a hat' }], ['dismiss', '', null]]);
+});
+
+test('a same-person card has no "How could you tell?" box', () => {
+  const doc = fakeDoc();
+  const card = asks.renderAsk(doc, { ask_id: 'p1', question: 'Same?', source_kind: 'vision_same_individual',
+    source_ref: 'a|b', image_refs: ['thumb:' + 'a5'.repeat(32), 'thumb:' + 'a6'.repeat(32)] }, () => {});
+  assert.equal(whyBox(card), null);
+});
+
+test('submitAction carries a non-blank why only', async () => {
+  const bodies = [];
+  const fetchFn = async (url, init) => { bodies.push(JSON.parse(init.body)); return { ok: true, status: 200, json: async () => ({}) }; };
+  await asks.submitAction(fetchFn, 'w', 'answer', 'Theo', undefined, { why: ' red cap ' });
+  await asks.submitAction(fetchFn, 'w', 'answer', 'Theo', undefined, { why: '  ' });
+  assert.deepEqual(bodies, [{ answer: 'Theo', why: 'red cap' }, { answer: 'Theo' }]);
 });

@@ -17,6 +17,7 @@ from orion.schemas.chat_response_feedback import (
     ChatResponseFeedbackEnvelope,
     ChatResponseFeedbackV1,
 )
+from orion.schemas.said import said_at_door
 from orion.schemas.social_chat import SocialRoomTurnV1
 from orion.schemas.metacognitive_trace import MetacognitiveTraceV1
 
@@ -235,9 +236,19 @@ def build_chat_history_envelope(
     memory_reason: Optional[str] = None,
     client_meta: Optional[dict] = None,
     reasoning_trace: Optional[MetacognitiveTraceV1 | dict] = None,
+    reply_run_id: Optional[str] = None,
+    reply_attempt: Optional[int] = None,
+    timestamp: Optional[str] = None,
+    reply_turn_id: Optional[str] = None,
+    turn_origin: Optional[str] = None,
+    source_label: Optional[str] = None,
 ) -> ChatHistoryMessageEnvelope:
     """
     Construct a versioned chat history envelope with Orion's canonical bus schema.
+
+    ``timestamp``: when the message was sent (ISO, UTC). None stamps it now, which is right for a reply that
+    has just ended and wrong for the message that asked for it (issue #5797).
+    ``turn_origin`` and ``source_label``: as in ``build_chat_turn_envelope``; they tell the car and the game page from Hub.
     """
     normalized_reasoning_trace = _normalize_reasoning_trace(
         trace=reasoning_trace,
@@ -260,9 +271,17 @@ def build_chat_history_envelope(
         "memory_reason": memory_reason,
         "client_meta": client_meta,
         "reasoning_trace": normalized_reasoning_trace,
+        "reply_run_id": reply_run_id,
+        "reply_attempt": reply_attempt,
+        "reply_turn_id": reply_turn_id,
     }
+    if role == "user":
+        payload_kwargs["said"] = said_at_door(source=source_label, prompt=content, turn_origin=turn_origin,
+                                              client_meta=client_meta)
     if message_id:
         payload_kwargs["message_id"] = message_id
+    if timestamp:
+        payload_kwargs["timestamp"] = timestamp
 
     payload = ChatHistoryMessageV1(**payload_kwargs)
 
@@ -278,12 +297,15 @@ def build_chat_history_envelope(
 
 
 async def publish_chat_history(
-    bus, envelopes: Iterable[ChatHistoryMessageEnvelope]
+    bus, envelopes: Iterable[ChatHistoryMessageEnvelope], *, raise_on_error: bool = False
 ) -> None:
     """
     Publish one or more chat history envelopes to the configured channel.
+    Best-effort, unless ``raise_on_error`` (durable chat turns: an unsaved reply must fail the attempt).
     """
     if not bus or not getattr(bus, "enabled", False):
+        if raise_on_error:
+            raise RuntimeError("chat_history_bus_disabled")
         return
     if not settings.PUBLISH_CHAT_HISTORY_LOG:
         return
@@ -312,6 +334,8 @@ async def publish_chat_history(
             await bus.publish(channel, env)
         except Exception as e:
             logger.warning("Failed to publish chat history: %s", e, exc_info=True)
+            if raise_on_error:
+                raise
 
 def build_chat_turn_envelope(
     *,
@@ -332,8 +356,21 @@ def build_chat_turn_envelope(
     inline_think_content: Optional[str] = None,
     thinking_source: Optional[str] = None,
     reasoning_trace: Optional[MetacognitiveTraceV1 | dict] = None,
+    turn_origin: Optional[str] = None,
+    reply_run_id: Optional[str] = None,
+    reply_attempt: Optional[int] = None,
+    reply_turn_id: Optional[str] = None,
 ) -> ChatHistoryTurnEnvelope:
-    """Construct a turn-level chat history envelope (prompt + response)."""
+    """Construct a turn-level chat history envelope (prompt + response).
+
+    ``turn_origin`` (issue #5034): on a car-session turn, how the line entered
+    -- exactly ``car_clock`` / ``car_voice`` / ``typed``, the three values
+    ``scripts/explore_talk.py::TURN_ORIGINS`` defines and the migration's CHECK
+    allows. Leave None for lanes that do not stamp (a browser-mic turn, the
+    HTTP fallback, a retro guest). No fourth value is written anywhere; the
+    earlier draft of this docstring named ``browser_voice``, which nothing ever
+    set, so it is gone rather than reserved.
+    """
     merged_spark_meta = dict(spark_meta or {})
     if client_meta:
         merged_spark_meta.setdefault("client_meta", client_meta)
@@ -357,6 +394,7 @@ def build_chat_turn_envelope(
         f"preview={_preview_text(normalized_preview)}",
         flush=True,
     )
+    said = said_at_door(source=source_label, prompt=prompt, turn_origin=turn_origin, client_meta=client_meta)
     payload = ChatHistoryTurnV1(
         id=turn_id,
         correlation_id=str(correlation_id) if correlation_id is not None else None,
@@ -375,6 +413,13 @@ def build_chat_turn_envelope(
         memory_reason=memory_reason,
         client_meta=client_meta,
         reasoning_trace=normalized_reasoning_trace,
+        turn_origin=turn_origin,
+        speaker=said.speaker,
+        speaker_basis=said.speaker_basis,
+        door=said.door,
+        reply_run_id=reply_run_id,
+        reply_attempt=reply_attempt,
+        reply_turn_id=reply_turn_id,
     )
     return ChatHistoryTurnEnvelope(
         correlation_id=correlation_id or uuid4(),
@@ -424,9 +469,12 @@ async def _ensure_conversation_phase(turn_payload: Any) -> None:
         logger.debug("conversation_phase_stamp_attach_failed", exc_info=True)
 
 
-async def publish_chat_turn(bus, env: ChatHistoryTurnEnvelope) -> None:
-    """Publish a turn-level chat history envelope to the configured turn channel."""
+async def publish_chat_turn(bus, env: ChatHistoryTurnEnvelope, *, raise_on_error: bool = False) -> None:
+    """Publish a turn-level chat history envelope to the configured turn channel.
+    ``raise_on_error``: as ``publish_chat_history``."""
     if not bus or not getattr(bus, "enabled", False):
+        if raise_on_error:
+            raise RuntimeError("chat_history_bus_disabled")
         return
     if not settings.PUBLISH_CHAT_HISTORY_LOG:
         return
@@ -585,6 +633,8 @@ async def publish_chat_turn(bus, env: ChatHistoryTurnEnvelope) -> None:
         await bus.publish(channel, env)
     except Exception as e:
         logger.warning("Failed to publish chat turn history: %s", e, exc_info=True)
+        if raise_on_error:
+            raise
 
 
 async def publish_social_room_turn(

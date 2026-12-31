@@ -69,8 +69,7 @@ def test_packet_respects_budget_floor_dedup_and_exclusion():
     scored.append(sd("crystallization", "dup", 0.9, excerpt="text c0"))  # same excerpt as c0
     scored.append(sd("self_prior", "p-low", CENTERED_OFFER_FLOOR - 0.01))
     scored.append(sd("self_prior", "p-self", 0.8))
-    scored.append(sd("open_thread", "t1", -0.2, floorless=True))  # open concern arc
-    scored.append(sd("open_thread", "t2", -0.2))  # an earlier read's thread is floored
+    scored.append(sd("open_thread", "t1", -0.2))  # nothing is offered from below the floor
     p = build_packet(READ, scored, built_at=AT, exclude_ref_ids={"p-self"})
     kinds = [c.ref_kind for c in p.candidates]
     assert kinds.count("crystallization") == KIND_BUDGET["crystallization"]
@@ -78,7 +77,7 @@ def test_packet_respects_budget_floor_dedup_and_exclusion():
     assert crys[0] == "dup" and "c0" not in crys  # dedup keeps the better-ranked copy
     assert "p-low" not in {c.ref_id for c in p.candidates}
     assert "p-self" not in {c.ref_id for c in p.candidates}
-    assert "t1" in {c.ref_id for c in p.candidates} and "t2" not in {c.ref_id for c in p.candidates}
+    assert "t1" not in {c.ref_id for c in p.candidates}
 
 
 def test_packet_ranks_by_rank_not_cosine_and_is_deterministic():

@@ -1,7 +1,7 @@
 """Every branch of handle_chat_request must stamp an explicit chat_route tag.
 
-Ground truth: the branches (classic PlanRunner RPC, unified-turn harness,
-agent-claude; a fourth context-exec agent lane was deleted 2026-10-10) were previously distinguished only by
+Ground truth: the branches (classic PlanRunner RPC, unified-turn harness;
+a context-exec agent lane was deleted 2026-10-10 and agent-claude 2026-12-03) were previously distinguished only by
 which response fields happened to be populated -- no explicit tag. This is
 the first slice of Runtime-Trace-Nexus/Grammar-Atlas fusion work: a later
 correlation-keyed trace lookup needs chat_route to tell "no stance row
@@ -21,7 +21,6 @@ os.environ.setdefault("CHANNEL_COLLAPSE_INTAKE", "orion:collapse:intake")
 os.environ.setdefault("CHANNEL_COLLAPSE_TRIAGE", "orion:collapse:triage")
 
 from orion.hub.chat_route import (
-    CHAT_ROUTE_AGENT_CLAUDE,
     CHAT_ROUTE_CLASSIC_PLANRUNNER,
     CHAT_ROUTE_UNIFIED_TURN_HARNESS,
 )
@@ -95,22 +94,3 @@ def test_unified_turn_config_disabled_error_still_tags_chat_route(monkeypatch) -
     out = asyncio.run(handle_chat_request(object(), payload, "sid-unified-disabled", no_write=True))
     assert out["chat_route"] == CHAT_ROUTE_UNIFIED_TURN_HARNESS
     assert out["error"] == "harness_governor_disabled"
-
-
-def test_agent_claude_path_tags_chat_route(monkeypatch) -> None:
-    async def _fake_run_agent_claude_http(*, prompt, fcc_model_label, correlation_id):
-        return {
-            "mode": "agent-claude",
-            "correlation_id": correlation_id,
-            "llm_response": "claude says hi",
-            "text": "claude says hi",
-        }
-
-    monkeypatch.setattr(api_routes, "_run_agent_claude_http", _fake_run_agent_claude_http)
-    monkeypatch.setattr(
-        api_routes, "catalog_from_settings", lambda **_kwargs: {"default_label": "MODEL_SONNET"}
-    )
-
-    payload = {"mode": "agent-claude", "messages": [{"role": "user", "content": "hello"}]}
-    out = asyncio.run(handle_chat_request(object(), payload, "sid-agent-claude", no_write=True))
-    assert out["chat_route"] == CHAT_ROUTE_AGENT_CLAUDE

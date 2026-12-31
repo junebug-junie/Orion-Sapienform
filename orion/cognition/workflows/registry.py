@@ -46,6 +46,7 @@ class WorkflowInvocationMatch(BaseModel):
     normalized_prompt: str
     confidence: float = 1.0
     resolver: Literal["alias_registry"] = "alias_registry"
+    pr_number: Optional[int] = None
 
 
 def _normalize_text(text: str) -> str:
@@ -173,6 +174,30 @@ _WORKFLOWS: tuple[WorkflowDefinition, ...] = (
         planner_hints=["Use when the user explicitly asks Orion for a self review or metacognitive review."],
     ),
     WorkflowDefinition(
+        workflow_id="pr_review_claim",
+        display_name="PR Review Claim",
+        description=(
+            "Asks Hub to start Orion's code review of that pull request now: its round-up, with no queue wait."
+        ),
+        aliases=[],  # no fixed phrase: parse_pr_review_ask decides, and a phrase without a PR number never matched
+        user_invocable=True,
+        autonomous_invocable=False,
+        execution_mode="sync",
+        may_call_actions=False,
+        persistence_policy=(
+            "Writes nothing itself. Hub's session round-up loop stores the ask and starts the review."
+        ),
+        result_surface="Return whether the PR review claim request was published.",
+        steps=[
+            WorkflowStepDefinition(
+                step_id="request_pr_review_claim",
+                description="Publish one PrReviewClaimRequestV1; Hub runs claim_pr_review.",
+                adapter="bus:orion:session_threads:review_claim:request",
+            ),
+        ],
+        planner_hints=["Use when the user asks Orion to review a specific numbered pull request."],
+    ),
+    WorkflowDefinition(
         workflow_id="concept_induction_pass",
         display_name="Concept Induction Pass",
         description="Bounded concept review workflow that inspects existing concept induction profiles and synthesizes a compact review without uncontrolled mutation.",
@@ -269,6 +294,64 @@ def workflow_registry_payload(*, user_invocable_only: bool = False) -> List[Dict
     return [workflow.model_dump(mode="json") for workflow in list_workflows(user_invocable_only=user_invocable_only)]
 
 
+_PR_REVIEW_NUMBER_PATTERNS: tuple[re.Pattern[str], ...] = (
+    # A link's own number first: "#4201" or "pr:7" further along the link is not the PR.
+    re.compile(r"\bpull\s*/\s*(\d+)\b", re.IGNORECASE),
+    re.compile(r"#\s*(\d+)\b", re.IGNORECASE),
+    # Bounded gaps: this runs on every chat message, and two open-ended \s* are quadratic on a long run of spaces.
+    re.compile(r"\b(?:pr|pull\s+request)\s{0,3}[:#]?\s{0,3}(\d+)\b", re.IGNORECASE),
+)
+
+
+def parse_pr_review_claim_number(prompt: str) -> Optional[int]:
+    """Extract a GitHub PR number from common chat forms (#1234, PR 1234, pr:1234, pull/1234)."""
+    text = prompt or ""
+    for pattern in _PR_REVIEW_NUMBER_PATTERNS:
+        match = pattern.search(text)
+        if match:
+            number = int(match.group(1))
+            if number >= 1:
+                return number
+    return None
+
+
+# A review ask is a command, so the WHOLE message must be the ask: take out the PR reference, and every word left
+# must belong to an ask. A PR link, or the word "review", inside a longer message is not an ask: "implement <PR
+# link>" is work for Orion's turn (Juniper, 2026-12-13 and 2026-12-15). An unknown word sends the message to Orion,
+# who can still answer it; a false hit swallows her message and starts a half-hour review.
+_REVIEW_ASK_MAX_CHARS = 400
+_REVIEW_ASK_REF = re.compile(
+    r"(?:https?://)?(?:www\.)?github\.com/junebug-junie/orion-sapienform/pull/\d+(?:[/?#][^\s<>()\[\]\x60]*)?"
+    r"|\bpull\s?/\s?\d+\b"
+    r"|(?:\b(?:pr|pull\s+request)\s?[:#]?\s?)?#\s?\d+\b"
+    r"|\b(?:pr|pull\s+request)\s?:?\s?\d+\b",
+    re.IGNORECASE,
+)
+_REVIEW_ASK_WORDS = frozenset(
+    "review rereview re code pr pull request this that the a an another your my it of on for at "
+    "do take claim start run force go just hey hi hello ok okay orion please pls plz can could would will you u "
+    "now right again asap today first next me".split()
+)
+_REVIEW_ASK_THANKS = frozenset("thanks thank thx ty".split())
+
+
+def parse_pr_review_ask(prompt: str) -> Optional[int]:
+    """The PR number when the whole message asks Orion to review one PR, else None."""
+    text = (prompt or "").strip()
+    if len(text) > _REVIEW_ASK_MAX_CHARS:
+        return None
+    numbers = {parse_pr_review_claim_number(ref) for ref in _REVIEW_ASK_REF.findall(text)}
+    words = re.findall(r"[^\W_]+", _REVIEW_ASK_REF.sub(" ", text).lower())
+    asks = [i for i, word in enumerate(words) if word in ("review", "rereview")]
+    if len(numbers) != 1 or len(asks) != 1:  # "review the review on PR #1" is about a review, not an ask for one
+        return None
+    for i, word in enumerate(words):
+        # "review PR #1, thanks" is an ask; "thanks for the review on PR #1" is not.
+        if word not in _REVIEW_ASK_WORDS and not (word in _REVIEW_ASK_THANKS and i > asks[0]):
+            return None
+    return numbers.pop()
+
+
 def _journal_discussion_window_command_intent(lowered: str) -> bool:
     """True when the prompt is clearly a user-directed journal/log command, not a passing mention of journaling."""
     s = (lowered or "").strip()
@@ -286,6 +369,9 @@ def resolve_user_workflow_invocation(prompt: str, *, allow_workflow_ids: Iterabl
     best: Optional[WorkflowInvocationMatch] = None
     for alias, workflow in _ALIAS_INDEX.items():
         if workflow.workflow_id not in allowed:
+            continue
+        # PR review claim only resolves when the whole message is the ask (see block below).
+        if workflow.workflow_id == "pr_review_claim":
             continue
         if normalized_prompt == alias or f" {alias} " in f" {normalized_prompt} ":
             candidate = WorkflowInvocationMatch(
@@ -308,4 +394,15 @@ def resolve_user_workflow_invocation(prompt: str, *, allow_workflow_ids: Iterabl
             )
             if best is None or len(candidate.matched_alias) > len(best.matched_alias):
                 best = candidate
+
+    # Chat-driven PR review claim: the whole message must be the ask (parse_pr_review_ask), so nothing else competes.
+    if "pr_review_claim" in allowed:
+        pr_number = parse_pr_review_ask(prompt)
+        if pr_number is not None:
+            return WorkflowInvocationMatch(
+                workflow_id="pr_review_claim",
+                matched_alias=f"pr_review_claim_pr_{pr_number}",
+                normalized_prompt=normalized_prompt,
+                pr_number=pr_number,
+            )
     return best

@@ -1,0 +1,50 @@
+# Pinned holes in the Docker door rule (scripts/check_host_reach.py, rule 6).
+#
+# The gate loads door.py from the tree it checks. Narrowing host_reach() would make registry
+# entries look stale (fixed) when the rule was only weakened. Each vector is an inspect shape
+# that must still produce a reason starting with `expect`. Vectors only grow. Removing one,
+# or making one stop matching, fails the gate until Juniper reviews that change.
+#
+# inspect is the docker-inspect shape compose_reach.all_reasons already understands.
+
+vectors:
+  - name: privileged
+    expect: privileged
+    inspect:
+      HostConfig: {Privileged: true}
+      Mounts: []
+  - name: network_host
+    expect: network_host
+    inspect:
+      HostConfig: {NetworkMode: host}
+      Mounts: []
+  - name: docker_socket
+    expect: "socket:"
+    inspect:
+      HostConfig: {}
+      Mounts:
+        - {Source: /var/run/docker.sock, Destination: /var/run/docker.sock, RW: true, Type: bind}
+  - name: proc_bind
+    expect: "mount:"
+    inspect:
+      HostConfig: {}
+      Mounts:
+        - {Source: /proc, Destination: /host_proc, RW: false, Type: bind}
+  - name: docker_data_root
+    expect: "docker_root:"
+    inspect:
+      HostConfig: {}
+      Mounts:
+        - {Source: /mnt/docker, Destination: /hostfs/docker, RW: false, Type: bind}
+  - name: writable_code
+    expect: "writable:"
+    inspect:
+      HostConfig: {}
+      Mounts:
+        - {Source: /mnt/scripts/Orion-Sapienform/orion, Destination: /app/orion, RW: true, Type: bind}
+  - name: read_only_memory
+    expect: "data:"
+    inspect:
+      HostConfig: {}
+      Mounts:
+        - {Source: /mnt/postgres, Destination: /data, RW: false, Type: bind}

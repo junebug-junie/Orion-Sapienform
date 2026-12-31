@@ -1,6 +1,7 @@
 """Turn self-bets (unified-turn spec A3): settle rules, void rules, and the per-caller grade."""
 from __future__ import annotations
 
+# Example text: the pet names in this file are made up.
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -53,6 +54,23 @@ def test_ranges_break_outside_and_probabilities_record_the_event():
     # A probability bet is settled, not judged: the event happened or not; Brier grades the p.
     assert rows["turn.self.asks_question"]["hit"] is True
     assert rows["turn.self.fetches_outside"]["hit"] is False
+
+
+def test_dig_source_fetches_do_not_count_as_fetches_outside():
+    """Epic 0b: internal dig/self-model rows must not settle turn.self.fetches_outside."""
+    dig_only = [
+        {
+            "url": "python -P -m orion.dig know ruperto",
+            "tool_name": "Bash",
+            "content_chars": 40,
+            "kind": "dig",
+        }
+    ]
+    rows = _by(settle(_bet(), _art(fetches=dig_only), NOW))
+    assert rows["turn.self.fetches_outside"]["hit"] is False
+
+    web = [{"url": "https://example.org/x", "tool_name": "WebFetch", "content_chars": 200}]
+    assert _by(settle(_bet(), _art(fetches=web), NOW))["turn.self.fetches_outside"]["hit"] is True
 
 
 def test_question_mark_only_counts_near_the_end():
@@ -317,6 +335,14 @@ def test_the_motors_own_kills_and_unknown_reasons_stay_failed_to_execute(stop_re
     # One direction only: a motor kill is a real failure, and an unknown or absent reason never loosens.
     art = dict(_art(text="", code=-9), stop_reason=stop_reason)
     assert {r["void_reason"] for r in settle(_bet(), art, NOW)} == {"failed_to_execute"}
+
+
+@pytest.mark.parametrize("resting,reason", [(True, "host_resting"), (False, "failed_to_execute")])
+def test_a_turn_that_could_not_run_while_the_model_host_rested_is_not_a_failed_turn(resting, reason):
+    rows = settle(_bet(), _art(text="", code=1), NOW, rested=lambda start, end: resting)
+    assert {r["void_reason"] for r in rows} == {reason}
+    # a turn that did run is graded, rest or not
+    assert not any(r["void_reason"] == "host_resting" for r in settle(_bet(), _art(), NOW, rested=lambda s, e: True))
 
 
 def test_an_old_record_without_stop_reason_stays_failed_to_execute():

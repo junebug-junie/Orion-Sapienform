@@ -135,6 +135,7 @@
     coolingHistoryNote: "History not loaded.",
     sensorHistory: null,
     sensorHistoryRequest: 0,
+    sensorHistoryPending: null,
     sensorWindow: "24h",
     sensorHistoryNote: "History not loaded.",
   };
@@ -1037,6 +1038,7 @@
   async function fetchSensorHistory() {
     var requestId = ++state.sensorHistoryRequest;
     var requestedWindow = state.sensorWindow;
+    state.sensorHistoryPending = requestedWindow;
     var requestStartedAt = Date.now();
     if (window.OrionCabinetSonification) window.OrionCabinetSonification.historyLoading(requestedWindow);
     state.sensorHistoryNote = "Loading " + requestedWindow + " sensor history…";
@@ -1053,7 +1055,7 @@
       }
       if (requestId !== state.sensorHistoryRequest) return;
       state.sensorHistory = payload;
-      if (state.active && window.OrionCabinetSonification) window.OrionCabinetSonification.receiveHistory(payload, requestStartedAt);
+      if ((state.active || pillWantsPlayback()) && window.OrionCabinetSonification) window.OrionCabinetSonification.receiveHistory(payload, requestStartedAt);
       renderSensorHistory(payload);
       var stats = payload.stats || {};
       var tempStats = stats.temp_c || {};
@@ -1078,8 +1080,54 @@
         (err.message || err) +
         ")";
     } finally {
-      if (requestId === state.sensorHistoryRequest) renderSensorHistoryStatus();
+      if (requestId === state.sensorHistoryRequest) {
+        state.sensorHistoryPending = null;
+        renderSensorHistoryStatus();
+      }
     }
+  }
+
+  // True while the sonification modal has borrowed #cabinetSonification into its
+  // body: the panel is on screen (in the modal) even though the Cabinet section is
+  // hidden, so the poller must not self-deactivate underneath it.
+  function modalHoldsPanel() {
+    var pill = window.OrionCabinetSonificationPill;
+    return !!(pill && typeof pill.holdsPanel === "function" && pill.holdsPanel());
+  }
+
+  // True while the chat-card pill wants sound. Playback now runs with the Cabinet
+  // section hidden and nothing open, and live playback dies without a 1 Hz feed
+  // (Instrument.tick -> 'Fresh poll timed out'), so the poller must keep running.
+  function pillWantsPlayback() {
+    var pill = window.OrionCabinetSonificationPill;
+    return !!(pill && typeof pill.wantsPlayback === "function" && pill.wantsPlayback());
+  }
+
+  // True only while that want needs THIS feed: a wanted history session plays from its
+  // buffer, not the live poll, so it must not keep 1 Hz latest+ambient+cooling fetches
+  // alive with no consumer (review Q5). wantsPlayback still guards "don't stop my
+  // sound"; this guards "don't starve my feed".
+  function pillNeedsLiveFeed() {
+    var pill = window.OrionCabinetSonificationPill;
+    if (pill && typeof pill.needsLiveFeed === "function") return !!pill.needsLiveFeed();
+    return pillWantsPlayback(); // older pill build: the conservative reading
+  }
+
+  // Fetch sensor history only when the charts or the instrument lack the selected
+  // window. Both are checked: a load that lands after deactivate() fills only the
+  // charts, and a failed reload clears only the instrument. Asking the charts alone
+  // left history playback waiting for a fetch that never came.
+  function ensureSensorHistory() {
+    var sound = window.OrionCabinetSonification;
+    if (state.sensorHistoryPending === state.sensorWindow) return; // already on its way
+    if (
+      state.sensorHistory &&
+      state.sensorWindow === state.sensorHistory.window &&
+      (!sound || sound.history)
+    ) {
+      return;
+    }
+    fetchSensorHistory();
   }
 
   function stopTimer() {
@@ -1098,8 +1146,13 @@
       // directly and preventDefault()s its own click, so app.js's
       // setActiveTab (the only caller of deactivate()) never runs on that
       // path. Checking the DOM here holds the contract against that case,
-      // same guard field-attention.js uses.
-      if (!els.panel || els.panel.classList.contains("hidden")) {
+      // same guard field-attention.js uses. Two exemptions: while the
+      // sonification modal holds #cabinetSonification, its panel is on screen
+      // even though the Cabinet section itself is hidden; and while the chat-
+      // card pill wants LIVE playback, live sound needs this feed even with both
+      // off screen. A wanted history session is exempt from neither -- it plays
+      // from its buffer, so the feed stands down (review Q5).
+      if (!els.panel || (els.panel.classList.contains("hidden") && !modalHoldsPanel() && !pillNeedsLiveFeed())) {
         deactivate();
         return;
       }
@@ -1117,12 +1170,40 @@
     pollCoolingLatest();
     fetchAmbientHistory();
     fetchCoolingHistory();
-    fetchSensorHistory();
+    // A refetch resets history playback to 0 s. If the pill is playing that window,
+    // opening this section must not restart it; the window plays for 60 s at most.
+    if (pillWantsPlayback() && window.OrionCabinetSonification && window.OrionCabinetSonification.mode === "history") {
+      ensureSensorHistory();
+    } else {
+      fetchSensorHistory();
+    }
+    startTimer();
+  }
+
+  // Poll without the history fetches, for a consumer that only plays live (the
+  // chat-card sonification modal). History still loads on demand: the instrument's
+  // window select goes through setHistoryWindow -> fetchSensorHistory below.
+  function activateLatest() {
+    if (!els.panel && !bindElements()) return;
+    state.active = true;
+    poll();
+    pollAmbientLatest();
+    pollCoolingLatest();
     startTimer();
   }
 
   function deactivate() {
-    if (window.OrionCabinetSonification) window.OrionCabinetSonification.stop("Cabinet hidden");
+    // Two separate questions, and the old code conflated them (review Q5):
+    // (1) silence? never stop a wanted pill's sound or a panel that is on screen in
+    //     the modal -- live playback dies a beat after its feed goes quiet;
+    // (2) keep fetching? only while something consumes this feed: a live-wanted pill,
+    //     or an on-screen panel. A wanted HISTORY session plays from its buffer, so
+    //     its poll + ambient + cooling fetches stand down; the pill's watcher brings
+    //     the feed back (isActive -> ensurePoller) when she switches to live.
+    if (!pillWantsPlayback() && !modalHoldsPanel() && window.OrionCabinetSonification) {
+      window.OrionCabinetSonification.stop("Cabinet hidden");
+    }
+    if (pillNeedsLiveFeed() || modalHoldsPanel()) return;
     state.active = false;
     stopTimer();
     // Rendered DOM is deliberately left in place -- switching away and back
@@ -1182,7 +1263,9 @@
 
   var api = {
     activate: activate,
+    activateLatest: activateLatest,
     deactivate: deactivate,
+    ensureSensorHistory: ensureSensorHistory,
     setHistoryWindow: function (nextWindow) {
       if (["24h", "3d", "7d"].indexOf(nextWindow) < 0 || nextWindow === state.sensorWindow) return;
       state.sensorWindow = nextWindow;
@@ -1196,6 +1279,18 @@
       fetchAmbientHistory();
       fetchCoolingHistory();
       fetchSensorHistory();
+    },
+    // Last sensors payload the poller fetched, for consumers that need to arm
+    // playback without waiting a whole poll cycle (cabinet-sonification-pill.js).
+    getLatest: function () {
+      return state.lastPayload;
+    },
+    // True while the 1 Hz poll is running. The pill's arming watcher checks this
+    // before re-arming the poller itself: a wanted history session stands the feed
+    // down (pillNeedsLiveFeed), and switching back to live needs it brought back --
+    // without hammering the API every 500 ms when it is already up.
+    isActive: function () {
+      return !!state.active;
     },
   };
 

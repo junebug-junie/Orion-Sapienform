@@ -118,7 +118,9 @@ def test_legacy_plan_verb_runtime_publishes_cognition_trace(monkeypatch) -> None
     )
     assert trace_channel == "orion:cognition:trace"
     assert trace_env.kind == "cognition.trace"
-    assert trace_env.payload["correlation_id"] == corr
-    assert trace_env.payload["verb"] == "chat_general"
-    assert len(trace_env.payload["steps"]) == 2
-    assert trace_env.payload["steps"][0]["step_name"] == "collect_metacog_context"
+    # The envelope is typed (CognitionTraceEnvelope): the payload is a dict only once it is on the wire.
+    payload = trace_env.model_dump(mode="json")["payload"]
+    assert payload["correlation_id"] == corr
+    assert payload["verb"] == "chat_general"
+    assert len(payload["steps"]) == 2
+    assert payload["steps"][0]["step_name"] == "collect_metacog_context"

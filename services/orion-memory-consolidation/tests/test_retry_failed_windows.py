@@ -29,6 +29,22 @@ retry_failed_windows = retry_mod.retry_failed_windows
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("resting,asked", [(frozenset({"circe"}), 0), (frozenset(), 1)])
+async def test_no_retry_is_spent_while_the_model_host_rests(monkeypatch, resting, asked):
+    import asyncio
+    for rel in ("retry_failed_windows", "retry_degraded_classifies"):
+        mod = _load(f"app/{rel}.py", f"memory_consolidation_{rel}_rest")
+        retry = AsyncMock()
+        monkeypatch.setattr(mod, rel, retry)
+        monkeypatch.setattr(mod, "RestReader", lambda: AsyncMock(refresh=AsyncMock(return_value=resting)))
+        monkeypatch.setattr(mod.asyncio, "sleep", AsyncMock(side_effect=asyncio.CancelledError))
+        loop = getattr(mod, "run_retry_loop", None) or mod.run_classify_retry_loop
+        with pytest.raises(asyncio.CancelledError):
+            await loop(pool=None, bus=AsyncMock(), window_store=None, suggest_runner=None)
+        assert retry.await_count == asked
+
+
+@pytest.mark.asyncio
 async def test_retry_failed_windows_runs_suggest(monkeypatch):
     window_store = AsyncMock()
     window_store.list_failed_windows = AsyncMock(

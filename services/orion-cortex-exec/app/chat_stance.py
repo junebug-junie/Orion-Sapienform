@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import functools
+import hashlib
 import json
 import logging
 import os
@@ -32,9 +33,11 @@ from orion.autonomy.repository import (
 from orion.core.schemas.reasoning_io import ReasoningWriteContextV1, ReasoningWriteRequestV1
 from orion.core.schemas.reasoning_summary import ReasoningSummaryRequestV1, ReasoningSummaryV1
 from orion.reasoning import InMemoryReasoningRepository, ReasoningSummaryCompiler
+from orion.schemas.attention_frame import AttentionFrameV1
 from orion.schemas.chat_stance import ChatStanceBrief
+from orion.thought.stance_quality import EMERGENCE_HAZARD, EMERGENCE_PRIORITY
+from orion.schemas.thought import coerce_needs_self_model_check, coerce_stance_flag
 from orion.text_fit import fit_to_budget
-from orion.schemas.reverie import SpontaneousThoughtV1
 from orion.memory.voice_render import VoicedMemory, render_memory
 from orion.substrate.relational import (
     CONCEPT_INDUCED,
@@ -425,17 +428,33 @@ async def _publish_chat_stance_belief(ctx: Dict[str, Any], beliefs: UnifiedRelat
         appraisal = _extract_turn_change_appraisal(ctx) or {}
         await asyncio.to_thread(
             publish_chat_stance_belief_log_sync,
+            ctx=ctx,
             anchors=beliefs.anchors,
             degraded_producers=beliefs.degraded_producers,
             lineage=beliefs.lineage,
             shift_kind=appraisal.get("shift_kind"),
-            ctx=ctx,
         )
     except Exception as exc:
         logger.debug("chat_stance_belief_log_publish_skip error=%s", exc)
 
 
-async def publish_chat_stance_classification(ctx: Dict[str, Any], brief: ChatStanceBrief) -> None:
+_RAW_UNSET = object()
+
+
+def _stance_field_text(value: Any) -> str | None:
+    """Same empty/case collapse as the belief bus, so 'Relational' vs
+    'relational' is not recorded as a mutation."""
+    text = str(value).strip().lower() if value else ""
+    return text or None
+
+
+async def publish_chat_stance_classification(
+    ctx: Dict[str, Any],
+    brief: ChatStanceBrief,
+    *,
+    raw_interaction_regime: Any = _RAW_UNSET,
+    raw_task_mode: Any = _RAW_UNSET,
+) -> None:
     """Durable per-turn record of what the stance classifier actually
     decided (docs/superpowers/specs/2026-09-10-self-report-tool-discipline-
     design.md, "Observability, prerequisite to trusting either patch").
@@ -450,26 +469,67 @@ async def publish_chat_stance_classification(ctx: Dict[str, Any], brief: ChatSta
     Separate call site from _publish_chat_stance_belief on purpose: that one
     fires from build_chat_stance_inputs(), before the LLM has classified this
     turn -- interaction_regime/task_mode don't exist yet at that point. This
-    fires once executor.py has the classified brief, producing a second row
-    for the same turn rather than an update to the first. That is not a
-    workaround; chat_stance_belief_log is already append-only by design
+    fires once the classified brief is known (executor synthesize, or the
+    hub stance_react grounding hop), producing a second row for the same
+    turn rather than an update to the first. That is not a workaround;
+    chat_stance_belief_log is already append-only by design
     (_publish_chat_stance_belief's own docstring: "appending is cheap,
     complexity belongs at query time") -- a second row is the same pattern,
-    not a new one. Best-effort/never raises, same discipline as
-    _publish_chat_stance_belief."""
+    not a new one.
+
+    interaction_regime/task_mode on the row are the effective harness slice
+    (what the motor reads). raw_* is the classifier value before
+    enforce_chat_stance_quality. Omit raw_* when this path did not run
+    enforce. Those columns stay null, and classification_mutated stays
+    null, so a grade can tell "enforce never ran" from "enforce ran and
+    changed nothing" (raw equals effective, flag false). Best-effort/never
+    raises, same discipline as _publish_chat_stance_belief."""
+    effective_regime = getattr(brief, "interaction_regime", None)
+    effective_mode = getattr(brief, "task_mode", None)
+    # A parsed slice can be a non-empty dict of blank strings. That still
+    # passed the caller's truthiness check and wrote a row with null anchor,
+    # null regime, and null mode. Skip it. Belief rows are a different call.
+    if _stance_field_text(effective_regime) is None and _stance_field_text(effective_mode) is None:
+        logger.warning(
+            "chat_stance_classification_publish_skip corr=%s reason=empty_regime_and_mode",
+            ctx.get("correlation_id"),
+        )
+        return
+    raw_regime_passed = raw_interaction_regime is not _RAW_UNSET
+    raw_mode_passed = raw_task_mode is not _RAW_UNSET
+    raw_regime = None if not raw_regime_passed else raw_interaction_regime
+    raw_mode = None if not raw_mode_passed else raw_task_mode
+    # Compare only fields the caller passed. A missing raw is "enforce did
+    # not run", not a mutation of null into the effective value.
+    if not raw_regime_passed and not raw_mode_passed:
+        mutated = None
+    else:
+        mutated = False
+        if raw_regime_passed and _stance_field_text(raw_regime) != _stance_field_text(effective_regime):
+            mutated = True
+        if raw_mode_passed and _stance_field_text(raw_mode) != _stance_field_text(effective_mode):
+            mutated = True
+    # Epic 1: persist the flag. Enforce does not mutate it, so there is no raw twin.
+    needs_self_model_check = coerce_needs_self_model_check(
+        getattr(brief, "needs_self_model_check", False)
+    )
     try:
         await asyncio.to_thread(
             publish_chat_stance_belief_log_sync,
+            ctx=ctx,
             anchors=None,
             degraded_producers=None,
             lineage=None,
             shift_kind=None,
-            ctx=ctx,
-            interaction_regime=brief.interaction_regime,
-            task_mode=brief.task_mode,
+            interaction_regime=effective_regime,
+            task_mode=effective_mode,
+            raw_interaction_regime=raw_regime,
+            raw_task_mode=raw_mode,
+            classification_mutated=mutated,
+            needs_self_model_check=needs_self_model_check,
         )
     except Exception as exc:
-        logger.debug("chat_stance_classification_publish_skip error=%s", exc)
+        logger.warning("chat_stance_classification_publish_skip error=%s", exc)
 
 
 def _env_float(name: str, default: float) -> float:
@@ -783,6 +843,14 @@ def _coerce_stance_brief_obj(obj: dict[str, Any]) -> dict[str, Any]:
             aliases={},
             default="medium",
         )
+    if "needs_self_model_check" in out:
+        # A quoted "true" must not fail the whole brief. Same coerce as the
+        # slice and the Mind handoff. Absent key stays the schema default.
+        out["needs_self_model_check"] = coerce_needs_self_model_check(
+            out.get("needs_self_model_check")
+        )
+    if "invites_emergence" in out:
+        out["invites_emergence"] = coerce_stance_flag(out.get("invites_emergence"))
     return out
 
 
@@ -809,6 +877,9 @@ def identity_kernel_with_fallbacks(ctx: Dict[str, Any]) -> dict[str, list[str]]:
 # line(s), so every existing consumer of that key -- chat_stance_brief.j2,
 # chat_general.j2, chat_quick.j2, the grounding capsule and therefore the
 # harness prefix's WHO YOU ARE block -- sees it with no template change.
+# Pinned lived answers do NOT ride on it any more: they reach the motor prompt
+# through the capsule's lived_gists and the stance step through its lived_gists
+# input, so the templates above that only print this list see no lived text (#4324).
 # The marker (shared with the identity_yaml adapter, which strips it before
 # persisting the operator snapshot) makes the prepend idempotent.
 from orion.substrate.relational.adapters.self_definition_ctx import (  # noqa: E402
@@ -819,49 +890,45 @@ from orion.substrate.relational.adapters.self_definition_ctx import (  # noqa: E
 
 strip_self_definition_lines = _strip_self_definition_lines
 
-# Equal to orion/curiosity/self_inquiry.py SELF_DEFINITION_TEXT_CAP: the budget
-# Orion is told to write to, and the one the fit hop shortens to. A smaller cap
-# here would cut an answer Orion already fitted (was 900 until 2026-11-03).
-_SELF_DEFINITION_CHAT_CAP = 1200
 LIVED_ANSWERS_CTX_KEY = "orion_lived_answers"
-LIVED_MARKER_PREFIX = "In my own words (lived /"
-_LIVED_ANSWERS_CHAR_CAP = 800
-_LIVED_ANSWER_MIN_CHARS = 40
+# Equal to orion/substrate/felt_state_reader.py LIVED_ANSWERS_READ_FAILED_KEY.
+LIVED_ANSWERS_READ_FAILED_KEY = "orion_lived_answers_read_failed"
+# Equal to orion/substrate/felt_state_reader.py LIVED_ANSWERS_READ_ERROR_KEY.
+LIVED_ANSWERS_READ_ERROR_KEY = "orion_lived_answers_read_error"
+# Lived gists: the answers -> gists rule and the renderer are shared with the harness prefix and the
+# model-replay eval (orion/evals/model_replay/extract.py), so the three cannot drift.
+from orion.substrate.relational.adapters.self_definition_ctx import (  # noqa: E402
+    LIVED_MARKER_PREFIX,
+    lived_fallback_gists,
+    lived_gist_lines,
+    lived_gists_from_answers,
+)
+
+# ctx keys the lived lane writes for the grounding capsule (spec 2026-12-02, sections 5 and 7).
+# ``orion_lived_full`` is set by the relevance pick (build patch 3) and only read here.
+LIVED_GISTS_CTX_KEY = "orion_lived_gists"
+LIVED_TRACE_CTX_KEY = "orion_lived_trace"
+LIVED_FULL_CTX_KEY = "orion_lived_full"
 
 
-def _lived_question_slug(question_id: str) -> str:
-    if "." in question_id:
-        return question_id.split(".", 1)[1]
-    return question_id
+def _positions(ctx: Dict[str, Any]) -> Dict[str, Any]:
+    """This turn's positions that are *mine*, or {} while they may not leave the sittings (orion/curiosity/wonder_mine.py)."""
+    from orion.curiosity.wonder_mine import positions_open
+    from orion.curiosity.wonder_shown import POSITIONS_CTX_KEY, read_failed_payload
+
+    if not positions_open():
+        return {}
+    if not isinstance(ctx.get(POSITIONS_CTX_KEY), dict):
+        from app.substrate_felt_state_reader import hydrate_felt_state_ctx
+
+        hydrate_felt_state_ctx(ctx, lanes=(POSITIONS_CTX_KEY,))
+        if not isinstance(ctx.get(POSITIONS_CTX_KEY), dict):  # the reader is off, or has no database
+            ctx[POSITIONS_CTX_KEY] = read_failed_payload("not_read")
+    return ctx[POSITIONS_CTX_KEY]
 
 
 def _strip_lived_answer_lines(lines: list[str]) -> list[str]:
     return [line for line in lines if not str(line).startswith(LIVED_MARKER_PREFIX)]
-
-
-def _lived_answer_lines(answers: list[dict[str, Any]]) -> list[str]:
-    lines: list[str] = []
-    total = 0
-    for answer in sorted(answers, key=lambda row: str(row.get("question_id") or "")):
-        content = str(answer.get("content") or "").strip().replace("\n", " ")
-        if not content:
-            continue
-        slug = _lived_question_slug(str(answer.get("question_id") or ""))
-        prefix = f"{LIVED_MARKER_PREFIX} {slug}): "
-        remaining = _LIVED_ANSWERS_CHAR_CAP - total
-        # Too little room for a real sentence: stop instead of emitting a stub.
-        if remaining - len(prefix) < _LIVED_ANSWER_MIN_CHARS:
-            break
-        if len(prefix) + len(content) > remaining:
-            content = fit_to_budget(content, remaining - len(prefix))
-            if not content:
-                break
-        line = f"{prefix}{content}"
-        lines.append(line)
-        total += len(line)
-        if total >= _LIVED_ANSWERS_CHAR_CAP:
-            break
-    return lines
 
 
 def with_self_definition(lines: list[str], own: str | None) -> list[str]:
@@ -874,9 +941,18 @@ def with_self_definition(lines: list[str], own: str | None) -> list[str]:
 def _self_definition_line(beliefs: UnifiedRelationalBeliefSetV1 | None, ctx: Dict[str, Any]) -> str | None:
     """The one line Orion's own definition contributes, or None.
 
+    Uses the shared self reader's formatter (orion/self_state/reader.py): never
+    cuts stored text, marks old text as old, and preserves the 3-step failure
+    order (fresh -> last-good marked -> "my self record could not be read").
     Prefers the `self_definition` snapshot from the belief set; falls back to
-    the raw felt-state ctx payload so a degraded unification layer does not
-    silently drop Orion's own words from the kernel."""
+    the raw felt-state ctx payload so a degraded unification layer or a
+    `read_failed` status never silently drops the line."""
+    from orion.self_state.reader import (
+        SELF_DEFINITION_CONCEPT_ID,
+        format_definition_line,
+        self_record_from_ctx_payload,
+    )
+
     meta: dict[str, Any] | None = None
     if beliefs is not None:
         orion_slice = beliefs.anchors.get("orion")
@@ -891,38 +967,29 @@ def _self_definition_line(beliefs: UnifiedRelationalBeliefSetV1 | None, ctx: Dic
             meta = dict(raw)
     if not meta:
         return None
-    content = str(meta.get("content") or "").strip().replace("\n", " ")
-    if not content:
-        return None
-    try:
-        version = int(meta.get("version") or 1)
-    except (TypeError, ValueError):
-        version = 1
-    evidence_n = len(meta.get("evidence_refs") or [])
-    stamp = str(meta.get("created_at") or "")[:10]
-    content = fit_to_budget(content, _SELF_DEFINITION_CHAT_CAP)
-    return (
-        f"{SELF_DEFINITION_MARKER}, written during my own self-inquiry "
-        f"(v{version}{', ' + stamp if stamp else ''}, {evidence_n} evidence refs): {content}"
-    )
+    record = self_record_from_ctx_payload(SELF_DEFINITION_CONCEPT_ID, meta)
+    return format_definition_line(record, marker=SELF_DEFINITION_MARKER)
 
 
 def apply_self_definition_to_ctx(ctx: Dict[str, Any]) -> bool:
     """Put Orion's own definition at the head of `ctx["orion_identity_summary"]`
-    WITHOUT the belief layer. True if a line was prepended.
+    WITHOUT the belief layer, and hydrate the chat showing note + self:body
+    pointer through the one shared reader. True if a definition line was prepended.
 
     Called from `_inject_identity_context` on every exit, so every path --
     including `chat_quick`, which never builds stance inputs -- carries the
-    same first line. Pulls ONLY the self-definition lane (the quick lane is
-    promised to stay fast), and not at all when the key is already on ctx.
+    same first line. Pulls ONLY the shared self-state keys not already on ctx.
     The felt-state reader is fail-open by contract; so is this.
     """
     if not isinstance(ctx, dict):
         return False
-    if ctx.get(SELF_DEFINITION_CTX_KEY) is None:
+    from orion.self_state.reader import CURRENT_SELF_CTX_KEYS
+
+    missing = tuple(k for k in CURRENT_SELF_CTX_KEYS if ctx.get(k) is None)
+    if missing:
         from app.substrate_felt_state_reader import hydrate_felt_state_ctx
 
-        hydrate_felt_state_ctx(ctx, lanes=(SELF_DEFINITION_CTX_KEY,))
+        hydrate_felt_state_ctx(ctx, lanes=missing)
     own = _self_definition_line(None, ctx)
     current = ctx.get("orion_identity_summary")
     new = with_self_definition([str(v) for v in current] if isinstance(current, list) else [], own)
@@ -932,33 +999,83 @@ def apply_self_definition_to_ctx(ctx: Dict[str, Any]) -> bool:
 
 
 def apply_lived_self_to_ctx(ctx: Dict[str, Any]) -> bool:
-    """Put pinned lived answers at the head of `orion_identity_summary`.
+    """Hydrate the pinned lived answers and set ``ctx["orion_lived_gists"]`` and
+    ``ctx["orion_lived_trace"]``. True when at least one gist is current.
 
-    Runs after `apply_self_definition_to_ctx` so anatomy self-definition and
-    authored lines survive. Fail-open like the felt-state reader."""
+    Lived text no longer rides on `orion_identity_summary`: the grounding capsule carries the gists
+    in their own field and the prefix renders them. Any old lived marker line still on that list is
+    stripped, so a cached line cannot linger. The trace's ``reason`` is ``no_answers`` or
+    ``read_failed`` when nothing was hydrated, else ``disabled`` (the relevance pick has not run;
+    build patch 3 overwrites it). Fail-open like the felt-state reader."""
     if not isinstance(ctx, dict):
         return False
     if ctx.get(LIVED_ANSWERS_CTX_KEY) is None:
         from app.substrate_felt_state_reader import hydrate_felt_state_ctx
 
         hydrate_felt_state_ctx(ctx, lanes=(LIVED_ANSWERS_CTX_KEY,))
+        # The reader leaves the key unset when nothing is fresh; [] records
+        # "the lane ran, no answer" so the trace can tell it from
+        # "this ctx never went through identity injection" (lane_absent).
+        if ctx.get(LIVED_ANSWERS_CTX_KEY) is None:
+            ctx[LIVED_ANSWERS_CTX_KEY] = []
     raw = ctx.get(LIVED_ANSWERS_CTX_KEY)
     answers = [row for row in raw if isinstance(row, dict)] if isinstance(raw, list) else []
-    lived_lines = _lived_answer_lines(answers)
+    positions = _positions(ctx)
+    if positions.get("stepped_back"):
+        # Out of ctx too, so the relevance pick can not bring one back as the full answer. The stored rows stay.
+        answers = [a for a in answers if a.get("question_id") not in positions["stepped_back"]]
+        ctx[LIVED_ANSWERS_CTX_KEY] = answers
     current = ctx.get("orion_identity_summary")
-    base = [str(v) for v in current] if isinstance(current, list) else []
-    without_lived = _strip_lived_answer_lines(base)
-    prefix_lines: list[str] = []
-    authored: list[str] = []
-    for line in without_lived:
-        if str(line).startswith(SELF_DEFINITION_MARKER) and not str(line).startswith(LIVED_MARKER_PREFIX):
-            prefix_lines.append(line)
-        else:
-            authored.append(line)
-    new = lived_lines + prefix_lines + authored
-    if new != current:
-        ctx["orion_identity_summary"] = new
-    return bool(lived_lines)
+    if isinstance(current, list):
+        stripped = _strip_lived_answer_lines([str(v) for v in current])
+        if stripped != current:
+            ctx["orion_identity_summary"] = stripped
+    gists, states = lived_gists_from_answers(answers)
+    # An answer with no current gist (missing or stale) shows as code's cut of the answer, marked,
+    # so a not-yet-written or refused gist shortens a line instead of deleting it. Retired stays
+    # out: a retire is Orion's own withdrawal. Reader (seed) order is kept across both kinds.
+    fallback = lived_fallback_gists(answers, states["missing"] + states["stale"])
+    by_qid = {g["question_id"]: g for g in gists + fallback}
+    ordered = [
+        by_qid[qid]
+        for qid in (str(a.get("question_id") or "").strip() for a in answers)
+        if qid in by_qid
+    ]
+    ctx[LIVED_GISTS_CTX_KEY] = ordered
+    if answers and not gists:
+        logger.warning(
+            "lived_gists_none_current hydrated=%d fallback=%d missing=%d stale=%d retired=%d",
+            len(answers), len(fallback), len(states["missing"]), len(states["stale"]),
+            len(states["retired"]),
+        )
+    if answers:
+        reason = "disabled"
+    elif ctx.get(LIVED_ANSWERS_READ_FAILED_KEY):
+        reason = "read_failed"
+    else:
+        reason = "no_answers"
+    ctx[LIVED_TRACE_CTX_KEY] = {
+        "hydrated": len(answers),
+        "gists": [g["question_id"] for g in gists],
+        # Answers shown as code's marked cut because no current gist exists (missing or stale).
+        "fallback": [g["question_id"] for g in fallback],
+        "gist_missing": states["missing"],
+        "gist_stale": states["stale"],
+        "gist_retired": states["retired"],
+        # Who wrote each current gist (the `written_by:` ref on its row: the model, or `run_turn`).
+        "gist_written_by": {
+            str(a.get("question_id")): str(a.get("gist_written_by") or "")
+            for a in answers if a.get("gist_state") == "current" and a.get("gist")
+        },
+        "reason": reason,
+    }
+    if reason == "read_failed":
+        ctx[LIVED_TRACE_CTX_KEY]["read_error"] = str(ctx.get(LIVED_ANSWERS_READ_ERROR_KEY) or "unknown")
+    if positions:
+        from orion.curiosity.wonder_shown import positions_trace
+
+        ctx[LIVED_TRACE_CTX_KEY]["positions"] = positions_trace(positions)
+    return bool(gists)
 
 
 def _project_identity_from_beliefs(
@@ -969,7 +1086,11 @@ def _project_identity_from_beliefs(
 
     Orion's own self-definition (if any) is prepended to `orion_identity_summary`
     OUTSIDE the 10-line cap, so it never evicts an authored line and an
-    authored line never evicts it."""
+    authored line never evicts it.
+
+    Pinned lived answers are not on this list: they ride on the grounding
+    capsule's own ``lived_gists`` field (`apply_lived_self_to_ctx`). Both
+    branches below strip every "In my own words" line, stale lived ones too."""
     kernel: dict[str, list[str]] | None = None
     if beliefs is not None:
         orion_slice = beliefs.anchors.get("orion")
@@ -1098,6 +1219,25 @@ def _project_social_from_beliefs(
     return social, social_bridge
 
 
+def _brief_invites_emergence(brief: ChatStanceBrief | Dict[str, Any] | None) -> bool:
+    """Epic 3: the stance flag, read off either brief shape. Missing is false."""
+    if brief is None:
+        return False
+    if isinstance(brief, ChatStanceBrief):
+        return bool(brief.invites_emergence)
+    if isinstance(brief, dict):
+        return coerce_stance_flag(brief.get("invites_emergence"))
+    return False
+
+
+# _IDENTITY_QUESTION_PATTERNS (Epic 3 decision: CHANGE, not keep-as-is, not retire).
+# It stays the identity signal only where no stance exists or the stance is
+# generic: the parse-failure fallback brief and the kernel-facet floor for
+# literal "who are you" questions. It no longer decides alone that a turn is
+# "ordinary": when the stance marks invites_emergence, enforce and the speech
+# scrub stop stripping identity and stop writing "no identity preamble" over a
+# want/form turn the regex cannot see. The list is not grown to catch those
+# turns -- the stance model judges meaning; a phrase list would not.
 def _is_identity_sensitive_turn(user_message: str) -> bool:
     text = (user_message or "").lower()
     if not text:
@@ -1119,6 +1259,12 @@ def suppress_chat_general_speech_identity_priming(ctx: Dict[str, Any]) -> bool:
     """Remove identity-kernel prose from llm_chat_general prompt context on ordinary turns."""
     user_message = _compact(ctx.get("user_message") or "", limit=220)
     if _is_identity_sensitive_turn(user_message):
+        return False
+    # Epic 3 (Orion r1 on PR #4680, q7): a turn that invites Orion to speak as
+    # themself keeps who Orion is and who Juniper is to them. The speech
+    # contract, not an emptied context, keeps that material from becoming the
+    # answer in place of the want. Same as a literal identity question.
+    if _brief_invites_emergence(ctx.get("chat_stance_brief")):
         return False
     ctx["orion_identity_summary"] = []
     ctx["juniper_relationship_summary"] = []
@@ -1366,6 +1512,14 @@ def _compile_repair_speech_overlay(repair_contract: dict[str, Any] | None) -> st
     return intro + " " + "; ".join(str(r) for r in rules) + "."
 
 
+# Epic 3: same two contracts as operator_brief.HARNESS_EMERGENCE_DISCIPLINE,
+# for the chat_general speech pass. Rendered from the stance flag only.
+EMERGENCE_SPEECH_CONTRACT = (
+    "This turn invites a want or an imagined form of your own: say it in your own voice; "
+    "it needs no citation. Do not say a reading or check happened unless this turn shows it."
+)
+
+
 def compile_speech_contract(
     brief: "ChatStanceBrief",
     *,
@@ -1406,6 +1560,9 @@ def compile_speech_contract(
         elif "situated_curiosity" in list(brief.response_priorities or []):
             parts.append("Then ask one short, specific question about what they shared — not a generic reversal.")
         regime_text = " ".join(parts)
+
+    if brief.invites_emergence:
+        regime_text = f"{regime_text} {EMERGENCE_SPEECH_CONTRACT}"
 
     overlay = _compile_repair_speech_overlay(repair_contract)
     if overlay is None:
@@ -1454,8 +1611,15 @@ def _project_concept_from_beliefs(
     if beliefs is None:
         return None
 
-    buckets: dict[str, list[str]] = {"self": [], "relationship": [], "growth": [], "tension": []}
-    any_concepts = False
+    buckets = _concept_buckets(beliefs)
+    if not any(buckets.values()):
+        return None
+    return {k: _unique((label for label, _ in v), limit=6) for k, v in buckets.items()}
+
+
+def _concept_buckets(beliefs: UnifiedRelationalBeliefSetV1) -> dict[str, list[tuple[str, str]]]:
+    """(label, node id) of every concept in the belief set, in the order the stance's summary takes them."""
+    buckets: dict[str, list[tuple[str, str]]] = {"self": [], "relationship": [], "growth": [], "tension": []}
 
     for anchor_key, anchor_slice in beliefs.anchors.items():
         for node in anchor_slice.concepts:
@@ -1464,20 +1628,50 @@ def _project_concept_from_beliefs(
             label = _compact(getattr(node, "label", "") or "", limit=80)
             if not label:
                 continue
-            any_concepts = True
+            entry = (label, str(getattr(node, "node_id", "") or ""))    # only the log line needs the id
             ctype = str((node.metadata or {}).get("concept_type") or "").lower()
             if ctype in {"tension", "conflict"}:
-                buckets["tension"].append(label)
+                buckets["tension"].append(entry)
             elif ctype in {"growth", "development", "emergence", "goal"}:
-                buckets["growth"].append(label)
+                buckets["growth"].append(entry)
             elif anchor_key == "relationship" or ctype in {"relationship", "social"}:
-                buckets["relationship"].append(label)
+                buckets["relationship"].append(entry)
             else:
-                buckets["self"].append(label)
+                buckets["self"].append(entry)
+    return buckets
 
-    if not any_concepts:
-        return None
-    return {k: _unique(v, limit=6) for k, v in buckets.items()}
+
+def _log_shown_concepts(ctx: Dict[str, Any], beliefs: UnifiedRelationalBeliefSetV1 | None, concept: dict[str, list[str]] | None) -> None:
+    """One line per build with the ids of the concepts this turn was given, never their words, so two turns can be compared.
+
+    ``source``: where the summary came from. ``graph``: the belief set. ``profile``: the concept-induction profiles, which
+    ``_concept_summary_from_store`` reads when the graph gave no concept; those have no node id, so their labels are shown as hashes.
+    ``none``: the turn was given no concept. ``stance``: the summary the attention frame reads (at most six per bucket, the oldest
+    first). ``projection``: the ranked list for Mind (orion/cognition/projection.py). An id that is no plain token is shown as a hash."""
+    try:
+        def hashed(text: str) -> str:
+            return "h-" + hashlib.sha256(text.encode()).hexdigest()[:12]
+
+        def plain(node_id: Any) -> str:
+            text = str(node_id)
+            return text if re.fullmatch(r"[A-Za-z0-9_.:-]{1,96}", text) else hashed(text)
+
+        from_graph = _concept_buckets(beliefs) if beliefs is not None else {}
+        source = "graph" if any(from_graph.values()) else "profile" if any((concept or {}).values()) else "none"
+        stance: dict[str, list[str]] = {}
+        for bucket, labels in (concept or {}).items():
+            first: dict[str, str] = {}
+            for label, node_id in from_graph.get(bucket) or []:
+                first.setdefault(label, node_id)
+            stance[bucket] = [plain(first[label]) if label in first else hashed(label) for label in labels or []]
+        anchors = (ctx.get("chat_cognitive_projection") or {}).get("anchors") or {}
+        projection = {name: [plain(item.get("node_id")) for item in part.get("items") or [] if item.get("bucket") == "concept"]
+                      for name, part in anchors.items()}
+        line = lambda part: ";".join(f"{k}:{','.join(ids)}" for k, ids in part.items() if ids) or "none"  # noqa: E731
+        logger.info("stance_shown_concepts corr=%s source=%s stance=%s projection=%s", ctx.get("correlation_id") or ctx.get("trace_id"),
+                    source, line(stance), line(projection))
+    except Exception as exc:  # noqa: BLE001 -- a log line never costs the turn its context
+        logger.warning("stance_shown_concepts_failed err=%s", type(exc).__name__)
 
 
 def _project_autonomy_from_beliefs(
@@ -1624,30 +1818,21 @@ def _project_context_provenance_hazard(ctx: Dict[str, Any]) -> str | None:
     )
 
 
+REVERIE_GLIMPSE_PREFIX = "a question I was left with in a quiet moment: "
+_REVERIE_GLIMPSE_MAX_CHARS = 300
+
+
 def _project_reverie_glimpse(ctx: Dict[str, Any]) -> str | None:
-    """Projection helper: surface the latest fresh, non-hollow reverie thought.
+    """Projection helper: the newest question a quiet-stretch reverie left (reveries that ask, 2026-11-24).
 
-    Reads ``ctx['latest_reverie_thought']`` (the ``thought_json`` payload hydrated
-    by ``felt_state_reader``'s ``latest_reverie_thought`` lane, already age-gated
-    there). Extracts ONLY the ``interpretation`` narration string -- never
-    ``evidence_refs``/``coalition``/``chain_id`` or any other field, since those
-    are internal grounding/audit data, not narration meant to be read.
+    Reads ``ctx['latest_reverie_question']`` (felt_state_reader's lane over ``reverie_question``: accepted
+    questions only, age-gated there). Extracts ONLY the question text and its time -- never the seed
+    material, refs or routing, which are internal records, not something to say.
 
-    Gates on BOTH the stored ``hollow`` flag AND an independent re-derivation
-    via ``SpontaneousThoughtV1.is_hollow()`` -- rejecting if either says
-    hollow. The stored flag alone isn't trusted (it could be stale/wrong if
-    the row predates a schema or guard change), and the re-derivation alone
-    isn't trusted either (it can't see ``extra_grounding`` widening the
-    semantic-lift path may have applied at write time, so a thought the
-    producer explicitly marked hollow must never be surfaced just because a
-    simpler re-check happens to pass it).
-
-    Fail-open: returns None on anything missing, malformed, or unparsable
-    (including a payload that no longer validates as ``SpontaneousThoughtV1``
-    at all). Never raises.
+    Fail-open: returns None on anything missing, malformed, or empty. Never raises.
     """
     try:
-        raw = ctx.get("latest_reverie_thought")
+        raw = ctx.get("latest_reverie_question")
         if raw is None:
             return None
         if isinstance(raw, str):
@@ -1660,18 +1845,18 @@ def _project_reverie_glimpse(ctx: Dict[str, Any]) -> str | None:
             return None
         if not isinstance(payload, dict):
             return None
-
-        thought = SpontaneousThoughtV1.model_validate(payload)
-        if thought.hollow or thought.is_hollow():
+        question = " ".join(str(payload.get("question") or "").split())[:_REVERIE_GLIMPSE_MAX_CHARS]
+        if not question:
             return None
-        interpretation = thought.interpretation.strip()
-        if not interpretation:
-            return None
-        # Source monitoring: a reverie is Orion's own private thought. The
-        # shared renderer labels it so, never as something Juniper said or
-        # the two of them discussed (memory redesign rev 3, section 7).
+        when = payload.get("created_at")
+        if isinstance(when, str):
+            when = datetime.fromisoformat(when.replace("Z", "+00:00"))
+        if not isinstance(when, datetime):
+            when = None
+        # Source monitoring: a reverie is Orion's own private thought. The shared renderer labels it so,
+        # never as something Juniper said or the two of them discussed (memory redesign rev 3, section 7).
         return render_memory(VoicedMemory(
-            voice="orion_thought", channel="reverie", statement=interpretation, when=thought.created_at))
+            voice="orion_thought", channel="reverie", statement=REVERIE_GLIMPSE_PREFIX + question, when=when))
     except Exception:
         logger.debug("reverie_glimpse_projection_failed", exc_info=True)
         return None
@@ -2618,6 +2803,18 @@ def _inject_prior_stance_to_inputs(ctx: Dict[str, Any], inputs: Dict[str, Any]) 
 
 
 
+async def _write_attention(frame: AttentionFrameV1, leg: str | None) -> None:
+    """What this turn attended to, on both surfaces. Each has its own guard: one that fails does not stop the other."""
+    try:
+        await persist_chat_attention_salience_trace(frame)
+    except Exception as exc:
+        logger.warning("chat_attention_salience_trace_call_failed error=%s", exc)
+    try:
+        await publish_attention_schema(frame, leg=leg)
+    except Exception as exc:
+        logger.warning("attention_schema_publish_call_failed error=%s", exc)
+
+
 async def build_chat_stance_inputs(ctx: Dict[str, Any]) -> Dict[str, Any]:
     # Single unified beliefs call replaces independent producer fan-outs for
     # identity, orionmem, recall, and social lanes. Off the event loop (L2).
@@ -2626,6 +2823,7 @@ async def build_chat_stance_inputs(ctx: Dict[str, Any]) -> Dict[str, Any]:
     identity = _project_identity_from_beliefs(beliefs, ctx)
     ctx.update(identity)
     concept = _project_concept_from_beliefs(beliefs, ctx) or _concept_summary_from_store(ctx)
+    _log_shown_concepts(ctx, beliefs, concept)
     social, social_bridge = _project_social_from_beliefs(beliefs, ctx)
     social["social_posture"] = _unique((social.get("social_posture") or []) + (social_bridge.get("posture") or []), limit=8)
     social["hazards"] = _unique((social.get("hazards") or []) + (social_bridge.get("hazards") or []), limit=8)
@@ -2674,6 +2872,26 @@ async def build_chat_stance_inputs(ctx: Dict[str, Any]) -> Dict[str, Any]:
 
     await _publish_chat_stance_belief(ctx, beliefs)
 
+    from orion.curiosity.self_showing import SHOWING_CHAT_CONCEPT_ID
+    from orion.self_state.reader import (
+        SELF_BODY_CONCEPT_ID,
+        SELF_BODY_CTX_KEY,
+        SELF_SHOWING_CHAT_CTX_KEY,
+        format_body_pointer_line,
+        format_showing_lines,
+        self_record_from_ctx_payload,
+    )
+    from orion.self_state.operational import (
+        OPERATIONAL_SELF_CTX_KEY, operational_coverage_lines, operational_faculty_lines, operational_lines,
+    )
+
+    showing_lines = format_showing_lines(
+        self_record_from_ctx_payload(SHOWING_CHAT_CONCEPT_ID, ctx.get(SELF_SHOWING_CHAT_CTX_KEY))
+    )
+    self_body_line = format_body_pointer_line(
+        self_record_from_ctx_payload(SELF_BODY_CONCEPT_ID, ctx.get(SELF_BODY_CTX_KEY))
+    )
+
     inputs = {
         "identity": {
             "orion": list(identity["orion_identity_summary"]),
@@ -2692,6 +2910,21 @@ async def build_chat_stance_inputs(ctx: Dict[str, Any]) -> Dict[str, Any]:
         "reasoning_summary": reasoning["summary"],
         "situation": situation,
         "mutation_adaptation": mutation_cognition,
+        # Shared self reader (spec 2026-12-17, Part 5, Patch 3): chat showing note (whole) and
+        # one-line self:body pointer, matching the chat motor prompt.
+        "showing_note": showing_lines,
+        "self_body_line": self_body_line,
+        # Measured by code (Patch 6). How the faculties stand is said once per prompt, and stance_react.j2 picks:
+        # MY TRACK RECORD (plus how much it covers) when orion-thought sent one, else the faculty lines here. Not picked here, because
+        # these inputs are usually built ahead (stance_prepare), before that cue exists.
+        "operational_lines": operational_lines(ctx.get(OPERATIONAL_SELF_CTX_KEY), track_record=False),
+        "operational_faculty_lines": operational_faculty_lines(ctx.get(OPERATIONAL_SELF_CTX_KEY)),
+        "operational_coverage_lines": operational_coverage_lines(ctx.get(OPERATIONAL_SELF_CTX_KEY)),
+        # Orion's 7 short lived answers, the same lines WHO YOU ARE shows; stance_react.j2 renders
+        # them as their own block. Never the full answer: the relevance pick runs after the stance
+        # step (spec 2026-12-02, section 5, Juniper's answer to missing question 4).
+        # Then the positions Orion holds as theirs, when those may be shown here.
+        "lived_gists": lived_gist_lines(ctx.get(LIVED_GISTS_CTX_KEY) or []) + list(_positions(ctx).get("lines") or []),
     }
     # memory_graph disposition hints (inputs["memory_graph"]) removed
     # 2026-07-22: both producers (fetch_chat_stance_memory_graph_hints's
@@ -2786,25 +3019,10 @@ async def build_chat_stance_inputs(ctx: Dict[str, Any]) -> Dict[str, Any]:
             ctx.pop("chat_attention_frame", None)
             ctx.pop("chat_attention_frame_debug", None)
         else:
-            # Own try/except, deliberately separate from the frame-build block
-            # above: persist_chat_attention_salience_trace() is fail-open by
-            # contract and never raises, but keeping this in its own guard
-            # means a future bug in the trace writer can never fall through to
-            # the except above and wrongly pop the (already-successful)
-            # chat_attention_frame/_debug ctx keys.
-            try:
-                await persist_chat_attention_salience_trace(attention_frame)
-            except Exception as exc:
-                logger.warning("chat_attention_salience_trace_call_failed error=%s", exc)
-            # Attention schema surface: cortex is a producer, every real
-            # chat turn (app/attention_schema_publish.py). Own guard, same
-            # reasoning as the trace writer above.
-            try:
-                await publish_attention_schema(
-                    attention_frame, leg=str(ctx.get("verb") or "").strip() or None
-                )
-            except Exception as exc:
-                logger.warning("attention_schema_publish_call_failed error=%s", exc)
+            # Outside the frame-build block above: a bug in a writer must not
+            # pop the (already-successful) chat_attention_frame/_debug ctx keys.
+            leg = str(ctx.get("verb") or "").strip() or None
+            await _write_attention(attention_frame, leg)
 
     _inject_prior_stance_to_inputs(ctx, inputs)
     continuity_digest = ctx.get("continuity_digest")
@@ -3141,7 +3359,9 @@ def fallback_chat_stance_brief(ctx: Dict[str, Any]) -> ChatStanceBrief:
     task_mode = "identity_dialogue" if identity_turn else ("triage" if technical_turn and strained_turn else ("technical_collaboration" if technical_turn else "direct_response"))
     identity_salience = "high" if identity_turn else "low"
     if identity_turn:
-        active_identity = list(concept.get("self") or [])[:3] + identity["orion_identity_summary"][:4]
+        # No lived text is on orion_identity_summary (it rides on the capsule's
+        # lived_gists), so these four slots hold the self-definition and authored lines.
+        active_identity = list(concept.get("self") or [])[:3] + list(identity["orion_identity_summary"])[:4]
         active_relationship = list(social.get("relationship_facets") or [])[:3] + identity["juniper_relationship_summary"][:4]
     else:
         active_identity = list(concept.get("self") or [])[:3]
@@ -3277,16 +3497,37 @@ def fallback_chat_stance_brief(ctx: Dict[str, Any]) -> ChatStanceBrief:
     ))
 
 
+_FALLBACK_IDENTITY_BOILERPLATE = frozenset(
+    {"continuity", "juniper_builder", "known_person", "avoid_generic_assistant"}
+)
+
+
+def _is_identity_boilerplate_facet(facet: str) -> bool:
+    normalized = _normalize_brief_phrase(facet)
+    if normalized in _FALLBACK_IDENTITY_BOILERPLATE:
+        return True
+    lowered = normalized.lower()
+    return any(token in lowered for token in ("orion", "oríon", "juniper"))
+
+
+def _drop_identity_boilerplate_facets(facets: list[str]) -> list[str]:
+    return [f for f in facets if not _is_identity_boilerplate_facet(f)]
+
+
 def enforce_chat_stance_quality(brief: ChatStanceBrief, ctx: Dict[str, Any]) -> tuple[ChatStanceBrief, bool]:
     user_message = _compact(ctx.get("user_message") or "", limit=220)
     identity_turn = _is_identity_sensitive_turn(user_message)
     merged = brief.model_copy(deep=True)
     semantic_fallback = False
     fallback_identity = identity_kernel_with_fallbacks(ctx)
+    emergence = bool(merged.invites_emergence)
 
-    weak_identity = identity_turn and not merged.active_identity_facets
-    weak_relationship = identity_turn and not merged.active_relationship_facets
-    weak_priorities = identity_turn and not merged.response_priorities
+    # Epic 3: kernel facets and the fallback policy are a recital. On a want/form
+    # turn they are the spec-sheet the reply should not be built from, so the
+    # floor does not fill them in.
+    weak_identity = identity_turn and not emergence and not merged.active_identity_facets
+    weak_relationship = identity_turn and not emergence and not merged.active_relationship_facets
+    weak_priorities = identity_turn and not emergence and not merged.response_priorities
     generic_stance = any(marker in (merged.stance_summary or "").lower() for marker in _GENERIC_ASSISTANT_MARKERS)
     generic_strategy = any(marker in (merged.answer_strategy or "").lower() for marker in _GENERIC_ASSISTANT_MARKERS)
 
@@ -3301,6 +3542,14 @@ def enforce_chat_stance_quality(brief: ChatStanceBrief, ctx: Dict[str, Any]) -> 
         semantic_fallback = True
     if identity_turn and (generic_stance or generic_strategy):
         merged = fallback_chat_stance_brief(ctx)
+        # The fallback replaces a generic stance; it must not drop the flag.
+        merged.invites_emergence = emergence
+        if emergence:
+            # The fallback brief is kernel facets plus an identity-answer policy:
+            # the same recital the floor above declines on a want turn.
+            merged.active_identity_facets = []
+            merged.active_relationship_facets = []
+            merged.response_priorities = []
         semantic_fallback = True
     if merged.task_mode == "triage":
         merged.identity_salience = "low"
@@ -3317,25 +3566,29 @@ def enforce_chat_stance_quality(brief: ChatStanceBrief, ctx: Dict[str, Any]) -> 
     if _continuation_of_relational_thread(ctx) and not _is_relational_stance_brief(merged):
         merged = _upgrade_brief_for_relational_continuation(merged)
 
-    if not identity_turn and not _is_relational_stance_brief(merged) and not _continuation_of_relational_thread(ctx):
+    if emergence:
+        # Orion r1 q7: the stance's own identity/relationship facets stay on a
+        # want turn (the ordinary-turn filter below does not run). Only the
+        # kernel *fallback* fill above is declined.
+        merged.response_priorities = _unique(
+            [EMERGENCE_PRIORITY] + list(merged.response_priorities), limit=8
+        )
+        merged.response_hazards = _unique(
+            [EMERGENCE_HAZARD] + list(merged.response_hazards), limit=8
+        )
+
+    if (
+        not identity_turn
+        and not emergence
+        and not _is_relational_stance_brief(merged)
+        and not _continuation_of_relational_thread(ctx)
+    ):
         if merged.task_mode != "identity_dialogue":
             merged.identity_salience = "low"
-        _fallback_identity_boilerplate = frozenset(
-            {"continuity", "juniper_builder", "known_person", "avoid_generic_assistant"}
+        merged.active_identity_facets = _drop_identity_boilerplate_facets(merged.active_identity_facets)
+        merged.active_relationship_facets = _drop_identity_boilerplate_facets(
+            merged.active_relationship_facets
         )
-        def _is_identity_boilerplate_facet(facet: str) -> bool:
-            normalized = _normalize_brief_phrase(facet)
-            if normalized in _fallback_identity_boilerplate:
-                return True
-            lowered = normalized.lower()
-            return any(token in lowered for token in ("orion", "oríon", "juniper"))
-
-        merged.active_identity_facets = [
-            f for f in merged.active_identity_facets if not _is_identity_boilerplate_facet(f)
-        ]
-        merged.active_relationship_facets = [
-            f for f in merged.active_relationship_facets if not _is_identity_boilerplate_facet(f)
-        ]
         if merged.identity_salience == "low":
             merged.active_identity_facets = []
             merged.active_relationship_facets = []

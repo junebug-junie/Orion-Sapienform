@@ -93,6 +93,23 @@ class CostV1(BaseModel):
     doing_nothing: CostLineV1
 
 
+class WorkIfYesV1(BaseModel):
+    """What a yes asks someone to do. ``needed=False``: a yes keeps things as they are, and ``what``
+    says so. Hub files a ticket for a yes only when there is work."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    needed: bool
+    what: str = Field(..., min_length=1)
+
+    @field_validator("what")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("empty")
+        return value.strip()
+
+
 class ConsultBriefV1(BaseModel):
     """What Juniper gets. Every part required; Hub adds where it came from and the consult cost."""
 
@@ -107,6 +124,8 @@ class ConsultBriefV1(BaseModel):
     cost: CostV1
     recommendation: str = Field(..., min_length=1)
     question_for_juniper: str = Field(..., min_length=1)
+    # Optional only for briefs stored before 2026-12-17; ``gate_ending`` refuses a new one without it.
+    work_if_yes: Optional[WorkIfYesV1] = None
 
     @field_validator("why_it_matters", "disagreement", "recommendation", "question_for_juniper")
     @classmethod

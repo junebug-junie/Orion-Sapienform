@@ -8,25 +8,67 @@ last gate before draft/final text leaves the harness.
 from __future__ import annotations
 
 import json
+import os
+import re
+import shlex
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Optional
 from urllib.parse import urlsplit
 from uuid import UUID
 
+from orion.cognition.cortex_payload_extract import looks_like_error_text
+from orion.dig.invocation import command_position, dig_invocations, is_direct_dig_argv, shell_tokens
 from orion.schemas.reading import (
     DurableReadingReceiptV1,
     ReadingRecommendationOutcomeV1,
     ReadingToolBindingV1,
     ReadingToolResultV1,
     SourceFetchEvidenceV1,
+    SourceFetchKind,
 )
-from orion.fcc.mcp_names import CONTEXT_MODE_PLUGIN, ORION_READING, mcp_tool
+from orion.fcc.mcp_names import CONTEXT_MODE_PLUGIN, ORION_INTROSPECT, ORION_READING, mcp_tool
+from orion.introspect.brief import (
+    CURIOSITY,
+    DREAMS,
+    NODE_HISTORY,
+    ORION_DAY,
+    POWER_ATTRIBUTION,
+    QUEUE_CURIOSITY_FOCUS,
+    RECORD_CORRECTION,
+    WITHDRAW_SELF_ANSWER,
+)
 from orion.world_pulse_read.fetch_provenance import fetch_http_error_status
 from orion.world_pulse_read.tools import deterministic_reading_request_id
 from orion.world_pulse_read.urls import normalize_reading_source
 
 _RECOMMEND_TOOL = mcp_tool(ORION_READING, "recommend_reading")
 _CONTEXT_FETCH_TOOL = mcp_tool(CONTEXT_MODE_PLUGIN, "ctx_fetch_and_index")
+_INTROSPECT_TOOL_PREFIX = f"mcp__{ORION_INTROSPECT}__"
+# Patch A's self-model door: the harness brief names this env var for psql.
+_SELF_MODEL_PG_DSN_TOKEN = "ORION_CURIOSITY_PG_DSN"
+# Epic 0b emission gate (Orion r2 on PR #4453). It defaulted off until
+# prediction's outside_web_fetch.v1 settle was live. That settle is live, and
+# the protection for fetches_outside bets now lives in the consumer:
+# orion.schemas.reading.is_outside_source_fetch keeps only kind=web_fetch rows
+# (prediction turn_self_bets.py). So the default is on (PR #4665); "false"
+# still turns internal rows off.
+INTERNAL_SOURCE_FETCHES_ENV = "HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED"
+# Introspect tools that count as self_model. reading_results is world-facing
+# (outside reading corpus) and must not inflate a self_model census.
+_SELF_MODEL_INTROSPECT_TOOLS = frozenset({
+    CURIOSITY, DREAMS, ORION_DAY, NODE_HISTORY, POWER_ATTRIBUTION,
+    RECORD_CORRECTION, QUEUE_CURIOSITY_FOCUS, WITHDRAW_SELF_ANSWER,
+})
+# Epic 0b receipt census (includes write tools). Do not shrink this for Epic 1.
+SELF_MODEL_INTROSPECT_TOOLS = _SELF_MODEL_INTROSPECT_TOOLS
+
+
+def internal_source_fetches_enabled(environ: Optional[dict] = None) -> bool:
+    """Whether dig/self_model rows are recorded into source_fetches."""
+    env = environ if environ is not None else os.environ
+    return str(env.get(INTERNAL_SOURCE_FETCHES_ENV, "true")).strip().lower() in (
+        "1", "true", "yes", "on",
+    )
 _FETCH_TOOLS = {
     "WebFetch",
     "mcp__firecrawl__scrape",
@@ -36,6 +78,8 @@ _FETCH_TOOLS = {
     # contacted the source rather than merely seeing a URL in the prompt.
     _CONTEXT_FETCH_TOOL,
 }
+# Cap dig/self-model identity strings stored in SourceFetchEvidenceV1.url.
+_INTERNAL_QUERY_CHARS = 500
 
 
 @dataclass
@@ -54,6 +98,23 @@ class _PendingCall:
     key: str
     url: str
     tool_name: str = ""
+    fetch_kind: SourceFetchKind = "web_fetch"
+    # internal_read only: every (kind, query identity) this tool_use ran. For
+    # internal_read, url/fetch_kind above only mirror invocations[0]; rows are
+    # built from this list.
+    invocations: list[tuple[SourceFetchKind, str]] = field(default_factory=list)
+    # internal_read from Bash only: the one dig or psql command was the whole call, so the output is its own.
+    sole_command: bool = False
+
+
+# Claude Code's tool that starts a sub-agent ("Task" is its older name).
+_SUB_AGENT_TOOLS = frozenset({"Agent", "Task"})
+
+
+def _parent_tool_use_id(step: dict[str, Any]) -> Any:
+    """Set by Claude Code on a sub-agent's messages: the Agent call it runs under. None for the turn's own."""
+    raw = step.get("raw")
+    return raw.get("parent_tool_use_id") if isinstance(raw, dict) else None
 
 
 def _content_blocks(step: dict[str, Any]) -> list[dict[str, Any]]:
@@ -95,6 +156,184 @@ def _fetch_url(name: str, arguments: Any) -> str | None:
     return str(raw).strip() if isinstance(raw, str) and raw.strip() else None
 
 
+# Literal DSNs must not ride in harness_turn_trace as query identity.
+_DSN_LITERAL_RE = re.compile(r"postgres(?:ql)?://\S+", re.I)
+_PSQL_RE = re.compile(r"(?:.*/)?psql(?:\d+(?:\.\d+)*)?")
+
+
+def _clip_query(raw: str) -> str:
+    text = " ".join(raw.split())
+    if len(text) <= _INTERNAL_QUERY_CHARS:
+        return text
+    return text[: _INTERNAL_QUERY_CHARS - 1] + "…"
+
+
+def _scrub_query_identity(raw: str) -> str:
+    """Keep the query shape; never persist a literal Postgres URL."""
+    return _clip_query(_DSN_LITERAL_RE.sub("postgresql://***", raw))
+
+
+def _argv_end(tokens: list[str], start: int) -> int:
+    """Index just past the argv of the command that starts at ``start``.
+
+    Same span ``_self_model_bash_query`` has always used: stop at a shell
+    operator, and keep a ``2>`` file-descriptor digit out of the argv.
+    """
+    end = start + 1
+    while end < len(tokens) and not set(tokens[end]) <= set(";&|()<>"):
+        end += 1
+    if end < len(tokens) and set(tokens[end]) & set("<>") and tokens[end - 1].isdigit() and end - 1 > start:
+        end -= 1
+    return end
+
+
+def _self_model_bash_queries(command: Any) -> list[tuple[int, str]]:
+    """Every Bash command that opens the Patch A self-model Postgres door.
+
+    Returns (token index, scrubbed query identity) in line order. Requires a
+    ``psql`` in command position whose *own argv* carries the
+    ``ORION_CURIOSITY_PG_DSN`` token (Orion r2): ``psql -c "SELECT 1"; echo
+    "$ORION_CURIOSITY_PG_DSN"`` must not mint a receipt. One ``psql`` process
+    is one entry, even with several ``-c`` queries (one door opening).
+
+    Lexing is ``orion.dig.invocation.shell_tokens`` / ``command_position`` —
+    same helpers as dig (Orion r3), so token indexes line up with
+    ``dig_invocations``.
+    """
+    if not isinstance(command, str) or _SELF_MODEL_PG_DSN_TOKEN not in command:
+        return []
+    tokens = shell_tokens(command)
+    if tokens is None:
+        return []
+    out: list[tuple[int, str]] = []
+    for i, tok in enumerate(tokens):
+        if not command_position(tokens, i) or not _PSQL_RE.fullmatch(tok):
+            continue
+        argv = tokens[i:_argv_end(tokens, i)]
+        if any(_SELF_MODEL_PG_DSN_TOKEN in part for part in argv):
+            out.append((i, _scrub_query_identity(shlex.join(argv))))
+    return out
+
+
+def _self_model_bash_query(command: Any) -> str | None:
+    """First self-model ``psql`` on the line (see ``_self_model_bash_queries``)."""
+    found = _self_model_bash_queries(command)
+    return found[0][1] if found else None
+
+
+def internal_bash_reads(command: Any) -> list[tuple[SourceFetchKind, str]]:
+    """Every dig and self-model invocation one Bash command runs, in line order.
+
+    Issue #4506: one entry per invocation, not one per Bash tool_use. A line
+    with two digs, or a dig and a self-model ``psql``, yields two entries. Each
+    command word is classified on its own, so a dig is never hidden by a psql
+    on the same line, nor the reverse. A loop body counts once (the line is
+    read, not run). A dig inside ``bash -c`` counts; a psql inside one does not
+    (unchanged from Epic 0b).
+    """
+    found: list[tuple[int, int, SourceFetchKind, str]] = []
+    for order, (pos, invocation) in enumerate(dig_invocations(command)):
+        found.append((pos, order, "dig", _scrub_query_identity(invocation)))
+    for pos, identity in _self_model_bash_queries(command):
+        found.append((pos, 0, "self_model", identity))
+    found.sort(key=lambda item: (item[0], item[1]))
+    return [(kind, identity) for _, _, kind, identity in found]
+
+
+def is_sole_dig_command(command: Any) -> bool:
+    """True when a Bash call runs one plain dig command and nothing else.
+
+    A pipe, a redirect, a second command, a wrapper or a ``$(...)`` makes it False: the output is then not
+    known to be all of that command's own output.
+    """
+    if not isinstance(command, str) or _unquoted_shell_metachar(command) or "`" in command or "$(" in command:
+        return False
+    tokens = shell_tokens(command.strip())
+    if not tokens or not is_direct_dig_argv(tokens):
+        return False
+    return _argv_end(tokens, 0) == len(tokens)
+
+
+# The connection token after quote-stripping, not a longer name that only contains this string.
+_EXACT_DSN_TOKEN = "$ORION_CURIOSITY_PG_DSN"
+# The one setting the brief puts before psql. A time limit cannot change what a query returns; any other can.
+_TIME_LIMIT_RE = re.compile(r"PGOPTIONS=-c statement_timeout=\d+(?:ms|s)?")
+
+
+def is_sole_psql_command(command: Any) -> bool:
+    """The same for one plain ``psql "$ORION_CURIOSITY_PG_DSN" ...``: the whole output is that query's own."""
+    if not isinstance(command, str) or _unquoted_shell_metachar(command) or "`" in command or "$(" in command:
+        return False
+    tokens = shell_tokens(command.strip())
+    if tokens and _TIME_LIMIT_RE.fullmatch(tokens[0]):
+        tokens = tokens[1:]
+    if not tokens or not _PSQL_RE.fullmatch(tokens[0]) or _EXACT_DSN_TOKEN not in tokens:
+        return False
+    return _argv_end(tokens, 0) == len(tokens)
+
+
+def self_model_bash_query(command: Any) -> str | None:
+    """Public name for the Epic 0b self-model Bash lex. Same function."""
+    return _self_model_bash_query(command)
+
+
+def _unquoted_shell_metachar(command: str) -> bool:
+    """True when ``>``, ``<``, or ``|`` sits outside quotes.
+
+    Those are shell redirects and pipes. The same characters inside a quoted
+    ``-c`` query are the SQL, not a redirect. An unclosed quote refuses.
+    """
+    i = 0
+    n = len(command)
+    while i < n:
+        c = command[i]
+        if c == "\\":
+            i += 2
+            if i > n:
+                return True
+            continue
+        if c in "'\"":
+            quote = c
+            i += 1
+            closed = False
+            while i < n:
+                if quote == '"' and command[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if command[i] == quote:
+                    i += 1
+                    closed = True
+                    break
+                i += 1
+            if not closed:
+                return True
+            continue
+        if c in ">|<":
+            return True
+        i += 1
+    return False
+
+
+def _introspect_query(name: str, arguments: Any) -> str | None:
+    """Named query identity for a self-facing introspect call, or None.
+
+    Epic 1 wants a named dig/query. A bare tool name with empty arguments is
+    not a named query (Orion r3) — do not mint a self_model row for it.
+    """
+    if not isinstance(arguments, dict) or not arguments:
+        return None
+    try:
+        payload = json.dumps(arguments, sort_keys=True, default=str)
+    except (TypeError, ValueError):
+        payload = str(arguments)
+    if not str(payload).strip() or payload in ("{}", "null"):
+        return None
+    return _clip_query(f"{name} {payload}")
+
+
+def _is_self_model_introspect(name: str) -> bool:
+    """True for allowlisted self-facing introspect tools (not reading_results)."""
+    return name in _SELF_MODEL_INTROSPECT_TOOLS
 def _url_identity(raw: str) -> tuple[str, str, str, str] | None:
     try:
         parts = urlsplit(raw)
@@ -170,20 +409,39 @@ def _usable_fetch_result(tool_name: str, body: str) -> bool:
 class ReadingReceiptTracker:
     """Collect and aggregate recommendation attempts from raw FCC steps."""
 
-    def __init__(self, binding: ReadingToolBindingV1 | None, *, retain_text: bool = False) -> None:
+    def __init__(
+        self,
+        binding: ReadingToolBindingV1 | None,
+        *,
+        retain_text: bool = False,
+        record_internal_reads: bool | None = None,
+    ) -> None:
         self.binding = binding
         self.retain_text = retain_text
+        # None → env gate (default on). Tests pass True explicitly.
+        self.record_internal_reads = (
+            internal_source_fetches_enabled()
+            if record_internal_reads is None
+            else bool(record_internal_reads)
+        )
         self._pending: dict[str, _PendingCall] = {}
         self._recommendations: dict[str, _Recommendation] = {}
         self._successful_fetch_urls: list[str] = []
         self._successful_fetches: list[SourceFetchEvidenceV1] = []
         self._anonymous_id = 0
+        # Only Claude Code's own mark tells a sub-agent's call from this turn's. When a turn started a sub-agent and
+        # no mark was ever seen, the calls after that start may be either's, so none counts as this turn's own.
+        self._after_sub_agent_ids: set[str] = set()
+        self._started_sub_agent = False
+        self._saw_sub_agent_mark = False
 
     def observe(self, step: dict[str, Any]) -> None:
+        if _parent_tool_use_id(step):
+            self._saw_sub_agent_mark = True
         for block in _content_blocks(step):
             block_type = str(block.get("type") or "")
             if block_type == "tool_use":
-                self._observe_tool_use(block)
+                self._observe_tool_use(block, own=not _parent_tool_use_id(step))
             elif block_type == "tool_result":
                 self._observe_tool_result(block)
 
@@ -194,10 +452,15 @@ class ReadingReceiptTracker:
         self._anonymous_id += 1
         return f"missing-tool-use-id-{self._anonymous_id}"
 
-    def _observe_tool_use(self, block: dict[str, Any]) -> None:
+    def _observe_tool_use(self, block: dict[str, Any], *, own: bool = True) -> None:
+        """``own`` is False for a sub-agent's call: its output went to the sub-agent, not to this turn."""
         name = str(block.get("name") or "")
         arguments = block.get("input")
         tool_use_id = self._tool_use_id(block)
+        if name in _SUB_AGENT_TOOLS:
+            self._started_sub_agent = True
+        elif self._started_sub_agent:
+            self._after_sub_agent_ids.add(tool_use_id)
         if name == _RECOMMEND_TOOL:
             args = arguments if isinstance(arguments, dict) else {}
             raw_url = str(args.get("url") or "").strip()
@@ -222,7 +485,47 @@ class ReadingReceiptTracker:
         fetch_url = _fetch_url(name, arguments)
         if fetch_url:
             self._pending[tool_use_id] = _PendingCall(
-                "fetch", tool_use_id, fetch_url, tool_name=name
+                "fetch", tool_use_id, fetch_url, tool_name=name, fetch_kind="web_fetch"
+            )
+            return
+        # Epic 0b: dig / self-model reads share source_fetches with web fetches.
+        # Gated by HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED (default on). The
+        # kind filter in is_outside_source_fetch keeps these rows out of
+        # prediction's fetches_outside grades.
+        # Issue #4506: one internal row per invocation. A Bash tool_use with
+        # two digs, or a dig and a self-model psql, yields two rows that share
+        # tool_use_id and differ by invocation_index (and usually by url).
+        if not self.record_internal_reads:
+            return
+        if name == "Bash":
+            args = arguments if isinstance(arguments, dict) else {}
+            reads = internal_bash_reads(args.get("command"))
+            if reads:
+                self._pending[tool_use_id] = _PendingCall(
+                    "internal_read",
+                    tool_use_id,
+                    reads[0][1],
+                    tool_name=name,
+                    fetch_kind=reads[0][0],
+                    invocations=reads,
+                    # A background call answers with a notice, not with the dig's output.
+                    sole_command=own and not args.get("run_in_background")
+                    and len(reads) == 1 and (is_sole_dig_command(args.get("command"))
+                                             or is_sole_psql_command(args.get("command"))),
+                )
+                return
+        if _is_self_model_introspect(name):
+            identity = _introspect_query(name, arguments)
+            if identity is None:
+                return
+            query = _scrub_query_identity(identity)
+            self._pending[tool_use_id] = _PendingCall(
+                "internal_read",
+                tool_use_id,
+                query,
+                tool_name=name,
+                fetch_kind="self_model",
+                invocations=[("self_model", query)],
             )
 
     def _observe_tool_result(self, block: dict[str, Any]) -> None:
@@ -246,10 +549,45 @@ class ReadingReceiptTracker:
                         url=pending.url,
                         tool_name=pending.tool_name,
                         content_chars=len(body.strip()),
+                        kind="web_fetch",
                         # The raw tool_result, never model prose (#2497 evidence).
                         content_text=retained_fetch_text(body) if self.retain_text else None,
                     )
                 )
+            return
+        if pending.kind == "internal_read":
+            # Epic 0b: a successful *invocation* receipt — tool ran (not
+            # is_error) and returned a body. Dig "no matches" / zero-row psql
+            # still count: Epic 1 asks whether a named dig/query appeared, not
+            # whether rows were rich. Never retain content_text (result rows
+            # can name people; command identity is scrubbed separately).
+            # Do not put these in _successful_fetch_urls (reading source_read).
+            # One row per command site (#4506). The tool_result is one body for
+            # the whole Bash call and cannot be split by command, so internal
+            # rows carry content_chars=0 rather than bytes another command may
+            # have produced (Orion r1 on PR #4665). Not None: an older Hub
+            # validates content_chars as a required int inside HarnessRunV1.
+            # A row means "this command site ran in a Bash call that returned
+            # output without is_error", not "this command succeeded": a failed
+            # psql piped through head exits 0 and still mints its row.
+            if not block.get("is_error") and body.strip():
+                error_lines = sum(
+                    1 for line in body.splitlines() if looks_like_error_text(line)
+                )
+                for index, (fetch_kind, query) in enumerate(pending.invocations):
+                    self._successful_fetches.append(
+                        SourceFetchEvidenceV1(
+                            url=query,
+                            tool_name=pending.tool_name,
+                            content_chars=0,
+                            kind=fetch_kind,
+                            content_text=None,
+                            tool_use_id=raw_id,
+                            invocation_index=index,
+                            result_error_lines=error_lines,
+                            result_chars=len(body.strip()) if pending.sole_command else None,
+                        )
+                    )
             return
 
         recommendation = self._recommendations[pending.key]
@@ -276,12 +614,18 @@ class ReadingReceiptTracker:
         recommendation.receipt = receipt
 
     def source_fetches(self) -> list[SourceFetchEvidenceV1]:
-        """Every fetch-tool call this turn whose tool_result carried a body
-        (same rule ``outcomes()`` uses for ``source_read``, except that a
-        WebFetch HTTP error notice is reported here but is not ``source_read``;
-        Hub's read_evidence.py rejects it from the text). Tool-trace evidence,
-        not model prose -- see SourceFetchEvidenceV1."""
-        return list(self._successful_fetches)
+        """Every web-fetch, dig, or self-model tool call this turn whose
+        tool_result carried a body (same rule ``outcomes()`` uses for
+        ``source_read`` on web fetches, except that a WebFetch HTTP error
+        notice is reported here but is not ``source_read``; Hub's
+        read_evidence.py rejects it from the text). Dig / self-model rows use
+        ``kind`` so Epic 1 can query them without treating them as outside
+        fetches. Tool-trace evidence, not model prose -- see
+        SourceFetchEvidenceV1."""
+        if self._saw_sub_agent_mark or not self._after_sub_agent_ids:
+            return list(self._successful_fetches)
+        return [row.model_copy(update={"result_chars": None}) if row.tool_use_id in self._after_sub_agent_ids else row
+                for row in self._successful_fetches]
 
     def outcomes(self) -> list[ReadingRecommendationOutcomeV1]:
         outcomes: list[ReadingRecommendationOutcomeV1] = []

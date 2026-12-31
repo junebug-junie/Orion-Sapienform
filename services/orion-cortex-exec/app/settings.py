@@ -39,7 +39,7 @@ class Settings(BaseSettings):
     exec_lane: str = Field("legacy", alias="EXEC_LANE")
     # ROADMAP A3. When true, a step the lane resolver already classifies as low-priority
     # (Orion's own initiative: introspect_spark, dream_cycle, dream_synthesis,
-    # log_orion_metacognition, reverie_narrate) that would otherwise route to `quick` goes to
+    # log_orion_metacognition) that would otherwise route to `quick` goes to
     # `quick_background` instead -- same upstream and model, but behind the gateway's
     # background admission gate, so Orion waits rather than Juniper.
     #
@@ -83,6 +83,20 @@ class Settings(BaseSettings):
         True, alias="MEMORY_COGNITION_BRAIN_BELIEF_DEFAULT"
     )
     orion_unified_grounding_enabled: bool = Field(True, alias="ORION_UNIFIED_GROUNDING_ENABLED")
+    # Core memory pages: put Orion's page:juniper (RELATIONSHIP), page:origin (WHO YOU ARE, after the
+    # self-definition; issue #3462) and page:lately (top of DURABLE MEMORY; issue #3463) on the grounding
+    # capsule. false => today's identity-yaml slots.
+    orion_core_pages_enabled: bool = Field(True, alias="ORION_CORE_PAGES_ENABLED")
+    # Voice mirror: Orion's voice note (self:lived:lived.voice, written in a self-inquiry run) in WHO
+    # YOU ARE after page:origin, cut at 500 chars. false => the note is not rendered.
+    voice_note_render_enabled: bool = Field(True, alias="VOICE_NOTE_RENDER_ENABLED")
+    # Lived relevance pick (app/lived_relevance.py): on a turn Juniper typed, at most one of Orion's
+    # full lived answers, chosen by centered embedding similarity. false => gists only, reason=disabled.
+    lived_relevance_enabled: bool = Field(True, alias="LIVED_RELEVANCE_ENABLED")
+    # vector-host /embedding (bge-large on CPU), the same endpoint recall's lived memory uses.
+    lived_relevance_embed_url: str = Field(
+        "http://orion-athena-vector-host:8320/embedding", alias="LIVED_RELEVANCE_EMBED_URL"
+    )
     channel_council_intake: str = Field("orion:agent-council:intake", alias="CHANNEL_COUNCIL_INTAKE")
     channel_council_reply_prefix: str = Field("orion:council:reply", alias="CHANNEL_COUNCIL_REPLY_PREFIX")
     channel_cognition_trace_pub: str = Field("orion:cognition:trace", alias="CHANNEL_COGNITION_TRACE_PUB")
@@ -114,11 +128,6 @@ class Settings(BaseSettings):
             "probe request. Feeds chat_history_log.llm_* columns via "
             "_forward_llm_uncertainty_metadata's existing spark_meta merge."
         ),
-    )
-    daily_metacog_prompt_max_chars: int = Field(
-        8192,
-        alias="CORTEX_DAILY_METACOG_PROMPT_MAX_CHARS",
-        description="Fail daily_metacog_v1 LLM step before call when rendered prompt exceeds this char budget.",
     )
     cortex_metacog_draft_prompt_max_chars: int = Field(
         16384,
@@ -209,7 +218,7 @@ class Settings(BaseSettings):
     # joins the situation brief. Empty string disables the street line.
     # Only read when ORION_SITUATION_PERCEPTION_ENABLED is true.
     orion_situation_street_stream_ids: str = Field(
-        "doorbell,walkway,cam0", alias="ORION_SITUATION_STREET_STREAM_IDS"
+        "doorbell,walkway,cam0,carbon", alias="ORION_SITUATION_STREET_STREAM_IDS"
     )
     # 2026-08-29: the cooldown for the OTHER ask reason -- "I have no fresh
     # confirmed read of who this is at all" (lid closed, camera off, empty
@@ -256,7 +265,8 @@ class Settings(BaseSettings):
     orion_situation_curiosity_ttl_seconds: int = Field(
         180, alias="ORION_SITUATION_CURIOSITY_TTL_SECONDS"
     )
-    # 2026-08-30: Orion's most recent dream/reverie interpretations. Default
+    # The newest questions Orion's quiet reveries left (reverie_question, accepted only; until
+    # 2026-11-24 the retired narration's interpretations). Default
     # ON -- reuses the POSTGRES_URI this process already reads for
     # orion/situational/perception_reader.py, via
     # orion/situational/reverie_reader.py's identical DSN resolution.
@@ -333,8 +343,10 @@ class Settings(BaseSettings):
     tailscale_path: str = Field("tailscale", alias="ORION_ACTIONS_TAILSCALE_PATH")
     # Optional absolute path to nvidia-smi (host bind-mount or image-installed). When unset, skill resolves PATH.
     nvidia_smi_path: str | None = Field(None, alias="ORION_ACTIONS_NVIDIA_SMI_PATH")
-    smartctl_path: str = Field("smartctl", alias="ORION_ACTIONS_SMARTCTL_PATH")
-    nvme_path: str = Field("nvme", alias="ORION_ACTIONS_NVME_PATH")
+    # skills.storage.disk_health_snapshot.v1 reads the host's snapshot (scripts/ops/orion_disk_health_snapshot.py)
+    # from this read-only bind; this container runs no smartctl/nvme and needs no privileged mode (D4).
+    disk_health_snapshot_dir: str = Field("/hostfs/disk_health", alias="DISK_HEALTH_SNAPSHOT_DIR")
+    disk_health_snapshot_max_age_sec: float = Field(7200.0, alias="DISK_HEALTH_SNAPSHOT_MAX_AGE_SEC")
     github_api_url: str = Field("https://api.github.com", alias="ORION_ACTIONS_GITHUB_API_URL")
     github_token: str | None = Field(None, alias="GITHUB_TOKEN")
     github_owner: str | None = Field(None, alias="ORION_ACTIONS_GITHUB_OWNER")
@@ -352,9 +364,25 @@ class Settings(BaseSettings):
     # PageIndex query provenance includes enriched journal trigger/stance/facet metadata.
     journal_pageindex_service_url: str = Field("http://orion-pageindex:8360", alias="JOURNAL_PAGEINDEX_SERVICE_URL")
     biometrics_http_timeout_sec: float = Field(5.0, alias="BIOMETRICS_HTTP_TIMEOUT_SEC")
+    # skills.exploration.commission_look.v1: orion-mind, which keeps Prime's agenda (POST /agenda/looks). Shorter than the 20 s that
+    # orion-mind itself waits for the verb.
+    commission_look_mind_url: str = Field("http://orion-athena-mind:6611", alias="COMMISSION_LOOK_MIND_URL")
+    commission_look_timeout_sec: float = Field(8.0, alias="COMMISSION_LOOK_TIMEOUT_SEC")
+    # skills.perception.prime_look.v1: orion-vision-council, which has the pictures (POST /looks/prime). How long the verb waits comes with
+    # the look. Nothing sends the verb while PRIME_LOOK_ENABLED is false in orion-mind.
+    prime_look_council_url: str = Field("http://orion-athena-vision-council:8000", alias="PRIME_LOOK_COUNCIL_URL")
+    # skills.exploration.commission_work.v1: orion-durable-runs, which starts the run (POST /exploration/commissions). Nothing sends the verb
+    # while PRIME_INVESTIGATIONS_ENABLED and PRIME_REVIEW_REQUESTS_ENABLED are false in orion-mind. skills.pursuit.v1 uses the same address
+    # and limit (POST /pursuits/acts), and is always on.
+    commission_work_runs_url: str = Field("http://orion-athena-durable-runs:8121", alias="COMMISSION_WORK_RUNS_URL")
+    commission_work_timeout_sec: float = Field(8.0, alias="COMMISSION_WORK_TIMEOUT_SEC")
     # skills.physiology.state.v1: orion-durable-runs' read-only GET /physiology/report (app-net, port 8121).
     physiology_report_url: str = Field("http://orion-athena-durable-runs:8121", alias="ORION_PHYSIOLOGY_REPORT_URL")
     physiology_report_timeout_sec: float = Field(10.0, alias="ORION_PHYSIOLOGY_REPORT_TIMEOUT_SEC")
+    # skills.body.inspect.v1: Hub GET /api/physical-body/state (+ latest orion-body frame pointer).
+    # Hub runs with network_mode host on athena; from app-net it is the docker bridge gateway.
+    body_inspect_hub_url: str = Field("http://172.18.0.1:8080", alias="ORION_BODY_INSPECT_HUB_URL")
+    body_inspect_timeout_sec: float = Field(5.0, alias="ORION_BODY_INSPECT_TIMEOUT_SEC")
     # skills.perception.look_at_camera.v1 -- reads orion-vision-window's already-
     # projected current-window snapshot (GET /api/vision-window/current). Does
     # NOT trigger a fresh capture; that would need a direct vision-host RPC, out
@@ -432,7 +460,7 @@ class Settings(BaseSettings):
     endogenous_runtime_store_max_records: int = Field(2000, alias="ENDOGENOUS_RUNTIME_STORE_MAX_RECORDS")
     endogenous_runtime_sql_read_enabled: bool = Field(True, alias="ENDOGENOUS_RUNTIME_SQL_READ_ENABLED")
     endogenous_runtime_sql_database_url: str = Field(
-        "postgresql://postgres:postgres@orion-athena-sql-db:5432/conjourney",
+        "postgresql://orion_cortex_exec:@orion-athena-sql-db:5432/conjourney",
         alias="ENDOGENOUS_RUNTIME_SQL_DATABASE_URL",
     )
     # Global RDF / substrate semantic graph (os.getenv in orion.substrate.graphdb_store; mirrored for Hub settings parity)

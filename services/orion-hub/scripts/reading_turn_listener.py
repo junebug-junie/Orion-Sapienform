@@ -244,7 +244,7 @@ class ReadingTurnListener:
                     final.get("harness_source_fetches")
                 ),
             )
-        except TimeoutError:
+        except (TimeoutError, asyncio.TimeoutError):  # two classes until Python 3.11; the Hub image runs 3.10
             return failure(f"stage{brief.stage}_turn_timeout")
         except Exception as exc:
             logger.warning(

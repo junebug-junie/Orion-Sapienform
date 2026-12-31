@@ -1,0 +1,105 @@
+name: Common ground (who is listening)
+
+# A turn that somebody other than Juniper hears starts empty (docs/superpowers/specs/2026-12-30-someone-else-is-here-design.md).
+# The first job fails when a new field, argument, prompt key or template variable is on no list in orion/common_ground/producers.py.
+# The rest is the marker test at each gate. Hub's own part runs in orion-hub-full-suite.
+
+on:
+  pull_request:
+    paths:
+      - "orion/common_ground/**"
+      - "orion/schemas/listener.py"
+      - "orion/schemas/thought.py"
+      - "orion/schemas/harness_finalize.py"
+      - "orion/harness/**"
+      - "orion/hub/**"
+      - "orion/thought/**"
+      - "orion/cognition/prompts/**"
+      - "services/orion-harness-governor/**"
+      - "services/orion-thought/**"
+      - "services/orion-cortex-exec/app/**"
+      - "services/orion-cortex-exec/tests/test_listener_fence_exec.py"
+      - ".github/workflows/common-ground-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  list-motor-and-finalize:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: services/orion-harness-governor/requirements.txt
+      - name: Install
+        run: |
+          python -m pip install -r services/orion-harness-governor/requirements.txt
+          python -m pip install pytest pytest-asyncio jinja2 jsonschema numpy "sqlalchemy==2.0.*" pyyaml
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: services/orion-harness-governor/requirements.txt
+      - name: Every producer is on a list, and the markers at the quick ack, the motor and finalize
+        run: python -m pytest -q -p no:cacheprovider orion/common_ground/tests
+      - name: The governor
+        run: cd services/orion-harness-governor && python -m pytest -q -p no:cacheprovider tests/test_listener_fence_governor.py
+
+  stance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: services/orion-thought/requirements.txt
+      - name: Install
+        run: |
+          python -m pip install -r services/orion-thought/requirements.txt
+          python -m pip install pytest pytest-asyncio jinja2
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: services/orion-thought/requirements.txt
+      - name: The markers at the stance
+        run: cd services/orion-thought && python -m pytest -q -p no:cacheprovider tests/test_listener_fence_stance.py
+
+  exec:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: services/orion-cortex-exec/requirements.txt
+      - name: Install
+        run: |
+          python -m pip install -r services/orion-cortex-exec/requirements.txt
+          python -m pip install pytest pytest-asyncio jinja2
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: services/orion-cortex-exec/requirements.txt
+      - name: The markers in cortex-exec
+        run: cd services/orion-cortex-exec && python -m pytest -q -p no:cacheprovider tests/test_listener_fence_exec.py

@@ -111,8 +111,9 @@ MECHANICS: frozenset[str] = frozenset({
     *(f"hub:{n}" for n in (
         "bus", "correlation_id", "session_id", "user_message", "payload", "emit_observation_fn", "settings", "harness_rpc_bus",
         "harness_step_relay", "harness_step_queue", "cockpit_sink", "cockpit_run_holder", "utterance_origin", "client_meta", "urgent",
-        "draft_preview", "turn_origin", "picture_origin_trusted", "persist_correlation_id", "stored_user_message",
+        "draft_preview", "turn_origin", "persist_correlation_id", "stored_user_message",
         "chat_retry_remains", "persist_attempt", "user_sent_at", "listener", "door", "stored_ids")),
+    "hub:picture_origin_trusted",
     *(f"stance_request:{n}" for n in (
         "schema_version", "correlation_id", "session_id", "user_message", "stance_inputs", "llm_profile", "llm_route", "gpu_lease",
         "caller_handles_lane_fallback", "turn_workflow", "background_metacog", "listener")),

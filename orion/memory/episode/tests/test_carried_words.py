@@ -61,6 +61,19 @@ def test_a_reply_that_missed_its_room_and_a_brought_thread_each_keep_their_rules
     assert missed in room and brought not in room
 
 
+def test_neither_the_room_label_nor_a_part_can_ground_a_memory_as_hers_or_orions():
+    """Both validators' rules in one answer: the label is never quotable, and a part never speaks for her."""
+    from orion.memory.episode.distill import with_room_notes
+
+    noted = turns_from_state(turns_to_state(with_room_notes(TURNS, {"c-2": " (never posted: nobody in the room got this reply)"})))
+    result = run(noted, mem(quote("t2", "nobody in the room got this reply", "response"), voice="orion_thought", statement="I wrote a reply that nobody in the room got."),
+                 mem(THEIR, statement="Juniper told me that pears rot from the inside."),
+                 mem(THEIR, voice="someone_said", statement="Juniper showed me a comment by reddit:pear_fan, who says pears rot in Marlow."),
+                 mem(quote("t2", "Good, I will keep them"), statement="Juniper told me she will keep her good trees."))
+    assert [r.reason for r in result.rejections] == ["no_verified_quote", "brought_words_labelled_as_junipers"]
+    assert [m.voice for m in result.memories] == ["someone_said", "juniper_said"]
+
+
 def test_a_part_is_kept_as_its_speakers_and_never_as_junipers_or_orions():
     kept = run(TURNS, mem(THEIR, voice="someone_said", statement="Juniper showed me a comment by reddit:pear_fan, who says pears rot in Marlow."),
                mem(OWN, statement="Juniper told me she planted two pear trees.", purpose="about_juniper"))

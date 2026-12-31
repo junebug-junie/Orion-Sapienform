@@ -29,6 +29,7 @@ from orion.regulation.chat_asker import chat_asker
 from orion.schemas.durable_run import DurableRunRequestV1
 from orion.schemas.resource_admission import ResourceRequirementV1
 from orion.schemas.reverie_visual import VisualRunRequestV1
+from orion.schemas.said import speaker_is_juniper_sql
 from orion.schemas.reverie_visual_run import (
     REVERIE_VISUAL_HOLD_LANE,
     REVERIE_VISUAL_MAX_RETRY_WINDOW_SEC,
@@ -410,9 +411,9 @@ class PostgresPaintStore:
     async def latest_hub_session(self) -> str | None:
         async with self.pool.acquire() as conn:
             return await conn.fetchval(
-                """
+                f"""
                 SELECT session_id FROM chat_history_log
-                 WHERE source = ANY($1::text[])
+                 WHERE source = ANY($1::text[]) AND {speaker_is_juniper_sql()}
                    AND session_id IS NOT NULL AND session_id <> ''
                  ORDER BY created_at DESC LIMIT 1
                 """,

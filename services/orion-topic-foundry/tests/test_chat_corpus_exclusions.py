@@ -138,6 +138,20 @@ def test_the_corpus_query_excludes_in_sql_so_limit_stays_honest():
     assert "(start_at, end_at, excluded, limit)" in src
 
 
+def test_a_strangers_turn_is_not_training_text():
+    import inspect
+
+    from app.pipelines.chat_corpus_builder import repository
+
+    assert "+ WHOSE_TURNS +" in inspect.getsource(repository.fetch_chat_turn_rows)
+    con = __import__("sqlite3").connect(":memory:")
+    con.execute("CREATE TABLE t (speaker, speaker_basis, door)")
+    con.executemany("INSERT INTO t VALUES (?, ?, ?)", [
+        (None, None, None), ("juniper", "assumed", "hub"), ("orion", "none", "hub"), ("callsyne:u-7", "login", "other")])
+    kept = [row[0] for row in con.execute(f"SELECT speaker FROM t WHERE {repository.WHOSE_TURNS}")]
+    assert kept == [None, "juniper", "orion"]
+
+
 def test_the_query_binds_ids_as_a_parameter_not_interpolated():
     """Turn ids come from a config file an operator edits; interpolating them
     into SQL would make that file an injection surface."""

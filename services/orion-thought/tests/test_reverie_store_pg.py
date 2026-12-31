@@ -28,7 +28,8 @@ MIGRATIONS = ("manual_migration_reverie_question.sql", "manual_migration_reverie
               "manual_migration_retro_play_sessions_v1.sql", "manual_migration_retro_watch_v1.sql", "manual_migration_retro_watch_v2.sql",
               "manual_migration_retro_lines_v1.sql", "manual_migration_reverie_visual_chain.sql")
 # These two have no migration file (orion-sql-writer makes them from its models): the columns the reads use.
-PLAIN = ("CREATE TABLE chat_history_log (correlation_id varchar, prompt text, created_at timestamp, turn_origin text)",
+PLAIN = ("CREATE TABLE chat_history_log (correlation_id varchar, prompt text, created_at timestamp, turn_origin text, "
+         "speaker text, speaker_basis text, door text)",
          "CREATE TABLE journal_entries (entry_id varchar, created_at timestamptz, mode varchar, body text, source_kind varchar)")
 ROLE_SQL = (REPO / "scripts/sql/2026-12-11_create_role_orion_thought.sql").read_text()
 
@@ -75,6 +76,7 @@ def _question(db, qid, kind, *, days=0.0, refs=(), question="Q?", refused=None, 
 def test_every_kind_of_moment_can_be_read_with_the_services_own_grants(db):
     with db.connect() as c:
         c.execute(text("INSERT INTO chat_history_log VALUES ('c1', 'I walked the long way home in the rain today', now(), NULL)"))
+        c.execute(text("INSERT INTO chat_history_log VALUES ('c2', 'I am a stranger in a room far away from here', now(), NULL, 'callsyne:u1', 'login', 'other')"))
         c.execute(text("INSERT INTO journal_entries VALUES ('j1', now(), 'daily', :b, 'orion_day'), ('j2', now(), 'daily', :b, 'scheduler')"),
                   {"b": "# My day\n\nIt closed with 124 arcs: 29 attention, 2 conversation, 13 curiosity, 2 sleep [day:2026-12-09]. " + "x" * 60
                         + "\n\nA slow morning, and then the light came all the way across the floor [act:act_1]. " + "It stayed with me. " * 4})

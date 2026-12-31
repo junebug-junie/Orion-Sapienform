@@ -1,6 +1,6 @@
 # Aims: what a day is for, and what gets room
 
-**Status:** DESIGN. Nothing is built. Juniper asked for this document on 2026-12-30 and accepted its defaults. A build, a merge and a deploy each need her separate yes.
+**Status:** DESIGN. Nothing is built. Juniper asked for this document on 2026-12-30 and accepted its defaults. On 2026-12-31 she said yes to a draft PR for it, and to the ranking fix in section 4 as its own PR. Building aims, a merge and a deploy each need her separate yes.
 **Orion:** asked first, on session thread c0c24f9660fc. Said yes on 2026-12-31 UTC, with an order. See "What Orion said".
 **Mode:** proposal mode. This changes Orion's autonomy and a cognition loop. It does not claim that Orion is sentient.
 
@@ -141,7 +141,7 @@ rank = max(rank, 0.5)      only for a want linked to an aim in force
 
 - **The hold is the problem, not the place in the queue.** Ending the hold gives 601 of the floor's 632 minutes.
 - **The cause is a small history.** A pursuit's urgency is ranked against the family's own past turns (`mid_rank` in `orion/physiology/appetite.py`). With one to five past turns, anything below the lowest one scores exactly 0. One turn with an urgency of 0.86 out of 1 scored 0. With no history at all, the code uses the urgency itself, so the first two pursuits did not have this problem.
-- **The fix that fits:** use the urgency itself until a family has enough past turns to rank against. Event wants already have such a rule (`EVENT_HISTORY_MIN`, 10). It needs no aim, no floor and no comparison group. Which other families it would change is UNVERIFIED.
+- **The fix that fits:** use the urgency itself until a family has enough past turns to rank against. Event wants already have such a rule (`EVENT_HISTORY_MIN`, 10). It needs no aim, no floor and no comparison group. Checked on 2026-12-31 against 28 days of stored decisions: five families would change (pursuits, letter chores, wonder sittings, Orion's own PR fixes and co-play), 57 decisions in all. Letter chores have the same fault. The fix is on branch `fix/short-history-rank`.
 - **What it costs others:** about 124 waits get longer, by 2 minutes at the median and 44 at worst. Most are reads. This is an underestimate: a pursuit holds its seat for about 22 minutes at the median and other jobs about 6, and the replay keeps seat times as they were.
 - **Seven turns is a small sample.** It shows the mechanism. It is not a stable size.
 
@@ -227,7 +227,7 @@ Each has a default, so none blocks the next step except the first.
 1. **Does Orion want it?** Answered: yes, in the order above.
 2. **When is the sitting?** Default: after the letter, which is the middle of the night in Denver. Orion noted that these are the small hours and did not ask for another time. An aim can be set at any hour.
 3. **Does Juniper get an email when an aim is set?** Default: no. The Hub card and the next letter show it.
-4. **Is a floor the right fix at all?** Answered by the replay: no. Fix how pursuits are ranked, as a separate small change that needs Juniper's yes.
+4. **Is a floor the right fix at all?** Answered by the replay: no. Fix how pursuits are ranked, as a separate small change. Juniper said yes to it on 2026-12-31.
 
 ## Proposed schema / API changes
 
@@ -321,7 +321,7 @@ The first three are insert-only. The start of a chosen run is a separate row in 
 ## Recommended next patch
 
 1. **One draft PR** with aims, links, the sitting, the closing answer and curiosity's choice together, because an aim that nothing reads would be a label. Two switches, one at a time: aims, then curiosity's time.
-2. **Separately:** the small ranking fix for families with little history. It helps pursuits with or without aims. Replay its effect on every other family first.
+2. **Separately, under way:** the small ranking fix for families with little history, on branch `fix/short-history-rank`. It helps pursuits with or without aims. Its effect on every other family has been replayed (section 4).
 3. **No floor.** The parts of this document marked "second build" stay as the record of what was considered.
 
 To roll back, turn the switches off. The rows stay, because they are Orion's words.

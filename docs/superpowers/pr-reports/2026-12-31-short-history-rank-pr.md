@@ -122,7 +122,20 @@ Not built. No dependency or image change.
 
 ## Restart required
 
-A rebuild of `orion-durable-runs`, after the merge and with Juniper's yes.
+After the merge and with Juniper's yes, `git pull` on the primary checkout. It rebuilds eight services, because its planner rebuilds everything that imports the changed file:
+
+```text
+orion-durable-runs          the only one that runs the changed rule
+orion-hub
+orion-mind
+orion-thought
+orion-sql-writer
+orion-substrate-runtime
+orion-attention-runtime
+orion-equilibrium-service
+```
+
+Hub and Orion's thinking services restart too, so a chat or a run can be interrupted. `scripts/check_ready_to_pull.py --pr 6101` says READY: no migration, grant or setting is needed first.
 
 ## Risks / concerns
 

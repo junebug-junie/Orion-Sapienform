@@ -64,7 +64,10 @@ def test_a_run_juniper_asked_for_is_told_that_she_asked() -> None:
     """Four messages were sent (2026-11-23 to 12-30) from a turn told she had not asked, when she had."""
     text = build_outreach_composition_prompt(finding_text="f", reach_out_why="w", juniper_asked=True)
     assert "Juniper asked you to look into something" in text
-    assert "She asked you to look into this" in text
+    assert "She asked, so this does not arrive out of nowhere" in text
+    # Orion may set her question aside: the prompt must not claim it was done.
+    assert "about something other than her question, say that plainly" in text
+    assert "you have just done it" not in text
     assert not [words for words in _UNASKED if words in text]
     assert "exactly: PASS" in text
 

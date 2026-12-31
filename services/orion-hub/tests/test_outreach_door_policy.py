@@ -193,7 +193,7 @@ def test_the_composing_turn_is_told_whether_juniper_asked(monkeypatch):
 
         loop._generate = generate
         assert _reach(loop, line) is None
-        assert ("She asked you to look into this" in prompts[0]) is asked
+        assert ("She asked, so this does not arrive out of nowhere" in prompts[0]) is asked
         assert ("She has not asked you anything" in prompts[0]) is not asked
 
 

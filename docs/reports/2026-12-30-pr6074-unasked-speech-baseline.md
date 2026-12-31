@@ -42,7 +42,7 @@ The sitting of 2026-12-29 (33 minutes) had 2 looks, no bid and no line. The caus
 | Door | Says the words are unasked? | Where |
 |---|---|---|
 | Orion's own message (no source key) | yes, first line | `endogenous_outreach.py` build_outreach_prompt |
-| Curiosity finding | yes, always, also when Juniper asked for the run | `orion/curiosity/outreach_prompt.py` |
+| Curiosity finding | yes, always; before the fix below also when Juniper asked for the run | `orion/curiosity/outreach_prompt.py` |
 | Reading finding | yes | `orion/world_pulse_read/finding_prompt.py` |
 | Carry: promise, own choice, attention win, project step, project choice | yes | `orion/prime/intention_sources/` |
 | Game line | yes, since PR #6074 | `orion/retro/commentary.py` |
@@ -54,6 +54,8 @@ The sitting of 2026-12-29 (33 minutes) had 2 looks, no bid and no line. The caus
 
 Not read: email and notice paths outside `chat_history_log` (the daily letter's full prompt, urgent reports, picture notices).
 
-## The false case
+## The false case (as it was on 2026-12-30)
 
-`_maybe_reach_out_inner` knows `door_why == "asked_by_juniper"` and does not pass it to `build_outreach_composition_prompt`, which says "Nobody prompted that" and "She has not asked you anything". Four such messages were delivered: 2026-11-23, 11-29, 12-16 and 12-30 14:41 UTC. All four chat rows are also marked unasked.
+Fixed on the branch `fix/curiosity-says-she-asked`, which carries this file. Before it:
+
+`_maybe_reach_out_inner` knows `door_why == "asked_by_juniper"` and did not pass it to `build_outreach_composition_prompt`, which said "Nobody prompted that" and "She has not asked you anything". Four such messages were delivered: 2026-11-23, 11-29, 12-16 and 12-30. All four chat rows are also marked unasked.

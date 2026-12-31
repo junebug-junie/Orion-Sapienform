@@ -719,13 +719,13 @@ def test_what_public_text_does_with_a_name_somebody_told_orion(w):
         def fetchall(self):
             return self.rows
 
-    w.chat(2, "reddit:mossy", "I am TamsinQuill on discord too")
-    w.dig("same", pid, "--handle", "discord:TamsinQuill", "--cite", "exchange:corr-2", "--because", "their words")
+    w.chat(2, "reddit:mossy", "I am TamsinQuill on bluesky too")
+    w.dig("same", pid, "--handle", "bluesky:TamsinQuill", "--cite", "exchange:corr-2", "--because", "their words")
     known = names | handle_marks(_handles(Cur()))
-    assert lines_with_names("To discord:TamsinQuill\nTo Tamsin", set(), names) == [1, 2] and lines_with_names("To discord:TamsinQuill\nTo Tamsin", set(), known) == [2]
-    assert "discord:TamsinQuill" in w.dig(pid) and "is refused" in w.dig(pid)
-    w.dig("apart", pid, "--handle", "discord:TamsinQuill", "--cite", "exchange:corr-2", "--because", "a joke")
-    assert lines_with_names("To discord:TamsinQuill", set(), names | handle_marks(_handles(Cur()))) == [1]
+    assert lines_with_names("To bluesky:TamsinQuill\nTo Tamsin", set(), names) == [1, 2] and lines_with_names("To bluesky:TamsinQuill\nTo Tamsin", set(), known) == [2]
+    assert "is refused" in w.dig(pid) and "may stand there, whole: " in w.dig(pid)
+    w.dig("apart", pid, "--handle", "bluesky:TamsinQuill", "--cite", "exchange:corr-2", "--because", "a joke")
+    assert lines_with_names("To bluesky:TamsinQuill", set(), names | handle_marks(_handles(Cur()))) == [1]
 
 
 def test_orions_own_login_can_read_all_of_it_with_the_grant_and_says_so_without(w):

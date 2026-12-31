@@ -9,7 +9,8 @@ The repo is public. Two sources say which names are private:
   time and nobody adds them to the hashed list by hand, so the list alone misses most of them.
 
 A public handle on record ("reddit:Quillon", a ``person_link`` of kind ``handle``) is read as a handle and not as a name, also when it holds
-the name Orion was told: it is the address that person made public. Only the whole handle, with its platform in front. "Quillon" alone beside
+the name Orion was told: it is the address that person made public. Only the whole handle, with its platform in front, and only on
+a platform that anybody can read (``PUBLIC_PLATFORMS``). "Quillon" alone beside
 it is still the name, a handle nobody has on record is not known to be one, and the hashed list is over all of it.
 
 What this does not see: a private fact written in new words with no name in it. The mesh-edge guard
@@ -40,6 +41,8 @@ PUBLIC_NAMES = frozenset({"juniper", "orion"})
 _NOT_NAMES = PUBLIC_NAMES | frozenset({"person", "visitor", "stranger", "guest", "neighbor", "unknown", "kid", "child",
                         "boy", "girl", "man", "woman", "worker", "the",
                         "mrs", "mr", "ms", "dr", "st", "de", "la", "le", "it", "my", "mom", "dad"})
+# The doors where a handle is public by itself. One that is not here keeps a name in its handles held back, which is the safe side.
+PUBLIC_PLATFORMS = frozenset({"reddit", "github", "bluesky", "mastodon", "twitter", "x", "youtube", "hackernews"})
 # <platform>:<handle> in running text; the marks after it may be the sentence's.
 _HANDLE = re.compile(r"(?<![\w:/.@-])[a-z][a-z0-9_]{0,31}:[^\s\\'\"]{1,200}")
 _HANDLE_MARK = "handle:"    # before the hash of a handle, in the same set as the names. A name's hash never has it
@@ -73,8 +76,9 @@ def name_hashes(display_names: Iterable[str]) -> frozenset[str]:
 
 
 def public_handles(handles: Iterable[str]) -> List[str]:
-    """The ones that may stand in public text. An address with an @ is a contact detail, whatever it was filed as."""
-    return [h for h in (str(x or "").strip() for x in handles) if h and "@" not in h]
+    """The ones that may stand in public text: a name on a platform that anybody can read. A phone, mail or chat address is a contact detail,
+    also when it was filed as a handle, and so is anything with an @."""
+    return [h for h in (str(x or "").strip() for x in handles) if "@" not in h and h.partition(":")[0] in PUBLIC_PLATFORMS and h.partition(":")[2]]
 
 
 def handle_marks(handles: Iterable[str]) -> frozenset[str]:

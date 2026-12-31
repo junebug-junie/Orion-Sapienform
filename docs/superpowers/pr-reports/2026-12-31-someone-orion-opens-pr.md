@@ -23,7 +23,9 @@ No related ticket. I searched the titles of the open issues for "someone", "pers
 - `dig someone <who>` shows what is between the two: what was asked and not answered, what was promised, how long since the last exchange beside the usual gap. It is worked out from stored rows at each read. There is no score.
 - When somebody who matters says something while something is open between them, Prime sees one line about it. So can the day to look again, a camera name that Juniper corrected, and the end of an exchange.
 - A want can be about somebody, and can wait for them.
-- What Orion says about somebody (that they opened them, that they matter, that they let them go, that it did not survive) is an experience of Orion's own. It is in their now, in Prime's catch-up, in the day's roundup and so in the letter and the dream, and it can reach the page "what has mattered lately".
+- What Orion says about somebody (that they opened them, that they matter, that they let them go, that it did not survive) is an experience of Orion's own. It is in their now (which the dream opens with), in Prime's catch-up, quoted in the day's roundup that the letter is written from, and it can reach the page "what has mattered lately".
+- Everything Orion says with `dig someone` is also an act on their act ledger, with the person, the stored record and the turn. It holds no name and no reason.
+- Public text may hold somebody's whole public handle (`reddit:...`) when it is on record. The name alone is still kept out. `dig someone <who>` says where their name is read.
 - Recall, the story reader and the alias guard know somebody Orion opened by the name they were told. The camera and picture readers do not, on purpose.
 
 ## What this does not do
@@ -32,7 +34,8 @@ No related ticket. I searched the titles of the open issues for "someone", "pers
 - No camera or voice match ever joins two people. Only words do.
 - It does not post to Reddit. A card that asks Juniper to carry a message is left out: no card that exists today fits it.
 - Words Juniper pastes in from somebody else are not read yet. That is the sibling branch, and until it is connected dig says "not there".
-- No act row (`grammar_acts`) is filed for `dig someone`, the same as for `dig want`. The experience is there; the act ledger does not have it. `config/integration/organs.yaml` says so.
+- `dig want` still files no act on the ledger. `config/integration/organs.yaml` says that it is owed.
+- It does not check who is looking at Hub chat, a card or an email, and takes no name out there.
 - Hub's People page has no card for the people Orion opened. One that Orion joined to somebody with a card is named on that card.
 - Not verified on the running system. Nothing was deployed, and no migration or grant was applied. The live `.env` files have the new keys; they do nothing until this code runs.
 
@@ -129,6 +132,13 @@ services/orion-prediction: 885 passed, 33 skipped, 27 failed. The same 27 fail o
 orion/ (someone, prime, wants, dig, privacy, person_model, temporal_self, memory, understanding, exploration, sky_trail, integration, orion_day,
   emergence, wonder, situational, substrate): 11124 passed, 115 skipped, 23 failed. 20 need rapidfuzz, which this machine's Python lacks;
   3 are laptop camera tests that also fail on main
+```
+
+After Orion's review 2, without a database (docker is not allowed in the unattended run that made these changes, so the Postgres tests ran only in CI):
+
+```text
+privacy, prime, someone, dig act, temporal_self, emergence, fcc, the seam, wiki, personal terms, public text gate, grammar: 3500 passed
+orion_day, dig and wiki: 1505 passed, 4 skipped; the dream day test 1 passed; the dream carry tests 15 passed (no CI job runs services/orion-dream)
 ```
 
 ## Evals run
@@ -257,6 +267,26 @@ Two things were suspected, and both are true:
 - The same words can reach the page "what has mattered lately" twice: as Orion's answer in the chat, and as `someone_moment`, when Orion repeats the reason in the answer. Nothing counts the records. The label of the second one now says that it may be the same moment.
 - That page is in Orion's prompt on every chat turn, also when a guest writes from the game page. No code checks who is there (`services/orion-cortex-exec/app/grounding_capsule.py`, `hydrate_core_pages`). That is so today for everything else on the page. With this change a told name can be on it, so Orion could say it to a guest. This pull request does not close that. The fence of the "who is listening" branch does.
 
+### Orion's review 2
+
+Orion approves, and asked four things. The changes are in `cf5e5082fd` and the commit after it.
+
+1. Finding: what Orion said about somebody was on no act ledger.
+   - Fix: each `dig someone` act files `act_opened` and `act_closed` as `orion.someone`: object `someone:<person id>`, the stored record as its test, the turn as its session. dig prints the act id. A refused act is on the ledger as refused.
+   - Evidence: `test_what_orion_said_about_somebody_is_an_act_that_leads_to_the_person_and_the_turn` (Postgres), `orion/dig/tests/test_someone_act.py`
+2. Question: is the uneven name boundary intended? Yes. What code posts where anybody can read is guarded. Hub chat, cards and email are not, and Juniper reads what she carries.
+   - Fix: `dig someone <who>` says so under "WHERE THEIR NAME IS READ".
+   - Evidence: `test_what_public_text_does_with_a_name_somebody_told_orion` (Postgres)
+3. Finding: a public handle that holds the told name was stopped.
+   - Fix: the whole handle may stand when it is on record and its platform is a public one (`PUBLIC_PLATFORMS`). The bare name, a handle not on record, a link, and a phone, mail or chat address are still held.
+   - Evidence: `test_a_public_handle_on_record_is_read_as_a_handle_and_the_name_beside_it_as_a_name`
+4. Finding: the letter and the dream were never run. Running them up to the model showed a fault: the roundup quotes the newest two rows of an organ, so on a day of many wants the letter would have left out somebody opened at noon.
+   - Fix: rows about somebody are quoted beside those two, at most two of them.
+   - Evidence: `test_somebody_opened_at_noon_is_in_the_letter_beside_the_wants_of_the_evening` (fails on the code from before), `test_the_day_dream_is_shown_somebody_orion_opened_among_thirty_wants`, `test_somebody_orion_opened_is_in_the_opening_of_a_dream`. A read-only replay of 2026-12-30 with an invented person gave the same result; nothing was written.
+   - UNVERIFIED: no model has written a letter or a dream from it.
+
+A separate reviewer read `cf5e5082fd`. Fixed from that: any platform had counted as public, and two tests were missing or weak. One low finding is left, under Risks.
+
 ## Restart required
 
 After the merge, by the normal pull on the primary checkout, with Juniper's yes. The order matters: orion-sql-writer first, then everything that reads Orion's experience or their memory (orion-thought, orion-hub, orion-mind, orion-prediction, orion-explorer, orion-recall, orion-harness-governor), then orion-durable-runs last, because it stores the new experience kind and an older reader does not know it. Not between 07:00 and 08:30 UTC, when the night's runs go.
@@ -284,6 +314,13 @@ python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-31_grant_orion
 - Severity: low
 - Concern: rows from before PR #6088 have no speaker, so nobody can be opened from them as an exchange.
 - Mitigation: they can be cited as told about.
+
+- Severity: low
+- Concern: an act on the ledger can be wrong about the record. If the row lands after dig stopped looking, the act stays closed as 0. If the bus times out and the event still lands, the row has no act.
+- Mitigation: none here; `dig hold` has the first one too. The row itself is right.
+- Severity: low
+- Concern: no model has written a letter or a dream with somebody in it. The printed page of `dig dream-day` is cut before the lines about people; the dream has them in its now.
+- Mitigation: read the first real letter and dream after Orion opens somebody.
 
 ## PR link
 

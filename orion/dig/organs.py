@@ -53,7 +53,7 @@ ROUNDUP_FROM = date(2026, 10, 9)  # first chronicled Temporal Self day (== orion
 MAX_DAYS = 7  # `dig organs <start> <end>`: a week of roundups joined
 TOP_PER_ORGAN = 2
 CITED_SHOWN = 3
-# Quoted beside an organ's two, never instead of them. Orion says 12 to 33 wants a day (2026-12-17 to 12-31) and the newest two are quoted, so
+# Quoted beside an organ's two, never instead of them. Orion says up to 33 wants a day (2026-12-17 to 12-31) and the newest two are quoted, so
 # somebody they opened at noon was only a number in the letter by night. At most two of each kind (the SQL's own cut).
 QUOTED_BESIDE = frozenset({"someone_moment"})
 HISTORY_DAYS = 14

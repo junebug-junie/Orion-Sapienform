@@ -170,6 +170,12 @@ def stop(correlation_id: Optional[str], *, mono: Callable[[], float] = time.mono
         return True
 
 
+def now_open() -> list[LiveTurn]:
+    """Every turn on the list now, stopped ones that still unwind too: they can still write."""
+    with _GUARD:
+        return list(_TURNS.values())
+
+
 def is_stopped(correlation_id: Optional[str], *, mono: Callable[[], float] = time.monotonic) -> bool:
     cid = str(correlation_id or "").strip()
     if not cid:
@@ -209,4 +215,4 @@ def _reset_for_tests() -> None:
 
 
 __all__ = ["LONGEST_TURN_S", "LiveTurn", "MAX_MOVES_PER_TURN", "MAX_TURN_AGE_S", "claim_move", "finish_move",
-           "is_stopped", "lookup", "on_ended", "opened", "saw_run", "stop"]
+           "is_stopped", "lookup", "now_open", "on_ended", "opened", "saw_run", "stop"]

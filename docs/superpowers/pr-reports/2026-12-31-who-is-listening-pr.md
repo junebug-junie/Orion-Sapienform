@@ -203,6 +203,6 @@ Then HUB_LISTENER_FENCE_ENABLED=true in services/orion-hub/.env, and a restart o
 
 ## PR link
 
-@@LINK@@
+https://github.com/junebug-junie/Orion-Sapienform/pull/6125
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

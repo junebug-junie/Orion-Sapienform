@@ -219,6 +219,18 @@ the reply settled them (`settles_earlier_lines`).
 docker logs orion-athena-harness-governor 2>&1 | grep "interject "
 ```
 
+## A turn that somebody other than Juniper hears
+
+`HarnessRunRequestV1.listener` says who hears the reply. When that is not Juniper alone, the governor empties every field that
+`orion/common_ground/producers.py` does not list for them, the motor's prompt is built from nothing (`orion/common_ground/prompt.py`),
+and the `claude` process starts with no tools, no MCP servers, no settings files, no database credentials and no earlier session.
+It opens no mailbox, offers no feeling and writes no turn-end record. The judge and the repair read the same short list, and the judge
+cannot ask for a camera look. No `listener`: everything is as before.
+
+```bash
+docker logs orion-athena-harness-governor 2>&1 | grep listener_fence
+```
+
 ## A feeling that Orion notices
 
 When a change in feeling wins Orion's attention, they get one line about it at the next step of the run or chat they are in

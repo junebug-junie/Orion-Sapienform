@@ -2884,6 +2884,26 @@ every clip, and `{"kind": "tts_finished"}` when no more clips will come, also af
   docker logs orion-athena-hub 2>&1 | grep -E "quick_line_failed|quick_ack_failed|autopilot_lines_|interject_"
   ```
 
+### Who is listening (the fence)
+
+A turn that somebody other than Juniper hears starts empty. A producer of context gets in only when `orion/common_ground/producers.py`
+lists it for that listener: `someone` (one known person), `several`, `unknown` or `public` (`orion/schemas/listener.py`). Such a turn
+has no tools and no recall. Design: `docs/superpowers/specs/2026-12-30-someone-else-is-here-design.md`, "Common ground".
+
+- `HUB_LISTENER_FENCE_ENABLED` turns it on. It ships off.
+- Before it goes on, deploy orion-cortex-exec, orion-thought and orion-harness-governor, then Hub. An older one drops the request's
+  `listener` field without a word and loads everything.
+- Hub decides once per turn (`orion/common_ground/fence.py` `turn_listener`). A caller says who is there with `listener=`. A caller
+  that says nothing, and is neither Juniper's nor Orion's own turn, counts as `unknown`: with the switch on, that is the game page's
+  guest and the relayed rooms.
+- `door="callsyne"` is never fenced, by Juniper's decision.
+- A new field, argument or template variable that no list names fails
+  `orion/common_ground/tests/test_producer_list.py`, and is dropped at run time.
+
+  ```bash
+  docker logs orion-athena-hub 2>&1 | grep listener_fence
+  ```
+
 ### Runtime activity marquee ("Running right now")
 
 The pill in the top-right of the header shows what Orion is running at this

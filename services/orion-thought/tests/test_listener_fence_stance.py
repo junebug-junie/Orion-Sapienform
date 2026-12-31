@@ -39,7 +39,8 @@ def request(listener=None, **more) -> StanceReactRequestV1:
         "association": HubAssociationBundleV1.model_validate({
             "correlation_id": "c-1", "broadcast_stale": False, "read_source": "felt_state_reader", "broadcast": broadcast()}),
         "repair_bundle": TurnAppraisalBundleV1.model_validate({
-            "correlation_id": "c-1", "paradigms": {}, "repair_pressure_contract": {"mode": "repair_concrete", "rules": [mark("pre_turn_appraisal")]}}),
+            "correlation_id": "c-1", "paradigms": {},
+            "metadata_attachments": {"repair_pressure_contract": {"mode": "repair_concrete", "rules": [mark("pre_turn_appraisal")]}}}),
         "retrieval_query": mark("recall"),
         "stance_inputs": {"user_message": "THE MESSAGE", "recent_conversation": [mark("their_exchanges")],
                           "harness_user_message": mark("curiosity_run"), "surface_context": {"surface": mark("surface_context")}}, **more})

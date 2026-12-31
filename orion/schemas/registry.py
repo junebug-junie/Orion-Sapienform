@@ -77,6 +77,7 @@ from orion.schemas.pre_turn_appraisal import (
     TurnWindowMessageV1,
 )
 from orion.schemas.cortex.schemas import PlanExecutionRequest, PlanExecutionResult
+from orion.schemas.listener import ListenerV1
 from orion.schemas.mind.artifact import MindRunArtifactV1
 from orion.schemas.biometrics_projection import (
     ActiveNodePressureProjectionV1,
@@ -2092,6 +2093,7 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "HarnessPostTurnClosureV1": HarnessPostTurnClosureV1,
     "HarnessRepairOverlayV1": HarnessRepairOverlayV1,
     "HarnessRunRequestV1": HarnessRunRequestV1,
+    "ListenerV1": ListenerV1,
     "HarnessRunCancelV1": HarnessRunCancelV1,
     "HarnessRunInterjectV1": HarnessRunInterjectV1,
     "HarnessRunInterjectResultV1": HarnessRunInterjectResultV1,
@@ -2412,6 +2414,8 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     # (one reverie_question row). Neither rides a bus channel; registered so every contract is resolvable.
     "ReverieSeedV1": SchemaRegistration(model=ReverieSeedV1, kind="reverie.seed.v1"),
     "ReverieQuestionV1": SchemaRegistration(model=ReverieQuestionV1, kind="reverie.question.v1"),
+    # Who hears a turn. On StanceReactRequestV1 and HarnessRunRequestV1; no channel of its own.
+    "ListenerV1": SchemaRegistration(model=ListenerV1, kind="listener.v1"),
     "StanceReactRequestV1": SchemaRegistration(
         model=StanceReactRequestV1,
         kind="stance.react.request.v1",

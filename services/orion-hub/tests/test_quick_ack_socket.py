@@ -319,6 +319,49 @@ def test_it_mutters_only_about_new_steps_and_stops_with_the_turn(hub, small, mot
     hub(scenario)
 
 
+@pytest.mark.parametrize("on, kind, fenced", [(True, "someone", True), (False, "someone", False), (True, "juniper", False)])
+def test_the_ack_and_the_turn_know_who_is_listening(hub, small, motor, monkeypatch, on, kind, fenced):  # noqa: F811
+    """Hub sets the listener on the lane's message. With the switch on, the ack is told and there is no mutter."""
+    import functools
+
+    from orion.schemas.listener import ListenerV1
+
+    there = ListenerV1(kind=kind, people=["reddit:somebody"])
+    lanes = _SCRIPTS["scripts.turn_lanes"]
+    monkeypatch.setattr(lanes, "LaneMessage", functools.partial(lanes.LaneMessage, listener=there))
+    monkeypatch.setattr(wh.settings, "HUB_LISTENER_FENCE_ENABLED", on, raising=False)
+
+    async def scenario(page, model):
+        small.work = (2, ["Read the log"])
+        page.send(_msg("hello"))
+        await _until(lambda: model.started and _of(page, "quick_ack"))
+        await _quiet()
+        assert small.acks[0]["listener"] == (there if fenced else None)
+        assert bool(small.mutters) is not fenced
+        assert model.asked["hello"]["listener"] == there
+        model.finish("hello", "Hi.")
+        await _until(lambda: page.closed() == ["hello"])
+    hub(scenario)
+
+
+def test_a_message_never_joins_a_turn_that_somebody_else_hears(hub, small, motor, monkeypatch):  # noqa: F811
+    from orion.schemas.listener import ListenerV1
+
+    lanes = _SCRIPTS["scripts.turn_lanes"]
+    real, first = lanes.LaneMessage, [ListenerV1(kind="someone", people=["reddit:somebody"])]
+    monkeypatch.setattr(lanes, "LaneMessage", lambda *a, **k: real(*a, **k, listener=first.pop() if first else None))
+
+    async def scenario(page, model):
+        page.send(_msg("theirs"))
+        await _until(lambda: model.started == ["theirs"])
+        page.send(_msg("hers"))
+        await _quiet()
+        assert motor.asked == []
+        model.finish("theirs", "Hi.")
+        await _until(lambda: model.started == ["theirs", "hers"])
+    hub(scenario)
+
+
 # ---- a message sent while the turn runs -----------------------------------------------------------------------------
 
 def test_a_message_the_running_turn_read_is_answered_once(hub, small, motor):  # noqa: F811

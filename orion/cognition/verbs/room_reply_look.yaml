@@ -33,9 +33,10 @@ plan:
 
 safety_rules: []
 
-# Runs on the lane that wrote the reply, once or twice for each reply. Somebody waits for it.
+# The last step of a turn that already has its slot, on the lane that wrote the reply, once or twice. It never bids, like the
+# turn's other steps. This sets no GPU priority: the route does.
 physiology:
-  tier: 1
-  family: social.room
+  tier: 0
+  family: turn
   lanes: [chat, agent-deep]
   deferrable_window_s: 0

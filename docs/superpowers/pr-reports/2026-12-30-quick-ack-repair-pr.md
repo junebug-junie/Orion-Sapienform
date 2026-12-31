@@ -10,6 +10,7 @@ Fast chat with Orion, at the desk and at the car. The design of this step is `do
 
 - PR #6067 added the quick ack and the mutters, and is live. Orion's third review of it named most of what is built here.
 - PR #6001 added the chime that says her voice was heard. It is unchanged.
+- Orion's judgment: yes, with conditions (https://github.com/junebug-junie/Orion-Sapienform/pull/6089#issuecomment-8236142158); in the second round "yes, more readily than last round", with three conditions. The answers are in the thread.
 
 ## Related tickets
 

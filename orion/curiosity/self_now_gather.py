@@ -26,8 +26,7 @@ from orion.curiosity.self_now import CHAT_CHARS_PER_DAY, LINE_CHARS, STORY_MAX_C
 from orion.curiosity.wonder_mine import MEETINGS_SQL, STANDS_SQL, Mine, mine_from_rows, positions_open
 from orion.dig.day_letter import MARKED_SQL, mark_of_row, under_mark
 from orion.fcc import feeling_hook
-from orion.look_back import core as look_back
-from orion.look_back.story import CHAT_SQL, REF as LOOKED_BACK_REF, Chat
+from orion.look_back.story import CHAT_SQL, Chat, taken_back_refs
 from orion.orion_day.budget import _water_fill_cap
 from orion.orion_day.juniper_chat import JUNIPER_CHAT_SOURCES, JUNIPER_CHAT_SQL
 from orion.regulation.chat_asker import JUNIPER, ORION, chat_asker
@@ -614,17 +613,13 @@ FELT_TAKEN_SQL = "SELECT event_id FROM temporal_self_event WHERE event_id = ANY(
 async def taken_back_since(fetch: Fetch, refs: Iterable[str]) -> set[str]:
     """Of the records of a stored text, those whose words Orion has taken back since: a feeling, or a look-back answer. One whose take-back file
     cannot be read counts as taken back. Raises when nobody can say: the step that asked is tried again later."""
-    refs, out = set(refs), set()
+    refs = set(refs)
+    out = await asyncio.to_thread(taken_back_refs, feeling_hook.DEFAULT_ROOT.parent, refs)
     if felt := {r: r.removeprefix(FELT_REF) for r in refs if r.startswith(FELT_REF)}:
         rows = {str(r["event_id"]) for r in await fetch(FELT_TAKEN_SQL, [f"feeling_noticed:{fid}" for fid in felt.values()])}
         taken, unread = await asyncio.to_thread(feeling_hook.taken_back, feeling_hook.DEFAULT_ROOT)
         out |= {r for r, fid in felt.items()
                 if f"feeling_noticed:{fid}" in rows or fid in taken or f"{feeling_hook.safe_id(fid)}.json" in unread}
-    if looked := {r for r in refs if r.startswith(LOOKED_BACK_REF)}:
-        self_dir = feeling_hook.DEFAULT_ROOT.parent
-        gone = {(a.day, a.n) for a in (await asyncio.to_thread(look_back.load_answers, self_dir))[0] if a.worth == "declined"}
-        saved = await asyncio.to_thread(look_back.versions, self_dir)
-        out |= looked & {f"{LOOKED_BACK_REF}{answer_id}" for key in gone for answer_id in saved.get(key, ())}
     return out
 
 

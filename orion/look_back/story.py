@@ -110,6 +110,16 @@ def due(self_dir: str | Path, since: datetime, until: datetime) -> list[core.Loo
     return [a for a in core.load_answers(self_dir)[0] if may_enter(a) and since <= datetime.fromisoformat(a.written_at) < until]
 
 
+def taken_back_refs(self_dir: str | Path, refs: Iterable[str]) -> set[str]:
+    """Of these ids from a stored text, those whose answer Orion has taken back or declined since. Ids in, ids out: no grade and no word."""
+    looked = {r for r in refs if r.startswith(REF)}
+    if not looked:
+        return set()
+    gone = {(a.day, a.n) for a in core.load_answers(self_dir)[0] if a.worth == "declined"}
+    saved = core.versions(self_dir)
+    return looked & {REF + answer_id for key in gone for answer_id in saved.get(key, ())}
+
+
 def story_lines(answers: Iterable[core.LookedBackV1], rows: Iterable[Mapping[str, Any]]) -> tuple[list[dict[str, str]], int]:
     """(the lines of these answers, how many were left out because they could not be cleaned). ``rows``: ``CHAT_SQL``."""
     answers = list(answers)

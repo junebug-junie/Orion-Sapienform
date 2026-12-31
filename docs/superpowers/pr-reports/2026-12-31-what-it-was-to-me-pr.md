@@ -146,7 +146,7 @@ From a code review of those fixes:
   - Fix: both readers leave the older labels out of every such row.
   - Evidence: `test_words_taken_back_stay_out_of_the_dossier_after_orion_said_something_else`, `test_words_orion_took_back_are_no_evidence_for_a_memory`
 - Finding: a first answer waits as a draft, and its second reading showed the stored text whole, with words taken back in between.
-  - Fix: each turn of a sitting that shows the stored text leaves them out and says so, for a feeling and for a "was it worth doing?" answer. If nobody can say what was taken back, the step fails and is tried again.
+  - Fix: each turn of a sitting that shows the stored text leaves them out and says so, for a feeling and for a "was it worth doing?" answer. If nobody can say what was taken back, the step fails and is tried again. For the answers, the sitting now asks the look-back file which of its ids were taken back (`taken_back_refs`): ids only, no grade and no word. The guard in `tests/test_organ_names_partition.py` names that one new use.
   - Evidence: `test_words_taken_back_while_a_draft_waits_are_not_in_the_second_reading`
 - Finding: the second reading took its wording from the switch as it is now, not from the question that was asked.
   - Fix: the sharper question is kept in `replies` under a step name of its own, `mark_missing`, and the second reading goes by that. No new column.

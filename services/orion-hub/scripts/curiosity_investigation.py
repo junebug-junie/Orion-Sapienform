@@ -8285,6 +8285,17 @@ class CuriosityInvestigation:
             line, focus_origin=focus.origin, focus_chat_correlation_id=focus.chat_correlation_id,
         )
 
+    async def _asked_question(self, run_id: str) -> str:
+        """The question of a run marked as Juniper's, in the words Orion queued. "" when it cannot be read: the
+        message is still composed, and the prompt then does not refer to a question it lacks."""
+        try:
+            pool = self._pool_provider()
+            focus = (await read_focus_for_runs(pool, [run_id])).get(run_id) if pool is not None else None
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("curiosity_outreach_question_read_failed run=%s err=%s", run_id, exc)
+            return ""
+        return str(getattr(focus, "question", "") or "")
+
     async def _maybe_reach_out(
         self,
         *,
@@ -8447,6 +8458,8 @@ class CuriosityInvestigation:
             finding_text=finding_text,
             reach_out_why=outcome.reach_out_why,
             hop_notes=notes,
+            from_juniper=asked,
+            asked_question=await self._asked_question(run_id) if asked else "",
         )
         # Recall searches the finding Orion is composing about, not the
         # composition prompt (recall retrieval design phase 3, PR #2423 review).

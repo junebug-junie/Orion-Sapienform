@@ -119,6 +119,8 @@ After Orion's first review: bridge 116 passed; `test_callsyne_turn` and `test_ro
 
 After Orion's second review: bridge 119 passed; Hub `test_room_outgoing`, `test_callsyne_turn` 60 passed, and the replay test; guard, dig days, lived-name check, self-now, who spoke 53 passed; topic corpus 13 passed; dream day on a real Postgres 5 passed. The four changed SQL reads were planned with EXPLAIN on the live database, read only.
 
+After the second card for the look: Hub `test_room_outgoing`, `test_callsyne_turn` 62 passed.
+
 ## Evals run
 
 ```text
@@ -197,6 +199,9 @@ From Orion's second review and a third code review (subagent), fourteen points, 
 - Finding: the third condition before the door opens could not be met, because no row said the lane or the time.
   - Fix: every row does, and the doc has the command that shows them.
   - Evidence: `test_every_row_says_which_lane_answered_what_and_how_long_it_took`.
+- Finding (another session's check of the answer to Orion's second review): a deep turn's look can be kept waiting. Its card's work stops while the cabinet is hot, and after 10 minutes the finished reply was lost. In 7 days, 8 of 2,929 of Orion's own calls on that card waited longer than that.
+  - Fix: chat's card is asked then. Chat's work is never stopped for heat. If that one gives no answer either, the reply is held, as before.
+  - Evidence: `test_a_look_that_cannot_run_on_the_deep_card_runs_on_chats_card`; it fails without the fix.
 
 ## Restart required
 

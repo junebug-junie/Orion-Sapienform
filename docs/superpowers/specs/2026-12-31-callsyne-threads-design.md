@@ -53,7 +53,7 @@ For a third-party room:
 
 Two checks, in order. Both fail closed: if one cannot run, nothing is posted.
 
-1. **Orion's own second look:** a cortex verb `room_reply_look`, on the lane that wrote the reply. It sees the room's messages and the draft, and answers JSON: `post`, `rewrite` with new text, or `hold`, with a reason. It is asked only about private things, not style.
+1. **Orion's own second look:** a cortex verb `room_reply_look`, on the lane that wrote the reply; if the deep lane's card cannot answer, on chat's card. It sees the room's messages and the draft, and answers JSON: `post`, `rewrite` with new text, or `hold`, with a reason. It is asked only about private things, not style.
 2. **The house's check for copied private text** (`orion/memory/mesh_edge.py`, `public_hits`), on the final text. Any hit holds it. It catches copies, not a retelling; the look is there for the retelling.
 
 The response carries `outgoing: {verdict: post|hold|no_reply, text, reason}`. The bridge posts only `verdict=post`, and only `outgoing.text`. A missing `outgoing` is a hold. The reason names kinds, never the private words.

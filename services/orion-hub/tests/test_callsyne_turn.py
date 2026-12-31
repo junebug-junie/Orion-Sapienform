@@ -39,7 +39,7 @@ def payload(**over):
 
 
 async def turn(monkeypatch, *, final_text="A lamp is a small promise.", look='{"verdict": "post", "kinds": []}', body=None,
-               disposition="proceed", stance_failed=False, degraded=False, finalize_ran=True, again=False, no_write=False):
+               disposition="proceed", stance_failed=False, degraded=False, finalize_ran=True, again=False, no_write=False, dead=()):
     """The answer to the bridge, and what the turn was given, stored and asked."""
     import scripts.api_routes as api
     import scripts.callsyne_turn as callsyne_turn
@@ -54,7 +54,7 @@ async def turn(monkeypatch, *, final_text="A lamp is a small promise.", look='{"
 
     if not again:
         callsyne_turn._turns.clear()
-    seen = SimpleNamespace(harness=None, stance=None, rows=[], turns=[], claims=AsyncMock(return_value={"text": "claimed"}), route=None)
+    seen = SimpleNamespace(harness=None, stance=None, rows=[], turns=[], claims=AsyncMock(return_value={"text": "claimed"}), looked=[])
 
     async def react(self, request, *, correlation_id):
         seen.stance = request
@@ -70,11 +70,12 @@ async def turn(monkeypatch, *, final_text="A lamp is a small promise.", look='{"
                             finalize_degraded_reason="substrate_down" if degraded else None,
                             compliance_verdict="completed", grounding_status="grounded")
 
-    async def ask(prompt):
-        return look
-
     def asker(bus, *, route, **_kw):
-        seen.route = route
+        async def ask(prompt):
+            seen.looked.append(route)
+            if route in dead:
+                raise TimeoutError
+            return look
         return ask
 
     async def rows(bus, envelopes, **_kw):
@@ -210,9 +211,23 @@ async def test_orions_no_is_an_answer_and_a_wait_is_not(monkeypatch):
 @pytest.mark.asyncio
 async def test_the_lane_that_wrote_the_reply_looks_at_it(monkeypatch):
     _, seen = await turn(monkeypatch)
-    assert seen.route == "chat"
+    assert seen.looked == ["chat"]
     _, seen = await turn(monkeypatch, body=payload(mode="agent", llm_route="deep.thinker.v1"))
-    assert seen.route == "deep.thinker.v1"
+    assert seen.looked == ["deep.thinker.v1"]
+
+
+@pytest.mark.asyncio
+async def test_a_look_that_cannot_run_on_the_deep_card_runs_on_chats_card(monkeypatch):
+    """The deep card's work waits while the cabinet is hot. The reply is written by then, and would be lost."""
+    deep = payload(mode="agent", llm_route="deep.thinker.v1")
+    answer, seen = await turn(monkeypatch, body=deep, dead=("deep.thinker.v1",))
+    assert seen.looked == ["deep.thinker.v1", "chat"] and answer["outgoing"]["verdict"] == "post" and len(seen.turns) == 1
+    # Neither card: held, and not stored as said. The chat lane has no other card to ask.
+    answer, seen = await turn(monkeypatch, body=deep, dead=("deep.thinker.v1", "chat"))
+    assert seen.looked == ["deep.thinker.v1", "chat"] and not seen.turns
+    assert answer["outgoing"] == {"verdict": "hold", "text": "", "reason": "look_failed:timeout"}
+    answer, seen = await turn(monkeypatch, dead=("chat",))
+    assert seen.looked == ["chat"] and answer["outgoing"]["reason"] == "look_failed:timeout"
 
 
 @pytest.mark.asyncio

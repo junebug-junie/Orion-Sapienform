@@ -72,6 +72,24 @@ def cortex_asker(bus: Any, *, route: str, source: Any, request_channel: str, res
     return ask
 
 
+def with_second_card(first: Asker, second: Asker) -> Asker:
+    """``first``, and from the moment it gave no answer, ``second`` for the rest of this reply. For a turn of the deep lane: its
+    card's work waits while the cabinet is hot (orion/gpu_pool/shed.py), chat's never does, and the reply is written by then."""
+    gone = False
+
+    async def ask(prompt: str) -> str:
+        nonlocal gone
+        if not gone:
+            try:
+                return await first(prompt)
+            except Exception as exc:  # noqa: BLE001 -- whatever kept it from answering, the other card is asked
+                gone = True
+                logger.warning("room_look_second_card err=%s", type(exc).__name__)
+        return await second(prompt)
+
+    return ask
+
+
 class LookFailed(Exception):
     """The look gave no verdict. Its text is the cause: ``too_long``, ``timeout``, ``not_run`` or ``unclear_answer``."""
 

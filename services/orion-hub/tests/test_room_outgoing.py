@@ -11,7 +11,7 @@ import pytest
 from orion.memory.mesh_edge import MeshEdgeGuard, MeshEdgeUnavailable, chat_guard
 from orion.hub.room_reply_look import KINDS, look_prompt, parse_look
 from scripts import room_outgoing
-from scripts.room_outgoing import check_reply, cortex_asker, look_request
+from scripts.room_outgoing import check_reply, cortex_asker, look_request, with_second_card
 
 PRIVATE = "Robin told me the blue kite got stuck in the old oak tree."
 SAID_IN_ROOM = "I think the green lantern on the pier never goes out at night."
@@ -186,6 +186,26 @@ async def test_the_look_goes_over_cortex_on_the_given_lane_with_nothing_added():
     bus.rpc_request = cut_off
     with pytest.raises(RuntimeError):
         await ask("P")
+
+
+@pytest.mark.asyncio
+async def test_the_second_card_is_asked_only_when_the_first_gave_no_answer(monkeypatch):
+    monkeypatch.setattr(room_outgoing, "load_guard", guard)
+
+    async def look(first, second, text="She is out, and I like quiet evenings."):
+        return await check_reply(text, room=ROOM, ask=with_second_card(first, second), correlation_id="c")
+
+    # An answer is an answer, a no and an unclear one too: a second card is no second opinion.
+    for answer, reason in ((json.dumps({"verdict": "hold", "kinds": ["who_is_home"]}), "private:who_is_home"),
+                           ("Looks fine to me!", "look_failed:unclear_answer")):
+        first, second = Asker(answer), Asker(POST)
+        assert (await look(first, second))["reason"] == reason and not second.prompts
+    # Once the first did not run, it is not waited for again: the look at the rewritten text goes straight to the second.
+    rewrite = json.dumps({"verdict": "rewrite", "kinds": ["who_is_home"], "text": "I like quiet evenings."})
+    first, second = Asker(RuntimeError("no card")), Asker(rewrite, POST)
+    out = await look(first, second)
+    assert out == {"verdict": "post", "text": "I like quiet evenings.", "reason": "rewritten_private:who_is_home"}
+    assert len(first.prompts) == 1 and len(second.prompts) == 2 and first.prompts[0] == second.prompts[0]
 
 
 def _code_of(path):

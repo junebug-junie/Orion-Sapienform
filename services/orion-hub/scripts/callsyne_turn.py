@@ -139,7 +139,7 @@ async def _answer(
     from orion.llm.routes import turn_route_for_model_label
     from scripts.cortex_request_builder import build_continuity_messages
     from scripts.main import bus, harness_step_relay, rpc_bus
-    from scripts.room_outgoing import check_reply, cortex_asker
+    from scripts.room_outgoing import check_reply, cortex_asker, with_second_card
     from scripts.settings import settings
 
     mode = str(payload.get("mode") or "").strip().lower()
@@ -151,11 +151,15 @@ async def _answer(
     if not said.strip():
         return {"type": "turn_error", "correlation_id": correlation_id}
 
-    # The lane that wrote the reply also looks at it: a CallSyne turn never waits for a second card.
-    ask = cortex_asker(
-        rpc_bus or bus, route=turn_route_for_model_label(_resolve_fcc_model_label(payload, mode)) or "chat",
-        source=ServiceRef(name=settings.SERVICE_NAME, version=settings.SERVICE_VERSION, node=settings.NODE_NAME),
-        request_channel=settings.CORTEX_ORCH_REQUEST_CHANNEL, result_prefix=settings.CORTEX_ORCH_RESULT_PREFIX)
+    def asker(route: str) -> Any:
+        return cortex_asker(
+            rpc_bus or bus, route=route,
+            source=ServiceRef(name=settings.SERVICE_NAME, version=settings.SERVICE_VERSION, node=settings.NODE_NAME),
+            request_channel=settings.CORTEX_ORCH_REQUEST_CHANNEL, result_prefix=settings.CORTEX_ORCH_RESULT_PREFIX)
+
+    # The lane that wrote the reply also looks at it. If the deep one cannot, chat's card does.
+    route = turn_route_for_model_label(_resolve_fcc_model_label(payload, mode)) or "chat"
+    ask = asker(route) if route == "chat" else with_second_card(asker(route), asker("chat"))
 
     async def gate(text: str) -> Dict[str, str]:
         return await check_reply(text, room=room, ask=ask, correlation_id=correlation_id)

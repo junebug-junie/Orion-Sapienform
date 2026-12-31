@@ -47,6 +47,7 @@ def request(**more) -> HarnessRunRequestV1:
         "repair_pressure_contract": {"mode": "repair_concrete", "rules": [mark("pre_turn_appraisal")]},
         "curiosity_focus": {"focus_id": "a21f96c9", "run_id": "480ee593ead6", "question": mark("curiosity_run"), "origin": "self"},
         "attachments": [{"path": "/x/" + mark("attachments"), "mime": "image/png", "sha256": "0" * 64, "filename": mark("attachments")}],
+        "at_the_door": {"speaker": "unknown", "name": mark("at_the_door"), "tell_not_hidden": True},
         "resume_key": mark("resumed_session"),
         "reading_binding": {"invocation_context": "unified_chat", "parent_run_id": mark("tools"), "parent_trace_id": "t"},
         "pending_offers": [mark("open_promises")], "open_promises": [{"id": "p1", "quote": mark("open_promises")}], **more})
@@ -83,7 +84,7 @@ async def motor_sees(req: HarnessRunRequestV1) -> dict:
 # What the motor and its prompt get. warm_session and task_anchor are a flag and the message itself, so they are looked for by name.
 MOTOR = {"time_and_cabinet", "their_exchanges", "first_reply", "prime", "pre_turn_appraisal", "association", "curiosity_run", "earlier_lines",
          "attachments", "grounding_capsule", "autonomy_state", "tools", "resumed_session", "last_tool_fetch", "working_notes", "map_reminder",
-         "serving_line"}
+         "serving_line", "at_the_door"}
 BY_NAME = {"warm_session": "chat_reply", "task_anchor": "task_anchor"}
 # In the motor's request or thought, and read by nobody there: the judge's (below), or stance's own (services/orion-thought).
 NOT_THE_MOTORS = {"open_promises", "mind_reading", "my_day", "self_prediction"}
@@ -97,7 +98,7 @@ def test_every_producer_of_the_motor_has_a_marker():
 @pytest.mark.asyncio
 async def test_for_juniper_every_marker_arrives_at_the_motor(plant):
     seen = await motor_sees(request())
-    assert {n for n in MOTOR if mark(n) in str(seen)} == MOTOR
+    assert {n for n in MOTOR if mark(n) in str(seen)} == MOTOR - {"at_the_door"}    # she is not told who she is
     assert set(BY_NAME.values()) <= set(seen) and "no_tools" not in seen
 
 

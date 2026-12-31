@@ -74,3 +74,33 @@ def test_for_juniper_every_marker_arrives(monkeypatch, listener):
 def test_for_anybody_else_none_does(monkeypatch, listener):
     text = run(monkeypatch, listener)
     assert not {n for n in EXECS if mark(n) in text} and "how are you?" in text
+    assert f"'listener_applied': '{listener.kind}'" in text, "orion-thought ends the turn without it"
+
+
+def test_for_juniper_it_says_nothing_about_a_fence(monkeypatch):
+    assert "listener_applied" not in run(monkeypatch, None)
+
+
+@pytest.mark.parametrize("ctx, channels", [
+    ({}, 2), ({"listener": {"kind": "unknown"}}, 1), ({"keep_nothing": True}, 0), ({"keep_nothing": "false"}, 2)])
+def test_what_is_kept_of_a_plan(monkeypatch, ctx, channels):
+    """The trace holds the prompt and the answer. The second record is embedded, and comes back by recall in Juniper's turns."""
+    from types import SimpleNamespace
+
+    from app import main
+    from orion.core.bus.bus_schemas import BaseEnvelope
+    from orion.schemas.cortex.schemas import PlanExecutionResult
+
+    sent = []
+
+    async def publish(channel, envelope):
+        sent.append(channel)
+
+    monkeypatch.setattr(main, "svc", SimpleNamespace(bus=SimpleNamespace(publish=publish)))
+    result = PlanExecutionResult(
+        verb_name="chat_general", request_id="r", status="success", blocked=False, steps=[], final_text="THE ANSWER", mode="brain",
+        metadata={"reasoning_trace": {"content": "THE THOUGHT"}})
+    env = BaseEnvelope(kind="x", source=ServiceRef(name="x", version="0", node="n"), payload={})
+    monkeypatch.setattr(main, "is_autopilot_verb", lambda verb: False)
+    asyncio.run(main._publish_cognition_trace_for_plan_result(corr_id="00000000-0000-4000-8000-000000000001", env=env, res=result, ctx=ctx))
+    assert len(sent) == channels

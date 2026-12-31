@@ -184,7 +184,7 @@ REQUIRED JSON FIELDS
   - more_steps_than_usual_p: probability 0..1 that this turn will take more working steps than is usual for this kind of turn (each message you write, each tool call and each tool result counts as one step)
   - longer_reply_than_usual_p: probability 0..1 that your reply will be longer than is usual for this kind of turn
 {%- endif %}
-{%- if asks_who_speaks %}
+{%- if asks_who_speaks is defined and asks_who_speaks %}
 - spoken_name: these words were spoken aloud at the car, and nobody there is known by voice. When the speaker says who they themselves
   are, give {"name": the name they gave for themselves, "words": the exact words of user_message in which they say it, copied word for
   word, with the name in them}. Else null. A name they use for you, for somebody else, or for somebody they talk about is not it.

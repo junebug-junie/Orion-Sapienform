@@ -2,14 +2,17 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from orion.common_ground.fence import Fence, fence_exec_ctx, their_lines, turn_listener
 from orion.common_ground.producers import FULL_CONTEXT_DOORS
 from orion.harness import fcc_motor
 from orion.schemas.listener import ListenerV1, decide_listener, is_fenced, juniper_alone
 
+REPO = Path(__file__).resolve().parents[3]
 A, B = "person-1b4e28ba-2fa1-5d2b-883f-0016d3cca427", "person-1b4e28ba-2fa1-5d2b-883f-0016d3cca428"
 
 
@@ -61,7 +64,7 @@ def test_what_no_list_names_is_dropped_and_counted(caplog):
 
 def rows():
     at = datetime(2026, 12, 30, tzinfo=timezone.utc)
-    return [{"speaker": s, "prompt": f"from {s}", "response": f"to {s}", "created_at": at}
+    return [{"speaker": s, "door": "reddit", "speaker_basis": "session", "prompt": f"from {s}", "response": f"to {s}", "created_at": at}
             for s in (A, "reddit:somebody", "juniper", "unknown", None, B)]
 
 
@@ -71,6 +74,20 @@ def test_somebody_gets_back_only_what_they_were_part_of():
     both = their_lines(rows(), someone, stored_ids=lambda person: ["reddit:somebody"], limit=10)
     assert [t.content for t in both] == [f"from {A}", f"to {A}", "from reddit:somebody", "to reddit:somebody"]
     assert [t.content for t in their_lines(rows(), someone, limit=1)] == [f"to {A}"]
+
+
+def test_a_reply_that_was_given_to_juniper_about_them_is_not_given_back():
+    """A letter Juniper pasted, or a guest's words answered on her page: the words are theirs, the answer was hers."""
+    someone, (row,) = ListenerV1(kind="someone", people=[A]), rows()[:1]
+    for given_to_juniper in ({"door": "hub"}, {"door": None}, {"speaker_basis": "carrier_said"}):
+        assert [t.content for t in their_lines([{**row, **given_to_juniper}], someone, limit=10)] == [f"from {A}"]
+
+
+def test_the_listener_says_what_it_means():
+    for bad in ({"kind": "juniper", "people": ["juniper", A]}, {"kind": "juniper", "people": [A]}, {"kind": "juniper", "people": ["unknown"]},
+                {"kind": "someone"}, {"kind": "someone", "people": ["juniper"]}, {"kind": "someone", "people": [A, B]}):
+        with pytest.raises(ValidationError):
+            ListenerV1(**bad)
 
 
 @pytest.mark.parametrize("kind", ["several", "unknown", "public"])
@@ -91,7 +108,9 @@ def test_the_cli_of_a_fenced_turn_has_nothing(monkeypatch, tmp_path):
     assert "--mcp-config" not in argv and "--append-system-prompt" not in argv
     assert "--tools" not in fcc_motor.build_claude_argv(**kwargs)
     env = fcc_motor._build_subprocess_env(fcc_server_url="http://x", auth_token="t", fcc_env=None, no_tools=True)
-    assert env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1"
+    assert env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1" and env["CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS"] == "1"
+    assert "--no-session-persistence" in argv and "--no-session-persistence" not in fcc_motor.build_claude_argv(**kwargs)
+    assert "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS" not in fcc_motor._build_subprocess_env(fcc_server_url="http://x", auth_token="t", fcc_env=None)
 
 
 @pytest.mark.asyncio
@@ -101,7 +120,7 @@ async def test_a_fenced_turn_starts_its_own_process_without_servers_credentials_
     class IO:
         def __init__(self, argv, **kwargs):
             self.argv = argv
-            started["env"] = kwargs["env"]
+            started["env"], started["cwd"] = kwargs["env"], kwargs["cwd"]
 
     def never(*a, **k):
         raise AssertionError("not for a fenced turn")
@@ -121,11 +140,27 @@ async def test_a_fenced_turn_starts_its_own_process_without_servers_credentials_
 
     monkeypatch.setattr(fcc_motor, "_drive_fcc_turn", drive)
     frames = [f async for f in fcc_motor.run_fcc_turn(
-        prompt="p", correlation_id="c-1", workspace="/tmp", fcc_server_url="http://x", auth_token="t", claude_bin="claude",
+        prompt="p", correlation_id="c-1", workspace=str(REPO), fcc_server_url="http://x", auth_token="t", claude_bin="claude",
         timeout_sec=60.0, chat_reply=True, resume_key="run-1", task_anchor="ANCHOR", no_tools=True)]
     assert len(frames) == 1
     assert started["argv"][started["argv"].index("--tools") + 1] == "" and "ANCHOR" not in started["argv"] and "--session-id" not in started["argv"]
     assert "secret" not in str(started["env"])
+    cwd = Path(started["cwd"]).resolve()
+    assert REPO not in (cwd, *cwd.parents) and not list(cwd.iterdir())
+    assert not any((p / ".git").exists() for p in (cwd, *cwd.parents)), "the CLI writes the branch, its commits and its author into the prompt"
+
+
+def test_a_folder_that_is_not_empty_starts_no_turn(monkeypatch, tmp_path):
+    monkeypatch.setattr(fcc_motor.tempfile, "gettempdir", lambda: str(tmp_path))
+    folder = Path(fcc_motor.empty_folder())
+    assert folder.is_dir() and fcc_motor.empty_folder() == folder
+    (folder / "CLAUDE.md").write_text("read this")
+    with pytest.raises(RuntimeError):
+        fcc_motor.empty_folder()
+    (tmp_path / ".git").mkdir()
+    (folder / "CLAUDE.md").unlink()
+    with pytest.raises(RuntimeError):
+        fcc_motor.empty_folder()
 
 
 async def _none_pair(*a, **k):

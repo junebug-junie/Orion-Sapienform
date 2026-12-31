@@ -1386,8 +1386,10 @@ def _said_in(fenced_for: ListenerV1 | None, *, at_the_door: Any, said: SaidV1 | 
     return door if not speaker_is_juniper(door.speaker) else SaidV1(speaker=SPEAKER_UNKNOWN, speaker_basis="none", door=door.door)
 
 
-async def _their_recent_lines(listener: ListenerV1, correlation_id: str, stored_ids: StoredIds | None) -> list[Any]:
-    """What the one known person listening said to Orion before, in any session. A read that fails gives no lines, and says so."""
+async def _their_recent_lines(listener: ListenerV1, correlation_id: str, stored_ids: StoredIds | None,
+                              only_session: str | None = None) -> list[Any]:
+    """What the one known person listening said to Orion before, in any session. A read that fails gives no lines, and says so.
+    ``only_session``: at the car a name is only a name, and the next drive's person with that name may be somebody else."""
     if listener.kind != "someone":
         return []
     from scripts.chat_history_rehydrate import fetch_exchange_rows
@@ -1396,7 +1398,7 @@ async def _their_recent_lines(listener: ListenerV1, correlation_id: str, stored_
     try:
         rows = await asyncio.to_thread(
             fetch_exchange_rows, [person, *(stored_ids(person) if stored_ids else ())],
-            max_turns=HARNESS_RECENT_TURNS_MAX // 2, exclude_correlation_id=correlation_id)
+            max_turns=HARNESS_RECENT_TURNS_MAX // 2, exclude_correlation_id=correlation_id, only_session=only_session or "")
     except Exception:  # noqa: BLE001
         logger.warning("their_exchanges_unread corr=%s", correlation_id, exc_info=True)
         return []
@@ -1703,7 +1705,8 @@ async def _execute_unified_turn_body(
     # the current question twice (once under RECENT CONVERSATION, once as
     # "User message: ..."). _run_pre_turn_appraisal's turn_window above is left
     # alone -- that RPC may legitimately want the current message included.
-    recent_turns = (await _their_recent_lines(fenced_for, persist_correlation_id or correlation_id, stored_ids) if fence
+    recent_turns = (await _their_recent_lines(fenced_for, persist_correlation_id or correlation_id, stored_ids,
+                                              session_id if at_the_door is not None else None) if fence
                     else recent_turns_before(heard_message, continuity_messages))
 
     appraisal = (mind_appraisal_text or "").strip()
@@ -1791,7 +1794,7 @@ async def _execute_unified_turn_body(
                 raise _AnotherListener    # what was read for the one before is in this stance
             fenced_for = at_the_door.listener
             fence = fence.moved_to(fenced_for)
-            recent_turns = await _their_recent_lines(fenced_for, persist_correlation_id or correlation_id, stored_ids)
+            recent_turns = await _their_recent_lines(fenced_for, persist_correlation_id or correlation_id, stored_ids, session_id)
     thought_dump = _thought_as_cockpit_dict(
         thought,
         fallback_disposition=react_result.failure_reason or "stance_timeout",

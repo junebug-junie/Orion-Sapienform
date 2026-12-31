@@ -127,4 +127,4 @@ def test_no_slot_is_listed_twice_or_left_behind():
 def test_every_listener_is_one_we_know_and_public_gets_nothing_private():
     assert EVERYONE == LISTENERS_BUT_JUNIPER
     assert {p.name for p in PRODUCERS if "public" in p.listeners} == {"time_and_cabinet"}
-    assert {p.name for p in PRODUCERS if p.listeners} == {"time_and_cabinet", "their_exchanges", "first_reply"}
+    assert {p.name for p in PRODUCERS if p.listeners} == {"time_and_cabinet", "their_exchanges", "first_reply", "at_the_door"}

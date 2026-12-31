@@ -99,15 +99,89 @@ def nothing_is_read(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("listener", LISTENERS, ids=lambda v: v.kind)
 async def test_a_fenced_stance_reads_nothing_and_carries_nothing(nothing_is_read, listener):
-    client = _Client()
+    client = _Client({"listener_applied": listener.kind})
     thought = await bl.run_stance_react(request(listener), bus=None, cortex_client=client)
+    assert thought.listener_applied == listener.kind
     assert thought.imperative == "Say hello." and thought.grounding_capsule is None and thought.autonomy_slice is None
     allowed = {p.name for p in PRODUCERS if listener.kind in p.listeners}
     assert {n for n in STANCE if mark(n) in str(client.sent[0].context)} == allowed & STANCE
 
 
 @pytest.mark.asyncio
-async def test_a_cortex_exec_from_before_the_fence_ends_the_turn(nothing_is_read):
-    client = _Client({"grounding_capsule": {"memory_digest": mark("grounding_capsule")}})
+@pytest.mark.parametrize("metadata", [{}, {"grounding_capsule": {"memory_digest": mark("grounding_capsule")}}, {"listener_applied": "juniper"}])
+async def test_a_cortex_exec_that_does_not_say_it_fenced_ends_the_turn(nothing_is_read, metadata):
+    client = _Client(metadata)
     with pytest.raises(RuntimeError, match="listener_fence_not_applied"):
         await bl.run_stance_react(request(LISTENERS[0]), bus=None, cortex_client=client)
+
+
+SAID = {"name": "Sam", "words": "I'm Sam"}
+
+
+class _Hears(_Client):
+    """A model that says a name, asked or not."""
+
+    async def execute_plan(self, *, req, **kwargs):
+        out = await super().execute_plan(req=req, **kwargs)
+        return {**out, "final_text": json.dumps({**json.loads(out["final_text"]), "spoken_name": SAID, "listener_applied": "juniper"})}
+
+
+async def handled(monkeypatch, req, client):
+    """Through the bus door of the service: the thought that goes back, and every channel it is published on."""
+    run, sent = bl.run_stance_react, []
+
+    async def with_client(request, *, bus):
+        return await run(request, bus=None, cortex_client=client)
+
+    class Bus:
+        async def publish(self, channel, envelope):
+            sent.append(channel)
+
+    monkeypatch.setattr(bl, "run_stance_react", with_client)
+    try:
+        return await bl.handle_stance_react_request(Bus(), req, reply_to="back"), sent
+    finally:
+        monkeypatch.setattr(bl, "run_stance_react", run)
+
+
+def test_only_the_car_asks_who_speaks():
+    asked = "who they themselves"
+    assert asked in " ".join(sees(request(LISTENERS[2], asks_who_speaks=True)).split())
+    assert asked not in sees(request(LISTENERS[2])) and asked not in sees(request())
+    assert asked in " ".join(sees(request(asks_who_speaks=True)).split()), "also when the panel says Juniper is alone: somebody can walk up"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asked", [True, False])
+async def test_a_name_goes_back_only_when_hub_asked(monkeypatch, nothing_is_read, asked):
+    thought, _ = await handled(monkeypatch, request(LISTENERS[2], asks_who_speaks=asked), _Hears({"listener_applied": "unknown"}))
+    assert (thought.spoken_name.model_dump() if thought.spoken_name else None) == (SAID if asked else None)
+    assert thought.listener_applied == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_junipers_stance_says_nothing_about_a_fence(monkeypatch):
+    thought, published = await handled(monkeypatch, request(), _Hears({"listener_applied": "unknown"}))
+    assert published == ["back", bl.settings.channel_thought_artifact]
+    assert (await handled(monkeypatch, request(keep_nothing=True), _Hears()))[1] == ["back"], "the artifact is stored, the answer is not"
+    assert thought.listener_applied is None and thought.spoken_name is None
+
+
+@pytest.mark.asyncio
+async def test_a_stance_whose_words_are_not_kept_runs_no_mind_and_tells_cortex_exec(monkeypatch):
+    async def never(*a, **k):
+        raise AssertionError("the Mind service keeps its own records")
+
+    monkeypatch.setattr(bl.settings, "mind_enrichment_enabled", True, raising=False)
+    monkeypatch.setattr(bl, "run_mind_for_thought", never)
+    client = _Client()
+    assert await bl._maybe_build_mind_coloring(request(keep_nothing=True), bus=None) is None
+    await bl.run_stance_react(request(keep_nothing=True), bus=None, cortex_client=client)
+    assert client.sent[0].context["keep_nothing"] is True
+    await bl.run_stance_react(request(LISTENERS[2], keep_nothing=True), bus=None, cortex_client=_client_applied(client))
+    assert client.sent[-1].context["keep_nothing"] is True
+
+
+def _client_applied(client):
+    client.metadata = {"listener_applied": "unknown"}
+    return client

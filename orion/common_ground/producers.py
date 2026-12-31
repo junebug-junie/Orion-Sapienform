@@ -143,7 +143,7 @@ MECHANICS: frozenset[str] = frozenset({
         "promise_ledger", "llm_route", "llm_lane", "gpu_lease", "allow_chat_fallback", "messages", "raw_user_text",
         "structured_output_schema", "structured_output_schema_name", "structured_output_method", "structured_output_thinking_policy",
         "max_tokens", "chat_template_kwargs", "metadata", "reflection", "listener_words")),
-    *(f"quick:{n}" for n in ("user_message", "listener_words", "keep_nothing")),
+    *(f"quick:{n}" for n in ("user_message", "listener_words")),
 })
 
 # Doors that keep Juniper's full context though somebody else reads the reply, by her decision, with a check on the reply in place of

@@ -8,9 +8,11 @@ import pytest
 
 from orion.schemas.listener import ListenerV1, juniper_alone
 from test_harness_governor_rpc import _motor_result
-from orion.harness.tests.fixtures import make_grounding_capsule, make_thought
+from orion.harness.finalize import HarnessFinalizeChainResult, emit_turn_outcome_molecule, emit_verdict_molecule
+from orion.harness.tests.fixtures import make_appraisal, make_grounding_capsule, make_reflection, make_thought
 from orion.schemas.cognition.answer_contract import AnswerContract
 from orion.schemas.context_exec import ContextExecPermissionV1
+from orion.schemas.cortex.schemas import PlanExecutionRequest
 from orion.schemas.harness_finalize import HarnessRunRequestV1
 
 
@@ -63,9 +65,93 @@ async def test_for_juniper_everything_opens(monkeypatch, listener):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["someone", "several", "unknown", "public"])
 async def test_for_anybody_else_nothing_does(monkeypatch, kind):
-    seen = await run(monkeypatch, ListenerV1(kind=kind))
+    people = {"someone": ["reddit:somebody"], "several": ["juniper", "reddit:somebody"]}.get(kind, [])
+    seen = await run(monkeypatch, ListenerV1(kind=kind, people=people))
     assert seen["beside"] == []
     assert "MARK" not in str(seen["motor"]) and "hello" in str(seen["motor"])
     assert seen["finalize"]["allow_tools"] is False and seen["finalize"]["embodiment_relational"] is False
     assert "MARK" not in str({k: v for k, v in seen["finalize"].items() if k != "bus"})
     assert seen["finalize"]["cortex_client"].__qualname__.startswith("fenced_cortex_client")
+
+
+async def to_the_end(monkeypatch, listener, **more):
+    """A whole run, with a finalize chain that passes. The reply, the channels it published on, and the closure's arguments."""
+    from app import bus_listener as bl
+
+    thought, reflection = make_thought(), make_reflection()
+    runner = AsyncMock(run=AsyncMock(side_effect=lambda req, **_k: _motor_result(req.thought_event)))
+    monkeypatch.setattr(bl, "HarnessRunner", lambda bus, **k: seen.update(motor_bus=bus) or runner)
+    seen: dict = {}
+
+    async def finalize(**kwargs):
+        seen["cortex"], seen["bus"] = kwargs["cortex_client"], kwargs["bus"]
+        verdict = await emit_verdict_molecule(correlation_id="c-1", reflection=reflection, publish_fn=AsyncMock())
+        outcome = await emit_turn_outcome_molecule(
+            correlation_id="c-1", thought=thought, substrate_appraisal=make_appraisal(), reflection=reflection, verdict_molecule=verdict,
+            draft_text="a draft", final_text="THE REPLY", finalize_changed=False, publish_fn=AsyncMock())
+        return HarnessFinalizeChainResult(
+            final_text="THE REPLY", substrate_appraisal=make_appraisal(), reflection=reflection, verdict_molecule=verdict,
+            outcome_molecule=outcome, finalize_changed=False, quick_lane_skipped_5b=True, verdict_molecule_id="v")
+
+    async def closure(**kwargs):
+        seen["closure"] = kwargs
+        return AsyncMock()
+
+    monkeypatch.setattr(bl, "run_harness_finalize_chain", finalize)
+    monkeypatch.setattr(bl, "emit_post_turn_closure", closure)
+    bus = AsyncMock()
+    run = await bl.handle_harness_run_request(bus, HarnessRunRequestV1(
+        correlation_id="c-1", thought_event=thought, user_message="hello", permissions=ContextExecPermissionV1(), answer_contract=AnswerContract(),
+        utterance_origin="juniper", workflow="chat", listener=listener, **more), reply_to="back")
+    seen["channels"] = [c.args[0] for c in bus.publish.await_args_list]
+    return run, seen
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("listener, applied", [(None, None), (juniper_alone(), None), (ListenerV1(kind="unknown"), "unknown")])
+async def test_the_reply_says_who_it_was_fenced_for(monkeypatch, listener, applied):
+    run, seen = await to_the_end(monkeypatch, listener)
+    assert run.final_text == "THE REPLY" and run.listener_applied == applied
+    # What the closure names is carried into Juniper's next turns.
+    assert (seen["closure"]["user_message"], seen["closure"]["thought_event"] is None) == (("", True) if applied else ("hello", False))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("listener", [juniper_alone(), ListenerV1(kind="unknown")])
+async def test_of_a_turn_that_is_not_kept_only_the_answer_leaves(monkeypatch, listener):
+    from app import bus_listener as bl
+    from orion.common_ground.keep_nothing import KeepNothingBus
+
+    _, kept = await to_the_end(monkeypatch, listener)
+    assert bl.settings.channel_harness_run_artifact in kept["channels"]
+    run, seen = await to_the_end(monkeypatch, listener, keep_nothing=True)
+    assert run.final_text == "THE REPLY" and set(seen["channels"]) <= {"back", bl.settings.channel_harness_run_step} and "back" in seen["channels"]
+    assert all(isinstance(seen[k], KeepNothingBus) for k in ("motor_bus", "bus"))
+    sent = AsyncMock(return_value={})
+    monkeypatch.setattr(bl, "HarnessCortexClient", lambda *a, **k: sent)
+    _, seen = await to_the_end(monkeypatch, listener, keep_nothing=True)
+    plan = PlanExecutionRequest(plan={"verb_name": "x", "label": "x", "description": "", "category": "x", "priority": "normal", "interruptible": True,
+                                      "can_interrupt_others": False, "timeout_ms": 1, "max_recursion_depth": 1, "steps": []},
+                                args={"request_id": "r"}, context={})
+    await seen["cortex"](plan)
+    assert sent.await_args.args[0].context["keep_nothing"] is True, "cortex-exec keeps a trace of every plan unless it is told"
+
+
+def test_a_fenced_turn_has_a_queue_that_an_older_governor_does_not_read():
+    from app import bus_listener as bl
+    from orion.common_ground.fence import FENCED_RUN_REQUEST_CHANNEL
+
+    channels = {lane: channel() for lane, channel in bl._LANE_DEFAULT_CHANNELS.items()}
+    assert channels["fenced"] == FENCED_RUN_REQUEST_CHANNEL and len(set(channels.values())) == len(channels)
+
+
+@pytest.mark.asyncio
+async def test_the_service_reads_all_three_queues():
+    """A lane nobody started would leave Hub waiting for somebody who is not there."""
+    import inspect
+
+    from app import bus_listener as bl
+    from app import main
+
+    source = inspect.getsource(main)
+    assert all(f'lane="{lane}"' in source for lane in bl._LANE_DEFAULT_CHANNELS)

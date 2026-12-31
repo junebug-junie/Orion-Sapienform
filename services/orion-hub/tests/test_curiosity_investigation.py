@@ -893,7 +893,7 @@ def test_a_finding_orion_wants_to_share_goes_through_a_second_turn() -> None:
     loop._generate = _fake_generate  # type: ignore[assignment]
     assert asyncio.run(loop.tick()) is None
     assert len(prompts) == 2, "expected an investigation turn and a composition turn"
-    assert "you marked that question as hers" in prompts[1]
+    assert "you marked that question as coming from Juniper" in prompts[1]
     assert "she should know" in prompts[1]
     assert len(outreach.offered) == 1
     assert outreach.offered[0]["tag"] == "curiosity_outreach"

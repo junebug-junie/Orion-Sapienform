@@ -44,7 +44,7 @@ def test_the_11_09_triple_and_every_door():
     assert out[7]["why"] == "asked_by_juniper"
     [(run_id, prompt)] = mod.asked_prompts(out)
     assert run_id == "i2"
-    assert "why does the fan spike?" in prompt and "you marked that question as hers" in prompt
+    assert "why does the fan spike?" in prompt and "you marked that question as coming from Juniper" in prompt
     assert mod.per_day(out, kept_only=False, days=1)["tick"] == 5
     assert mod.per_day(out, kept_only=True, days=1)["tick"] == 2
 

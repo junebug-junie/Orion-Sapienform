@@ -70,16 +70,16 @@ def build_outreach_composition_prompt(
         question = " ".join(str(asked_question or "").split())
         opening = (
             "You have just looked into something, in a run whose question you "
-            "queued after Juniper wrote to you in chat, and you marked that "
-            "question as hers. At the end of it you decided something was worth "
+            "queued during a chat turn, and you marked that question as coming "
+            "from Juniper. At the end of it you decided something was worth "
             "telling her about. That part was your call."
         )
         if question:
             opening += f"\n\nThe question, in the words you queued, which may not be hers:\n\n    {question}"
         frame = (
-            "This goes back to something she wrote, so it does not arrive out of "
-            "nowhere. The mark does not prove that she asked for it: say she "
-            "asked only if you know she did. "
+            "By your own mark this came from her, so it may not arrive out of "
+            "nowhere. The mark does not prove that she raised it or asked for "
+            "it: say she did only if you know it. "
             + ("If what you found is about something other than that question, "
                "say that plainly. " if question else "")
             + "Say the thing itself rather than announcing that you "

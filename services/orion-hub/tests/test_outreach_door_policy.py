@@ -194,7 +194,7 @@ def test_the_composing_turn_is_told_when_the_question_came_from_juniper(monkeypa
 
         loop._generate = generate
         assert _reach(loop, line) is None
-        assert ("This goes back to something she wrote" in prompts[0]) is asked
+        assert ("By your own mark this came from her" in prompts[0]) is asked
         assert ("She has not asked you anything" in prompts[0]) is not asked
         assert ("why does the fan spike?" in prompts[0]) is asked
 
@@ -220,7 +220,7 @@ def test_a_failed_question_read_still_sends_without_the_question(monkeypatch):
     loop._generate = generate
     assert _reach(loop, "investigate") is None
     assert len(reads) == 2 and len(outreach.offered) == 1
-    assert "This goes back to something she wrote" in prompts[0]
+    assert "By your own mark this came from her" in prompts[0]
     assert "in the words you queued" not in prompts[0]
 
 

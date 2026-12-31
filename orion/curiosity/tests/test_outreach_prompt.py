@@ -65,11 +65,11 @@ def test_a_run_from_junipers_chat_is_told_so_and_not_that_she_asked() -> None:
     text = build_outreach_composition_prompt(finding_text="f", reach_out_why="w", from_juniper=True,
                                              asked_question="why does the fan\n  spike?")
     assert "    why does the fan spike?" in text
-    assert "you marked that question as hers" in text
+    assert "you marked that question as coming from Juniper" in text
     assert "in the words you queued, which may not be hers" in text
-    assert "say she asked only if you know she did" in text
+    assert "does not prove that she raised it or asked for it: say she did only if you know it" in text
     assert "about something other than that question, say that plainly" in text
-    assert "Juniper asked you" not in text and "She asked" not in text
+    assert "Juniper asked you" not in text and "she wrote" not in text and "She asked" not in text
     assert not [words for words in _UNASKED if words in text]
     assert "exactly: PASS" in text
 
@@ -77,12 +77,12 @@ def test_a_run_from_junipers_chat_is_told_so_and_not_that_she_asked() -> None:
 def test_a_run_nobody_asked_for_keeps_its_words() -> None:
     text = build_outreach_composition_prompt(finding_text="f", reach_out_why="w")
     assert not [words for words in _UNASKED if words not in text]
-    assert "marked that question as hers" not in text
+    assert "marked that question as coming from Juniper" not in text
 
 
 def test_without_her_question_the_prompt_does_not_ask_for_a_comparison() -> None:
     text = build_outreach_composition_prompt(finding_text="f", reach_out_why="w", from_juniper=True)
-    assert "This goes back to something she wrote" in text
+    assert "By your own mark this came from her" in text
     assert "other than that question" not in text
     assert "in the words you queued" not in text
 

@@ -5,12 +5,16 @@ import fcntl
 import io
 import json
 import shutil
+import signal
 import subprocess
+import threading
 from pathlib import Path
+from typing import Callable
 from unittest.mock import MagicMock
 
 import pytest
 
+from scripts.backup import orion_backup_databases as backup_mod
 from scripts.backup.orion_backup_databases import (
     DEFAULT_SUBPROCESS_TIMEOUT_SEC,
     BASELINE_COPIES,
@@ -315,7 +319,12 @@ def test_capture_postgres_terminates_orphaned_backend_on_timeout(
     # With the pipeline, a hung dump surfaces as the compressor still waiting on stdin.
     calls, procs = _patch_dump_pipeline(monkeypatch, comp_timeout=True)
     dest = tmp_path / "postgres_snapshot"
-    with pytest.raises(RuntimeError, match="7200 s limit after writing .* compressed bytes"):
+    # The ceiling value in the message is the constant, not a literal: a bump
+    # to POSTGRES_DUMP_TIMEOUT_SEC must not silently break this match.
+    with pytest.raises(
+        RuntimeError,
+        match=rf"{POSTGRES_DUMP_TIMEOUT_SEC} s limit after writing .* compressed bytes",
+    ):
         capture_postgres(dest, container="orion-athena-sql-db", pg_user="postgres", log=[])
 
     terminate_calls = [c for c in calls if "pg_terminate_backend" in " ".join(c)]
@@ -324,6 +333,153 @@ def test_capture_postgres_terminates_orphaned_backend_on_timeout(
     # Both halves of the pipeline are killed, not just the one that timed out.
     assert procs["dump"].killed and procs["comp"].killed
     assert not (dest / "pg_dumpall.sql.zst").exists()
+
+
+# --- the coupling between the dump ceiling and the unit's own ceiling (PR #6104) ---
+
+
+def test_dump_ceiling_and_stopped_window_fit_inside_the_shipped_unit_ceiling() -> None:
+    """The coupling this file has carried as a comment since 2026-08-18, asserted.
+
+    Every earlier bump widened TimeoutStartSec in the same change; the 2026-12-31
+    bump to 10800s did not, because nothing checked. This is that check: the next
+    bump that outruns the unit fails here, instead of surfacing as a systemd kill
+    landed inside whichever store happened to be copying at the time.
+    """
+    shipped = backup_mod.UNIT_FILE.read_text()
+    declared = [
+        line.split("=", 1)[1].strip()
+        for line in shipped.splitlines()
+        if line.strip().startswith("TimeoutStartSec=")
+    ]
+    assert declared == ["4h"], declared
+    assert backup_mod.unit_timeout_start_sec() == 4 * 3600
+    assert POSTGRES_DUMP_TIMEOUT_SEC + backup_mod.MIN_STOPPED_WINDOW_SEC <= backup_mod.unit_timeout_start_sec()
+    assert backup_mod.unit_margin_after_dump_sec() >= backup_mod.MIN_STOPPED_WINDOW_SEC
+
+
+def test_the_shipped_unit_leaves_the_kill_shape_at_the_defaults_the_guard_assumes() -> None:
+    """The SIGTERM guard argues from the unit's kill behaviour, so pin it here.
+
+    deploy/systemd/orion-backup-databases.service sets neither `KillMode` nor
+    `TimeoutStopSec`, so it runs on systemd's defaults: `KillMode=control-group`
+    signals every process in the unit, and a `docker start` spawned after that
+    signal can run to completion. The guard's docstring reasons from exactly
+    those defaults. A future `KillMode=` here -- `none` above all, which would let
+    a run outlive its own TimeoutStartSec and make the whole budget fiction --
+    should force that docstring to be re-read, and fail here first. Same
+    checkout-versus-installed limit as the parser: a host drop-in can still differ.
+    """
+    settings = [
+        line.split("=", 1)[0].strip()
+        for line in backup_mod.UNIT_FILE.read_text().splitlines()
+        if "=" in line and not line.strip().startswith("#")
+    ]
+    assert "KillMode" not in settings, settings
+    assert "TimeoutStopSec" not in settings, settings
+
+
+@pytest.mark.parametrize(
+    ("written", "expected"),
+    [
+        ("TimeoutStartSec=4h", 14400),
+        ("TimeoutStartSec=3h", 10800),
+        ("TimeoutStartSec=90min", 5400),
+        ("TimeoutStartSec=10800", 10800),
+        ("  TimeoutStartSec=30s  ", 30),
+        # An uncoupled run is not something this script can price, so it reports
+        # the finite ceiling the coupling was sized against rather than infinity.
+        ("TimeoutStartSec=infinity", backup_mod.UNIT_TIMEOUT_START_SEC_FALLBACK),
+        ("TimeoutStartSec=4 hours", backup_mod.UNIT_TIMEOUT_START_SEC_FALLBACK),
+        ("[Service]\nType=oneshot", backup_mod.UNIT_TIMEOUT_START_SEC_FALLBACK),
+    ],
+)
+def test_unit_timeout_start_sec_parses_the_unit_file(tmp_path: Path, written: str, expected: int) -> None:
+    # Values distinct from the fallback (5400, 10800, 30) are here so the test
+    # cannot pass by silently falling back.
+    unit = tmp_path / "orion-backup-databases.service"
+    unit.write_text(f"[Service]\n{written}\n")
+    assert backup_mod.unit_timeout_start_sec(unit) == expected
+
+
+def test_unit_timeout_start_sec_falls_back_when_the_unit_file_is_unreadable(tmp_path: Path) -> None:
+    assert backup_mod.unit_timeout_start_sec(tmp_path / "absent.service") == (
+        backup_mod.UNIT_TIMEOUT_START_SEC_FALLBACK
+    )
+
+
+def test_unit_timeout_start_sec_reads_the_env_override_for_an_installed_unit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The installed unit is what kills the run and Orion's container cannot read
+    # it (issue #6104, question 2), so a host whose unit differs from the repo's
+    # copy states its own value here.
+    unit = tmp_path / "orion-backup-databases.service"
+    unit.write_text("[Service]\nTimeoutStartSec=4h\n")
+    monkeypatch.setenv("ORION_BACKUP_UNIT_TIMEOUT_SEC", "21600")
+    assert backup_mod.unit_timeout_start_sec(unit) == 21600
+    monkeypatch.setenv("ORION_BACKUP_UNIT_TIMEOUT_SEC", "not-a-number")
+    assert backup_mod.unit_timeout_start_sec(unit) == 14400  # a bad override costs the night nothing
+
+
+def test_the_unit_timeout_override_takes_systemds_own_time_forms(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A host states its installed ceiling in the notation systemd itself uses.
+
+    The override exists because the installed unit is what kills the run and
+    Orion's container cannot read it (issue #6104, question 2). Accepting only a
+    bare integer meant the line a person would naturally write into the unit's
+    `EnvironmentFile` -- `ORION_BACKUP_UNIT_TIMEOUT_SEC=5h`, matching the
+    `TimeoutStartSec=4h` they just read -- was silently ignored, and the run went
+    on reporting the checkout's 4 h as though it were the host's. That is the
+    exact mistake the override exists to prevent, so it is parsed by the same
+    rules as the unit file.
+    """
+    unit = tmp_path / "orion-backup-databases.service"
+    unit.write_text("[Service]\nTimeoutStartSec=4h\n")
+    for written, expected in (("5h", 18000), ("90min", 5400), ("21600", 21600), (" 3h ", 10800)):
+        monkeypatch.setenv("ORION_BACKUP_UNIT_TIMEOUT_SEC", written)
+        assert backup_mod.unit_timeout_start_sec(unit) == expected, written
+    # And the budget the window guard reads follows the override, not the file.
+    monkeypatch.setenv("ORION_BACKUP_UNIT_TIMEOUT_SEC", "3h")
+    assert backup_mod.unit_margin_after_dump_sec() == 3 * 3600 - POSTGRES_DUMP_TIMEOUT_SEC
+
+
+def test_capture_postgres_warns_when_the_dump_ceiling_outgrows_the_unit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 3h leaves nothing for falkordb/chroma after the dump. Refusing the dump
+    # would cost the only store that is failing, so this warns and proceeds --
+    # but it says so on the night, not only in the failure text.
+    _patch_dump_pipeline(monkeypatch)
+    unit = tmp_path / "orion-backup-databases.service"
+    unit.write_text("[Service]\nTimeoutStartSec=3h\n")
+    monkeypatch.setattr(backup_mod, "UNIT_FILE", unit)
+    log: list[str] = []
+    capture_postgres(tmp_path / "pg", container="orion-athena-sql-db", pg_user="postgres", log=log)
+    warnings = [line for line in log if "WARNING" in line and "TimeoutStartSec" in line]
+    assert warnings, log
+    # 10800 s of unit and a 10800 s dump: the whole window is the dump's.
+    assert "leaves 0 s of this unit's 10800 s TimeoutStartSec for the other stores" in warnings[0]
+
+
+def test_postgres_timeout_message_reads_the_unit_file_and_not_a_literal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_dump_pipeline(monkeypatch, comp_timeout=True)
+    unit = tmp_path / "orion-backup-databases.service"
+    unit.write_text("[Service]\nTimeoutStartSec=6h\n")
+    monkeypatch.setattr(backup_mod, "UNIT_FILE", unit)
+    dest = tmp_path / "pg"
+    with pytest.raises(RuntimeError) as excinfo:
+        capture_postgres(dest, container="orion-athena-sql-db", pg_user="postgres", log=[])
+    text = str(excinfo.value)
+    # 6h minus the dump ceiling. The literal 3600 was the hardcoded 4h minus the
+    # ceiling, which is the drift this test closes off.
+    assert f"{21600 - POSTGRES_DUMP_TIMEOUT_SEC} s for the other stores" in text
+    assert "3600 s for the other stores" not in text
+    assert "installed unit" in text  # so the number is never read as a verified installed value
 
 
 def test_terminate_stale_pg_dump_backends_is_best_effort_on_failure(
@@ -725,6 +881,110 @@ def test_capture_stopped_container_tree_restarts_container_even_if_copy_fails(
     assert calls[-1] == ["docker", "start", "my-container"]
 
 
+def test_a_start_that_leaves_the_container_down_fails_the_capture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copied store that is not running is not a captured store.
+
+    A failed `docker start` used to log a WARNING and let the capture return
+    normally: the target reported success, a snapshot was promoted, and my Chroma
+    sat dark with a green row next to it. The SIGTERM guard covers a kill landing
+    mid-window; this covers a start that simply fails, which the bump made more
+    likely because the daemon is likelier to refuse a start at the end of a long,
+    loaded night than at the start of a short one.
+    """
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "d.bin").write_bytes(b"segment-contents")
+    calls: list[list[str]] = []
+
+    def start_fails(cmd: list[str], capture_output: bool, timeout: int) -> subprocess.CompletedProcess:
+        calls.append(cmd)
+        rc = 0 if cmd[:2] == ["docker", "stop"] else 1
+        return subprocess.CompletedProcess(cmd, rc, stdout=b"", stderr=b"daemon refused")
+
+    monkeypatch.setattr(subprocess, "run", start_fails)
+    log: list[str] = []
+
+    with pytest.raises(RuntimeError, match="did not bring it back") as excinfo:
+        capture_stopped_container_tree(
+            tmp_path / "dest", container="my-container", host_path=source, log=log
+        )
+
+    assert ["docker", "start", "my-container"] in calls  # the restart was attempted
+    assert "my-container is DOWN" in str(excinfo.value)
+    assert "docker start my-container" in str(excinfo.value)  # and says how to fix it
+    assert any("IS DOWN" in line for line in log)
+    assert backup_mod._STOPPED_FOR_COPY == {}
+
+
+def test_a_failed_start_does_not_replace_the_copy_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The start-failure report must not swallow the reason the copy failed:
+    # `_restart_after_copy` returns its answer instead of raising, precisely so
+    # the first error is the one this target is filed under. Both facts survive:
+    # the disk error as the failure, the downed container in the log.
+    calls: list[list[str]] = []
+
+    def start_fails(cmd: list[str], capture_output: bool, timeout: int) -> subprocess.CompletedProcess:
+        calls.append(cmd)
+        rc = 0 if cmd[:2] == ["docker", "stop"] else 1
+        return subprocess.CompletedProcess(cmd, rc, stdout=b"", stderr=b"daemon refused")
+
+    monkeypatch.setattr(subprocess, "run", start_fails)
+    monkeypatch.setattr(shutil, "copytree", MagicMock(side_effect=OSError("disk full")))
+    log: list[str] = []
+
+    with pytest.raises(OSError, match="disk full"):
+        capture_stopped_container_tree(
+            tmp_path / "dest", container="my-container", host_path=tmp_path, log=log
+        )
+
+    assert ["docker", "start", "my-container"] in calls
+    assert any("IS DOWN" in line for line in log)
+    assert backup_mod._STOPPED_FOR_COPY == {}
+
+
+def test_a_container_left_down_keeps_yesterdays_snapshot_the_newest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """End to end: a night that ends with the store dark is a FAILED night.
+
+    The code comment promises the new snapshot is thrown away and the last good
+    copy stays newest. That is checked here rather than asserted in prose: one
+    good night, then one where the start fails.
+    """
+    source = tmp_path / "chroma-data"
+    source.mkdir()
+    (source / "d.bin").write_bytes(b"segment-contents")
+
+    def capture(dest: Path, log: list[str]) -> None:
+        capture_stopped_container_tree(dest, container="my-container", host_path=source, log=log)
+
+    monkeypatch.setattr(subprocess, "run", _fake_docker_run([]))
+    good, _log = run_target_backup(
+        Target("chroma-vec", capture), storage_warm=tmp_path, node_name="node-a", run_id="run-1"
+    )
+    assert good.status == "success"
+
+    def start_fails(cmd: list[str], capture_output: bool, timeout: int) -> subprocess.CompletedProcess:
+        rc = 0 if cmd[:2] == ["docker", "stop"] else 1
+        return subprocess.CompletedProcess(cmd, rc, stdout=b"", stderr=b"daemon refused")
+
+    monkeypatch.setattr(subprocess, "run", start_fails)
+    bad, _log2 = run_target_backup(
+        Target("chroma-vec", capture), storage_warm=tmp_path, node_name="node-a", run_id="run-2"
+    )
+
+    assert bad.status == "failure"
+    assert bad.snapshot_path is None
+    assert "DOWN" in bad.error_summary
+    latest = tmp_path / "backups" / "node-a" / "db" / "chroma-vec" / "latest"
+    assert latest.resolve().name == "run-1"  # yesterday is still the newest copy
+    assert not (tmp_path / "backups" / "node-a" / "db" / "chroma-vec" / "snapshots" / "run-2").exists()
+
+
 def test_run_backup_notifies_on_success_not_just_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     sent_payloads: list[dict] = []
 
@@ -841,6 +1101,146 @@ def test_capture_stopped_container_tree_raises_if_host_path_missing(monkeypatch:
         capture_stopped_container_tree(
             tmp_path / "dest", container="my-container", host_path=tmp_path / "missing", log=[]
         )
+
+
+# --- a systemd kill inside the stop/copy/start window (issue #6104, PR #6104) ---
+
+
+def _fake_docker_run(
+    calls: list[list[str]],
+) -> Callable[..., subprocess.CompletedProcess]:
+    """A docker that answers every call successfully and records what it was asked."""
+
+    def fake_run(cmd: list[str], capture_output: bool, timeout: int) -> subprocess.CompletedProcess:
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout=b"", stderr=b"")
+
+    return fake_run
+
+
+def test_sigterm_during_the_copy_restarts_the_container_before_dying(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The failure mode raising the dump ceiling widened: a unit kill mid-window.
+
+    Driven the way the interpreter drives it -- the handler runs from inside
+    whichever step is executing -- so this exercises the real unwind into the
+    `finally` instead of a re-implementation of it. `docker stop` is a durable
+    stop, so a container left down here stays down: `restart: unless-stopped`
+    does not cover it, and nothing else in the run notices.
+    """
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "d.bin").write_bytes(b"segment-contents")
+    calls: list[list[str]] = []
+    monkeypatch.setattr(subprocess, "run", _fake_docker_run(calls))
+    handler_seen: list[object] = []
+
+    def _sigterm_lands_here(*args: object, **kwargs: object) -> None:
+        handler_seen.append(signal.getsignal(signal.SIGTERM))
+        backup_mod._restart_container_on_sigterm(signal.SIGTERM, None)  # raises SystemExit
+        raise AssertionError("the SIGTERM handler returned without exiting the step")
+
+    monkeypatch.setattr(shutil, "copytree", MagicMock(side_effect=_sigterm_lands_here))
+    before = signal.getsignal(signal.SIGTERM)
+
+    with pytest.raises(SystemExit) as excinfo:
+        capture_stopped_container_tree(
+            tmp_path / "dest", container="my-container", host_path=source, log=[]
+        )
+
+    assert excinfo.value.code == 128 + signal.SIGTERM
+    assert handler_seen == [backup_mod._restart_container_on_sigterm]  # the guard was up
+    assert calls[0][:2] == ["docker", "stop"]
+    assert ["docker", "start", "my-container"] in calls  # and the restart still ran
+    assert signal.getsignal(signal.SIGTERM) is before  # the handler is not left installed
+    assert backup_mod._STOPPED_FOR_COPY == {}
+
+
+def test_sigterm_during_docker_stop_still_starts_the_container(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The daemon finishes a `docker stop` even when this client is killed partway
+    # through it, and reports no exit code to check. The window is guarded from
+    # before the stop for exactly this case.
+    source = tmp_path / "source"
+    source.mkdir()
+    calls: list[list[str]] = []
+
+    def fake_run(cmd: list[str], capture_output: bool, timeout: int) -> subprocess.CompletedProcess:
+        calls.append(cmd)
+        if cmd[:2] == ["docker", "stop"]:
+            backup_mod._restart_container_on_sigterm(signal.SIGTERM, None)
+        return subprocess.CompletedProcess(cmd, 0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with pytest.raises(SystemExit):
+        capture_stopped_container_tree(tmp_path / "dest", container="my-container", host_path=source, log=[])
+    assert calls[0][:2] == ["docker", "stop"]
+    assert ["docker", "start", "my-container"] in calls
+    assert backup_mod._STOPPED_FOR_COPY == {}
+
+
+def test_a_second_sigterm_during_the_restart_does_not_interrupt_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Interrupting the restart is how a container stays stopped, so the handler
+    # that exists to prevent that stands down once the start is running.
+    monkeypatch.setitem(backup_mod._STOPPED_FOR_COPY, "stop_requested", "my-container")
+    monkeypatch.setitem(backup_mod._STOPPED_FOR_COPY, "restarting", True)
+    backup_mod._restart_container_on_sigterm(signal.SIGTERM, None)  # must not raise
+
+
+def test_sigterm_with_nothing_stopped_exits_the_run() -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        backup_mod._restart_container_on_sigterm(signal.SIGTERM, None)
+    assert excinfo.value.code == 128 + signal.SIGTERM
+
+
+def test_the_window_is_refused_when_the_unit_is_about_to_kill_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(subprocess, "run", _fake_docker_run(calls))
+    monkeypatch.setattr(backup_mod, "unit_budget_remaining_sec", lambda *a, **k: backup_mod.MIN_STOPPED_WINDOW_SEC - 1)
+    source = tmp_path / "source"
+    source.mkdir()
+    log: list[str] = []
+
+    with pytest.raises(RuntimeError, match="refusing to stop my-container"):
+        capture_stopped_container_tree(tmp_path / "dest", container="my-container", host_path=source, log=log)
+
+    assert calls == []  # nothing was stopped, so nothing can be left stopped
+    assert not (tmp_path / "dest").exists()
+    assert backup_mod._STOPPED_FOR_COPY == {}
+
+
+def test_the_guard_is_skipped_with_a_warning_outside_the_main_thread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # signal.signal only works in the main thread. The copy still happens there,
+    # and the gap is logged rather than silent.
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "d.bin").write_bytes(b"x")
+    calls: list[list[str]] = []
+    monkeypatch.setattr(subprocess, "run", _fake_docker_run(calls))
+    log: list[str] = []
+    errors: list[BaseException] = []
+
+    def _worker() -> None:
+        try:
+            capture_stopped_container_tree(
+                tmp_path / "dest", container="my-container", host_path=source, log=log
+            )
+        except BaseException as exc:  # noqa: BLE001 - re-raised on the main thread below
+            errors.append(exc)
+
+    thread = threading.Thread(target=_worker)
+    thread.start()
+    thread.join(30)
+    assert not errors, errors
+    assert any("outside the main thread" in line for line in log), log
+    assert ["docker", "start", "my-container"] in calls
+    assert (tmp_path / "dest" / "d.bin").read_bytes() == b"x"
 
 
 def test_retention_runs_on_a_full_disk_even_when_the_capture_fails(

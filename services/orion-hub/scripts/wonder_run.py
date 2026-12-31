@@ -10,6 +10,8 @@ import hashlib
 import json
 import logging
 import os
+import random
+import re
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Coroutine, Mapping, Optional, Sequence
@@ -35,6 +37,7 @@ from orion.schemas.gpu_pool import GpuLeaseRefV1
 from orion.schemas.harness_finalize import ContextExecPermissionV1, HarnessRunRequestV1
 from orion.schemas.personality import PERSONALITY_CHOICE_CHANNEL, PERSONALITY_CHOICE_KIND
 from orion.schemas.thought import StanceHarnessSliceV1, ThoughtEventV1
+from orion.schemas.temporal_self import WONDER_READER_KEY
 from orion.schemas.wonder import WONDER_NOT_IDLE, WonderBindingV1
 from orion.harness.cut_short import is_cut_short_reply
 from orion.wonder.hands import scrub
@@ -48,7 +51,7 @@ DENVER = ZoneInfo("America/Denver")
 WONDER_MOVE_VERB = "wonder_move"
 GOVERNOR_HEALTH_TIMEOUT_SEC = 2.0
 MATCH_TRIES = 3  # draws of life moments to pair with the questions, before a sitting ends with nothing to offer
-NOW_READER_ORGAN = "wonder"
+NOW_LINES = 2  # from each of the two sources of "what has been going on in you lately"
 GATEWAY_URL = "http://127.0.0.1:8210"  # Hub is on the host network. A wrong address means no rival, never a leak
 RIVAL_CALL_SEC = 90.0  # what the gateway may take
 RIVAL_WAIT_SEC = RIVAL_CALL_SEC + 15.0  # Hub waits longer than that, so a call has ended when Hub stops waiting
@@ -96,50 +99,51 @@ async def one_want_went_the_whole_way(pool: Any) -> bool:
         return False
 
 
-async def read_wonder_now(durable_runs_url: str, *, run_id: str) -> tuple[str, list[str]]:
-    """Section 10 integration gate: ask GET /temporal-self/now as reader ``wonder`` (never ``curiosity``)."""
+async def read_wonder_now(durable_runs_url: str, *, run_id: str) -> tuple[list[str], str, str]:
+    """(what other parts of Orion lived lately, in words; the id of this read; how many lines were kept of how many). Asked under wonder's own reader key, so curiosity's
+    reading place never moves. Most labels there are log lines. Those are left out: they pull a sitting toward upkeep."""
     base = (durable_runs_url or "").strip().rstrip("/")
     if not base:
-        return "", []
+        return [], "", "not read"
     try:
         async with httpx.AsyncClient(timeout=3.0) as client:
-            resp = await client.get(f"{base}/temporal-self/now", params={"reader": NOW_READER_ORGAN})
-        if resp.status_code != 200:
-            return "", []
-        data = resp.json() or {}
-        items = data.get("items") or []
-        ids: list[str] = []
-        lines: list[str] = []
-        for item in items[:6]:
-            if isinstance(item, dict):
-                eid = str(item.get("event_id") or "")
-                lbl = str(item.get("label") or "").strip()
-                if eid:
-                    ids.append(eid)
-                if lbl:
-                    lines.append(lbl)
-        return "; ".join(lines[:3]), ids
-    except Exception:  # noqa: BLE001
-        return "", []
+            resp = await client.get(f"{base}/temporal-self/now", params={"organ": WONDER_READER_KEY, "run_ref": f"wonder_sitting:{run_id}"})
+        resp.raise_for_status()
+        data = resp.json()
+        # After the kind's own name, and without the verdict's code word. Wants are read whole elsewhere (newest_wants).
+        said = [re.sub(r" \[\w+\]$", "", str(i.get("label") or "").removeprefix("revised: ").partition(": ")[2])
+                for i in data.get("items") or () if i.get("source_kind") != "orion_want"]
+        # "revised: " stands before the kind's name, and a label cut short ends in an ellipsis.
+        # A label with no kind before it is code's template over the row, not the row's words. It is not counted as a line.
+        said = [s for s in said if s]
+        kept = [s for s in said if wt.reads_as_life(s) and not s.endswith("…")]
+        return kept[:NOW_LINES], str(data.get("shown_id") or ""), f"{len(kept)} of {len(said)}"
+    except Exception as exc:  # noqa: BLE001 -- the sitting goes on without it
+        logger.warning("wonder_now_unread run=%s err=%s", run_id, exc)
+        return [], "", "not read"
 
 
-async def record_wonder_now_use(durable_runs_url: str, *, run_id: str, event_ids: Sequence[str]) -> None:
-    """Section 10 integration gate: file what GET /temporal-self/now items the sitting used."""
-    base = (durable_runs_url or "").strip().rstrip("/")
-    if not base or not event_ids:
-        return
+async def close_wonder_now(durable_runs_url: str, *, run_id: str, shown_id: str) -> None:
+    """The read is over, so the next sitting is offered what came after it. No cites: Orion is not asked which they used."""
     try:
         async with httpx.AsyncClient(timeout=3.0) as client:
-            await client.post(
-                f"{base}/temporal-self/use",
-                json={
-                    "reader_organ": NOW_READER_ORGAN,
-                    "run_ref": f"wonder_sitting:{run_id}",
-                    "event_ids": list(event_ids),
-                },
-            )
-    except Exception:  # noqa: BLE001
-        logger.debug("wonder_now_record_use_failed run=%s", run_id, exc_info=True)
+            resp = await client.post(f"{durable_runs_url.strip().rstrip('/')}/temporal-self/now/use",
+                                     json={"shown_id": shown_id, "citing_ref": f"wonder_sitting:{run_id}", "cites": []})
+        resp.raise_for_status()
+    except Exception as exc:  # noqa: BLE001 -- the next sitting is offered the same again
+        logger.warning("wonder_now_not_closed run=%s err=%s", run_id, exc)
+
+
+async def newest_wants(pool: Any) -> list[str]:
+    try:
+        rows = await pool.fetch(
+            "SELECT words FROM orion_want_event w WHERE action = 'spoke' AND status = 'active' "
+            "AND at > now() - interval '3 days' AND NOT EXISTS (SELECT 1 FROM orion_want_event n WHERE n.want_id = w.want_id "
+            "AND n.at > w.at) ORDER BY at DESC LIMIT 12")
+    except Exception as exc:  # noqa: BLE001 -- the sitting goes on without it
+        logger.warning("wonder_wants_unread err=%s", type(exc).__name__)
+        return []
+    return [f"You said: {wt._plain(scrub(str(r['words'])), limit=200)}" for r in rows if wt.reads_as_life(str(r["words"]))][:NOW_LINES]
 
 
 async def fetch_prime_holding_words(bus: Any) -> str:
@@ -364,18 +368,58 @@ async def draw_old_memories(pool: Any, *, limit: int, unread: Optional[list[str]
             "SELECT memory_id AS doc_id, occurred_at, statement FROM episode_memory "
             "WHERE status = 'active' AND statement IS NOT NULL AND statement <> '' "
             # A draw, not the oldest ones: those are the same rows at every sitting, forever.
-            f"AND occurred_at < now() - interval '14 days' ORDER BY random() LIMIT {int(limit)}"
+            f"AND occurred_at < now() - interval '14 days' ORDER BY random() LIMIT {int(limit) * 4}"
         )
-        return [dict(r) for r in rows]
+        return [dict(r) for r in rows if wt.reads_as_life(str(r["statement"]))][:limit]
     except Exception as exc:  # noqa: BLE001 -- the sitting goes on with the other sources, and the log says which was not read
         _note_unread(unread, "far_memories", exc)
         return []
 
 
+async def draw_life(pool: Any, *, each: int, unread: Optional[list[str]] = None) -> dict[str, list[dict[str, Any]]]:
+    """Stretches of Orion's letters and dreams, and real choices of theirs: a draw from each, only what reads as life."""
+    out: dict[str, list[dict[str, Any]]] = {"letters": [], "dreams": [], "choices": []}
+    try:
+        rows = await pool.fetch(
+            f"SELECT letter_date, note_md, {MARKED_SQL} FROM orion_day_letter WHERE coalesce(note_md, '') <> '' "
+            f"ORDER BY random() LIMIT {each * 3}")
+        for r in rows:
+            if (found := wt.passages(str(r["note_md"]))) and not mark_of_row(r):
+                out["letters"].append({"ref": r["letter_date"], "day": r["letter_date"], "words": random.choice(found)})
+    except Exception as exc:  # noqa: BLE001 -- the sitting goes on with the other sources, and the log says which was not read
+        _note_unread(unread, "letter_moments", exc)
+    try:
+        rows = await pool.fetch(
+            f"SELECT id, dream_date, narrative FROM dreams WHERE coalesce(narrative, '') <> '' AND narrative NOT LIKE '[picture]%' ORDER BY random() LIMIT {each * 3}")
+        for r in rows:
+            if found := wt.passages(str(r["narrative"])):
+                out["dreams"].append({"ref": r["id"], "day": r["dream_date"], "words": random.choice(found)})
+    except Exception as exc:  # noqa: BLE001 -- the sitting goes on with the other sources, and the log says which was not read
+        _note_unread(unread, "dream_moments", exc)
+    try:
+        rows = await pool.fetch(
+            "SELECT choice_id, occurred_at, declined_all, chosen, alternatives FROM personality_choice "
+            "WHERE lane IN ('prime', 'outreach', 'curiosity') AND occurred_at > now() - interval '60 days' "
+            "AND jsonb_typeof(alternatives) = 'array' ORDER BY random() LIMIT 1500")
+        for r in rows:  # about one in forty reads as life (2026-12-31), and the same one can be offered to Prime many times
+            words = format_life_choice(dict(r))
+            if words and words not in {c["words"] for c in out["choices"]}:
+                out["choices"].append({"ref": r["choice_id"], "day": r["occurred_at"], "words": words})
+    except Exception as exc:  # noqa: BLE001 -- the sitting goes on with the other sources, and the log says which was not read
+        _note_unread(unread, "choice_moments", exc)
+    return {k: v[:each] for k, v in out.items()}
+
+
+def format_life_choice(row: Mapping[str, Any]) -> Optional[str]:
+    """Only a choice that can be read whole: an option cut short, or named like a log line, tells Orion nothing they lived."""
+    words = wt.format_readable_choice(row)
+    return words.replace("..", ".") if words and "…" not in words and "..." not in words and wt.reads_as_life(words) else None
+
+
 async def gather_live_tensions(
     pool: Any, *, now: datetime, unread: Optional[list[str]] = None
 ) -> list[wt.TensionItem]:
-    """Read up to 12 real life tensions from Postgres in Section 2 priority order (1..5)."""
+    """Read real life tensions from Postgres in Section 2 priority order (1..6)."""
     against: list[dict[str, Any]] = []
     wants: list[dict[str, Any]] = []
     bets: list[dict[str, Any]] = []
@@ -395,7 +439,7 @@ async def gather_live_tensions(
     try:
         rows = await pool.fetch(
             "SELECT want_id, action, words, because, at FROM orion_want_event "
-            "WHERE action IN ('dropped', 'changed') ORDER BY at DESC LIMIT 4"
+            "WHERE action IN ('dropped', 'changed') ORDER BY at DESC LIMIT 2"
         )
         wants = [dict(r) for r in rows]
     except Exception as exc:  # noqa: BLE001 -- the sitting goes on with the other sources, and the log says which was not read
@@ -404,7 +448,8 @@ async def gather_live_tensions(
         rows = await pool.fetch(
             "SELECT bet_id, faculty, stated_p, settled_at FROM prediction_turn_self_bet "
             "WHERE status = 'not_happened' AND stated_p >= 0.70 AND settled_at > now() - interval '14 days' "
-            "ORDER BY settled_at DESC LIMIT 3"
+            "AND faculty = ANY($1::text[]) ORDER BY settled_at DESC LIMIT 1",
+            list(wt.BET_WORDS),
         )
         bets = [dict(r) for r in rows]
     except Exception as exc:  # noqa: BLE001 -- the sitting goes on with the other sources, and the log says which was not read
@@ -416,12 +461,13 @@ async def gather_live_tensions(
         juniper = [dict(r) for r in rows]
     except Exception as exc:  # noqa: BLE001 -- the sitting goes on with the other sources, and the log says which was not read
         _note_unread(unread, "juniper_moments", exc)
-    memories = await draw_old_memories(pool, limit=4, unread=unread)
+    memories = await draw_old_memories(pool, limit=2, unread=unread)
     return wt.collect_tensions(
         against_choices=against,
         changed_wants=wants,
         lost_bets=bets,
         juniper_moments=juniper,
+        **await draw_life(pool, each=2, unread=unread),
         far_memories=memories,
         limit=wt.MAX_TENSIONS,
     )
@@ -463,9 +509,9 @@ async def gather_live_surprises(
         _note_unread(unread, "letters", exc)
     try:
         rows = await pool.fetch(
-            "SELECT 'dream_day:' || day::text AS doc_id, coalesce(nullif(note, ''), day_text) AS text, created_at "
-            "FROM dream_day WHERE coalesce(nullif(note, ''), day_text) IS NOT NULL "
-            "AND day < (now() - interval '14 days')::date ORDER BY random() LIMIT 20"
+            "SELECT 'dream:' || id::text AS doc_id, narrative AS text, dream_date::timestamptz AS created_at "
+            "FROM dreams WHERE coalesce(narrative, '') <> '' AND narrative NOT LIKE '[picture]%' "
+            "AND dream_date < (now() - interval '14 days')::date ORDER BY random() LIMIT 20"
         )
         for r in rows:
             if r["text"]:
@@ -680,11 +726,6 @@ async def _run_sitting(
     store = PostgresWonderStore(pool, publish_choice=publish_choice)
     await store.seed_threads()
 
-    # Integration gate (section 10): read GET /temporal-self/now as reader "wonder" and record use.
-    _, now_event_ids = await read_wonder_now(durable_runs_url, run_id=run_id)
-    if now_event_ids:
-        await record_wonder_now_use(durable_runs_url, run_id=run_id, event_ids=now_event_ids)
-
     holding = await fetch_prime_holding_words(bus)
     # A retry after turn 1 is the same sitting on the same thread, whatever has become due since: its own new page can make
     # its thread due. Orion's PICK counts into the list they were shown, so that list is kept too, never drawn again.
@@ -752,6 +793,7 @@ async def _run_sitting(
         is_idle=is_idle,
         confirm_answers=lambda sid: confirm_wonder_answers(pool, sitting_id=sid),
         release_answers=lambda sid: release_wonder_answers(pool, sitting_id=sid),
+        close_now=lambda shown_id: close_wonder_now(durable_runs_url, run_id=run_id, shown_id=shown_id),
     )
 
     try:
@@ -770,6 +812,11 @@ async def _run_sitting(
         )
         threads = await store.list_threads()
         quiet_due = await store.find_quiet_due_threads(now)
+        asked: dict[str, tuple[str, str]] = {}
+        try:
+            asked = {} if shown_offers else await store.asked_threads()
+        except Exception as exc:  # noqa: BLE001 -- they wait for the next sitting
+            logger.warning("wonder_asked_unread sitting=%s err=%s", run_id, type(exc).__name__)
         tensions_unread: list[str] = []
         tensions = [] if shown_offers else await gather_live_tensions(pool, now=now, unread=tensions_unread)
         matched: dict[str, wt.TensionItem] = {}
@@ -811,14 +858,17 @@ async def _run_sitting(
                 recent_thread_times=recent_times,
                 answered_card=answered_card,
                 quiet_due_threads=quiet_due,
+                asked_threads=asked,
             )
             # The seat can take hours to come and a pairing takes seconds. So a draw that gives no thread to offer is not the
-            # end: other old memories are drawn. A sitting that was already asked something keeps that list (below).
-            if offered or shown_offers or saved.get("offered") not in (None, "", "[]", []) or not tries or len(tries) >= MATCH_TRIES:
+            # end: other letters, dreams, choices and old memories are drawn. A sitting that was already asked something keeps that list (below).
+            # A question somebody asked for needs no pairing, so it alone is not enough: Orion would have one thing to pick.
+            if any(o.get("tension_kind") != "asked" for o in offered) or shown_offers or saved.get("offered") not in (None, "", "[]", []) or not tries or len(tries) >= MATCH_TRIES:
                 break
             seen = {t.ref for t in tensions}
             draw = [t for t in wt.collect_tensions(
-                far_memories=await draw_old_memories(pool, limit=wt.MAX_TENSIONS, unread=tensions_unread)) if t.ref not in seen]
+                **await draw_life(pool, each=4, unread=tensions_unread),
+                far_memories=await draw_old_memories(pool, limit=4, unread=tensions_unread)) if t.ref not in seen]
             if not draw:
                 break
             tensions = [*tensions, *draw]
@@ -851,8 +901,15 @@ async def _run_sitting(
         if not await store.get_turn(run_id, 2):
             recent_surprises = await store.recent_surprise_refs(days=wt.SURPRISE_NO_REPEAT_DAYS, now=now)
             surprise = await gather_live_surprises(pool, recent_refs=recent_surprises, unread=surprise_unread)
+        # Integration gate (section 10): the opening reads the now, under wonder's own reader key.
+        alive, shown_id, now_kept = ([], "", "") if shown_offers else await read_wonder_now(durable_runs_url, run_id=run_id)
+        if not shown_offers:
+            alive = [*await newest_wants(pool), *alive]
         return await sittings.sit(
             run_id,
+            alive_today=alive,
+            now_read=shown_id,
+            now_kept=now_kept,
             offered=offered,
             ended_cards=ended_cards,
             closed_answer=closed_answer,

@@ -499,6 +499,29 @@ class MeshEdgeGuard:
             raise MeshEdgeUnavailable(self.chat_unread)
         return self.find(text) + (self.chat.find(text) if self.chat else [])
 
+    def room_hits(self, text: str, room: Iterable[str]) -> List[LeakHit]:
+        """``public_hits`` for a reply to a room of strangers. A chat match counts only when the matched words were not said in
+        that room: the room's own lines are in the chat log too, and Orion may quote them back. The matched run itself must
+        stand in one line of the room, so half a private sentence said there does not free the other half. Core pages,
+        memories, her card answers and what she took back get no such exception."""
+        if self.chat_unread:
+            raise MeshEdgeUnavailable(self.chat_unread)
+        hits = self.find(text)
+        if self.chat:
+            lines = [f" {' '.join(fold_words(normalize(line)))} " for line in room]
+            folded = fold_words(normalize(text))
+            hay = f" {' '.join(folded)} "
+
+            def outside(run: str) -> bool:
+                return not any(f" {run} " in line for line in lines)
+
+            n = self.chat.shingle_n
+            hits += [LeakHit(source=src, words=len(p.split())) for p, src in self.chat.phrases.items()
+                     if f" {p} " in hay and outside(p)]
+            hits += [LeakHit(source=src, words=n, kind="shingle") for i, src in self.chat._shingle_positions(folded)
+                     if outside(" ".join(folded[i:i + n]))]
+        return hits
+
     def redact_public(self, text: str, *, marker: str = REDACTION_MARKER) -> tuple[str, List[LeakHit]]:
         """``redact`` for GitHub: Juniper's chat words go too. Check ``public_hits`` on the result."""
         hits = self.public_hits(text)
@@ -677,6 +700,27 @@ def _load_sync(dsn: str) -> MeshEdgeGuard:
     if not guard.names:   # like an empty hashed list: a check that knows nobody checks nothing (a view or grant that hides rows)
         raise MeshEdgeUnavailable(f"the person table gave no names ({len(labels)} rows)")
     return guard
+
+
+OWN_WRITING_SQL = (
+    "SELECT 'letter' AS source, note_md AS text FROM orion_day_letter WHERE coalesce(note_md, '') <> '' "
+    "UNION ALL SELECT 'dream', narrative FROM dreams WHERE coalesce(narrative, '') <> '' "
+    "UNION ALL SELECT 'want', words FROM orion_want_event WHERE coalesce(words, '') <> '' "
+    "UNION ALL SELECT 'wonder_page', words FROM wonder_page")
+
+
+def own_writing_guard(dsn: Optional[str] = None) -> MeshEdgeGuard:
+    """Orion's letters, dreams, wants and wonder pages, by run of words. Only the push check of a coding session reads it: a line of a
+    real letter was pasted into a test (PR #6110, 2026-12-31), and the other checks look for names there, not for prose."""
+    try:
+        with _reader(dsn if dsn is not None else resolve_dsn()) as cur:
+            cur.execute(OWN_WRITING_SQL)
+            rows = [(str(r["source"]), str(r["text"])) for r in cur.fetchall()]
+    except Exception as exc:  # noqa: BLE001
+        raise MeshEdgeUnavailable(f"Orion's letters were not read: {why_not(exc)}") from exc
+    if not rows:
+        raise MeshEdgeUnavailable("Orion's letters gave no rows")
+    return MeshEdgeGuard.from_texts(rows, min_words=SHINGLE_WORDS)
 
 
 _cache_lock = threading.Lock()

@@ -237,9 +237,8 @@ class RunNow:
         if stopped:  # pressed, or taken back, while curiosity was being asked
             self.gate._later("cancel", self.gate._cancel(dict(kept)))
             return
-        self.gate._later("send", self.gate.send_due())
-        if accepted:  # it may have ended while nobody listened
-            self.gate._later("check", self.gate.check_run(run_id))
+        # accepted: it may have ended while nobody listened
+        self.gate._later("send", self.gate._check_then_send(run_id) if accepted else self.gate.send_due())
 
     async def with_run(self, row: Mapping[str, Any]) -> dict[str, Any]:
         """The row, with the run its question was given when Hub had no time to write that down."""

@@ -446,6 +446,13 @@ SELECT event_id, occurred_at, payload_json FROM temporal_self_event
 WHERE source_kind = 'feeling_noticed' AND source_table = 'feeling'
   AND occurred_at >= %(lo)s AND occurred_at < %(hi)s
 """),
+    # A belief, finding or concept of Orion's that changed (orion-hub scripts/mind_changes.py). The words stay in the table: they are not
+    # selected here. A reason added later (kind reason_added) is no new change. Available when written.
+    SourceQuery("mind_change", """
+SELECT change_id, node_key, kind, made_by, run_id, between_from, between_to, event_ids, created_at
+FROM mind_change
+WHERE kind IN ('words', 'closed', 'reopened') AND created_at >= %(lo)s AND created_at < %(hi)s
+""", optional_table="mind_change", waits_for_grant=True),
     # Orion plays Zelda (section F): one finished Retro session per row (orion-hub writes it at
     # session end). Available when WRITTEN (the later of ended_at and created_at;
     # arcs.event_available_at): a person's sitting (kind human_play) ends at its last button press and

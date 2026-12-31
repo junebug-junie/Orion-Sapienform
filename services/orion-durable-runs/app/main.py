@@ -903,6 +903,7 @@ def _build_chronicle():
                                             ("body_change_review", s.body_change_review_temporal_enabled),
                                             ("feeling_transition", s.feeling_shadow_enabled),
                                             ("feeling_noticed", s.feeling_shadow_enabled and s.feeling_noticed_enabled),
+                                            ("mind_change", s.way_round_changes_enabled),
                                             ("understanding_version", reaches_prime(s)))
                                     if not on)),
                       cfg=cfg, now=lambda: datetime.now(timezone.utc), salience=_salience_book(),
@@ -2271,7 +2272,8 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
         lo = await _now_read(store.last_shown(organ)) or as_of - timedelta(hours=NOW_DEFAULT_LOOKBACK_HOURS)
     lo = max(lo.astimezone(timezone.utc), as_of - timedelta(days=NOW_MAX_LOOKBACK_DAYS))
     excluded_kinds = [*registry.kinds_of(organ), *sorted(SHADOW_NOW_EXCLUDED_KINDS | HELD_FROM_READERS.get(organ, frozenset())),
-                      *(() if _settings.feeling_noticed_enabled else ("feeling_noticed",))]
+                      *(() if _settings.feeling_noticed_enabled else ("feeling_noticed",)),
+                      *(() if _settings.way_round_changes_enabled else ("mind_change",))]
     rows, total = await _now_read(store.candidates(since=lo, as_of=as_of, own_kinds=excluded_kinds,
                                                    per_kind=NOW_MAX_PER_ORGAN))
     from orion.act_consequence import now_pin_cap
@@ -2371,7 +2373,7 @@ async def temporal_self_catch_up(run_ref: Optional[str] = None, knows: Optional[
     )
 
     noticed = _settings.feeling_noticed_enabled
-    kinds = kinds_for(knows, feelings_noticed=noticed)
+    kinds = kinds_for(knows, feelings_noticed=noticed) - (set() if _settings.way_round_changes_enabled else {"mind_change"})
 
     store = _now_store()
     as_of = datetime.now(timezone.utc) - timedelta(seconds=NOW_COMMIT_MARGIN_SEC)

@@ -309,6 +309,12 @@ TemporalSourceKind = Literal[
     # only, no magnitude: salience NULL. No row while FEELING_NOTICED_ENABLED is off. ADDITIVE on TemporalNowItemV1 (forbid): an older
     # reader of the now drops the item and keeps the rest, and Prime's catch-up holds it back (ASKED_FOR_KINDS).
     "feeling_noticed",
+    # A belief, finding or concept of Orion's that got new words, was closed, or was opened again (table mind_change, written by orion-hub;
+    # docs/superpowers/plans/2026-12-31-way-round-build.md, part 6d). The label and the payload hold no words. Experience only, no
+    # magnitude: salience NULL. No row while WAY_ROUND_CHANGES_ENABLED is off. ADDITIVE on TemporalNowItemV1 (forbid): deploy
+    # orion-thought, orion-hub, orion-dream, orion-mind, orion-prediction and orion-sql-writer before orion-durable-runs writes one.
+    # Prime's catch-up holds it back from an older reader (ASKED_FOR_KINDS).
+    "mind_change",
 ]
 
 ArcKind = Literal[

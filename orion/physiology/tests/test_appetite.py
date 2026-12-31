@@ -108,6 +108,15 @@ def test_the_percentile_starts_at_exactly_the_minimum():
     assert len(full.values) == ACT_HISTORY_MIN and rank_value(full, 0.99, None)[:2] == (1.0, "ungraded")
 
 
+def test_a_graded_family_whose_acts_overlapped_has_a_short_history_too():
+    # 30 acts open before the first of them closes: 30 grades, and no gap to rank against.
+    acts = [ActRecord(act_id=f"o{i}", family="thought.painting", opened_at=NOW - timedelta(hours=9), closed_at=NOW - timedelta(hours=5, minutes=i),
+                      outcome_value=0.1, outcome_source="producer") for i in range(30)]
+    app = build_family_appetite(CFG, acts + [act(99, hours_ago=1, outcome=0.1)], NOW)
+    assert app.graded and len(app.values) == 1
+    assert rank_value(app, 0.8, None)[:2] == (0.8, "short_history")
+
+
 def test_a_short_history_keeps_the_personality_lift_and_the_event_label():
     app = build_family_appetite(CFG, [act(1, hours_ago=30), act(2, hours_ago=4)], NOW)
     assert rank_value(app, 0.4, None, care=1.0)[0] == pytest.approx(0.6)

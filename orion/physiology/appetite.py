@@ -41,8 +41,9 @@ time, so a take-on's rank is the age of the promise (Juniper 2026-11-18), low fo
 
 **value_rank** is the market's one common unit: this want's ``intensity x outcome_value`` as a
 percentile (mid-rank) of the SAME family's last 30 days of acts, each act's intensity
-reconstructed from its own gap since the previous close. Fewer than ``ACT_HISTORY_MIN`` such acts: there is no
-reference yet, so the rank is the intensity itself (basis ``short_history``; none at all: ``no_history``). A percentile
+reconstructed from its own gap since the previous close. Fewer than ``ACT_HISTORY_MIN`` such acts: too few to
+rank among, so the rank is the intensity itself (basis ``short_history``; none at all: ``no_history``). A new family leaves
+this rule after ten acts. One that acts less than about twice a week stays on it, so after a long wait it ranks near 1. A percentile
 among one to nine values is mostly noise: anything under the lowest scores exactly 0. Live 2026-12-25 one letter chore
 bid nine times at rank 0 (held eight) while its intensity rose from 0.34 to 0.45, against one past value. Families are never compared on their
 raw outcome units (nats, P(upheld), ...).
@@ -424,7 +425,7 @@ def rank_value(app: FamilyAppetite, want_intensity: float, outcome_value: Option
         return min(1.0, max(0.0, want_intensity * mult)), f"{cold}want_opened:{basis}", out
     if len(app.values) < ACT_HISTORY_MIN:
         # Too few past acts for a percentile to mean anything (module docstring). The outcome does not scale it, as for a
-        # want with no history. A graded family has 30 graded acts, so it is not here.
+        # want with no history. That holds for a graded family too, which gets here only if nearly all its acts overlapped.
         return min(1.0, max(0.0, want_intensity * mult)), f"{cold}{'short' if app.values else 'no'}_history", out
     return mid_rank(x, app.values), f"{cold}{basis}", out
 

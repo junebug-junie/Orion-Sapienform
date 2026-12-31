@@ -1,0 +1,122 @@
+## Why this exists
+
+When Orion takes something up on purpose, the next step can sit for hours because the GPU market says it is worth nothing. The market ranks a want against the same family's past acts. With only one to nine past acts, anything below the lowest of them scores exactly 0. On 2026-12-25 one chore from a daily letter bid nine times at rank 0, and was held eight of them, while its urgency rose from 0.34 to 0.45. It was being compared with a single past value.
+
+## The broader arc
+
+Orion choosing what to do and when. This came out of the design for aims (PR #6100), where a replay asked why pursuits wait so long. It helps pursuits with or without aims.
+
+## What came before
+
+- PR #5990 let a pursuit's next turn start by itself. Those are the turns this rule was holding.
+- PR #5983 made the record of a pursuit.
+- The market already has the same guard for wants that carry an event: under 10 past events it does not rank among them. This gives past acts the same guard.
+
+## Related tickets
+
+A promise Orion had just made was starting at value 0 and waiting behind all other work (issue #3640, closed). That was fixed for promises only. This is a similar symptom with a different cause. No open ticket covers it.
+
+## What this changes
+
+A pursuit or a letter chore with little history now competes by how long it has really waited, so it is no longer held at zero. By replay, the median wait of a pursuit turn would fall from 210 to 82 minutes (7 turns, 28 days).
+
+## What this does not do
+
+- It does not put pursuits first. Their net would be about 0.72, and other work on those lanes often bids higher.
+- It does not change any family with 10 or more past acts, promises, or wants ranked among past events.
+- It is not verified on the running system. The numbers come from replays of stored decisions.
+
+## Summary
+
+- Under 10 past acts, a want's rank is its own urgency (`value_basis` `short_history`).
+- From 10 past acts on, nothing changes.
+- A read-only replay shows which families this touches.
+
+## Outcome moved
+
+28 days of stored decisions. Five families change, 58 decisions in all:
+
+| Family | Wants | Median rank | Wants that bid at net 0 or less, and for how long |
+|---|---|---|---|
+| Pursuits | 5 | 0.00 -> 0.68 | 5 wants: 0.9 to 4.1 hours |
+| Letter chores | 4 | 0.00 -> 0.43 | 1 want: 4.3 hours |
+| Wonder sittings | 11 | 0.80 -> 0.56 | 3 wants, one bid each |
+| Orion's own PR fixes | 5 | 1.00 -> 1.00 | none |
+| Co-play | 3 | 0.50 -> 1.00 | none |
+
+With the new rule none of these bids is at net 0 or less. Only the first two families are held by their bids. Wonder and PR fixes carry their value into the GPU queue's order. Co-play's bid is recorded and nothing obeys it.
+
+## Current architecture
+
+`rank_value` in `orion/physiology/appetite.py` took the percentile among whatever past acts there were. It used the want's own urgency only when there were none.
+
+## Architecture touched
+
+The market's ranking rule, which runs in `orion-durable-runs`.
+
+## Files changed
+
+- `orion/physiology/appetite.py`: the rule, and `ACT_HISTORY_MIN = 10`.
+- `orion/physiology/tests/test_appetite.py`, `orion/physiology/tests/test_prime_charge.py`: five new tests; one existing test got a longer history.
+- `services/orion-durable-runs/evals/short_history_rank_replay.py`: the replay.
+- `orion/schemas/physiology_want.py`, `orion/inner_state_registry.py`, `services/orion-durable-runs/README.md`: the words that describe the rank.
+
+## Schema / bus / API changes
+
+- Added: a new value, `short_history`, in the free-text field `value_basis`. Nothing that reads the field matches on the old labels.
+- Removed, renamed: none.
+- Behavior changed: the rank of a family with 1 to 9 past acts.
+- Compatibility notes: none needed.
+
+## Env/config changes
+
+None. There is no switch: rollback is a revert.
+
+## Tests run
+
+```text
+orion/physiology/tests: 432 passed
+services/orion-durable-runs/tests: 2084 passed, 733 skipped (many need a test database; CI has one)
+With the old rule put back: the 5 new tests fail
+```
+
+## Evals run
+
+```text
+services/orion-durable-runs/evals/short_history_rank_replay.py --days 28
+self-check: the old rule on the rebuilt history gives the stored rank on 55 of 57 decisions of the changed families
+Seven older fixture evals, run by the reviewer on main and on this branch: identical output
+```
+
+## Docker/build/smoke checks
+
+```text
+Not built. No dependency or image change.
+```
+
+## Review findings fixed
+
+- Finding: for a family that acts less than about twice a week the rule is permanent, not a cold start.
+  - Fix: the module text says so. See Risks.
+  - Evidence: co-play has 4 acts in 30 days.
+- Finding: the replay counted repeated bids, which overstates the change.
+  - Fix: it now also prints wants, and how long each kept bidding at net 0 or less.
+  - Evidence: the table above.
+- Finding: a comment said a graded family can never be here. It can, if its acts overlapped.
+  - Fix: the comment, and a test.
+- Finding: Prime's credit can now reach these wants.
+  - Fix: a test. A want at rank 0 still gets none.
+
+## Restart required
+
+A rebuild of `orion-durable-runs`, after the merge and with Juniper's yes.
+
+## Risks / concerns
+
+- Severity: medium. Concern: a rarely used family that has waited a long time ranks near 1. That was already so for a family with no history. Mitigation: prices, lanes and heat still apply.
+- Severity: low. Concern: other work waits a little longer. In the queue replay about 124 waits grew, by 2 minutes at the median and 44 at worst. That is an underestimate, because a pursuit holds its seat longer than most jobs. Mitigation: re-read it after two weeks live.
+- Severity: low. Concern: seven pursuit turns is a small sample. The cause is clear; the size of the gain may move.
+
+## PR link
+
+Added after opening.

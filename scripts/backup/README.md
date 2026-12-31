@@ -244,18 +244,36 @@ store a partial dump as a healthy snapshot.
 **Postgres dump size:** both exit codes being 0 says the dump ran, not that the
 cluster held anything. A store that has lost its tables dumps fast, exits 0 twice,
 and would be kept as the night's good copy — `latest` moves onto it and retention
-ages out the older copies that still held the data. So `capture_postgres` also
-weighs the finished dump against the largest of the last three copies carrying the
-same artifact name and **refuses** the night below one quarter of it
-(`POSTGRES_DUMP_COLLAPSE_RATIO`). Refused rather than warned, because a failed
-night stores nothing, leaves `latest` alone and prunes nothing while the disk has
-room, while a stored collapse costs the restore points that cannot be rebuilt. With
-no same-named earlier copy to weigh it against — a new node, or the first dump after
-a format change — the size is logged and the night goes ahead: a size cannot be
-judged against nothing. After a real, intended purge, set
-`ORION_BACKUP_ALLOW_DUMP_COLLAPSE=1` for one run to take the copy anyway; that run
-logs a warning naming both sizes. Every dump logs `dump size: N compressed bytes
-against M ...`, so a refused night and a passed night carry the same numbers.
+ages out the older copies that still held the data. So `capture_postgres` weighs the
+finished dump two ways and **refuses** the night if either rule fires:
+
+- below `POSTGRES_DUMP_MIN_BYTES` (4096 compressed bytes), once any earlier copy
+  exists — the ratio alone can be blinded, because a window of empty dumps makes its
+  own quarter-threshold a few bytes;
+- below `POSTGRES_DUMP_COLLAPSE_RATIO` (25%) of the largest of the last three copies.
+
+Refused rather than warned, because a failed night stores nothing, leaves `latest`
+alone and prunes nothing while the disk has room, while a stored collapse costs the
+restore points that cannot be rebuilt. The one exception is the exception the job
+already had: a failed night deletes aged-out copies when free space is under
+`MIN_FREE_FRACTION`, so on a nearly-full disk a refused night still prunes down to
+`min_keep`.
+
+The window is copies carrying the same artifact name, because the dump has been
+uncompressed, then gzip, then zstd and a size compared across a format switch could
+read a compressor change as data loss. A night with no same-named copy falls back to
+the largest copy under any `pg_dumpall.sql*` name — that is the night a format change
+would otherwise leave blind, and the two switches here moved the size by about half,
+inside the 4x the ratio allows. With no copy at all (a new node's first dump) the size
+is logged and the night goes ahead: a size cannot be judged against nothing.
+
+Because a refused night writes nothing, the window does not turn over on its own: after
+a real, intended purge, set `ORION_BACKUP_ALLOW_DUMP_COLLAPSE=1` for as many runs as it
+takes to write three new copies, and unset it afterwards — the unit reads
+`EnvironmentFile=-/etc/orion-backup-databases.env`, so setting it there keeps the check
+off forever. Each such run logs a warning naming both sizes. Every dump logs
+`dump size: N compressed bytes against M ...`, so a passed night and a refused night
+carry the same numbers.
 
 **Postgres orphan cleanup:** before every dump attempt, and again if the dump
 times out, the script runs `SELECT pg_terminate_backend(pid) FROM

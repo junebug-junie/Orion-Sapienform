@@ -81,10 +81,21 @@ POSTGRES_DUMP_NAME = "pg_dumpall.sql.zst"
 # lost its tables dumps fast, exits 0 twice, and -- if kept -- moves `latest` onto the
 # near-empty copy while retention ages out the older copies that still held the data.
 # Those cannot be restored, which is why this one check refuses rather than warns: a
-# refused night writes nothing, keeps every older copy, and asks for an ack. Set
-# POSTGRES_DUMP_COLLAPSE_OK_ENV for one run to take the copy anyway, after checking that
-# the cluster is the one you mean.
+# refused night writes nothing, keeps the older copies (retention prunes on a failed night
+# only when the disk is tight), and asks for an ack. Taking the copy anyway needs
+# POSTGRES_DUMP_COLLAPSE_OK_ENV on each of the next BASELINE_COPIES runs, because the window
+# this compares against turns over only as new copies land.
 POSTGRES_DUMP_COLLAPSE_RATIO = 0.25
+# And an absolute floor once any earlier copy exists. The ratio alone can be blinded: a
+# window of empty dumps makes its own threshold a few bytes, since zstd writes a 13-byte
+# frame for an empty stream and exits 0. 4096 compressed bytes is far below what this
+# cluster's dump has ever been and far above an empty one; a cluster whose dump really is
+# smaller than this has lost its contents.
+POSTGRES_DUMP_MIN_BYTES = 4096
+# What to weigh against on the night an artifact-name change leaves no same-named copy: the
+# dump was pg_dumpall.sql, then .sql.gz, then .zst, and each switch moved the size by about
+# half, which is inside the 4x the ratio above allows.
+POSTGRES_DUMP_LEGACY_GLOB = "pg_dumpall.sql*"
 POSTGRES_DUMP_COLLAPSE_OK_ENV = "ORION_BACKUP_ALLOW_DUMP_COLLAPSE"
 
 ORION_FILES_ROOT = Path("/mnt/orion-fcc")
@@ -263,45 +274,83 @@ def _dump_collapse_error(dest_file: Path, *, snapshots_dir: Path, log: list[str]
 
     Checking both exit codes says the dump ran to its end. It does not say the cluster had
     anything in it: a store that lost its tables dumps fast, exits 0 twice, and reads as a
-    healthy snapshot. The failure mode is the retention that follows a success -- `latest`
-    moves onto the near-empty copy and the older copies that still held the data age out --
-    so this one fails the target rather than warning about it. A failed night stores
-    nothing, leaves `latest` alone, and prunes nothing while the disk has room
-    (run_target_backup), which keeps every restore point that still holds the record.
+    healthy snapshot -- zstd writes a 13-byte frame for an empty stream and exits 0. The
+    damage follows the recorded success: `latest` moves onto the near-empty copy and the
+    older copies that still held the data age out of retention. So this fails the target
+    rather than warning about it. A failed night stores nothing and leaves `latest` alone,
+    and run_target_backup keeps the old copies on a failure, deleting aged-out ones only
+    when the disk is tight -- which is the one condition under which a refused night does
+    still lose copies, so no message here claims otherwise.
 
-    The comparison is the emptied-folder check's rule in capture_orion_files: against the
-    largest of the last BASELINE_COPIES copies, so one loss stays visible for that many
-    nights instead of only the first. Only copies carrying POSTGRES_DUMP_NAME count -- the
-    artifact was uncompressed, then gzip, then zstd, and a size compared across a format
-    switch would read a compressor change as data loss. With no same-named copy to compare
-    against, nothing here fails: a size cannot be judged against nothing, and the check must
-    not be the reason a new node or a new artifact name never gets its first copy.
+    Two rules, both against what this node's own dumps have weighed:
+
+    - below POSTGRES_DUMP_MIN_BYTES at all, once any earlier copy exists. Without a floor
+      the ratio can be blinded: a window of empty dumps makes its own quarter threshold a
+      few bytes, and the check would never fire again.
+    - below POSTGRES_DUMP_COLLAPSE_RATIO of the largest of the last BASELINE_COPIES copies,
+      which is the emptied-folder rule in capture_orion_files -- one loss stays visible for
+      that many nights rather than only the first.
+
+    Copies carrying POSTGRES_DUMP_NAME form the window, because the artifact was
+    uncompressed, then gzip, then zstd and a size compared across a format switch could
+    read a compressor change as data loss. A night with no same-named copy falls back to the
+    largest copy under any pg_dumpall.sql name -- that is the night a format change would
+    otherwise leave blind, and the two switches on this box moved the size by about half,
+    well inside the 4x this ratio allows. With no copy at all, nothing here fails: a size
+    cannot be judged against nothing, and the check must not be the reason a new node never
+    gets its first copy.
+
+    The window turns over only as new copies are written, so a real, intended purge needs
+    the env override on each of the next BASELINE_COPIES runs, not one.
     """
     size = dest_file.stat().st_size if dest_file.exists() else 0
+    priors = sorted(snapshots_dir.glob(f"[0-9]*/{POSTGRES_DUMP_NAME}"))[-BASELINE_COPIES:]
+    across_formats = False
+    if not priors:
+        priors = sorted(snapshots_dir.glob(f"[0-9]*/{POSTGRES_DUMP_LEGACY_GLOB}"))[-BASELINE_COPIES:]
+        across_formats = bool(priors)
     sizes: list[int] = []
-    for prior in sorted(snapshots_dir.glob(f"[0-9]*/{POSTGRES_DUMP_NAME}"))[-BASELINE_COPIES:]:
+    unreadable = 0
+    for prior in priors:
         try:
             sizes.append(prior.stat().st_size)
         except OSError as exc:
+            unreadable += 1
             log.append(f"WARNING: could not read the size of the copy in {prior.parent.name}: {exc}")
     if not sizes:
-        log.append(
-            f"dump size not compared: no earlier {POSTGRES_DUMP_NAME} beside this one to weigh it against"
+        why = (
+            f"{unreadable} earlier copies are here and none of their sizes could be read"
+            if unreadable
+            else "no earlier dump beside this one to weigh it against"
         )
+        log.append(f"dump size {size} bytes not compared: {why}, so this night is not judged on size")
         return None
     biggest = max(sizes)
     log.append(
         f"dump size: {size} compressed bytes against {biggest} in the largest of {len(sizes)} earlier copies"
+        + (" under an older artifact name" if across_formats else "")
     )
-    if size >= biggest * POSTGRES_DUMP_COLLAPSE_RATIO:
+    under_floor = size < POSTGRES_DUMP_MIN_BYTES
+    under_ratio = size < biggest * POSTGRES_DUMP_COLLAPSE_RATIO
+    if not (under_floor or under_ratio):
         return None
+    measured = f"{biggest} bytes in the largest of {len(sizes)} earlier copies"
+    if under_floor and under_ratio:
+        against = f"under the {POSTGRES_DUMP_MIN_BYTES}-byte floor and under {POSTGRES_DUMP_COLLAPSE_RATIO:.0%} of the {measured}"
+    elif under_floor:
+        against = f"under the {POSTGRES_DUMP_MIN_BYTES}-byte floor for a cluster dump, whatever it weighed before"
+    else:
+        against = f"under {POSTGRES_DUMP_COLLAPSE_RATIO:.0%} of the {measured}"
     reason = (
-        f"postgres dump wrote {size} compressed bytes, below {POSTGRES_DUMP_COLLAPSE_RATIO:.0%} of the "
-        f"{biggest} bytes in the largest of {len(sizes)} earlier copies. This reads as a store that lost its "
-        "contents rather than a cluster that shrank: the copy is refused, so `latest` stays on the newest copy "
-        "that still holds the data and retention keeps the older ones. Before running again, check that this "
-        "run names the container holding the databases and that those databases are still there; if the cluster "
-        f"really did lose that much, set {POSTGRES_DUMP_COLLAPSE_OK_ENV}=1 for one run to take the copy anyway"
+        f"postgres dump wrote {size} compressed bytes, {against}. This reads as a store that lost its contents "
+        "rather than a cluster that shrank: the copy is refused, so `latest` stays on the newest copy that still "
+        "holds the data, and retention leaves the older copies alone unless the disk is tight (a failed night "
+        "deletes aged-out copies only below MIN_FREE_FRACTION free space). Before running again, check that this "
+        "run names the container holding the databases and that those databases are still there. If the cluster "
+        "really did lose that much, take the copy anyway by setting "
+        f"{POSTGRES_DUMP_COLLAPSE_OK_ENV}=1 for as many runs as it takes to write {BASELINE_COPIES} new copies -- "
+        "the window this compares against turns over only as new copies land -- and unset it afterwards: this "
+        "job reads an EnvironmentFile, so leaving it there keeps the check off forever."
     )
     if os.environ.get(POSTGRES_DUMP_COLLAPSE_OK_ENV, "").strip().lower() in {"1", "true", "yes"}:
         log.append(f"WARNING: {POSTGRES_DUMP_COLLAPSE_OK_ENV} is set, so the collapsed dump is kept anyway: {reason}")

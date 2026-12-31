@@ -33,7 +33,7 @@ logger = logging.getLogger("orion.curiosity.wonder_sitting")
 
 
 ASKED_SQL = """
-SELECT t.thread_id, t.asked_by, t.asked_at FROM wonder_thread t WHERE t.status = 'open' AND t.asked_at IS NOT NULL AND NOT EXISTS (
+SELECT t.thread_id, t.asked_by, t.asked_at, t.asked_in FROM wonder_thread t WHERE t.status = 'open' AND t.asked_at IS NOT NULL AND NOT EXISTS (
     SELECT 1 FROM wonder_sitting s JOIN wonder_turn u ON u.sitting_id = s.sitting_id AND u.n = 1
     WHERE u.at > t.asked_at AND s.offered @> jsonb_build_array(jsonb_build_object('thread_id', t.thread_id))) ORDER BY t.asked_at
 """
@@ -142,6 +142,7 @@ class MemoryWonderStore:
             s.get("finished_at") or s.get("queued_at")
             for s in self.sittings.values()
             if s.get("thread_id") == thread_id and s.get("kind") == "take_a_stand" and s.get("finished_at")
+            and s.get("outcome") in ("stand", "not_yet")
         ]
         cutoff = max(closing_times) if closing_times else None
         rows = [
@@ -385,11 +386,18 @@ class PostgresWonderStore:
         return [dict(r) for r in rows]
 
     async def pages_since_last_closing(self, thread_id: str) -> list[dict[str, Any]]:
-        last_close = await self.pool.fetchval(
-            "SELECT max(finished_at) FROM wonder_sitting "
-            "WHERE thread_id = $1 AND kind = 'take_a_stand' AND finished_at IS NOT NULL",
+        ended = await self.pool.fetch(
+            "SELECT outcome, finished_at FROM wonder_sitting "
+            "WHERE thread_id = $1 AND kind = 'take_a_stand' AND finished_at IS NOT NULL ORDER BY finished_at",
             thread_id,
         )
+        # Only a closing that Orion answered is a closing. One that failed is tried again (live 2026-12-31: it was not, so the page
+        # that said READY would have been passed over), but three in a row wait for a new page, or they would use up every day.
+        last_close, failed = None, 0
+        for r in ended:
+            failed = 0 if r["outcome"] in ("stand", "not_yet") else failed + 1
+            if failed in (0, 3):
+                last_close, failed = r["finished_at"], 0
         if last_close is None:
             rows = await self.pool.fetch(
                 "SELECT p.page_id, p.thread_id, p.sitting_id, p.words, p.created_at, s.ready "
@@ -553,7 +561,7 @@ class PostgresWonderStore:
         )
         return tid
 
-    async def ask_for_question(self, words: str, *, by: str, kind: str = "question") -> tuple[str, str]:
+    async def ask_for_question(self, words: str, *, by: str, kind: str = "question", turn_id: str = "") -> tuple[str, str]:
         """(what happened, thread id). ``added``, ``already_there`` or ``enough_this_week``. Asked for outside a sitting: the next
         opening sitting offers it first, once (``asked_threads``), also when the question was there already, resting or closed.
         Only the same words are the same question. Sharing most words is not: "What are you?" shares its own with half the threads."""
@@ -568,18 +576,32 @@ class PostgresWonderStore:
                 if _same_words(words, str(row["words"])):
                     if row["thread_id"] in {r["thread_id"] for r in await conn.fetch(ASKED_SQL)}:
                         return "already_there", str(row["thread_id"])  # still waiting: it keeps its place, and who asked first
-                    await conn.execute("UPDATE wonder_thread SET asked_by = $2, asked_at = now(), status = 'open', rest_until = NULL, "
-                                       "closed_at = NULL WHERE thread_id = $1", row["thread_id"], by)
+                    await conn.execute("UPDATE wonder_thread SET asked_by = $2, asked_at = now(), asked_in = $3, status = 'open', rest_until = NULL, "
+                                       "closed_at = NULL WHERE thread_id = $1", row["thread_id"], by, turn_id or None)
                     return "already_there", str(row["thread_id"])
             tid = f"{by}-" + hashlib.sha256(words.encode("utf-8")).hexdigest()[:10]
-            await conn.execute("INSERT INTO wonder_thread (thread_id, kind, words, words_by, status, asked_by, asked_at) "
-                               "VALUES ($1, $2, $3, $4, 'open', $4, now())", tid, kind, words, by)
+            await conn.execute("INSERT INTO wonder_thread (thread_id, kind, words, words_by, status, asked_by, asked_at, asked_in) "
+                               "VALUES ($1, $2, $3, $4, 'open', $4, now(), $5)", tid, kind, words, by, turn_id or None)
         return "added", tid
 
     async def asked_threads(self) -> dict[str, tuple[str, str]]:
-        """{thread: (who asked, the day)}, the longest wait first, for questions asked for that no sitting has shown Orion since."""
+        """{thread: (who asked, in words, the day)}, the longest wait first, for questions asked for that no sitting has shown Orion since."""
         rows = await self.pool.fetch(ASKED_SQL)
-        return {str(r["thread_id"]): (str(r["asked_by"]), _denver_day(r["asked_at"])) for r in rows}
+        return {str(r["thread_id"]): (await self._who_asked(r), _denver_day(r["asked_at"])) for r in rows}
+
+    async def _who_asked(self, row: Mapping[str, Any]) -> str:
+        """Orion passed it on from a chat with her: then her own message of that turn stands beside it, not Orion's word for it."""
+        if row["asked_by"] != "juniper":
+            return "You asked to sit with this."
+        if not row["asked_in"]:
+            return "Juniper asked you to sit with this."
+        try:
+            said = await self.pool.fetchval("SELECT prompt FROM chat_history_log WHERE correlation_id = $1 LIMIT 1", row["asked_in"])
+        except Exception as exc:  # noqa: BLE001 -- the question is still offered
+            logger.warning("wonder_her_words_unread err=%s", type(exc).__name__)
+            said = None
+        said = wt._plain(str(said or ""), limit=240)
+        return f"Juniper asked for this in chat. In that message she said: {said}" if said else "You passed this on as a question of Juniper's."
 
     async def record_thread_choice(
         self,
@@ -925,6 +947,7 @@ class WonderSittings:
         surprise_unread: Sequence[str] = (),
         alive_today: Sequence[str] = (),
         now_read: str = "",
+        now_kept: str = "",
         served_model: Optional[str] = None,
         get_served_model: Optional[Callable[[], Optional[str]]] = None,
     ) -> str:
@@ -950,7 +973,8 @@ class WonderSittings:
 
         if not await self.store.get_turn(sitting_id, 1):
             await self.store.save_sitting(
-                {"sitting_id": sitting_id, "kind": "open_out", "unreadable": {"offers": list(offers_unread), "alive_today": list(alive_today), "now_read": now_read}}
+                {"sitting_id": sitting_id, "kind": "open_out", "unreadable": {"offers": list(offers_unread), "alive_today": list(alive_today), "now_read": now_read,
+                                                                             "now_lines": now_kept}}
             )
         _, notices = _ended_card_notices(ended_cards)
         prompt1 = w.turn1_prompt(offered, closed_answer=closed_answer, ended_notices=notices, alive_today=alive_today)

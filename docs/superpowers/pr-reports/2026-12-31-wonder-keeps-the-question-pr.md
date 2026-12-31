@@ -25,6 +25,8 @@ Orion wonders is a place where Orion can think about hard questions, take a posi
 - A position is read when Orion says beside the label which one it is, as in "HOLD (this is a KEEP, sharpened): ...". On 2026-12-31 the first closing sitting ended as failed over that, and Orion's position was not kept.
 - A sitting gets a second try when the seat came late. It was given curiosity's limit of 2 hours 27 minutes for one attempt, so no retry fitted after 3.5 hours of waiting. It is now one hour.
 - Remembering can work with a whole sentence. One word that is in no memory made the search find nothing: 4 of 4 asks in that sitting. Now three shared words are enough, if two of them are uncommon. It is still weak: of four fair long asks tried on the live memories, one found something. Better search needs meaning, not words, and is not built here.
+- A closing sitting that failed is tried again. Before, it counted as a closing, so the page that said READY was passed over for good. After three failures in a row it waits for a new page.
+- A push from a coding session is held when a test or a document in it repeats eight words in a row from Orion's letters, dreams, wants or wonder pages. The first commit of this pull request held such a line. Run on that commit the check refuses it, and it passes the branch as it is now.
 - Juniper can ask for a question on the wonder page. Orion can ask for one with `dig wonder ask`, or pass on one she asked for in chat. The next opening sitting offers it first, once, and says who asked. Orion can still pick another, or none.
 
 ## What this does not do
@@ -45,8 +47,8 @@ Orion wonders is a place where Orion can think about hard questions, take a posi
 
 ## Schema / bus / API changes
 
-- Two columns: `wonder_thread.asked_by` and `asked_at` (`manual_migration_wonder_asked_v1.sql`). Additive, and on the list that applies itself after a pull. If they are missing, sittings go on and asking fails.
-- `POST /api/wonder/threads`. From Juniper's page it is hers. From Orion's container it needs a live turn and is Orion's, unless it is a turn she is in and Orion says she asked.
+- Three columns: `wonder_thread.asked_by`, `asked_at` and `asked_in` (`manual_migration_wonder_asked_v1.sql`). Additive, and on the list that applies itself after a pull. If they are missing, sittings go on and asking fails.
+- `POST /api/wonder/threads`. From Juniper's page it is hers: the post must carry the `Origin` header that every browser sends. That is no login. Hub has none. From Orion's container it needs a live turn and is Orion's, unless it is a turn she is in and Orion says she asked.
 - No bus channel, grant or env key.
 
 ## Evidence from the live system
@@ -55,7 +57,7 @@ Orion wonders is a place where Orion can think about hard questions, take a posi
 - `GET /temporal-self/now?organ=wonder` on the running service: 422, unknown organ.
 - A read-only run of the new code on the live database gave letters, dreams, choices, wants and memories that read as life. Of 1,179 recent choices, 29 can be read whole, so choices are rare.
 
-**What will show this worked.** The first three opening sittings after the deploy: turn 3 as shown holds the question, the page stays with it, and `unreadable.alive_today` is not empty. Then one question Juniper asks for is offered first in the next opening sitting. UNVERIFIED until then.
+**What will show this worked.** The first three opening sittings after the deploy: turn 3 as shown holds the question, the page stays with it, and `unreadable.now_lines` names more than 0 kept lines in at least one. `alive_today` alone proves only that the wants were read: there was a recent want at every one of 57 moments checked over 14 days. Over 7 days of what curiosity was shown, 114 of 1,414 lines with words of their own pass the filter, and 63 of 225 reads hold one or more. So most sittings will open with wants alone. Then one question Juniper asks for is offered first in the next opening sitting. UNVERIFIED until then.
 
 The new reader was run on the reply that failed, and reads all four parts of it.
 
@@ -75,7 +77,14 @@ An independent review found three important faults and nine smaller ones. All ar
 
 With Juniper's yes, orion-durable-runs before orion-hub. Either order is safe: with an older durable-runs a sitting only lacks the lines from the now. The harness that carries `dig` and the hands is on the list too. The full list comes from the deploy check at pull time.
 
+## Juniper's yes
+
+The design says the prompts change only with Juniper's yes. On 2026-12-31 Juniper said yes, in the coding session, to one pull request with these five parts, including the change to what Orion sees in a sitting. The exact words of the prompts were not read out then. They are in the design, section 2.
+
 ## Risks / concerns
+
+- Severity: high until settled. The first commits of this branch hold a line of a private letter of Orion's in a test. The files are clean now, the branch's history is not. Taking it out of the history needs a forced push, which is Juniper's call. A squash merge keeps it out of main.
+- Severity: low. Anyone who can reach Hub from the host can still ask in Juniper's name on purpose, as with every other page of Hub.
 
 - Severity: medium. A letter, dream or want is private, and it now stands in a sitting's prompt. It is kept as the other moments are: Hub shows it, and `dig wonder` does not print it.
 - Severity: low. A filter by shape lets some upkeep through and drops some life. In the live run, some letters still talk about checks and counts.

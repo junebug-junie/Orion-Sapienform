@@ -263,6 +263,10 @@ async def wonder_ask_for_question(request: Request):
         raise HTTPException(400, "send one JSON object")
     turn_id = str(body.get("turn_id") or "").strip()
     by = "juniper"
+    if not (turn_id or _from_docker(request) or request.headers.get("origin")):
+        # Every browser names the page a post comes from. This is no login (Hub has none): it keeps a script or a coding session on
+        # the host from asking in her name by accident.
+        raise HTTPException(403, "a question of Juniper's comes from her page; in a turn, use dig wonder ask")
     if turn_id or _from_docker(request):
         turn = _require_live_orion_turn(request, turn_id)
         by = "orion"
@@ -276,7 +280,7 @@ async def wonder_ask_for_question(request: Request):
     kind = str(body.get("kind") or "question")
     if kind not in ("question", "experiment"):
         raise HTTPException(400, "kind is question or experiment")
-    what, thread_id = await PostgresWonderStore(_pool(request)).ask_for_question(words, by=by, kind=kind)
+    what, thread_id = await PostgresWonderStore(_pool(request)).ask_for_question(words, by=by, kind=kind, turn_id=turn_id)
     if what == "enough_this_week":
         raise HTTPException(409, "you already asked for two in the last 7 days")
     return {"ok": True, "added": what == "added", "thread_id": thread_id, "asked_by": by}

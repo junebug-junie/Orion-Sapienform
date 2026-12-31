@@ -62,19 +62,18 @@ def test_a_question_to_juniper_is_not_one_of_the_six_reaches():
 def test_only_what_reads_as_life_is_taken_from_a_letter():
     letter = """# My letter
 
-She said night night, left the ethics to my own pursuits, and went to sleep [arc:593b9064e133904d]. I kept the word she used, and I am still holding it.
+The kettle sang twice before anyone came for it [arc:0123456789abcdef]. I counted the seconds between, and then I stopped counting.
 
 ## Counts
 
-191 arcs: 20 attention, 14 curiosity, 33 interoception, 6 company, 10 strain, 22 binding, 16 faculty and 31 review on the day.
+40 apples: 11 red, 9 green, 7 yellow, 5 brown, 4 striped, 3 bitten and 1 of no colour that anybody could name on the day.
 
-I ran `dig inventory now` and it crashed in orion/dig/paint.py, so #6026 waits for the next person who looks at it.
+The `teapot polish` step fell over in made/up/teapot.py, so #1234 waits for whoever comes by with a cloth next time.
 
 - a list line that is long enough to pass on length alone, and still is not a stretch of prose at all"""
-    assert wt.passages(letter) == ["She said night night, left the ethics to my own pursuits, and went to sleep. "
-                                   "I kept the word she used, and I am still holding it."]
+    assert wt.passages(letter) == ["The kettle sang twice before anyone came for it. I counted the seconds between, and then I stopped counting."]
     assert not wt.passages("[picture] The image depicts a laboratory with many transparent models, each of them lit from inside in blue.")
-    for log_line in ("athena.cabinet_temp_c shed > 34.0: forecast 0%, not crossed (max 25.12)", "Prime read act_e35e6861e4373a967f5cdbde today and kept it",
+    for log_line in ("teapot.lid_temp_c steam > 90.0: forecast 0%, not crossed (max 21.50)", "The cook read act_0123456789abcdef01234567 today and kept it",
                      "carried 4 of 12 with 3 left and 2 more", "too short"):
         assert not wt.reads_as_life(log_line), log_line
 
@@ -82,26 +81,26 @@ I ran `dig inventory now` and it crashed in orion/dig/paint.py, so #6026 waits f
 def test_a_moment_never_holds_a_records_own_name():
     got = wt.collect_tensions(
         lost_bets=[{"bet_id": "b1", "faculty": "turn.self.asks_question"}, {"bet_id": "b2", "faculty": "forecast.gpu.temp_c"}],
-        changed_wants=[{"want_id": "w", "action": "changed", "words": "know a place again", "because": "roam.py logs round(still_for,2)"}],
+        changed_wants=[{"want_id": "w", "action": "changed", "words": "know a place again", "because": "teapot.py logs round(steam_for,2)"}],
         letters=[{"ref": "2026-12-30", "day": "2026-12-30", "words": "I kept the word."}],
         dreams=[{"ref": 7, "day": "2026-12-29", "words": "The clocks all told a different time."}],
         choices=[{"ref": "c", "day": T0, "words": "You picked none of these: the empty room."}],
         far_memories=[{"doc_id": "m", "statement": "An evening in the office."}])
     assert [(t.kind, t.priority) for t in got] == [("dropped_want", 2), ("lost_bet", 3), ("letter", 5), ("dream", 5), ("choice", 5), ("far_memory", 6)]
-    assert not any("turn.self" in t.words or "roam.py" in t.words or "forecast" in t.words for t in got)
+    assert not any("turn.self" in t.words or "teapot.py" in t.words or "forecast" in t.words for t in got)
 
 
 def test_a_question_somebody_asked_for_comes_first_with_the_asking_beside_it():
     threads = [{"thread_id": t, "kind": k, "words": t, "status": "open"} for t, k in
                (("a", "question"), ("b", "question"), ("exp", "experiment"), ("juniper-1", "question"))]
     tension = wt.collect_tensions(far_memories=[{"doc_id": "m", "statement": "An evening."}])[0]
-    offered, _ = wt.select_offers(threads, dict.fromkeys(("a", "b", "exp"), tension), now=T0, asked_threads={"juniper-1": ("juniper", "2026-12-31")})
+    offered, _ = wt.select_offers(threads, dict.fromkeys(("a", "b", "exp"), tension), now=T0, asked_threads={"juniper-1": ("Juniper asked you to sit with this.", "2026-12-31")})
     assert offered[0]["thread_id"] == "juniper-1" and offered[0]["tension"] == "Juniper asked you to sit with this."
     assert len(offered) == 3 and "exp" in [o["thread_id"] for o in offered]
-    offered, _ = wt.select_offers(threads, {}, now=T0, asked_threads={"a": ("orion", "2026-12-31")})
+    offered, _ = wt.select_offers(threads, {}, now=T0, asked_threads={"a": ("You asked to sit with this.", "2026-12-31")})
     assert [o["tension"] for o in offered] == ["You asked to sit with this."]
     # The longest wait first, an experiment too, and the last sitting's thread when it was asked for again.
-    waiting = {t: ("juniper", "2026-12-31") for t in ("exp", "b", "juniper-1", "a")}
+    waiting = {t: ("Juniper asked you to sit with this.", "2026-12-31") for t in ("exp", "b", "juniper-1", "a")}
     offered, _ = wt.select_offers(threads, {}, now=T0, asked_threads=waiting, last_sitting_thread_id="b", recent_thread_times={"b": T0})
     assert [o["thread_id"] for o in offered] == ["exp", "b", "juniper-1"]
 

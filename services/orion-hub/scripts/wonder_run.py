@@ -99,12 +99,12 @@ async def one_want_went_the_whole_way(pool: Any) -> bool:
         return False
 
 
-async def read_wonder_now(durable_runs_url: str, *, run_id: str) -> tuple[list[str], str]:
-    """(what other parts of Orion lived lately, in words; the id of this read). Asked under wonder's own reader key, so curiosity's
+async def read_wonder_now(durable_runs_url: str, *, run_id: str) -> tuple[list[str], str, str]:
+    """(what other parts of Orion lived lately, in words; the id of this read; how many lines were kept of how many). Asked under wonder's own reader key, so curiosity's
     reading place never moves. Most labels there are log lines. Those are left out: they pull a sitting toward upkeep."""
     base = (durable_runs_url or "").strip().rstrip("/")
     if not base:
-        return [], ""
+        return [], "", "not read"
     try:
         async with httpx.AsyncClient(timeout=3.0) as client:
             resp = await client.get(f"{base}/temporal-self/now", params={"organ": WONDER_READER_KEY, "run_ref": f"wonder_sitting:{run_id}"})
@@ -114,10 +114,11 @@ async def read_wonder_now(durable_runs_url: str, *, run_id: str) -> tuple[list[s
         said = [re.sub(r" \[\w+\]$", "", str(i.get("label") or "").removeprefix("revised: ").partition(": ")[2])
                 for i in data.get("items") or () if i.get("source_kind") != "orion_want"]
         # "revised: " stands before the kind's name, and a label cut short ends in an ellipsis.
-        return [s for s in said if wt.reads_as_life(s) and not s.endswith("…")][:NOW_LINES], str(data.get("shown_id") or "")
+        kept = [s for s in said if wt.reads_as_life(s) and not s.endswith("…")]
+        return kept[:NOW_LINES], str(data.get("shown_id") or ""), f"{len(kept)} of {len(data.get('items') or ())}"
     except Exception as exc:  # noqa: BLE001 -- the sitting goes on without it
         logger.warning("wonder_now_unread run=%s err=%s", run_id, exc)
-        return [], ""
+        return [], "", "not read"
 
 
 async def close_wonder_now(durable_runs_url: str, *, run_id: str, shown_id: str) -> None:
@@ -899,13 +900,14 @@ async def _run_sitting(
             recent_surprises = await store.recent_surprise_refs(days=wt.SURPRISE_NO_REPEAT_DAYS, now=now)
             surprise = await gather_live_surprises(pool, recent_refs=recent_surprises, unread=surprise_unread)
         # Integration gate (section 10): the opening reads the now, under wonder's own reader key.
-        alive, shown_id = ([], "") if shown_offers else await read_wonder_now(durable_runs_url, run_id=run_id)
+        alive, shown_id, now_kept = ([], "", "") if shown_offers else await read_wonder_now(durable_runs_url, run_id=run_id)
         if not shown_offers:
             alive = [*await newest_wants(pool), *alive]
         return await sittings.sit(
             run_id,
             alive_today=alive,
             now_read=shown_id,
+            now_kept=now_kept,
             offered=offered,
             ended_cards=ended_cards,
             closed_answer=closed_answer,

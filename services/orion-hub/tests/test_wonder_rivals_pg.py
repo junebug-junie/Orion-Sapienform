@@ -54,7 +54,7 @@ def test_rivals_follow_the_sittings(monkeypatch, caplog, positions_open):
     before: dict = {}
 
     async def empty(*_a, **_k):
-        return [], ""
+        return [], "", "0 of 0"
 
     async def holding(_bus):
         return ""

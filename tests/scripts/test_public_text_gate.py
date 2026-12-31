@@ -237,9 +237,23 @@ def repo(tmp_path, monkeypatch):
     return run
 
 
-def pushed(run, ref, guard, public=lambda found: set()):
+def pushed(run, ref, guard, public=lambda found: set(), own=()):
     return gate.decide_push("origin", "https://github.invalid/o/r.git", [[ref, run("rev-parse", ref), "refs/heads/x", "0" * 40]],
-                            guard_loader=lambda: guard, public=public)
+                            guard_loader=lambda: guard, own_loader=lambda: MeshEdgeGuard.from_texts(own, min_words=8), public=public)
+
+
+def test_a_line_of_a_letter_in_a_test_or_a_document_is_held(guard, repo):
+    """PR #6110, 2026-12-31: a test held a line of a real letter. It named nobody, so no check saw it. Words invented."""
+    own = [("letter", "The old kettle sang twice before anyone in the lighthouse came down for it.")]
+    (Path(repo("rev-parse", "--show-toplevel")) / "tests").mkdir(exist_ok=True)
+    held = Path(repo("rev-parse", "--show-toplevel")) / "tests" / "test_kettle.py"
+    held.write_text('LETTER = "The old kettle sang twice before anyone in the lighthouse came down for it."\n')
+    repo("add", "-A")
+    repo("commit", "-q", "-m", "test: a kettle")
+    said = pushed(repo, "refs/heads/work", guard, own=own)
+    assert "of Orion's in tests/test_kettle.py" in said and "made-up words" in said
+    assert pushed(repo, "refs/heads/work", guard, own=own, public=set) is None, "words that are public already are let through"
+    assert pushed(repo, "refs/heads/work", guard) is None
 
 
 def test_a_push_is_judged_by_what_it_sends(guard, repo):

@@ -92,7 +92,7 @@ def test_a_sitting_stopped_at_every_turn_carries_on(monkeypatch):
     asyncpg = pytest.importorskip("asyncpg")
 
     async def nothing(*_a, **_k):
-        return [], ""
+        return [], "", "0 of 0"
 
     async def holding(_bus):
         return ""
@@ -243,7 +243,7 @@ def test_a_draw_that_pairs_nothing_is_drawn_again_before_the_sitting_gives_up(mo
     replies, prompts, turns = [], [], []
 
     async def nothing(*_a, **_k):
-        return [], ""
+        return [], "", "0 of 0"
 
     async def holding(_bus):
         return ""
@@ -350,7 +350,7 @@ def test_a_question_asked_for_is_offered_first_until_orion_has_seen_it(monkeypat
     turns, closed = [], []
 
     async def now(_url, *, run_id):
-        return ["the road was quiet all night"], "shown-1"
+        return ["the road was quiet all night"], "shown-1", "1 of 9"
 
     async def close(_url, *, run_id, shown_id):
         closed.append((run_id, shown_id))
@@ -420,6 +420,23 @@ def test_a_question_asked_for_is_offered_first_until_orion_has_seen_it(monkeypat
         monkeypatch.setattr(wonder_run, "call_wonder_move", pairs_later)
         assert await sit("q2") == "declined" and pairings == []
         assert "Three things you could sit with. Beside each is something from your own life, or who asked for it:" in turns[-1]
+
+        # Passed on from a chat with her: her own words stand beside it. When they can not be found, it is Orion's word, and says so.
+        assert "Juniper asked for this" not in turns[-1]
+        await store.ask_for_question("Where does a tide go to rest?", by="juniper", turn_id="chat-7")
+        assert "You passed this on as a question of Juniper's." in str(await store.asked_threads())
+        await pool.execute("CREATE TABLE chat_history_log (correlation_id text, prompt text)")
+        await pool.execute("INSERT INTO chat_history_log VALUES ('chat-7', 'I keep thinking about tides. Ask yourself where they rest?')")
+        assert "In that message she said: I keep thinking about tides." in str(await store.asked_threads())
+
+        # A closing that failed is no closing: the page that said READY gets another. Three in a row wait for a new page.
+        await pool.execute("INSERT INTO wonder_sitting (sitting_id, kind, offered, queued_at, started_at, finished_at, outcome, ready) "
+                           "VALUES ('p', 'open_out', '[]', now(), now(), now(), 'page', true)")
+        await pool.execute("INSERT INTO wonder_page (page_id, thread_id, sitting_id, words) VALUES ('page-p', $1, 'p', 'About the dark house.')", tid)
+        for n, due in ((1, True), (2, True), (3, False)):
+            await pool.execute("INSERT INTO wonder_sitting (sitting_id, kind, offered, thread_id, queued_at, finished_at, outcome) "
+                               "VALUES ($1, 'take_a_stand', '[]', $2, now(), now(), 'failed')", f"f{n}", tid)
+            assert bool(await store.find_thread_due_for_closing()) is due, n
 
         # Stopped after turn 1 by a restart, so nothing closed the read: the attempt that comes after does.
         await pool.execute("INSERT INTO wonder_sitting (sitting_id, kind, offered, queued_at, started_at, unreadable) SELECT 'q3', 'open_out', offered, now(), now(), "

@@ -3,3 +3,4 @@
 -- Writer: orion-hub (PostgresWonderStore.ask_for_question). The words stay their first author's (words_by).
 ALTER TABLE wonder_thread ADD COLUMN IF NOT EXISTS asked_by text;  -- juniper or orion
 ALTER TABLE wonder_thread ADD COLUMN IF NOT EXISTS asked_at timestamptz;
+ALTER TABLE wonder_thread ADD COLUMN IF NOT EXISTS asked_in text;  -- the turn it was asked in; empty from her page

@@ -356,10 +356,10 @@ def select_offers(
             continue
 
         if tid in asked_threads:
-            who, day = asked_threads[tid]
+            asking, day = asked_threads[tid]
             asked[tid] = {
                 "thread_id": tid, "kind": str(t.get("kind") or "question"), "words": str(t["words"]),
-                "tension": "Juniper asked you to sit with this." if who == "juniper" else "You asked to sit with this.",
+                "tension": asking,
                 "day": day, "tension_kind": "asked"}
             continue
 

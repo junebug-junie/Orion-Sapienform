@@ -273,15 +273,17 @@ def test_whose_question_it_is_comes_from_where_it_was_asked(monkeypatch):
 
     asked = []
 
-    async def ask(self, words, *, by, kind="question"):
-        asked.append((words, by, kind))
+    async def ask(self, words, *, by, kind="question", turn_id=""):
+        asked.append((words, by, kind, turn_id))
         return ("enough_this_week", "") if "third" in words else ("added", f"{by}-1")
 
     monkeypatch.setattr(PostgresWonderStore, "ask_for_question", ask)
     url, q = "/api/wonder/threads", "What is a house at night?"
     her, orion = _client(), _client(host="172.18.0.5")
+    her.headers["origin"] = "http://hub"
     assert her.post(url, json={"words": f" {q}\n", "kind": "experiment"}).json()["asked_by"] == "juniper"
-    assert asked == [(q, "juniper", "experiment")]
+    assert asked == [(q, "juniper", "experiment", "")]
+    assert _client().post(url, json={"words": q}, headers={"origin": ""}).status_code == 403, "a script on the host is not her page"
     assert orion.post(url, json={"words": q}).status_code == 400, "no turn"
     assert orion.post(url, json={"words": q, "turn_id": "gone"}).status_code == 403
     for bad in ({"words": "short"}, {"words": "x" * 401}, {"words": q, "kind": "order"}, [q]):
@@ -290,6 +292,7 @@ def test_whose_question_it_is_comes_from_where_it_was_asked(monkeypatch):
     with live_turns.opened("chat", browser_turn_outside_docker=True), live_turns.opened("own", browser_turn_outside_docker=False):
         assert orion.post(url, json={"words": q, "turn_id": "chat"}).json()["asked_by"] == "orion"
         assert orion.post(url, json={"words": q, "turn_id": "chat", "for_juniper": True}).json()["asked_by"] == "juniper"
+        assert asked[-1][3] == "chat", "the turn is kept, so the sitting can show her own words"
         assert orion.post(url, json={"words": q, "turn_id": "own", "for_juniper": True}).status_code == 403, "she is not there"
         assert orion.post(url, json={"words": "a third question", "turn_id": "own"}).status_code == 409
 
@@ -303,21 +306,21 @@ def test_the_now_is_read_under_wonders_own_key_and_only_life_is_shown(monkeypatc
     def answer(request):
         calls.append(request)
         return httpx.Response(200, json={"shown_id": "abc", "items": [
-            {"source_kind": "prediction_surprise", "label": "prediction surprise: athena.cabinet_temp_c shed > 34.0: forecast 0%"},
-            {"source_kind": "orion_want", "label": "orion want: I want: a weekly census of every quiet lane [spoke]"},
+            {"source_kind": "prediction_surprise", "label": "prediction surprise: teapot.lid_temp_c steam > 90.0: forecast 0%"},
+            {"source_kind": "orion_want", "label": "orion want: I want: a teapot that never whistles [spoke]"},
             {"source_kind": "street_day", "label": "revised: street day: the road was quiet all night [quiet]"},
             {"source_kind": "street_day", "label": "street day: and then in the morning somebody came by with a…"}]})
 
     real = httpx.AsyncClient
     monkeypatch.setattr(wonder_run.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(answer)))
-    assert asyncio.run(wonder_run.read_wonder_now("http://d", run_id="w1")) == (["the road was quiet all night"], "abc")
+    assert asyncio.run(wonder_run.read_wonder_now("http://d", run_id="w1")) == (["the road was quiet all night"], "abc", "1 of 4")
     asyncio.run(wonder_run.close_wonder_now("http://d", run_id="w1", shown_id="abc"))
     assert calls[0].url.params["organ"] == "wonder" and calls[1].url.path == "/temporal-self/now/use"
     from orion.schemas.temporal_self import ExperienceCitesV1
 
     assert ExperienceCitesV1.model_validate_json(calls[1].content).cites == []
     monkeypatch.setattr(wonder_run.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(lambda r: httpx.Response(422))))
-    assert asyncio.run(wonder_run.read_wonder_now("http://d", run_id="w1")) == ([], ""), "an older durable-runs costs the lines, not the sitting"
+    assert asyncio.run(wonder_run.read_wonder_now("http://d", run_id="w1")) == ([], "", "not read"), "an older durable-runs costs the lines, not the sitting"
 
 
 def test_tick_wonder_skips_cleanly_before_migration_and_recovers_stale_sitting(monkeypatch, caplog):

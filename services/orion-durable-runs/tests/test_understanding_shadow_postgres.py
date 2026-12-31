@@ -270,7 +270,10 @@ def test_the_shadow_writes_only_its_own_tables():
     expecting = {"expecting_store.py", "expecting_health.py"}
     readers = {p.name for p in APP.glob("*.py") if re.search(r"understanding_(version|claim|miss)\b", p.read_text())}
     # temporal_self_sources reads the versions as experiences, a kind main leaves out while the switch is off.
-    assert readers <= {p.name for p in own} | expecting | {desk.name, "temporal_self_sources.py", "main.py"}, readers
+    # way_round_store finds which ids are one claim, for a seat in the now (off by default). It shows no claim, and Prime cannot ask by one.
+    links = "way_round_store.py"
+    assert readers <= {p.name for p in own} | expecting | {desk.name, "temporal_self_sources.py", "main.py", links}, readers
+    assert not re.search(r"INSERT INTO|UPDATE |DELETE FROM", (APP / links).read_text())
     writes = {t for name in expecting for t in re.findall(r"(?:INSERT INTO|UPDATE|DELETE FROM)\s+(\{?\w+)", (APP / name).read_text())}
     assert writes == {"understanding_miss_answer"}
     assert "publish" not in "".join(p.read_text() for p in own if p.name != "understanding_grade.py")

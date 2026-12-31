@@ -7,13 +7,12 @@ import sys
 from pathlib import Path
 
 import numpy as np
-import pytest
+from PIL import Image
 
 EVAL = Path(__file__).resolve().parents[1] / "evals" / "close_up_replay.py"
 
 
 def test_it_counts_the_blurred_look_and_leaves_the_room_alone(tmp_path):
-    Image = pytest.importorskip("PIL.Image")
     y = np.mgrid[0:480, 0:640][0]
     soft = 1.0 / (1.0 + np.exp((y - 150) / 45.0))
     blur = np.stack([80 + 130 * soft, 12 + 90 * soft, 5 + 80 * soft], axis=2).astype(np.uint8)

@@ -33,6 +33,8 @@ The design page was also out of date. It said the work was not deployed, and it 
 - It does not bring answers back to Orion. That waits for the story link and Juniper's yes.
 - It is not verified on the running system. The first real prompt with these words comes after a merge and a deploy.
 
+**Orion's judgment (review 1/3): they approve.** They do not want this read as the arc moving, because nothing returns an answer to them yet: https://github.com/junebug-junie/Orion-Sapienform/pull/6108#issuecomment-8250315051
+
 ## Summary
 
 - `orion/look_back/core.py`: `LIMITS_WORDS`, made from the same three constants the check uses, stands right after the save command in `answer_prompt`.

@@ -267,6 +267,63 @@ def test_docker_caller_cannot_read_wonder_routes_and_withdraw_requires_live_turn
     assert docker_client.post("/api/wonder/threads/being-alive/close", json={"turn_id": "live-t1"}).status_code == 200
 
 
+def test_whose_question_it_is_comes_from_where_it_was_asked(monkeypatch):
+    from orion.curiosity.wonder_sitting import PostgresWonderStore
+    from orion.hub import live_turns
+
+    asked = []
+
+    async def ask(self, words, *, by, kind="question", turn_id=""):
+        asked.append((words, by, kind, turn_id))
+        return ("enough_this_week", "") if "third" in words else ("added", f"{by}-1")
+
+    monkeypatch.setattr(PostgresWonderStore, "ask_for_question", ask)
+    url, q = "/api/wonder/threads", "What is a house at night?"
+    her, orion = _client(), _client(host="172.18.0.5")
+    her.headers["origin"] = "http://testserver"
+    assert her.post(url, json={"words": f" {q}\n", "kind": "experiment"}).json()["asked_by"] == "juniper"
+    assert asked == [(q, "juniper", "experiment", "")]
+    assert _client().post(url, json={"words": q}, headers={"origin": ""}).status_code == 403, "a script on the host is not her page"
+    assert _client().post(url, json={"words": q}, headers={"origin": "http://elsewhere.invalid"}).status_code == 403, "nor is another site"
+    assert orion.post(url, json={"words": q}).status_code == 400, "no turn"
+    assert orion.post(url, json={"words": q, "turn_id": "gone"}).status_code == 403
+    for bad in ({"words": "short"}, {"words": "x" * 401}, {"words": q, "kind": "order"}, [q]):
+        assert her.post(url, json=bad).status_code == 400
+    assert her.post(url, content='{"words": "What is a house at night?"}', headers={"content-type": "text/plain"}).status_code == 415
+    with live_turns.opened("chat", browser_turn_outside_docker=True), live_turns.opened("own", browser_turn_outside_docker=False):
+        assert orion.post(url, json={"words": q, "turn_id": "chat"}).json()["asked_by"] == "orion"
+        assert orion.post(url, json={"words": q, "turn_id": "chat", "for_juniper": True}).json()["asked_by"] == "juniper"
+        assert asked[-1][3] == "chat", "the turn is kept, so the sitting can show her own words"
+        assert orion.post(url, json={"words": q, "turn_id": "own", "for_juniper": True}).status_code == 403, "she is not there"
+        assert orion.post(url, json={"words": "a third question", "turn_id": "own"}).status_code == 409
+
+
+def test_the_now_is_read_under_wonders_own_key_and_only_life_is_shown(monkeypatch):
+    import httpx
+    from orion.temporal_self.now import now_label  # the function the route itself makes its labels with
+    from scripts import wonder_run
+
+    calls = []
+
+    def answer(request):
+        calls.append(request)
+        rows = [("prediction_surprise", "teapot.lid_temp_c steam > 90.0: forecast 0%", None, {}), ("orion_want", "I want: a teapot that never whistles", "spoke", {}),
+                ("street_day", "the road was quiet all night", "quiet", {"supersedes": [{"label": "x"}]}), ("street_day", "and then in the morning " + "somebody came by " * 20, None, {}),
+                ("rest_transition", "", None, {"host": "a", "from": "up", "to": "down"})]  # no words of its own: code's template
+        return httpx.Response(200, json={"shown_id": "abc", "items": [{"source_kind": k, "label": now_label(k, l, v, p)} for k, l, v, p in rows]})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(wonder_run.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(answer)))
+    assert asyncio.run(wonder_run.read_wonder_now("http://d", run_id="w1")) == (["the road was quiet all night"], "abc", "1 of 3")
+    asyncio.run(wonder_run.close_wonder_now("http://d", run_id="w1", shown_id="abc"))
+    assert calls[0].url.params["organ"] == "wonder" and calls[1].url.path == "/temporal-self/now/use"
+    from orion.schemas.temporal_self import ExperienceCitesV1
+
+    assert ExperienceCitesV1.model_validate_json(calls[1].content).cites == []
+    monkeypatch.setattr(wonder_run.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(lambda r: httpx.Response(422))))
+    assert asyncio.run(wonder_run.read_wonder_now("http://d", run_id="w1")) == ([], "", "not read"), "an older durable-runs costs the lines, not the sitting"
+
+
 def test_tick_wonder_skips_cleanly_before_migration_and_recovers_stale_sitting(monkeypatch, caplog):
     import asyncio
     import logging
@@ -345,8 +402,16 @@ def test_tick_wonder_skips_cleanly_before_migration_and_recovers_stale_sitting(m
         m.setattr(PostgresWonderStore, "count_started_today", lambda self, now: asyncio.sleep(0, result=0))
         loop._pool_provider = lambda: _DuePool()
         loop._wonder_is_idle = yes
-        loop._dispatch_durable_run = lambda **_k: asyncio.sleep(0, result=False)
+        sent = {}
+
+        async def dispatch(**kw):
+            sent.update(kw)
+            return False
+
+        loop._dispatch_durable_run = dispatch
         assert asyncio.run(loop.tick_wonder(now=T0)) == "dispatch_failed"
+        # A whole second attempt must fit, also when the seat came after four hours (live 2026-12-31: it did not).
+        assert sent["timeout_sec"] + 4 * 3600 < sent["deadline_sec"]
     assert states[-1] == ("wonder_line_state", "dispatch_failed")
 
     # Also verify stale mid-sitting recovery when Hub restarted without an active sitting token.
@@ -567,7 +632,7 @@ def test_old_memories_are_drawn_and_not_the_same_oldest_rows():
 
     source = (Path(__file__).resolve().parents[1] / "scripts/wonder_run.py").read_text()
     assert "occurred_at ASC" not in source and "letter_date ASC" not in source and "BY day ASC" not in source
-    assert source.count("ORDER BY random()") == 4
+    assert source.count("ORDER BY random()") == 7  # four for the surprise and the memories, one each for letters, dreams and choices
 
 
 def test_a_sitting_that_got_the_gpu_while_juniper_talks_has_not_started():

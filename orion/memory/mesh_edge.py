@@ -743,6 +743,27 @@ def _load_sync(dsn: str) -> MeshEdgeGuard:
     return guard
 
 
+OWN_WRITING_SQL = (
+    "SELECT 'letter' AS source, note_md AS text FROM orion_day_letter WHERE coalesce(note_md, '') <> '' "
+    "UNION ALL SELECT 'dream', narrative FROM dreams WHERE coalesce(narrative, '') <> '' "
+    "UNION ALL SELECT 'want', words FROM orion_want_event WHERE coalesce(words, '') <> '' "
+    "UNION ALL SELECT 'wonder_page', words FROM wonder_page")
+
+
+def own_writing_guard(dsn: Optional[str] = None) -> MeshEdgeGuard:
+    """Orion's letters, dreams, wants and wonder pages, by run of words. Only the push check of a coding session reads it: a line of a
+    real letter was pasted into a test (PR #6110, 2026-12-31), and the other checks look for names there, not for prose."""
+    try:
+        with _reader(dsn if dsn is not None else resolve_dsn()) as cur:
+            cur.execute(OWN_WRITING_SQL)
+            rows = [(str(r["source"]), str(r["text"])) for r in cur.fetchall()]
+    except Exception as exc:  # noqa: BLE001
+        raise MeshEdgeUnavailable(f"Orion's letters were not read: {why_not(exc)}") from exc
+    if not rows:
+        raise MeshEdgeUnavailable("Orion's letters gave no rows")
+    return MeshEdgeGuard.from_texts(rows, min_words=SHINGLE_WORDS)
+
+
 _cache_lock = threading.Lock()
 _cache: dict[str, MeshEdgeGuard] = {}
 _WIKI_HOLD_SERVICES = frozenset({

@@ -199,6 +199,31 @@ def test_the_composing_turn_is_told_whether_juniper_asked(monkeypatch):
         assert ("why does the fan spike?" in prompts[0]) is asked
 
 
+def test_a_failed_question_read_still_sends_without_the_question(monkeypatch):
+    import scripts.curiosity_investigation as ci
+
+    outreach = _Outreach()
+    loop = _loop(monkeypatch, outreach)
+    reads, prompts = [], []
+
+    async def read_for_runs(pool, run_ids):
+        reads.append(run_ids)
+        if len(reads) > 1:
+            raise RuntimeError("database away")
+        return {run_ids[0]: SimpleNamespace(origin="juniper", chat_correlation_id="chat-1", question="why the fan?")}
+
+    async def generate(prompt, *a, **kw):
+        prompts.append(prompt)
+        return "Text.\nWhy Juniper: because.", {}
+
+    monkeypatch.setattr(ci, "read_focus_for_runs", read_for_runs)
+    loop._generate = generate
+    assert _reach(loop, "investigate") is None
+    assert len(reads) == 2 and len(outreach.offered) == 1
+    assert "She asked, so this does not arrive out of nowhere" in prompts[0]
+    assert "as you wrote it down" not in prompts[0]
+
+
 def test_already_told_run_is_not_composed_again(monkeypatch):
     outreach = _Outreach(told=True)
     loop = _loop(monkeypatch, outreach)

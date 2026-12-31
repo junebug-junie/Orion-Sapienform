@@ -68,7 +68,7 @@ None.
 
 ```text
 pytest orion/curiosity/tests/test_outreach_prompt.py -q -> 8 passed
-pytest (from services/orion-hub) tests/test_outreach_door_policy.py tests/test_curiosity_investigation.py tests/test_curiosity_gpu_lease.py tests/test_outreach_attention_budget.py -q -> 219 passed
+pytest (from services/orion-hub) tests/test_outreach_door_policy.py tests/test_curiosity_investigation.py tests/test_curiosity_gpu_lease.py tests/test_outreach_attention_budget.py -q -> 220 passed
 With the juniper_asked line removed from Hub (run before the question was added): 2 failed, 217 passed
 ```
 
@@ -92,6 +92,10 @@ Not run: no dependency, compose or config change.
 - Finding: the baseline page described the fault as still present.
   - Fix: it is marked as the state before this branch.
 - The reviewer rendered main and this branch with 24 input combinations: the unasked text is identical.
+- Second review, of the commit that shows her question: no defect. It compared 96 renders of the unasked prompt with main: identical.
+- Finding: nothing tested what happens when her question cannot be read.
+  - Fix: `test_a_failed_question_read_still_sends_without_the_question`. The message is still sent, without the question.
+  - Evidence: the test fails when the failed read is made to raise.
 
 ## Restart required
 

@@ -1,6 +1,8 @@
 """Hub's garbage collections stay short, each long one is named, and nothing is stranded for more than a day."""
 import gc
+import importlib.util
 import logging
+import pathlib
 import time
 import weakref
 from datetime import datetime, timedelta, timezone
@@ -65,6 +67,7 @@ def test_only_a_slow_full_collection_sets_its_survivors_aside(log):
     # Each time is named, so silence never means "fixed" when it means "not running".
     assert len(log()) == 1
     assert log()[0].startswith("hub_gc_set_aside pause_sec=0.30 set_aside_sec=0.010 times=1 rss_mb=")
+    assert " let_go_or_start=20" in log()[0]  # any later line proves when the last let-go ran
 
 
 def test_nothing_is_logged_inside_a_collection(log):
@@ -87,8 +90,38 @@ def test_everything_is_let_go_every_night_with_no_slow_collection(monkeypatch, s
     for _ in range(72 * 6):
         t[0] += timedelta(minutes=10)
         watch.tick()
-    assert [n.hour for n in nights] == [10, 10, 10]
+    assert [(n.hour, n.minute) for n in nights] == [(11, 30)] * 3
     assert nights[0] - start <= timedelta(hours=24)
+
+
+def test_memory_that_rises_three_nights_running_is_a_warning(monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="orion-hub.gc_pause")
+    monkeypatch.setattr(gc_pause_log.gc, "collect", lambda: 5)
+    t = [datetime(2026, 12, 31, 12, 0, tzinfo=timezone.utc)]
+    watch = gc_pause_log.GcWatch(now=lambda: t[0])
+    after = [13_000, 13_100, 13_250, 13_400, 13_410]  # the last night grew too little to count
+    for mb in after:
+        monkeypatch.setattr(gc_pause_log, "_rss_mb", lambda mb=mb: mb)
+        t[0] += timedelta(days=1)
+        watch.tick()
+    lines = [r for r in caplog.records if "hub_gc_let_go" in r.getMessage()]
+    assert [r.getMessage().rsplit("rising_nights=")[1] for r in lines] == ["0", "1", "2", "3", "0"]
+    assert [r.levelno == logging.WARNING for r in lines] == [False, False, False, True, False]
+
+
+def test_the_let_go_line_is_the_one_the_live_check_reads(monkeypatch, log):
+    path = pathlib.Path(__file__).resolve().parents[3] / "scripts" / "check_hub_freezes.py"
+    spec = importlib.util.spec_from_file_location("check_hub_freezes", path)
+    check = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(check)
+    t = [datetime(2026, 12, 31, 9, 0, tzinfo=timezone.utc)]
+    watch = gc_pause_log.GcWatch(now=lambda: t[0])
+    gc.freeze()
+    monkeypatch.setattr(gc_pause_log.gc, "collect", lambda: 123)
+    t[0] += timedelta(hours=3)
+    watch.tick()
+    found = check.LET_GO.search(log()[-1])
+    assert int(found[2]) > 0 and found[3] == "123"
 
 
 def test_a_stranded_cycle_is_freed_by_the_nightly_let_go():
@@ -104,7 +137,7 @@ def test_a_stranded_cycle_is_freed_by_the_nightly_let_go():
     del node
     gc.collect()
     assert ref() is not None  # this is the leak
-    t[0] += timedelta(hours=1)
+    t[0] += timedelta(hours=3)
     watch.tick()
     assert ref() is None
 

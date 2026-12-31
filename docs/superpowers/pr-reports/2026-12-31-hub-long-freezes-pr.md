@@ -20,12 +20,13 @@ No broader arc found. I searched `docs/superpowers/specs/` and the issue list fo
 - A request for the Concept Atlas summary no longer holds every other page while the graph reloads. The atlas itself still waits for the reload.
 - Every time memory is set aside, Hub's log says so, with Hub's memory size. Silence no longer means both "fixed" and "not running".
 - When the graph cannot be read, the atlas says so. It used to show zero concepts.
-- `python3 scripts/check_hub_freezes.py` runs the check from issue #5131 against the live Hub in 10 minutes. It only reads.
+- `python3 scripts/check_hub_freezes.py` runs the check from issue #5131 against the live Hub in 10 minutes. It only reads. It also fails when the nightly let-go did not run, or when memory keeps rising. Nothing schedules it: it is run by hand after the deploy.
+- A burst of requests for the atlas's other graph pages can no longer take all of Hub's shared threads. At most four run at a time.
 - A check in CI refuses a graph reload inside a route that runs on the thread that answers every page.
 
 ## What this does not do
 
-- It keeps one pause of about 12 s a day, at 10:00 UTC (3 or 4 in the morning in Denver). That is the price for not letting memory grow.
+- It keeps one pause of about 14 s a day, at 11:30 UTC (4:30 or 5:30 in the morning in Denver). That is the price for not letting memory grow. The length is a guess from the live pauses.
 - It does not make a graph reload faster. A reload still takes minutes, runs in a thread, and can still cause short stalls.
 - It does not explain two busy background threads seen for about 2 minutes after the 08:36 UTC reload on 2026-12-31.
 - It does not shorten Hub's start.
@@ -35,11 +36,12 @@ No broader arc found. I searched `docs/superpowers/specs/` and the issue list fo
 
 - `gc_pause_log.py`: when a full collection takes 0.25 s or more, its survivors are set aside with `gc.freeze()`, so later collections do not walk them again. Every night all of it is let go and collected once. Log lines are written from a thread, never inside a collection.
 - `concept_atlas_summary` and `concept_atlas_network` are plain `def` routes, so FastAPI runs them in a thread. The summary takes one snapshot, not two. At most four summaries wait for a reload; the next gets `graph_reloading`.
-- `check_async_routes_not_blocking.py` flags `store.snapshot()` reached from an async route.
+- `/structure`, `/neighborhood` and `/path` share four places in the other thread pool. The next gets `graph_busy`.
+- `check_async_routes_not_blocking.py` flags `store.snapshot()` reached from an async route. It is narrow on purpose: that one method, in Hub's scripts folder only.
 
 ## Outcome moved
 
-Live before: 16 full collections of 8 to 19 s between 07:10 and 08:44 UTC, on a heap of about 13 GB. Each freed at most a few thousand objects. One atlas request held Hub from 08:33:52 to 08:36:35.
+Live before: 36 full collections of 7.6 to 19.3 s between 07:05 and 20:19 UTC, 398 s together, on a heap of about 13 GB. They freed 407,274 objects together, at most 41,221 at once. An earlier version of this report said "at most a few thousand" each. That was true for the first hour and a half only. One atlas request held Hub from 08:33:52 to 08:36:35.
 
 Trial on Hub's own image (Python 3.10.12), the real store class, 150,000 made-up concepts, replaced six times:
 
@@ -52,6 +54,8 @@ On the same image, a full collection over 6,000,000 made-up objects took 0.75 to
 
 The live heap is far larger than this trial, so the live pause is UNVERIFIED.
 
+How much memory the set-aside can strand in a day, from the live numbers: 407,274 objects in 13.2 hours is about 740,000 a day. In a trial, objects of the usual kinds took 100 to 130 bytes each, so about 90 MB a day. At 1,000 bytes each it would be about 700 MB. This counts every freed object as stranded, which is too many: only those alive at the moment of a set-aside are. It does not cover an object that holds a very large text. The real number is `freed=` on the nightly line.
+
 ## Current architecture
 
 Hub is one process with one event loop. It keeps two whole concept graphs in memory and replaces each one on a reload. A full collection walks every tracked object while all threads wait.
@@ -63,7 +67,7 @@ Hub only. No contract changed.
 ## Files changed
 
 - `services/orion-hub/scripts/gc_pause_log.py`: sets survivors aside.
-- `services/orion-hub/scripts/concept_atlas_routes.py`: the two routes.
+- `services/orion-hub/scripts/concept_atlas_routes.py`: the two routes, and the cap for the other three.
 - `scripts/check_async_routes_not_blocking.py`: the new rule.
 - `scripts/check_hub_freezes.py`: the live check.
 - `services/orion-hub/tests/`: tests for all three, and one direct caller updated.
@@ -72,7 +76,7 @@ Hub only. No contract changed.
 
 ## Schema / bus / API changes
 
-- Behavior changed: `GET /api/substrate/concepts/summary` answers `available: false` with the reason `snapshot_failed` or `graph_reloading`. The atlas page already shows a reason.
+- Behavior changed: `GET /api/substrate/concepts/summary` answers `available: false` with the reason `snapshot_failed` or `graph_reloading`. `/structure`, `/neighborhood` and `/path` can answer `graph_busy`. The atlas page already shows a reason.
 
 ## Env/config changes
 
@@ -122,7 +126,7 @@ Hub must be rebuilt and restarted. The post-pull deploy does that. Expect about 
 
 - Severity: low
 - Concern: a reference cycle that is alive when survivors are set aside is freed only by the nightly let-go. One known case: a refused graph row keeps its error and one page of nodes (`orion/substrate/falkor_store.py`, `decode_page`).
-- Mitigation: `hub_gc_let_go` logs memory before and after each night. Over 16,000 MB after it means that this failed (about 13,000 MB before the change). Fixing that case touches a shared file and would restart many services, so it is left out.
+- Mitigation: `hub_gc_let_go` logs memory before and after each night. Over 16,000 MB after it, or three nights running with 100 MB or more on top of the night before, means that this failed (about 13,000 MB before the change). The 100 MB is a guess: normal change from night to night is not measured yet. Fixing that case touches a shared file and would restart many services, so it is left out.
 
 - Severity: medium, later
 - Concern: on Python 3.12 the same case held nearly a whole replaced graph.

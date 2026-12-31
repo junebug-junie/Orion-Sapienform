@@ -66,3 +66,36 @@ def test_only_a_few_requests_wait_for_a_reload(monkeypatch):
     assert routes.concept_atlas_summary(graph=None)["available"] is True
     assert answers[0]["reason"] == "graph_reloading"
     assert routes.concept_atlas_summary(graph=None)["available"] is True  # the slot came back
+
+
+def _analytics(read):
+    return SimpleNamespace(summary=read, resolve_node=lambda _: read())
+
+
+@pytest.mark.parametrize("path", ["structure", "neighborhood?node=a", "path?from=a&to=b"])
+def test_only_a_few_graph_reads_hold_a_thread(monkeypatch, path):
+    """The fifth is told so at once; the slots come back when the reads end, also when they fail."""
+    release, running = threading.Event(), []
+
+    def read():
+        running.append(1)
+        release.wait(5)
+        raise RuntimeError("graph gone")
+
+    monkeypatch.setattr(routes, "_graph_read_slots", threading.BoundedSemaphore(4))
+    monkeypatch.setattr(routes, "_build_graph_analytics", lambda graph: (_analytics(read), "substrate"))
+    app = FastAPI()
+    app.include_router(routes.router)
+    url = f"/api/substrate/concepts/{path}"
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://hub") as client:
+            held = [asyncio.create_task(client.get(url)) for _ in range(4)]
+            while len(running) < 4:
+                await asyncio.sleep(0.01)
+            fifth = (await client.get(url)).json()["reason"]
+            release.set()
+            first = {(await h).json()["reason"] for h in held}
+            return fifth, first, (await client.get(url)).json()["reason"]
+
+    assert asyncio.run(run()) == ("graph_busy", {"graph_analytics_error"}, "graph_analytics_error")

@@ -1122,6 +1122,31 @@ _SUMMARY_MAX_WAITING = 4
 _summary_slots = threading.BoundedSemaphore(_SUMMARY_MAX_WAITING)
 
 
+# /structure, /neighborhood and /path each hold a thread of the other shared pool (asyncio.to_thread,
+# 32) for as long as FalkorDB takes, with no timeout. So they share a small cap too.
+_GRAPH_READ_MAX = 4
+_graph_read_slots = threading.BoundedSemaphore(_GRAPH_READ_MAX)
+
+
+class _GraphBusy(Exception):
+    pass
+
+
+async def _graph_read(collect: Any) -> Any:
+    """Run a blocking graph read in a thread, or raise _GraphBusy when enough of them run already."""
+
+    def in_slot() -> Any:
+        # Taken and given back in the thread: a page that goes away cancels the await, not the read.
+        if not _graph_read_slots.acquire(blocking=False):
+            raise _GraphBusy(f"{_GRAPH_READ_MAX} graph reads are already running")
+        try:
+            return collect()
+        finally:
+            _graph_read_slots.release()
+
+    return await asyncio.to_thread(in_slot)
+
+
 @router.get("/api/substrate/concepts/summary")
 def concept_atlas_summary(graph: Optional[str] = Query(None)) -> dict[str, Any]:
     # A plain `def`, so FastAPI runs it in a thread: snapshot() may reload the whole graph, which
@@ -2259,7 +2284,9 @@ async def concept_atlas_structure(graph: Optional[str] = Query(None)) -> dict[st
         }
 
     try:
-        collected = await asyncio.to_thread(_collect)
+        collected = await _graph_read(_collect)
+    except _GraphBusy as exc:
+        return _unavailable("graph_busy", str(exc), graph=graph_label)
     except Exception as exc:  # noqa: BLE001 - never 500 an operator page
         logger.warning("concept_atlas_structure_failed graph=%s error=%s", graph_label, exc)
         return _unavailable("graph_analytics_error", str(exc), graph=graph_label)
@@ -2426,7 +2453,9 @@ async def concept_atlas_neighborhood(
         }
 
     try:
-        collected = await asyncio.to_thread(_collect)
+        collected = await _graph_read(_collect)
+    except _GraphBusy as exc:
+        return _unavailable("graph_busy", str(exc), graph=graph_label, nodes=[])
     except ValueError as exc:  # bad rel_types -- a caller error, not a backend one
         return _unavailable("invalid_rel_types", str(exc), graph=graph_label, nodes=[])
     except Exception as exc:  # noqa: BLE001 - never 500 an operator page
@@ -2504,7 +2533,9 @@ async def concept_atlas_path(
         return {"hops": hops, "unresolved": False, "from_id": a_id, "to_id": b_id}
 
     try:
-        collected = await asyncio.to_thread(_collect)
+        collected = await _graph_read(_collect)
+    except _GraphBusy as exc:
+        return _unavailable("graph_busy", str(exc), graph=graph_label, hops=[])
     except ValueError as exc:
         return _unavailable("invalid_rel_types", str(exc), graph=graph_label, hops=[])
     except Exception as exc:  # noqa: BLE001

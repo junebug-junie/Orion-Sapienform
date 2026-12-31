@@ -1,14 +1,17 @@
 """Keep Hub's garbage collections short, and name a long one in the log.
 
 A full collection stops every thread, so every Hub page waits for it. It walks every tracked object,
-and Hub keeps two whole concept graphs in memory: on 2026-12-31 that was 16 pauses of 8 to 19 s in
-94 minutes (13 GB heap), each freeing at most a few thousand objects (issue #5131).
+and Hub keeps two whole concept graphs in memory: on 2026-12-31 that was 36 pauses of 7.6 to 19.3 s in
+13 hours (13 GB heap), which freed 407,000 objects together (issue #5131).
 
 So when a full collection takes a noticeable time, what survived it is set aside (``gc.freeze()``)
 and later collections do not walk it again. Set-aside objects are still freed when their last
 reference goes, which is how a replaced graph goes away. A reference cycle that was alive at that
 moment and dies later is not, so once a night everything is let go and collected: one pause of about
-12 s that frees what was stranded that day.
+12 s that frees what was stranded that day. ``freed=`` on that line is the size of the leak.
+
+This runs in a thread inside Hub, so it starts again with Hub. A restart sets nothing aside twice:
+the new process starts empty, and ``gc.freeze()`` on what is already set aside does nothing.
 """
 from __future__ import annotations
 
@@ -25,7 +28,12 @@ logger = logging.getLogger("orion-hub.gc_pause")
 LONG_PAUSE_SEC = 0.5
 # Low enough that no pause is felt, high enough that it is rare: each time may strand a few cycles.
 SET_ASIDE_SEC = 0.25
-LET_GO_HOUR_UTC = 10  # 3 or 4 in the morning in Denver
+# 4:30 or 5:30 in the morning in Denver, the quietest part of the day for chat: 4 or 5 turns in each
+# hour from 11 to 14 UTC over 30 days (2026-12-31). 10 UTC had 15, and the AI Town copy starts then.
+LET_GO_UTC = (11, 30)
+# Memory after the let-go that grows this much, this many nights running, is a leak it does not free.
+RISING_MB = 100
+RISING_NIGHTS = 3
 WATCH_SEC = 1.0
 
 
@@ -51,7 +59,9 @@ class GcWatch:
         self._started: Optional[float] = None
         self._notes: Deque[Tuple[float, Any, Any, Optional[float]]] = deque()
         self._times = 0
-        self._last_let_go = now()
+        self._last_let_go = now()  # or the start of Hub, until the first one
+        self._after_mb: Optional[int] = None
+        self._rising = 0
 
     def on_gc(self, phase: str, info: Dict[str, Any]) -> None:
         if phase == "start":
@@ -75,18 +85,29 @@ class GcWatch:
                 logger.warning("hub_gc_pause sec=%.1f generation=%s collected=%s", pause, generation, collected)
             if aside_sec is not None:
                 self._times += 1
-                logger.info("hub_gc_set_aside pause_sec=%.2f set_aside_sec=%.3f times=%d rss_mb=%d",
-                            pause, aside_sec, self._times, _rss_mb())
+                # Not gc.get_freeze_count(): it walks everything set aside while all threads wait,
+                # about a seventh of a full collection (1 to 3 s here). The let-go counts it once.
+                logger.info("hub_gc_set_aside pause_sec=%.2f set_aside_sec=%.3f times=%d rss_mb=%d let_go_or_start=%s",
+                            pause, aside_sec, self._times, _rss_mb(), self._last_let_go.strftime("%Y-%m-%dT%H:%M:%SZ"))
         now = self._now()
-        due = now.replace(hour=LET_GO_HOUR_UTC, minute=0, second=0, microsecond=0)
+        due = now.replace(hour=LET_GO_UTC[0], minute=LET_GO_UTC[1], second=0, microsecond=0)
         if self._last_let_go < due <= now:
             self._last_let_go = now
-            before_mb = _rss_mb()
-            gc.unfreeze()
-            freed = gc.collect()  # the one long pause of the day; its survivors are set aside again
-            logger.info("hub_gc_let_go set_aside_times=%d freed=%d rss_mb_before=%d rss_mb=%d",
-                        self._times, freed, before_mb, _rss_mb())
-            self._times = 0
+            self._let_go()
+
+    def _let_go(self) -> None:
+        before_mb, began = _rss_mb(), time.perf_counter()
+        frozen = gc.get_freeze_count()
+        gc.unfreeze()
+        freed = gc.collect()  # the one long pause of the day; its survivors are set aside again
+        sec, after_mb = time.perf_counter() - began, _rss_mb()
+        grew = self._after_mb is not None and after_mb - self._after_mb >= RISING_MB
+        self._rising = self._rising + 1 if grew else 0
+        self._after_mb = after_mb
+        logger.log(logging.WARNING if self._rising >= RISING_NIGHTS else logging.INFO,
+                   "hub_gc_let_go sec=%.1f set_aside_times=%d frozen=%d freed=%d rss_mb_before=%d rss_mb=%d rising_nights=%d",
+                   sec, self._times, frozen, freed, before_mb, after_mb, self._rising)
+        self._times = 0
 
     def run(self) -> None:
         while True:

@@ -37,6 +37,9 @@ SYNC_CALL_NAMES = {
 SYNC_MODULE_CALLS = {"requests": "blocking HTTP"}
 
 # The substrate graph store: snapshot() may reload the whole graph from FalkorDB (minutes).
+# Deliberately this narrow: one method, these three names, Hub's scripts folder only. It guards the
+# one freeze measured on 2026-12-31, it is not a general rule for the store. query_concept_region()
+# and the other region reads are not covered: they read the copy in memory and never reload it.
 GRAPH_STORE_NAMES = ("store", "SUBSTRATE_SEMANTIC_STORE", "SUBSTRATE_SEMANTIC_STORE_AITOWN")
 
 SCAN_ROOTS = [pathlib.Path("services/orion-hub/scripts")]

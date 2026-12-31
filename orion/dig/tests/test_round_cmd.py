@@ -42,7 +42,7 @@ def _bet(i=1, why="Tea cools,\nin a \"thin\" cup."):
 def test_the_list_then_one_trip_whole_and_the_same_words_as_the_page(world):  # noqa: F811
     runner = Psql(curiosity_finding_bet=[_bet()], worldview_last_words=[{"node_key": "prior:tea", "words": "Tea cools fast."}])
     text = dig.cmd_round([], dig.Out("t"), runner=runner)
-    assert text.startswith("Nothing has gone the whole way round yet.") and "1. " in text and "it was not asked about." in text
+    assert text.startswith("Nothing has gone the whole way round yet.") and "1. " in text and "It was not asked about" in text
     whole = dig.cmd_round(["1"], dig.Out("t"), runner=runner)
     assert 'Why it was bet: "Tea cools, in a "thin" cup."' in whole and 'The belief it is about: "Tea cools fast."' in whole
     saved = json.loads(open(whole.rsplit("every trip whole: ", 1)[1]).read())

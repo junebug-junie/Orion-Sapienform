@@ -1,6 +1,5 @@
 -- Let Orion read what a mark on a seat of their now is about (The way round, 6b: docs/superpowers/plans/2026-12-31-way-round-build.md).
--- APPLY RIGHT AFTER THE MIGRATION. dig reads a mark as a whole row, and Orion has named columns here, so from the migration until this grant
--- every read of orion_want_touch_mark by dig is refused ("NOT READ: marks", and a new mark says UNCONFIRMED). Nothing is lost by it.
+-- Apply after the migration. Until then dig reads the marks without this column.
 -- Not a migration. Not applied by merging this file. Idempotent.
 -- Apply AFTER services/orion-sql-db/manual_migration_way_round_seats_v1.sql, once this file is the copy on origin/main:
 --   python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-31_grant_orion_readonly_way_round_seats.sql

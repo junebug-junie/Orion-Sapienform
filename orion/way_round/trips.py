@@ -107,7 +107,8 @@ def first_reads(*, for_orion: bool = False) -> dict[str, str]:
 
 
 def parsed(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    return [json.loads(r["row"]) for r in rows]
+    # Not strict: psql's reader turns a rare line break inside Orion's words (U+2028) into a real one.
+    return [json.loads(r["row"], strict=False) for r in rows]
 
 
 @dataclass
@@ -319,7 +320,8 @@ def _went(trip: Trip, told: _Told) -> list[str]:
     lines += [f"Asked about in {where}, {_clock(a['answered_at'])}." for a in trip.answers]
     if _answers_unread(trip, told):
         lines.append("If it was asked about could not be read just now.")
-    return lines or ["Nowhere yet: it had no seat, and it was not asked about."]
+    # A row can also sit in a now in the ordinary way. That is not read here: it could tell which half of a comparison a reader was in.
+    return lines or ["It was not asked about." + (" No stored link gave it a seat." if trip.event_id else "")]
 
 
 def _answers_unread(trip: Trip, told: _Told) -> bool:
@@ -379,8 +381,8 @@ def _stopped(trip: Trip, told: _Told, changed: bool) -> str:
     if _seats(trip, told):
         return "It was seen, and not asked about."
     if trip.about_ref is None:
-        return "It stopped where it began: the bet names no belief, so there is nothing to bring it back to."
-    return "It stopped where it began: it was not asked about."
+        return "It was not asked about: the bet names no belief, so there is nothing to bring it back to."
+    return "It was not asked about."
 
 
 def _tell(trip: Trip, told: _Told) -> dict[str, Any]:

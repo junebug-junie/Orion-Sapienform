@@ -32,22 +32,26 @@
     const tile = doc.querySelector('[data-hub-tile="round"]');
     if (!status || !listEl) return null;
 
+    let off = false;                         // the last good read said that every switch is off
+
     async function refresh() {
       try {
         const resp = await fetchFn("/api/way-round", { headers: { Accept: "application/json" } });
         const body = await resp.json();
         if (resp.ok && body && body.ok && !body.enabled) {
+          off = true;
           if (tile) tile.hidden = true;
           return;
         }
-        if (tile) tile.hidden = false;
+        if (resp.ok) off = false;
+        if (tile) tile.hidden = off;
         if (!resp.ok || !body || !body.ok) throw new Error("status " + resp.status);
         const cards = (body.trips || []).map(function (t) { return renderTrip(doc, t); });
         status.textContent = body.status;
         while (listEl.firstChild) listEl.removeChild(listEl.firstChild);
         cards.forEach(function (c) { listEl.appendChild(c); });
       } catch (_e) {
-        if (tile) tile.hidden = false;       // not read is not switched off
+        if (tile) tile.hidden = off;         // not read is not switched off, and a failed read does not switch it on
         status.textContent = "Could not load what came back." + (listEl.firstChild ? " Below is the last good read." : "");
       }
     }

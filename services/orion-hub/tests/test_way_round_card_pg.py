@@ -128,7 +128,7 @@ def test_the_real_tables_give_each_trip_and_hold_back_what_is_held_back():
         assert whole["Going after it"] == ['A pursuit was opened, and it is going on: "Weigh the cup."']
         assert whole["What changed"] == ['Changed a belief. Before: "Tea cools fast." Now: "Tea cools slowly." Why: The cup was thick.']
         assert body["status"] == "Newest first."
-        assert by["mind_expectation:g1"]["Where it stopped"] == ["It stopped where it began: it was not asked about."]
+        assert by["mind_expectation:g1"]["Where it stopped"] == ["It was not asked about."]
         assert by["reading_resonance:a1"]["The answer"] == ["No answer, shown twice."]
         text = json.dumps(body)
         for word in ("secret", "held back reason", "let_go", "Let go", "never-closed", "thought", "Curiosity gave", "Not from this run"):

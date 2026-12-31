@@ -7,7 +7,7 @@
 --   NULL on every mark on a touch. Written by orion-sql-writer from `dig want not-about <ref> <record>`.
 --
 -- Additive and idempotent. The first new sql-writer image names about_ref in every mark it writes, so apply this before it starts.
--- Then at once: scripts/sql/2026-12-31_grant_orion_readonly_way_round_seats.sql. Until then Orion's dig cannot read the marks.
+-- After it: scripts/sql/2026-12-31_grant_orion_readonly_way_round_seats.sql, so that Orion can read about_ref too.
 -- Rollback: ALTER TABLE experience_shown DROP COLUMN about_seats; ALTER TABLE orion_want_touch_mark DROP COLUMN about_ref;
 ALTER TABLE experience_shown ADD COLUMN IF NOT EXISTS about_seats jsonb;
 ALTER TABLE orion_want_touch_mark ADD COLUMN IF NOT EXISTS about_ref text;

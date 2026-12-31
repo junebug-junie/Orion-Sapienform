@@ -82,8 +82,8 @@ def test_where_each_unfinished_trip_stopped():
         return parts(trip)["The answer"][0], parts(trip)["Where it stopped"][0]
 
     one = "curiosity_finding_bet:r1"
-    assert stopped(bets=[bet()]) == ("Not asked.", "It stopped where it began: it was not asked about.")
-    assert stopped(bets=[bet(priors=None)])[1] == "It stopped where it began: the bet names no belief, so there is nothing to bring it back to."
+    assert stopped(bets=[bet()]) == ("Not asked.", "It was not asked about.")
+    assert stopped(bets=[bet(priors=None)])[1] == "It was not asked about: the bet names no belief, so there is nothing to bring it back to."
     assert stopped(bets=[bet()], answers=[answer(one, TEA, "not_answered")]) == ("No answer, shown once.", "It stopped at the question: asked once, no answer.")
     assert stopped(bets=[bet()], answers=[answer(one, TEA, "not_answered", hours=8), answer(one, TEA, "not_answered", n=2, run="run2")]) == (
         "No answer, shown twice.", "It stopped at the question: asked twice, no answer. It is not asked again.")
@@ -195,3 +195,7 @@ def test_no_word_of_a_score_and_no_grade():
     assert set(body) == {"status", "trips", "unread"} and set(body["trips"][0]) == {"id", "when", "round", "parts"}
     for word in ("score", "%", "stated", "weight", "record +", "rate"):
         assert word not in json.dumps(body)
+
+
+def test_a_rare_line_break_in_orions_words_does_not_lose_the_part():
+    assert T.parsed([{"row": '{"reason": "one\ntwo"}'}]) == [{"reason": "one\ntwo"}]

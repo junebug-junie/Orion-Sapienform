@@ -111,7 +111,7 @@ def test_each_trip_in_order_as_text_with_nothing_to_press(opened):
     for words in ("Tea cools <img", "Change.", 'Now: "Tea cools slowly."', "It went the whole way round"):
         expect(trips.nth(0)).to_contain_text(words)
     expect(trips.nth(1)).to_contain_text("No answer, shown once.")
-    expect(trips.nth(2)).to_contain_text("it was not asked about")
+    expect(trips.nth(2)).to_contain_text("It was not asked about")
     expect(trips.nth(3)).to_contain_text("It was asked if a past act was worth doing. Nothing more about it is shown here.")
     assert "secret-act" not in page.content()
     assert page.evaluate("window.hacked") is None and card.locator("img").count() == 0
@@ -132,6 +132,10 @@ def test_nothing_came_back_switched_off_and_unreadable_are_three_different_thing
     tile = page.locator('[data-hub-tile="round"]')
     api.answer = {"ok": True, "enabled": False}
     go()
+    expect(tile).to_be_hidden()
+    api.answer = None  # one failed poll on the same page does not switch it on
+    page.evaluate("OrionWayRound.mount(document, async (...a) => (window.n = (window.n || 0) + 1) > 1 ? fetch(...a) : new Response('{\"ok\": true, \"enabled\": false}')).refresh()")
+    page.wait_for_timeout(300)
     expect(tile).to_be_hidden()
     api.answer = _body(False)
     go()

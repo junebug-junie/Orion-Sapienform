@@ -93,7 +93,8 @@ self-check: the old rule on the rebuilt history gives the stored rank on 56 of 5
 
 scripts/analysis/replay_aim_floor_queue.py (the GPU queue, 28 days, 7 pursuit turns; same file as in PR #6100)
 all turns changed at once, every job holding its seat for its real length:
-  check: today's rule in the model starts jobs within 0 min of the truth at the median and at p90
+  check: today's rule in the model gives every job its real start. It is fed the real moments seats came free,
+  so this proves the rule and the bookkeeping, not the forecast
   pursuit waits, min: 27 61 113 210 236 285 423 -> 27 31 61 82 152 184 192
   other jobs: 123 of 832 later (median 7 min, p90 19, worst 44), none sooner, +1.3 min on average over all
 Seven older fixture evals, run by the reviewer on main and on this branch: identical output

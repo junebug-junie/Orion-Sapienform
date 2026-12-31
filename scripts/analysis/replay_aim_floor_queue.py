@@ -14,7 +14,8 @@ seat the turn really got. So reality is the baseline, not a model of it.
 Limits of that part: seats keep their real times, so a long turn in place of a short read delays later work more
 than it shows, and turns are replayed one at a time. The last part (``simulate``) lifts both limits: every turn is changed
 at once, and each job holds its seat for as long as it really did, so a longer job makes the next seat later. It is a
-model: it is compared with its own run of today's rule, and it prints how well that run matches what happened.
+model: it is compared with its own run of today's rule, and it prints how well that run matches what happened. It is fed
+the real moments seats came free, so a perfect match proves the rule and the bookkeeping, not the forecast.
 A turn's retry after an early failure is not replayed.
 
     PYTHONPATH=. .venv/bin/python -P scripts/analysis/replay_aim_floor_queue.py [--days 28]

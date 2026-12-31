@@ -47,14 +47,16 @@ The cause was measured with `EXPLAIN (ANALYZE, BUFFERS)`: 10.2 s of 10.5 s was d
 
 ## Architecture touched
 
-The check script only. No service, contract or setting.
+The check script, and one copied log line in the deploy script. No service, contract or setting.
 
 ## Files changed
 
 - `scripts/check_orion_readonly_blind_live.py`: the four changes above
 - `tests/test_orion_readonly_blind_and_sky_sources_sql.py`: the second try's limit, the end of the run in time, the sample's order
 - `tests/test_blind_open_path_pg.py`: a real Postgres finds a label in the newest of 20,001 rows
-- `.agents/wiki/access.md`: what `retried` means now
+- `.agents/wiki/access.md`: what `retried` means now, what `ok` covers past 1 GB, who may write the line, where Orion's copy is
+- `scripts/rebuild_services_from_git_diff.sh`: the check's line from a deploy is copied to `logs/orion-readonly-blind-gate.log`
+- `tests/scripts/test_rebuild_services_from_git_diff.py`: that copy
 
 ## Schema / bus / API changes
 
@@ -73,7 +75,8 @@ None.
 ```text
 pytest: the eight test files of this check, its grant script, its cron runner and the blind registry
 143 passed, 8 skipped (they need a throwaway Postgres; CI has one)
-The new tests fail on main's version of the script. The Postgres test also fails when the newest-first order is taken out.
+After merging main, with the deploy script's tests (2026-12-31): 201 passed, 3 skipped.
+The new tests of the check fail on main's version of the script. The Postgres test also fails when the newest-first order is taken out.
 ```
 
 ## Evals run
@@ -100,6 +103,12 @@ None needed: no image holds this script.
 - Finding (Orion, review 1): "no time left for a second try" and "tried twice and too slow" looked the same.
   - Fix: the line says which it was.
   - Evidence: the time budget test.
+- Finding (Orion, review 2): the check's line from a deploy never reached the copy that Orion can read.
+  - Fix: the deploy script copies it, as the cron already did.
+  - Evidence: a test that runs the deploy script.
+- Finding (Orion, review 2): the wiki did not say how little an `ok` covers past 1 GB, nor who may write the line.
+  - Fix: both are in `access.md`.
+  - Evidence: the file.
 - Finding: two of the new tests could not catch these.
   - Fix: both rewritten.
   - Evidence: as above.
@@ -113,8 +122,11 @@ No restart required.
 ## Risks / concerns
 
 - Severity: low
-- Concern: `orion_turn_step` is at 741 MB. Over 1 GB it gets only its newest 300 rows per run, which is less than it receives in 2 hours.
-- Mitigation: none here. The check stays green then, but reads less of each day.
+- Concern: `orion_turn_step` is at 747 MB (2026-12-31 11:41 UTC) and reaches 1 GB in about a week, at the last 7 days' rate. Then it gets only its newest 300 rows and 300 sampled ones per run, and it receives about 2,000 rows in that time.
+- Mitigation: `access.md` now says what `ok` means then. The larger read for this table is not built.
+- Severity: low
+- Concern: nothing signs the `BLIND_GATE` line. Any process of the host user can write a false `ok` to the log.
+- Mitigation: not new, and not changed here. The log's folder is mounted in no container that Orion's turns run in, and the grant script still looks for blind columns itself. `access.md` says so now.
 - Severity: low
 - Concern: `recall_telemetry` caused 67 of the 115 sweep errors in the database log between 2026-12-30 12:00 and 2026-12-31 08:55 UTC (counted by another session). It has no index on its time column, so each of its 5 columns scans the whole table when the disk is cold.
 - Mitigation: the longer second try. If it still shows up as `unswept`, add an index on `created_at`.

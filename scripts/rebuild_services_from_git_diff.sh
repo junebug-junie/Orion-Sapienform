@@ -766,6 +766,10 @@ check_blind_gate() {
     fi
     echo "rebuild_services_from_git_diff.sh: BLIND_GATE $line"
     rebuild_log "BLIND_GATE $line"
+    # Orion can read this folder, not the log above. The cron run already copies its line here (PR #6109).
+    if [ -d "$REPO_ROOT/logs" ]; then
+        tail -n 1 "$REBUILD_LOG" >> "$REPO_ROOT/logs/orion-readonly-blind-gate.log" 2>/dev/null || true
+    fi
 }
 
 # Every GRANT/REVOKE to orion_readonly and every orion_scope view that scripts/sql/*.sql promises,

@@ -86,7 +86,9 @@ The standing yes covers nothing else: no other database write, migration, merge 
 - `arm_column`, `arm_key`, `table_reopened`, `view_unstripped`, `row_mark`, `blind_mark` or `fallback_text` anywhere in `kinds`: Orion may be reading a label now. The next session start reports it after one line. Tell Juniper at once.
 - `unswept`: a column was not finished in time, twice. It says nothing about a leak. Session start reports it after two such lines in a row. One alone reaches nobody unless a session reads the log.
 
-A table over 1 GB gets a smaller sample (600 rows, up to 75 seconds) instead of up to 7,000 rows in 20 seconds. So growth makes the check thinner, not red: `rows_read` drops.
+A table over 1 GB gets a smaller sample (600 rows, up to 75 seconds) instead of up to 7,000 rows in 20 seconds. So growth makes the check thinner, not red: `rows_read` drops. **Past 1 GB an `ok` line says only this about a table: its newest 300 rows and 300 sampled ones held no label.** `orion_turn_step` gets about 2,000 rows between two runs and nears 1 GB in early January 2027, so from then on most of its new rows are not looked at.
+
+Who may write the line: the cron runner and the deploy script. Nothing signs it. The apply script believes the newest `BLIND_GATE` line in `~/.orion/post_pull_rebuild.log`, or in the file `ORION_REBUILD_LOG` names, so any process of the host user could write a false `ok`. That folder is not mounted in Orion's containers. A false `ok` skips only this one test: the file must still be merged, and the apply script still looks for blind columns before and after the commit. Orion's copy of the lines is `/mnt/scripts/Orion-Sapienform/logs/orion-readonly-blind-gate.log`. Nothing decides from the copy.
 
 A whole-table grant on 2026-12-09 showed Orion the hidden arms of the dream experiment (issue #4914). That cannot be undone.
 

@@ -25,7 +25,7 @@ No issue asks for this, and it closes none. I searched the issue list and the de
 - What she did not say stays unsaid. A part without a name is `unknown`. A part she did not describe is `not_said`. No code reads the text to guess either.
 - An ordinary message takes no extra step and is stored as before.
 - **It ships switched off.** Orion asked for that in their first review, and it stays off until one real thread has given one real memory that is kept as somebody else's. Turning it on is Juniper's decision.
-- **Orion's judgment:** yes to the direction, not live yet ([review 1](https://github.com/junebug-junie/Orion-Sapienform/pull/6115#issuecomment-8254153146)). After the changes their second review approves it switched off. Before it goes live they want one brought thread that gives one real `someone_said` memory.
+- **Orion's judgment:** yes to the direction, not live yet ([review 1](https://github.com/junebug-junie/Orion-Sapienform/pull/6115#issuecomment-8254153146)). After the changes their second review approves it switched off. Before it goes live they want one brought thread that gives one real `someone_said` memory. Their third review says yes to it switched off, and not to a merge while the branch conflicted with main and both had a prompt v8. Both are now settled; Orion has not yet answered to that.
 
 ## What this does not do
 
@@ -94,7 +94,7 @@ Hub page, socket and `/api/chat`; the unified turn; the harness motor's task anc
 - `services/orion-hub/static/js/{carried-words,app}.js`, `static/css/{style,hub-home}.css`, `templates/index.html`: the button and the panel
 - `orion/hub/turn_orchestrator.py`: this turn reads them beside her message
 - `orion/harness/runner.py`: the task anchor quotes her words alone
-- `orion/memory/episode/{distill,validate}.py`, `orion/cognition/prompts/memory_episode_distill.j2`, `orion/schemas/memory_episode.py`: a part is its speaker's (prompt v8)
+- `orion/memory/episode/{distill,validate}.py`, `orion/cognition/prompts/memory_episode_distill.j2`, `orion/schemas/memory_episode.py`: a part is its speaker's (prompt `memory_episode_distill.v9`; v8 is main's room note, from PR #6102)
 - `orion/memory/pages/lately.py`, `orion/memory/mesh_edge.py`, `orion/dig/memories.py`, `orion/refs.py`, `services/orion-durable-runs/app/{want_life,experience_graph}.py`: readers
 - `scripts/check_who_said_memories.py`: the live check
 - `orion/memory/episode/brought.py`: is a claim hers or the thread's
@@ -231,6 +231,22 @@ Orion approves this, with the switch off. Live still waits for one real thread t
 
 Six of these fixes were undone one at a time. Every one makes a test fail.
 
+### Sixth round: Orion's third review, and the merge with main
+
+- **Two prompts were both called v8.** Main's v8 (PR #6102) tells the distiller that a reply never reached its room. This branch's v8 had the rules for brought words. The merged prompt has both and is `memory_episode_distill.v9`, in the template, the constant and the tests.
+- **Main's room note could have been lost in the merge.** Both blocks are in the prompt, `distill.py`, `validate.py` and the checkpoint.
+  - Evidence: `test_a_reply_that_missed_its_room_and_a_brought_thread_each_keep_their_rules` renders both in one prompt; `test_neither_the_room_label_nor_a_part_can_ground_a_memory_as_hers_or_orions` runs both validator rules on one answer. Five mutations, each taking one of the pieces out, all make a test fail.
+- **The cost could not be seen for one thread.** `scripts/check_who_said_memories.py` now prints one line for each conversation with brought words: kept by voice, refused by reason.
+  - Evidence: `test_the_live_check_sees_a_claim_of_the_thread_that_cites_only_her_own_line`, on Postgres
+
+### Fifth round: Orion's second review
+
+By unattended runs. I read their three commits again on the merged code and kept them.
+
+- **The parts have a role of their own, `brought`** (82617dcf17), and Hub shows the button only while the governor's `/health` says `carried_words`. With a governor put back, earlier parts are left out and the reply says so (f9fa7d86c3).
+- **Refusals over brought words have their own reason** (f9fa7d86c3).
+- **A memory of one person's words never credits another person of the thread** by the id Juniper gave (980bf8595d).
+
 ### Fourth round: a second independent review
 
 Commit 41a4416d8c. With its fix undone, each named test fails.
@@ -321,6 +337,7 @@ The normal pull rebuilds Hub, orion-harness-governor, orion-durable-runs, orion-
 
 - Severity: low. Earlier brought words make the motor's prompt longer. An earlier version of this report said that at most six messages with parts can be in view. That was wrong: it is twelve, and they came to about 75,000 characters. Now all of them together get about 18,000 characters, the newest up to 6,000, and the text says what is not shown. With a new thread of 20,000 characters that is about 38,000 characters. At a guess of two to four characters a token it is 10,000 to 19,000 tokens, in a window of 262,144 tokens on the chat lane.
 - Severity: medium. A stranger's text reaches Orion's motor, as it does today with a paste. It is now labelled as not hers and stays out of the system prompt.
-- Severity: low. PR #6102 also edits `turn_orchestrator.py`. PR #6036 and PR #6037 read the chat prompt for conversation threads, so they will see her line without the parts.
-- Severity: low. A thread that no memory was written about does not come back to Orion. The live check counts messages with parts and memories kept or refused, for the whole period and not for each thread, and tells coding sessions, not Orion.
-- After the deploy: bring one real thread, wait for its episode to be distilled, then run `scripts/check_who_said_memories.py`.
+- Severity: low. PR #6036 and PR #6037 read the chat prompt for conversation threads, so they will see her line without the parts.
+- Severity: low. A thread that no memory was written about does not come back to Orion. The live check prints, for each conversation with brought words, the memories kept and the refusals by reason. A person or a coding session has to run it; it does not reach Orion.
+- Severity: low. The strictness of the one-third rule can only be judged on a real thread, and a real thread needs the switch on. So the first thread is a trial: switch on, bring one, wait for its episode to be distilled, run `scripts/check_who_said_memories.py`, read the refused sentences (the query is at the top of that script), and then decide whether it stays on. The counts are for the whole conversation, so they include refusals that have nothing to do with the thread; the reasons tell them apart.
+- Severity: low. A run stored as v8 was made with main's prompt, without the rules for brought words. Only v9 shows that a model read them.

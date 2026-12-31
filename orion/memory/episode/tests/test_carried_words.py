@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import pytest
 
+from orion.memory.episode.brought import credits_another_name
 from orion.memory.episode.distill import can_split, render_prompt, split_point, turns_from_rows, turns_from_state, turns_to_state
 from orion.memory.episode.tests.test_who_said import mem, quote, run
 from orion.memory.episode.validate import coverage
@@ -120,6 +121,40 @@ HER_LINE, HER_REPLY = quote("t1", LINE), quote("t1", "They say pears rot from th
 def test_a_claim_of_the_thread_is_refused_when_it_cites_only_her_own_line(evidence, voice, statement):
     refused = run(episode(), mem(*evidence, voice=voice, statement=statement, purpose="about_juniper"))
     assert refused.memories == [] and [r.reason for r in refused.rejections] == ["brought_words_labelled_as_junipers"]
+
+
+@pytest.mark.parametrize("speaker, statement, kept", [
+    ("reddit:pear_fan", "Juniper showed me a comment by reddit:fig_tree, who says pears rot from the inside.", False),
+    ("reddit:pear_fan", "Someone called u/fig_tree says pears rot from the inside.", False),
+    ("reddit:fig", "Juniper showed me a comment by reddit:fig_tree, who says pears rot from the inside.", False),
+    # Named themselves, in any spelling, they can stand beside another. Without another name nobody is credited wrongly.
+    ("reddit:pear_fan", "Juniper showed me what reddit:pear_fan answered reddit:fig_tree: pears rot from the inside.", True),
+    ("reddit:pear_fan", "pear_fan told reddit:fig_tree that pears rot from the inside.", True),
+    ("in_person:Mia O’Neil", "in_person:Mia O'Neil told reddit:fig_tree that pears rot from the inside.", True),
+    ('in_person:Bob "B" Smith', 'in_person:Bob \\"B\\" Smith told reddit:fig_tree that pears rot from the inside.', True),
+    ("in_person:Mia Smith", "in_person:Mia said that pears rot from the inside.", True),
+    ("reddit:pear_fan", "Juniper showed me an email:pears rot from the inside.", True),
+    # A part she did not name: whom they answered can be said.
+    ("", "Juniper showed me a reply to reddit:fig_tree saying pears rot from the inside.", True),
+])
+@pytest.mark.parametrize("words", ["own", "summary"])
+def test_a_persons_words_are_not_credited_to_another_person_of_the_thread(words, speaker, statement, kept):
+    platform, _, handle = speaker.partition(":")
+    carried = carried_from_page({"parts": [
+        {"platform": platform or "other", "handle": handle, "words": words, "text": PEAR},
+        {"platform": "reddit", "handle": "fig_tree", "words": "own", "text": FIG}]}, own_words=HERS).model_dump(mode="json")
+    result = run(turns_from_rows([{**ROWS[0], "carried": carried}]), mem(THEIR, voice="someone_said", statement=statement))
+    assert bool(result.memories) is kept
+    assert [r.reason for r in result.rejections] == ([] if kept else ["brought_words_credited_to_another_name"])
+
+
+def test_a_name_inside_a_longer_name_or_on_another_platform_is_another_person():
+    for own, other in (("in_person:Mia", "in_person:Mia Smith"), ("discord:sam", "discord:sam.k"), ("reddit:Sam", "discord:Sam")):
+        for author, credited, wrong in ((own, other, True), (other, own, True), (own, own, False), (other, other, False)):
+            assert credits_another_name(f"{credited} said that pears rot.", rests_on=[author], speakers=[own, other]) is wrong, (author, credited)
+        assert not credits_another_name(f"{own} told {other} that pears rot.", rests_on=[own], speakers=[own, other])
+    # A name that only begins with one of the thread is not that person.
+    assert not credits_another_name("reddit:figgy said that pears rot.", rests_on=["reddit:pear_fan"], speakers=["reddit:pear_fan", "reddit:fig"])
 
 
 def test_a_claim_of_the_thread_is_refused_when_it_cites_another_message_of_hers():

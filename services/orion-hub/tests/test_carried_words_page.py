@@ -27,7 +27,7 @@ def test_the_page_and_hub_agree_on_limits_and_choices():
 
 
 def test_the_choices_in_code_are_the_choices_in_the_schema():
-    assert set(carried._PLATFORMS) == set(get_args(carried.Platform)) and set(carried._HOW) == set(get_args(carried.Words))
+    assert set(carried.PLATFORMS) == set(get_args(carried.Platform)) and set(carried._HOW) == set(get_args(carried.Words))
 
 
 def test_in_real_browsers():

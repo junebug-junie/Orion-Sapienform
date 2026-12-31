@@ -57,7 +57,7 @@ from orion.schemas.memory_episode import (
     DistillEvidenceV1,
     EpisodeDistillationV1,
 )
-from orion.memory.episode.brought import QUESTION, puts_their_words_in_her_mouth
+from orion.memory.episode.brought import QUESTION, credits_another_name, puts_their_words_in_her_mouth
 from orion.schemas.carried import BROUGHT_UNKNOWN, part_id
 from orion.schemas.said import SPEAKER_ORION, SPEAKER_UNKNOWN, speaker_is_juniper, words_are_junipers, words_are_junipers_sql
 
@@ -568,6 +568,8 @@ def validate_distillation(
                 replies=[turn.response for _, turn, fld in verified if turn is not None and fld == "response"],
                 speakers=brought_by):
             voice, why_not = None, "brought_words_labelled_as_junipers"
+        elif voice == SOMEONE_VOICE and people and credits_another_name(statement, rests_on=people, speakers=brought_by):
+            voice, why_not = None, "brought_words_credited_to_another_name"
         if voice is None:
             if brought or any(turn is not None and turn.carried for _, turn, _ in checked):
                 # Its own name in episode_memory_event, so it is not counted with somebody who spoke to Orion directly.

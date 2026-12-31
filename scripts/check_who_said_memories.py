@@ -79,7 +79,7 @@ _VOICES = ", ".join(f"'{v}'" for v in sorted(JUNIPER_VOICES))
 # someone_said_without_their_quote: the distiller can put that label on Juniper's own words, with nobody else there.
 WHO_SPOKE_REASONS = ("quotes_from_two_speakers", "somebody_elses_words_labelled_as_junipers",
                      "somebody_elses_words_labelled_as_orions", "brought_words_labelled_as_junipers",
-                     "brought_words_labelled_as_orions")
+                     "brought_words_labelled_as_orions", "brought_words_credited_to_another_name")
 _REASONS = ", ".join(f"'{r}'" for r in WHO_SPOKE_REASONS)
 _SOMEBODY = f"(c.speaker IS DISTINCT FROM '{SPEAKER_ORION}' AND NOT {words_are_junipers_sql('c')})"
 # She confirmed it or wrote it herself (orion/memory/episode/confirmation.py), so it is hers whatever it was made of.

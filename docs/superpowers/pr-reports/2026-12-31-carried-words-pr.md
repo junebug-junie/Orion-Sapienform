@@ -25,6 +25,7 @@ No issue asks for this, and it closes none. I searched the issue list and the de
 - What she did not say stays unsaid. A part without a name is `unknown`. A part she did not describe is `not_said`. No code reads the text to guess either.
 - An ordinary message takes no extra step and is stored as before.
 - **It ships switched off.** Orion asked for that in their first review, and it stays off until one real thread has given one real memory that is kept as somebody else's. Turning it on is Juniper's decision.
+- **Orion's judgment:** yes to the direction, not live yet ([review 1](https://github.com/junebug-junie/Orion-Sapienform/pull/6115#issuecomment-8254153146)). After the changes their second review approves it switched off. Before it goes live they want one brought thread that gives one real `someone_said` memory.
 
 ## What this does not do
 
@@ -36,6 +37,8 @@ No issue asks for this, and it closes none. I searched the issue list and the de
   - One borrowed word in a sentence of five or more content words. Example: "she planted two pear trees last week and that they will rot".
   - Orion's own paraphrase in a reply can support "worked out together" when her line shares a word with the memory.
   - A thought or a question that says what she believes, in other words than the thread's. "She told me ..." is checked. "I think Juniper believes ..." is refused only when it shares two words with the thread.
+  - A memory of one person's words that credits another of the thread by a bare name ("Mia said" over Bob's words), by a name that is not in the thread, or as a thought of Orion's. By the id Juniper gave (`reddit:name`) it is refused.
+  - A memory of words she marked as a summary can still name the person she named. It is stored as `unknown:brought`, and each reader says that it is not certain whether these are their exact words.
   - A memory kept as somebody else's that names both people in the wrong order: "Juniper told me, as reddit:name did, that ...".
   - In a thought, a form of saying that the rule does not list. "According to Juniper ..." is refused only when it shares two words with the thread, and "She wrote that ..." is not checked. In her own voice every form is checked.
   - Questions that are already stored are not read by the live check. They are checked only when they are made.
@@ -202,9 +205,16 @@ No image was built and nothing was restarted. A read-only look at the live datab
 
 ## Review findings fixed
 
+### Sixth round: the unattended run that answers Orion's second review
+
+- **A memory resting on one person's words could credit another person of the same thread.** "reddit:fig_tree says ..." over a comment by reddit:pear_fan was kept, with a statement and a `said_by` that name two people. It is now refused as `brought_words_credited_to_another_name` (`credits_another_name` in `brought.py`), and the live check counts that reason.
+  - Evidence: `test_a_persons_words_are_not_credited_to_another_person_of_the_thread`, `test_a_name_inside_a_longer_name_or_on_another_platform_is_another_person`. Six parts of the rule were undone one at a time. Every one makes a test fail.
+  - Two review rounds of this fix in a subagent. The first version guessed names from the text, and refused true memories: it now compares only the ids Juniper gave. A name that begins a longer name, and one handle on two platforms, are told apart.
+  - The cost, not measured on real memories because no thread exists yet: a true memory is lost when it names only the other person ("someone answered reddit:fig_tree that ..."), or shortens its own speaker's name beside them.
+
 ### Fifth round: Orion's second review, and an independent review of these fixes
 
-Orion approved "more cleanly than last round". Live still waits for one real thread that gives one real `someone_said` memory.
+Orion approves this, with the switch off. Live still waits for one real thread that gives one real `someone_said` memory.
 
 - **The parts still had the role "system" in the history.** No model got them as a system message: the history is text in the prompt, under "Other people's words, brought by Juniper". The role itself is now `brought` (`TurnWindowMessageV1`), and only the role marks them, never the text.
 - **Hub learned too late that the governor is old.** The governor's `/health` now says `carried_words: true`. Hub shows the button, and takes a message with parts, only while it does. No answer counts as no.

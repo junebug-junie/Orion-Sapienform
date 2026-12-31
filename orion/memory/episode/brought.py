@@ -27,6 +27,7 @@ import unicodedata
 from typing import Iterable, Sequence
 
 from orion.reference_library.lexical import _STOPWORDS
+from orion.schemas.carried import PLATFORMS
 
 HER_VOICES = ("juniper_said", "worked_out_together")
 QUESTION = "question"
@@ -94,6 +95,34 @@ def _names_somebody(plain: str, speakers: Iterable[str]) -> bool:
         content_words(h) and re.search(rf"(?<!\w){re.escape(h)}(?!\w)", plain) for h in handles)
 
 
+def _plain(text: str) -> str:
+    folded = unicodedata.normalize("NFKC", text).casefold().replace(chr(0x2019), "'").replace("\\", "")
+    return " ".join(folded.split())
+
+
+def _name(form: str) -> re.Pattern[str]:
+    return re.compile(rf"(?<![\w-]){re.escape(_plain(form))}(?![\w-])")
+
+
+def credits_another_name(statement: str, *, rests_on: Iterable[str], speakers: Iterable[str]) -> bool:
+    """A memory of one person's brought words names another person of the same episode, and not that one. ``rests_on``: whose words it
+    quotes. ``speakers``: whom the episode's parts are from. Both as ``<platform>:<handle>``; a part she did not name has no such id, and
+    a memory of it is not judged.
+
+    Another person counts only by the id she gave (or u/handle), because a bare name can be a word of the text. So "Mia said" over
+    Bob's words passes. A true memory that names only the other one, or shortens its own speaker's name beside them, is refused."""
+    own = {s for s in rests_on if s.partition(":")[0] in PLATFORMS}
+    everyone = own | {s for s in speakers if s.partition(":")[0] in PLATFORMS}
+    forms = [(form, s) for s in everyone for form in (s, *([f"u/{s[7:]}"] if s.startswith("reddit:") else []))]
+    plain, found = _plain(statement), set()
+    # The longest first, and each taken out: "in_person:Mia" does not stand in "in_person:Mia Smith".
+    for form, speaker in sorted(forms, key=lambda f: -len(f[0])):
+        plain, times = _name(form).subn(" ", plain)
+        if times:
+            found.add(speaker)
+    return bool(own and found) and not found & own and not any(_name(s.partition(":")[2]).search(plain) for s in own)
+
+
 def puts_their_words_in_her_mouth(
     statement: str, *, voice: str, her_prompts: Sequence[str], parts: Sequence[str], reply_quotes: Sequence[str] = (),
     replies: Sequence[str] = (), speakers: Iterable[str] = (),
@@ -128,4 +157,4 @@ def puts_their_words_in_her_mouth(
     return not _enough_of(words, support)
 
 
-__all__ = ["HER_VOICES", "MIN_HERS", "QUESTION", "SHORT_STATEMENT_WORDS", "content_words", "puts_their_words_in_her_mouth"]
+__all__ = ["HER_VOICES", "MIN_HERS", "QUESTION", "SHORT_STATEMENT_WORDS", "content_words", "credits_another_name", "puts_their_words_in_her_mouth"]

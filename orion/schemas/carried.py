@@ -30,8 +30,8 @@ CARRIED_HISTORY_MAX_CHARS = 6_000
 # And of all earlier messages together, newest first.
 CARRIED_WINDOW_MAX_CHARS = 18_000
 
-_PLATFORMS = ("reddit", "discord", "email", "text", "in_person", "other")
-_SPEAKER = re.compile(rf"(?:{'|'.join(_PLATFORMS)}):\S(?:.{{0,{MAX_HANDLE_CHARS - 1}}})")
+PLATFORMS = ("reddit", "discord", "email", "text", "in_person", "other")
+_SPEAKER = re.compile(rf"(?:{'|'.join(PLATFORMS)}):\S(?:.{{0,{MAX_HANDLE_CHARS - 1}}})")
 _HOW = {
     "own": "their exact words",
     "summary": "a summary, not their exact words",
@@ -97,7 +97,7 @@ def carried_from_page(payload: Any, *, own_words: str) -> Optional[CarriedBundle
             raise ValueError(f"Person {n} has no words yet. Add them, or take that person out.")
         platform = str(item.get("platform") or "other")
         words = str(item.get("words") or "not_said")
-        if platform not in _PLATFORMS or words not in _HOW:
+        if platform not in PLATFORMS or words not in _HOW:
             raise ValueError("The page and Hub do not agree on the choices. Reload the page.")
         handle = _handle(item.get("handle"), platform)
         if len(handle) > MAX_HANDLE_CHARS:
@@ -249,5 +249,5 @@ def carried_block(bundle: Optional[CarriedBundleV1], *, max_chars: Optional[int]
 
 
 __all__ = ["BROUGHT_ROLE", "BROUGHT_UNKNOWN", "CARRIED_HISTORY_MAX_CHARS", "CARRIED_INTRO", "CARRIED_KEY", "CARRIED_WINDOW_MAX_CHARS", "CarriedBundleV1", "CarriedPartV1", "MAX_HANDLE_CHARS", "MAX_PARTS",
-           "MAX_TEXT_CHARS", "PARTS_SQL", "REPLY_NOTE", "carried_block", "carried_from_page", "carried_of", "cut_history", "drop_last_message", "is_carried_line", "known_not_juniper", "noted_reply",
+           "MAX_TEXT_CHARS", "PARTS_SQL", "PLATFORMS", "REPLY_NOTE", "carried_block", "carried_from_page", "carried_of", "cut_history", "drop_last_message", "is_carried_line", "known_not_juniper", "noted_reply",
            "part_id", "part_label", "quoted_lines", "reply_note_sql", "without_parts"]

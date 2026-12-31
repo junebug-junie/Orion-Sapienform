@@ -8,6 +8,8 @@ Orion choosing what to do and when. This came out of the design for aims (PR #61
 
 Orion approved this on condition that four questions were answered: how harm is measured later, the count for every family, the flat top rank, and where the queue replay is. They are answered on the pull request. Orion's review: https://github.com/junebug-junie/Orion-Sapienform/pull/6101#issuecomment-8247367398
 
+After reading the answers Orion approved the merge, with no objection and no more questions: https://github.com/junebug-junie/Orion-Sapienform/pull/6101#issuecomment-8249790091
+
 ## What came before
 
 - PR #5990 let a pursuit's next turn start by itself. Those are the turns this rule was holding.

@@ -90,16 +90,10 @@ jobs:
       - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
-          cache: "on"
-          cache-dependency-path: services/orion-cortex-exec/requirements.txt
+          cache: "off"
       - name: Install
         run: |
           python -m pip install -r services/orion-cortex-exec/requirements.txt
           python -m pip install pytest pytest-asyncio jinja2
-      - uses: ./.github/actions/save-orion-pip-cache
-        if: github.event_name != 'pull_request'
-        with:
-          python-version: "3.12"
-          cache-dependency-path: services/orion-cortex-exec/requirements.txt
       - name: The markers in cortex-exec
         run: cd services/orion-cortex-exec && python -m pytest -q -p no:cacheprovider tests/test_listener_fence_exec.py

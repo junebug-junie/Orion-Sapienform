@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.router import PlanRunner
+from app import router
 from orion.core.bus.bus_schemas import ServiceRef
 from orion.schemas.cortex.schemas import ExecutionPlan, ExecutionStep, PlanExecutionArgs, PlanExecutionRequest, StepExecutionResult
 from orion.schemas.listener import ListenerV1, juniper_alone
@@ -43,10 +43,10 @@ def run(monkeypatch, listener):
         seen["ctx"] = str(next(x for x in [*a, *k.values()] if isinstance(x, dict) and "raw_user_text" in x))
         return _result("llm_stance_react", {"LLMGatewayService": {"content": '{"imperative":"Stay present.","tone":"warm"}'}})
 
-    monkeypatch.setattr("app.router.prepare_brain_reply_context", brain)
-    monkeypatch.setattr("app.router.run_recall_step", recall)
-    monkeypatch.setattr("app.router.call_step_services", model)
-    monkeypatch.setattr("app.router.assemble_stance_grounding", AsyncMock(return_value=GroundingCapsuleV1(memory_digest=mark("grounding_capsule"))))
+    monkeypatch.setattr(router, "prepare_brain_reply_context", brain)
+    monkeypatch.setattr(router, "run_recall_step", recall)
+    monkeypatch.setattr(router, "call_step_services", model)
+    monkeypatch.setattr(router, "assemble_stance_grounding", AsyncMock(return_value=GroundingCapsuleV1(memory_digest=mark("grounding_capsule"))))
     plan = ExecutionPlan(
         verb_name="stance_react", label="stance_react", description="", category="x", priority="normal", interruptible=True,
         can_interrupt_others=False, timeout_ms=1000, max_recursion_depth=1, metadata={"mode": "brain"},
@@ -54,7 +54,7 @@ def run(monkeypatch, listener):
                              requires_memory=True)])
     ctx = {"mode": "brain", "raw_user_text": "how are you?", "mind_coloring": {"m": mark("mind_reading")},
            **({"listener": listener.model_dump(mode="json")} if listener else {})}
-    result = asyncio.run(PlanRunner().run_plan(
+    result = asyncio.run(router.PlanRunner().run_plan(
         bus=object(), source=ServiceRef(name="x", version="0", node="n"), correlation_id="c-1", ctx=ctx,
         req=PlanExecutionRequest(plan=plan, args=PlanExecutionArgs(request_id="r1", extra={"mode": "brain", "recall": {"enabled": True}}),
                                  context=ctx)))

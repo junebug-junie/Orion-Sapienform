@@ -1,0 +1,205 @@
+"""Other people's words in a chat message: from the page, through the real websocket and the real turn, to what is stored.
+
+Acceptance check 4 of docs/superpowers/specs/2026-12-30-someone-else-is-here-design.md. The model is a stand-in; every word is invented."""
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from orion.hub import turn_orchestrator
+from orion.schemas.carried import carried_of
+
+from test_durable_chat_delivery import _SCRIPTS, _one_set_of_modules  # noqa: F401 -- a fixture for every test here
+from test_quick_ack_socket import motor, small  # noqa: F401 -- fixtures
+from test_turn_lanes import _msg, _quiet, _until, hub, wh  # noqa: F401 -- hub is the fixture
+
+ASK = "What do you make of this?"
+PEAR, FIG = "Pears rot from the inside.", "Figs are better anyway."
+PAGE = {"parts": [{"platform": "reddit", "handle": "u/pear_fan", "words": "own", "text": PEAR},
+                  {"platform": "reddit", "handle": "", "words": "not_said", "text": FIG}]}
+STORED = {"carrier": "juniper", "parts": [
+    {"n": 1, "speaker": "reddit:pear_fan", "speaker_basis": "carrier_said", "words": "own", "text": PEAR},
+    {"n": 2, "speaker": "unknown", "speaker_basis": "none", "words": "not_said", "text": FIG}]}
+
+
+def test_a_thread_is_one_message_with_a_part_per_speaker_and_the_next_turn_still_sees_it(hub):  # noqa: F811
+    async def scenario(page, model):
+        page.send(_msg(ASK, carried=PAGE))
+        await _until(lambda: model.started == [ASK])       # her words alone are her message
+        assert page.frames[0]["carried_words"] is True
+        assert model.asked[ASK]["client_meta"]["carried"] == STORED
+        assert PEAR not in str(model.saw[ASK]), "this turn reads them once, from client_meta"
+        model.finish(ASK, "I like pears.")
+        await _until(lambda: page.closed() == [ASK])
+        page.send(_msg("and now?"))
+        await _until(lambda: model.started == [ASK, "and now?"])
+        saw = model.saw["and now?"]
+        at = next(i for i, m in enumerate(saw) if m["content"] == ASK)
+        assert saw[at]["role"] == "user" and set(saw[at]) == {"role", "content", "ts"}
+        assert saw[at + 1]["role"] == "system" and f"> {PEAR}" in saw[at + 1]["content"] and "not hers" in saw[at + 1]["content"]
+        assert saw[at + 2] == {**saw[at + 2], "role": "assistant", "content": "I like pears."}
+        assert "carried" not in model.asked["and now?"]["client_meta"]
+        model.finish("and now?", "ok")
+    hub(scenario)
+
+
+@pytest.mark.parametrize("change, says", [
+    (dict(mode="brain"), "Only a message to Orion"),
+    (dict(surface_context={"surface": "retro"}), "Only a message to Orion"),
+    (dict(carried={"parts": []}), "did not arrive whole"),
+    (dict(off=True), "switched off"),
+])
+def test_what_cannot_be_kept_is_refused_whole_and_said(hub, monkeypatch, change, says):  # noqa: F811
+    monkeypatch.setattr(wh.settings, "HUB_CARRIED_WORDS_ENABLED", not change.pop("off", False), raising=False)
+
+    async def scenario(page, model):
+        page.send(_msg(ASK, **{"carried": PAGE, **change}))
+        await _until(lambda: page.closed() == [ASK])
+        assert model.started == [] and [f["error"] for f in page.frames if says in str(f.get("error"))]
+        page.send(_msg("plain"))                           # the refused words are in nobody's conversation
+        await _until(lambda: model.started == ["plain"])
+        assert ASK not in str(model.saw["plain"])
+        model.finish("plain", "ok")
+    hub(scenario)
+
+
+def test_it_never_joins_a_running_turn_which_would_lose_the_words(hub, small, motor):  # noqa: F811
+    async def scenario(page, model):
+        page.send(_msg("one"))
+        await _until(lambda: model.started == ["one"])
+        page.send(_msg("plain"))
+        await _until(lambda: motor.asked)                  # an ordinary one is offered to the running turn
+        page.send(_msg(ASK, carried=PAGE))
+        await _quiet()
+        assert {r.message.text for r in motor.asked} == {"plain"}
+        model.finish("one", "ok")
+        await _until(lambda: "plain" in model.started)
+        model.finish("plain", "ok")
+        await _until(lambda: ASK in model.started)
+    hub(scenario)
+
+
+class _Stop(Exception):
+    pass
+
+
+def _turn(**kw):
+    return turn_orchestrator.execute_unified_turn(
+        bus=SimpleNamespace(redis=None), correlation_id="t-1", session_id="s-1", payload={"mode": "orion"},
+        utterance_origin="juniper", **kw)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retry", [False, True])
+async def test_only_her_own_words_are_heard_and_appraised_and_the_stance_reads_the_rest_apart(monkeypatch, retry):
+    seen: dict = {}
+
+    async def _appraise(**kw):
+        seen["appraised"] = kw["user_message"]
+        return None, {}
+
+    def _stance(**kw):
+        seen.update(kw)
+        raise _Stop
+
+    monkeypatch.setattr(turn_orchestrator, "_run_pre_turn_appraisal", _appraise)
+    monkeypatch.setattr(turn_orchestrator, "StanceReactRequestV1", _stance)
+    with pytest.raises(_Stop):
+        await _turn(user_message=f"You were cut short.\n{ASK}" if retry else ASK, stored_user_message=ASK if retry else None,
+                    client_meta={"carried": STORED},
+                    emit_observation_fn=lambda *, surface_text, source_id: seen.update(observed=surface_text))
+    assert seen["observed"] == seen["appraised"] == seen["user_message"] == seen["stance_inputs"]["user_message"] == ASK
+    assert f"> {PEAR}" in seen["stance_inputs"]["words_juniper_brought"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("carried", [True, False])
+async def test_the_motor_reads_them_beside_her_message_and_her_row_holds_hers(monkeypatch, carried):
+    """From the stance on, through the real request to the governor and the real row."""
+    from test_durable_chat_turn_patch1 import _FakeBus, _make_run
+    from orion.schemas.thought import ThoughtEventV1
+
+    asked, saved = [], []
+
+    async def _run(self, request, **_kw):
+        asked.append(request)
+        return _make_run("I like pears.")
+
+    async def _history(_bus, envelopes, **_kw):
+        saved.extend(envelopes)
+
+    async def _react(self, request, **_kw):
+        return SimpleNamespace(failure_reason=None, thought=ThoughtEventV1.model_validate(_THOUGHT))
+
+    monkeypatch.setattr(turn_orchestrator, "_run_pre_turn_appraisal", AsyncMock(return_value=(None, {})))
+    monkeypatch.setattr("scripts.thought_client.ThoughtClient.react", _react)
+    monkeypatch.setattr("scripts.harness_governor_client.HarnessGovernorClient.run", _run)
+    monkeypatch.setattr("scripts.chat_history.publish_chat_history", _history)
+    monkeypatch.setattr("scripts.chat_history.publish_chat_turn", AsyncMock())
+    meta = {"carried": STORED} if carried else None
+    await turn_orchestrator.execute_unified_turn(
+        bus=_FakeBus(), correlation_id="8f138a84-9520-4abc-8def-0123456789ab", session_id="s-1", payload={"mode": "orion"}, utterance_origin="juniper",
+        user_message=ASK, client_meta=meta, emit_observation_fn=lambda **_kw: None)
+    [request], user = asked, saved[0].payload
+    user = user if isinstance(user, dict) else user.model_dump(mode="json")
+    if not carried:
+        assert request.user_message == ASK and request.heard_message is None and "carried" not in (user.get("client_meta") or {})
+        return
+    assert request.user_message.startswith(f"{ASK}\n\n") and f"> {PEAR}" in request.user_message
+    assert request.user_message.endswith("(End of the words she brought.)") and request.heard_message == ASK
+    assert user["content"] == ASK and user["client_meta"]["carried"] == STORED
+    assert (user["said"]["speaker"], user["said"]["door"]) == ("juniper", "hub"), "she sent it: the clocks count it"
+    assert "continued_from_cut_short" not in str(saved), "bringing words is not a retry"
+
+
+def test_the_http_fallback_keeps_them_too_and_refuses_a_third_party(monkeypatch):
+    import scripts.api_routes as api_routes
+    import scripts.main as hub_main
+
+    for name in ("ORION_UNIFIED_TURN_ENABLED", "ORION_HARNESS_GOVERNOR_ENABLED", "HUB_CARRIED_WORDS_ENABLED"):
+        monkeypatch.setattr(api_routes.settings, name, True, raising=False)
+    monkeypatch.setattr(hub_main, "bus", SimpleNamespace(enabled=True), raising=False)
+    for name in ("harness_step_relay", "rpc_bus"):
+        monkeypatch.setattr(hub_main, name, None, raising=False)
+    turn = AsyncMock(return_value=[{"type": "final", "correlation_id": "c", "llm_response": "ok", "finalize_ran": True}])
+    monkeypatch.setattr(turn_orchestrator, "execute_unified_turn", turn)
+
+    def ask(**kw):
+        payload = {"mode": "orion", "messages": [{"role": "user", "content": ASK}], "carried": PAGE, **kw}
+        return asyncio.run(api_routes.handle_chat_request(object(), payload, "s-1", no_write=True))
+
+    ask()
+    assert turn.await_args.kwargs["client_meta"] == {"carried": STORED} and turn.await_args.kwargs["user_message"] == ASK
+    ask(carried=None)
+    assert turn.await_args.kwargs["client_meta"] is None
+    turn.reset_mock()
+    monkeypatch.setattr(api_routes, "is_third_party_room", lambda _p: True)
+    assert "Only a message to Orion" in ask()["error"] and "Only a message to Orion" in ask(mode="brain")["error"]
+    turn.assert_not_awaited()
+
+
+def test_a_saved_message_comes_back_with_its_parts_beside_it():
+    rows = [{"prompt": ASK, "response": "ok", "created_at": "2026-12-31T09:00:00+00:00", "carried": STORED, "correlation_id": "c"},
+            {"prompt": "hi", "response": "hey", "created_at": "2026-12-31T09:01:00+00:00", "carried": None,
+             "session_id": "11111111-1111-4111-8111-111111111111"}]
+    history = _SCRIPTS["scripts.chat_history_rehydrate"].rows_to_history_messages(rows, max_turns=10)
+    assert [carried_of(m) is not None for m in history] == [True, False, False, False] and history[0]["content"] == ASK
+    build = _SCRIPTS["scripts.cortex_request_builder"].build_continuity_messages
+    assert [m["role"] for m in build(history=history, latest_user_prompt="", keep_timestamps=True)] == [
+        "user", "system", "assistant", "user", "assistant"]
+    # The older chat path takes role and content alone, and no system line in the middle.
+    assert [m["role"] for m in build(history=history, latest_user_prompt="")] == ["user", "assistant", "user", "assistant"]
+    other = _SCRIPTS["scripts.chat_history_rehydrate"].blend_other_chats(
+        [], [{**rows[0], "session_id": "22222222-2222-4222-8222-222222222222"}], session_id="s", max_turns=5)
+    [_hers, theirs, _reply] = build(history=other, latest_user_prompt="", keep_timestamps=True)
+    assert theirs["other_chat"] is True and PEAR in theirs["content"]
+
+
+_THOUGHT = dict(event_id="th-1", correlation_id="t-1", session_id="s-1", created_at="2026-12-31T09:00:00+00:00",
+                imperative="Say what you think.", tone="plain", strain_refs=[], evidence_refs=[], disposition="proceed",
+                disposition_reasons=[], boundary_register=False, stance_harness_slice={
+                    "task_mode": "direct_response", "conversation_frame": "mixed", "answer_strategy": "direct",
+                    "response_priorities": [], "response_hazards": []})

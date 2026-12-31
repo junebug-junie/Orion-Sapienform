@@ -19,7 +19,6 @@ from __future__ import annotations
 import json
 from typing import Any, Optional, Sequence
 
-from orion.schemas.carried import carried_block, carried_of
 from orion.schemas.said import SPEAKER_ORION, words_are_junipers
 
 AITOWN_TAG = "aitown"
@@ -31,7 +30,6 @@ SAID_COL = "(SELECT ARRAY[r ->> 'speaker', r ->> 'speaker_basis', r ->> 'door'] 
 SOMEONE_LABEL = "Someone (not known to be Juniper)"
 TO_THEM_LABEL = "Orion (to them)"
 _SOMEONE_KEY = "someone_said"
-CARRIED_MAX_CHARS = 2_000
 
 
 def said_row(prompt: Any, client_meta: Any, said: Optional[Sequence[Optional[str]]]) -> tuple[Any, Any]:
@@ -87,12 +85,6 @@ def chat_source_platform(client_meta: Any) -> tuple[Optional[str], Optional[str]
     return platform, participant_name
 
 
-def _brought(client_meta: Any) -> str:
-    """Other people's words Juniper brought with the message, on lines of their own after hers. Empty for every other row."""
-    block = carried_block(carried_of(client_meta), max_chars=CARRIED_MAX_CHARS)
-    return f"{block}\n" if block else ""
-
-
 def render_labeled_chat_text(prompt: str, response: str, client_meta: Any) -> str:
     """"User: {prompt}\\nOrion: {response}" style, used by sql_adapter.py and
     sql_timeline.py's three chat-branch functions."""
@@ -102,7 +94,7 @@ def render_labeled_chat_text(prompt: str, response: str, client_meta: Any) -> st
         return f"{AITOWN_MARKER} {who}: {prompt}\nOrion (in ai-town): {response}".strip()
     if is_someones(client_meta):
         return _someones_text(prompt, response)
-    return f"User: {prompt}\n{_brought(client_meta)}Orion: {response}".strip()
+    return f"User: {prompt}\nOrion: {response}".strip()
 
 
 def render_quoted_chat_text(prompt: str, response: str, client_meta: Any) -> str:
@@ -115,7 +107,7 @@ def render_quoted_chat_text(prompt: str, response: str, client_meta: Any) -> str
         return f'{AITOWN_MARKER} {who}: "{prompt}"\nOrion (in ai-town): "{response}"'.strip()
     if is_someones(client_meta):
         return _someones_text(prompt, response)
-    return f'ExactUserText: "{prompt}"\n{_brought(client_meta)}OrionResponse: "{response}"'.strip()
+    return f'ExactUserText: "{prompt}"\nOrionResponse: "{response}"'.strip()
 
 
 def chat_source_tags(client_meta: Any, base_tags: list[str]) -> list[str]:

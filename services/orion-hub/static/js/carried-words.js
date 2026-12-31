@@ -15,7 +15,7 @@
     ['text', 'Text message'], ['in_person', 'In person'],
   ];
   const HOW = [
-    ['not_said', "I'm not sure these are their exact words"], ['own', 'These are their exact words'], ['summary', 'This is a summary'],
+    ['not_said', 'Not sure if exact'], ['own', 'Their exact words'], ['summary', 'A summary'],
   ];
   const HOW_SHORT = { own: 'their exact words', summary: 'a summary', not_said: 'not sure if exact' };
 

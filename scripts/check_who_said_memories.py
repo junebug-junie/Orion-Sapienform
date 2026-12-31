@@ -126,12 +126,13 @@ FROM cognition_traces WHERE verb = 'orion_response_repair' AND NOT coalesce(reca
 
 
 def judge(counts: dict[str, int]) -> tuple[int, str]:
-    numbers = (f"checked {counts['checked']}, wrong {counts['wrong']}, resting on words she brought {counts['wrong_part']}, "
-               f"messages that brought words {counts['brought']} ({counts['parts']} parts), "
+    numbers = (f"checked {counts['checked']}, wrong {counts['wrong']}, "
                f"quoted ids without exactly one row {counts['not_one_row']}, "
                f"chat messages with no speaker {counts['no_speaker']}, "
                f"messages from somebody else {counts['somebody_else']}, memories kept as someone said {counts['kept']}, "
-               f"refused over who spoke {counts['refused']}, lost for the missing column {counts['lost']}")
+               f"refused over who spoke {counts['refused']}, lost for the missing column {counts['lost']}, "
+               f"messages that brought words {counts['brought']} ({counts['parts']} parts), "
+               f"memories in her voice resting on words she brought {counts['wrong_part']}")
     if counts["wrong"] or counts["wrong_part"] or counts["not_one_row"] or counts["no_speaker"] or counts["lost"]:
         return FAILED, f"FAILED: {numbers}"
     if not counts["somebody_else"] and not counts["brought"]:

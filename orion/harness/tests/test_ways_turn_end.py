@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
@@ -212,6 +213,28 @@ async def test_a_chat_start_offer_is_recorded_when_the_motor_starts(wiki, chat_s
 
     assert seen == [["offered"]]
     assert _pr_way_events(wiki) == ["offered", "could_not_answer"]
+
+
+@pytest.mark.asyncio
+async def test_a_chat_start_reminder_does_not_hold_every_other_turn(wiki, chat_start_way, monkeypatch):
+    """It reads the marks from the database, which can take up to 15 seconds."""
+    from orion.dig.wiki import load_map_index
+
+    threads: list[threading.Thread] = []
+
+    def load(*args, **kwargs):
+        threads.append(threading.current_thread())
+        return load_map_index(*args, **kwargs)
+
+    monkeypatch.setattr("orion.dig.wiki.load_map_index", load)
+
+    async def motor(**_kwargs):
+        yield {"type": "final", "llm_response": "Hello."}
+
+    await _run(motor, **chat_start_way)
+
+    assert _pr_way_events(wiki) == ["offered", "unanswered"]  # the offer came back from the thread
+    assert threads and threads[0] is not threading.main_thread()
 
 
 @pytest.mark.asyncio

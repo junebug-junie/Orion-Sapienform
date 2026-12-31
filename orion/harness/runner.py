@@ -659,7 +659,9 @@ class HarnessRunner:
                     attachments=governor_attachments,
                     last_turn_refs=await read_last_turn_refs(self.bus, session_id=refs_session),
                 )
-                map_reminder_block = build_chat_start_reminder(
+                # In a thread: it reads the marks from the database, and every other turn waits on this loop.
+                map_reminder_block = await asyncio.to_thread(
+                    build_chat_start_reminder,
                     refs=chat_refs,
                     turn_id=str(request.correlation_id or ""),
                     held_offers=held_way_offers,
@@ -670,7 +672,7 @@ class HarnessRunner:
         if map_reminder_block is None and wonder_binding is None:
             try:
                 from orion.ways.sitting import build_sitting_offer
-                # In a thread: it reads the marks from the database, and every other turn waits on this loop.
+                # In a thread, for the same reason.
                 sitting_offer = await asyncio.to_thread(
                     build_sitting_offer, Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "wiki",
                     workflow=turn_workflow_label(request), turn_id=str(request.correlation_id or ""),

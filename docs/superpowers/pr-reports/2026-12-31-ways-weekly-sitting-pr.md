@@ -121,8 +121,8 @@ Nothing was built or restarted. `docker compose config` for `orion-durable-runs`
   - Fix: the question is given back only when nobody answered since.
   - Evidence: `test_an_answer_from_another_turn_outlives_the_offered_turn_that_was_cut_off`
 - Finding: building the line read the database on the governor's main loop, so every other turn waited, up to 15 seconds.
-  - Fix: it runs in a thread.
-  - Evidence: the real-command test checks the thread. The reminder at the start of a chat has the same weakness, older than this change. It is not fixed here.
+  - Fix: it runs in a thread. The reminder at the start of a chat had the same weakness, older than this change, and now runs in a thread too.
+  - Evidence: the real-command test checks the thread, and `test_a_chat_start_reminder_does_not_hold_every_other_turn` checks it for the chat reminder. That test fails on the old code.
 - Finding: three parts could break with every test green.
   - Fix: a test runs the real command inside a turn, on real pages.
   - Evidence: `test_orions_own_command_in_a_turn_that_is_cut_off_is_still_the_answer`

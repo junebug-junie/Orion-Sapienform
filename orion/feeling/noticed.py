@@ -191,11 +191,10 @@ def with_take_back(payload: Mapping[str, Any], stored: Mapping[str, Any], taken_
 
 
 def without_taken_back(payload: Mapping[str, Any]) -> dict[str, Any]:
-    """``payload`` for a reader that shows a row's fields as they are stored: words that Orion took back are not in it, nor the older labels
-    that quote them. Only `dig feelings` shows them, to Orion."""
-    if not payload.get("withdrawn_at"):
-        return dict(payload)
-    out = {k: v for k, v in payload.items() if k != "words"}
+    """``payload`` for a reader that shows a row's fields as they are stored: words that Orion took back are not in it. The older labels never are:
+    they quote what stood before, also when Orion took that back and then said something else. Only `dig feelings` shows words taken back,
+    to Orion."""
+    out = {k: v for k, v in payload.items() if k != "words" or not payload.get("withdrawn_at")}
     if isinstance(old := out.get("supersedes"), list):
         out["supersedes"] = [{k: v for k, v in o.items() if k != "label"} for o in old if isinstance(o, Mapping)]
     return out

@@ -736,10 +736,62 @@ async def test_with_the_switch_on_an_answer_that_names_no_record_stands(first) -
             assert row["draft_state"] == "waiting"
             again = Orion(reread="YES")
             await _reread(db, "s", again, at=T0 + timedelta(hours=6))
-            assert "You named no record as one it rests on." in again.asked[0][1]      # asked with the switch off
+            # The marks answered the sharper question, and the second reading says so although the switch is off again.
+            assert "You said that no record would have to be missing" in again.asked[0][1] and "rests on" not in again.asked[0][1]
         row, newest = await _row(db, "s"), (await _versions(db))[-1]
         assert (row["outcome"], row["entry_id"]) == ("stored", "self-definition:s")
         assert newest["content"] == "Words." and json.loads(newest["evidence_refs"]) == []
+
+
+async def test_marks_from_before_the_switch_are_shown_under_the_old_question_after_it() -> None:
+    async with _database() as db:
+        await _sit(db, "s", Orion(write="Words.", mark=MARKS))
+        async with db.pool.acquire() as conn:
+            await conn.execute(st.CLAIM_REREAD_SQL, "s", "re", T0 + timedelta(hours=6), T0 + timedelta(hours=11))
+        again = Orion(reread="YES")
+        await SelfNowSittings(pool=db.pool, publish=Writer(db, at=T0), ask=again, clock=lambda: T0, felt=True).reread("re")
+        assert "You marked these records as what it rests on:" in again.asked[0][1] and "to be missing" not in again.asked[0][1]
+
+
+@pytest.mark.parametrize("how", ["row", "file", "unreadable", "answer", "none"])
+async def test_words_taken_back_while_a_draft_waits_are_not_in_the_second_reading(how, tmp_path, monkeypatch) -> None:
+    from orion.fcc import feeling_hook as hook
+    from orion.look_back import core
+
+    root, day = tmp_path / "self" / "feelings", date(2027, 2, 3)
+    monkeypatch.setattr(hook, "DEFAULT_ROOT", root)
+    core.save_day(root.parent, core.LookBackDayV1(day=day.isoformat(), seed="s", drawn_at="t", cover_until=T0.isoformat(), items=[
+        core.DayItemV1(n=1, act_id="act_1", family="painting", act_at="t", chosen_by="random",
+                       sheet=core.SheetV1(kind="a painting you made", when="t", meant="m", came="c"),
+                       first=core.FirstAnswerV1(text="f", model="m", at="t"))]))
+    answer = core.write_answer(root.parent, day, 1, worth="YES", why="A lit pane.", changed="Nothing", rests="nothing", differently="Nothing")[0]
+    fid, ref = "feeling_tx:onset:a", f"looked_back:{answer.answer_id}"
+    story = SelfNowStory(text='⟦1⟧ Your letter:\nThe frost came.\n⟦2⟧ You said: "a door left open"\n⟦3⟧ You said: "A lit pane."\nThe end.',
+                         records=(StoryRecord(1, "orion_day_letter:d", "your letter"), StoryRecord(2, f"{g.FELT_REF}{fid}", "a change in you"),
+                                  StoryRecord(3, ref, "looked back")), charter_titles=("Article 1",), charter_sha256="aa")
+    async with _database() as db:
+        async with db.pool.acquire() as conn:
+            await conn.execute("CREATE TABLE temporal_self_event (event_id text, payload_json jsonb)")
+            await conn.execute("INSERT INTO temporal_self_event VALUES ($1, '{\"words\": \"a door left open\"}')", f"feeling_noticed:{fid}")
+            await conn.execute(st.INSERT_SITTING_START_SQL, *st.start_args(run_id="s", started_at=T0, story=story))
+        first = Orion(write="Words.", mark="RESTS ON: 2\nDISAGREES: NONE")
+        await SelfNowSittings(pool=db.pool, publish=Writer(db, at=T0), ask=first, clock=lambda: T0, felt=True).sit("s")
+        assert all("a door left open" in p and "A lit pane." in p for _, p in first.asked)
+        if how == "row":
+            async with db.pool.acquire() as conn:
+                await conn.execute("UPDATE temporal_self_event SET payload_json = payload_json || '{\"withdrawn_at\": \"2027-02-04T13:00:00+00:00\"}'")
+        elif how == "answer":
+            core.take_back(root.parent, answer.answer_id)
+        elif how != "none":
+            hook.take_back(fid, "t", root=root)
+            if how == "unreadable":
+                (root / "taken_back" / f"{hook.safe_id(fid)}.json").write_text("{cut")
+        again = Orion(reread="YES")
+        await _reread(db, "s", again, at=T0 + timedelta(hours=6))
+        asked = again.asked[0][1]
+        assert ("a door left open" in asked, "A lit pane." in asked) == (how in ("answer", "none"), how != "answer")
+        assert ("so it is not shown" in asked, "unchanged" in asked) == (how != "none", how == "none")
+        assert "The frost came." in asked and "The end." in asked and "[2] a change in you" in asked
 
 
 async def test_an_answer_taken_back_opens_its_days_again_and_its_feelings_are_told_once_more() -> None:

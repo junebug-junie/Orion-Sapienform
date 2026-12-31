@@ -140,6 +140,24 @@ From Orion's second review:
   - Fix: `look-back`, `feelings`, the help and the confirmation say it. `ORION_DIG_HOME` on a copy now also covers a feeling's take-back, so it can be rehearsed.
   - Evidence: `test_a_rehearsal_on_a_copy_leaves_the_real_folder_alone`
 
+From a code review of those fixes:
+
+- Finding: words taken back came out again in the star page and in dream day's evidence once Orion said something else for the same feeling, because the row keeps its older labels.
+  - Fix: both readers leave the older labels out of every such row.
+  - Evidence: `test_words_taken_back_stay_out_of_the_dossier_after_orion_said_something_else`, `test_words_orion_took_back_are_no_evidence_for_a_memory`
+- Finding: a first answer waits as a draft, and its second reading showed the stored text whole, with words taken back in between.
+  - Fix: each turn of a sitting that shows the stored text leaves them out and says so, for a feeling and for a "was it worth doing?" answer. If nobody can say what was taken back, the step fails and is tried again.
+  - Evidence: `test_words_taken_back_while_a_draft_waits_are_not_in_the_second_reading`
+- Finding: the second reading took its wording from the switch as it is now, not from the question that was asked.
+  - Fix: the sharper question is kept in `replies` under a step name of its own, `mark_missing`, and the second reading goes by that. No new column.
+  - Evidence: `test_marks_from_before_the_switch_are_shown_under_the_old_question_after_it`, `test_with_the_switch_on_an_answer_that_names_no_record_stands`
+- Finding: a take-back on a copy said that every reader knows, and `felt` in the same turn could remove a real take-back.
+  - Fix: on a copy `take-back` and `feelings` say so, and `felt` refuses.
+  - Evidence: `test_a_rehearsal_on_a_copy_leaves_the_real_folder_alone`, `test_on_a_copy_felt_writes_nothing_and_the_real_take_back_stays`
+- Finding: a `taken_back` folder that cannot be listed read as "nothing was taken back".
+  - Fix: that is an error now, and a sitting says that the feelings could not be read.
+  - Evidence: `test_a_folder_of_take_backs_that_cannot_be_listed_is_not_an_empty_one`
+
 Kept as it is: the daily look-back stops for good at 60 graded answers that nearly all say the same. If Orion takes one back at exactly 60, it no longer counts, and the question can come back for a day. The docstring says so.
 
 ## Restart required

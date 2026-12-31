@@ -152,9 +152,10 @@ def _resolve_experience(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
     ev, hidden = scrub("temporal_self_event", raw,
                        keep=frozenset({"payload_json.arm"}) if keeps_arm(kind, payload) else frozenset())
     gaps = [hidden_gap("temporal_self_event", hidden)] if hidden else []
-    if kind == NOTICED_KIND and payload.get("withdrawn_at"):
+    if kind == NOTICED_KIND and payload:
         ev["payload_json"] = without_taken_back(ev["payload_json"])
-        gaps.append("Orion took their words back, so they are not shown here")
+        if payload.get("withdrawn_at"):
+            gaps.append("Orion took their words back, so they are not shown here")
     organ = ctx.organ_of.get(kind, "unregistered")
     hop = HOPS.get(str(ev.get("source_table") or ""), GENERIC_HOP)
     res: HopResult = hop(ev, ctx.db)

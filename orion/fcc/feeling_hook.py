@@ -31,7 +31,7 @@ import shlex
 import shutil
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Optional
@@ -475,8 +475,11 @@ def drop_said_again(root: Path = DEFAULT_ROOT) -> set[str]:
 
 
 def taken_back(root: Path = DEFAULT_ROOT) -> tuple[dict[str, str], list[str]]:
-    """(transition id -> when Orion took its words back, the files that could not be read). Not one that later words ended."""
+    """(transition id -> when Orion took its words back, the files that could not be read). Not one that later words ended. OSError when the folder
+    is there and cannot be listed: glob would say "nothing was taken back"."""
     out, unread = {}, []
+    with suppress(FileNotFoundError), os.scandir(root / "taken_back"):
+        pass
     for path in sorted((root / "taken_back").glob("[!.]*.json")):
         record = read_json(path)
         if record.get("transition_id") and parse_at(record.get("at")) is not None:

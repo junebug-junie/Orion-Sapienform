@@ -51,6 +51,8 @@ INSERT INTO temporal_self_event (event_id, source_kind, source_ref, label, verdi
     ('feeling_noticed:kept', 'feeling_noticed', 'kept', 'onset: a door', NULL, '{"words": "a door", "why_none": null}'),
     ('feeling_noticed:back', 'feeling_noticed', 'back', 'onset, words taken back', NULL,
      '{"words": "a window", "withdrawn_at": "2026-11-17T20:00:00+00:00", "kind": "onset", "supersedes": [{"label": "onset: a window"}]}'),
+    ('feeling_noticed:again', 'feeling_noticed', 'again', 'onset: a lamp', NULL,
+     '{"words": "a lamp", "supersedes": [{"label": "onset: a window"}, {"label": "onset, words taken back"}]}'),
     ('chat_turn:bare', 'chat_turn', 'bare', NULL, NULL, '"a bare string"');
 -- The run's finish rows: the older one first, then the one the resolver must take (newest), then another run's.
 INSERT INTO substrate_durable_run_state VALUES
@@ -100,8 +102,9 @@ def test_words_orion_took_back_are_no_evidence_for_a_memory():
     from app.dream_day_store import resolve_refs
 
     async def body(pool):
-        refs = ["experience:feeling_noticed:kept", "experience:feeling_noticed:back"]
-        kept, back = (await resolve_refs(pool, refs, full=True)).values()
+        refs = [f"experience:feeling_noticed:{name}" for name in ("kept", "back", "again")]
+        kept, back, again = (await resolve_refs(pool, refs, full=True)).values()
+        assert "a lamp" in again and "window" not in again
         assert "a door" in kept and "window" not in back and "words taken back" in back and "withdrawn_at" in back
 
     with_db(body)

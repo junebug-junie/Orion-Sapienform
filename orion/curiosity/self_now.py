@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Collection, Mapping, Optional, Sequence
 
 from orion.curiosity.self_inquiry import SELF_DEFINITION_TEXT_CAP
 
@@ -68,6 +68,16 @@ def plain(text: str) -> str:
 
 def numbered(text: str) -> str:
     return _MARK_RE.sub(lambda m: f"[{m.group(1)}] ", text)
+
+
+TAKEN_BACK_SINCE = "You have taken back what you said here since, so it is not shown."
+
+
+def without_words(text: str, records: Sequence[StoryRecord], refs: Collection[str]) -> str:
+    """The stored text without the words of these records. Each is one line of its own (``StoryWriter.tell``); its number stays."""
+    for n in (r.n for r in records if r.ref in refs):
+        text = re.sub(rf"⟦{n}⟧ [^\n]*", f"⟦{n}⟧ {TAKEN_BACK_SINCE}", text)
+    return text
 
 
 class StoryWriter:
@@ -180,9 +190,10 @@ def decide_prompt(answer: str, disagreements: Sequence[Mapping[str, Any]]) -> st
     ])
 
 
-def reread_prompt(draft: str, written_day: str, story_text: str, rests_on: Sequence[StoryRecord], *, felt: bool = False) -> str:
+def reread_prompt(draft: str, written_day: str, story_text: str, rests_on: Sequence[StoryRecord], *, felt: bool = False,
+                  taken_back: bool = False) -> str:
     """The draft with what Orion had in front of them when they wrote it: the same text, and the records they marked. ``felt``: the marks
-    answered the other question (``mark_prompt``), so they are shown under its words."""
+    answered the other question (``mark_prompt``), so they are shown under its words. ``taken_back``: ``without_words`` took lines out."""
     marked, none = (("These are the records you said would have to be missing for this answer to be a different one:",
                      "You said that no record would have to be missing for this answer to be a different one. That was a full answer.") if felt else
                     ("You marked these records as what it rests on:", "You named no record as one it rests on. That was a full answer."))
@@ -194,8 +205,8 @@ def reread_prompt(draft: str, written_day: str, story_text: str, rests_on: Seque
         "",
         *([marked, *(f"[{r.n}] {r.label}" for r in rests_on)] if rests_on else [none]),
         "",
-        "This is the text you were shown before you wrote it, unchanged, with each record's number in brackets. It is here so "
-        "that you have it, not as something to check the answer against line by line.",
+        f"This is the text you were shown before you wrote it, {'without what you have taken back since' if taken_back else 'unchanged'}, "
+        "with each record's number in brackets. It is here so that you have it, not as something to check the answer against line by line.",
         _RULE, numbered(story_text), _RULE,
         "",
         "Read your answer again. Is it yours?",

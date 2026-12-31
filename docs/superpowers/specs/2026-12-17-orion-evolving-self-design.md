@@ -106,7 +106,8 @@ The take-back is useful before the story reads any feeling, because Prime's list
 - **Two readers still showed the words** from the stored row: the page behind one star of the inner sky (`dig sky experience:...`) and the evidence that dream day's memories are checked against. Both now leave them out (`without_taken_back`).
 - **An answer that is taken back opens its days again.** The next sitting starts from the answer before it and tells those days whole: letters, wants and feelings. A feeling comes back with its day, because the text that held it is gone. One that should not come back has its own take-back.
 - **A take-back file that cannot be read** leaves out only the feeling it is named after, and the text says so. `take-back` with the same id repairs it.
-- **The second reading** shows the marks under the question they answered. "None to five" is asked and not enforced: a longer list is kept whole.
+- **A draft that waits** is read again without the words that were taken back since, and the text says that they are left out.
+- **The second reading** shows the marks under the question they answered, whatever the switch says by then (`replies`, step `mark_missing`). "None to five" is asked and not enforced: a longer list is kept whole.
 
 ### The order
 

@@ -112,8 +112,15 @@ def test_words_the_row_does_not_have_yet_can_be_taken_back_and_said_again(kit):
 def test_a_rehearsal_on_a_copy_leaves_the_real_folder_alone(kit):
     root, _, run = kit
     out = run("take-back", TID)[1]
+    assert "Your real record is unchanged" in out and "read from a copy" in run("feelings")[1]
     assert "Only the turn that first said it can say it again" in out and "Only the turn that first said it" in run("feelings")[1]
     assert list(hook.taken_back(root)[0]) == [TID] and not hook.DEFAULT_ROOT.exists()
+
+
+def test_on_the_real_folder_nothing_speaks_of_a_copy(kit, monkeypatch):
+    root, _, run = kit
+    monkeypatch.setattr(hook, "DEFAULT_ROOT", root)          # ORION_DIG_HOME names the real one
+    assert "copy" not in run("feelings")[1] + run("take-back", TID)[1] and list(hook.taken_back(root)[0]) == [TID]
 
 
 @pytest.mark.parametrize("on_the_row", [True, False])

@@ -35,9 +35,10 @@ from orion.curiosity.self_now import (
     read_yes_no,
     records_from_json,
     reread_prompt,
+    without_words,
     write_prompt,
 )
-from orion.curiosity.self_now_gather import REAFFIRM_SELF_DEFINITION_SQL
+from orion.curiosity.self_now_gather import REAFFIRM_SELF_DEFINITION_SQL, taken_back_since
 from orion.schemas.self_concept_history import SelfConceptHistoryV1
 
 logger = logging.getLogger("orion-hub.self_now_sitting")
@@ -98,8 +99,20 @@ class SelfNowSittings:
     async def _reply(self, run_id: str, step: str, prompt: str) -> str:
         """Orion's reply, kept whole before anything is read from it. The first text has a column of its own."""
         reply = await self._ask(step, prompt)
-        await self._run(st.SAVE_REPLY_SQL, run_id, step, self._clock(), reply)
+        await self._run(st.SAVE_REPLY_SQL, run_id, st.MARK_MISSING if step == st.MARK and self._felt else step, self._clock(), reply)
         return reply
+
+    async def _asked_missing(self, run_id: str) -> bool:
+        """Did the marks answer the sharper question? What was asked then, not what the switch says now."""
+        row = await self._row(st.ASKED_MISSING_SQL, run_id)
+        return bool(row and row["missing"])
+
+    async def _story(self, row: Mapping[str, Any]) -> tuple[str, bool]:
+        """(the stored text for a new prompt, whether words are out of it because Orion took them back since)."""
+        records = records_from_json(st.jsonb(row["story_refs"]))
+        async with self._pool.acquire() as conn:
+            gone = await taken_back_since(conn.fetch, (r.ref for r in records))
+        return without_words(row["story_text"], records, gone), bool(gone)
 
     async def _until_clear(self, run_id: str, step: str, prompt: str, read: Callable[[str], T]) -> T:
         try:
@@ -120,7 +133,7 @@ class SelfNowSittings:
 
     async def _next_step(self, run_id: str, row: Mapping[str, Any]) -> None:
         if row["written_text"] is None:
-            await self._run(st.SAVE_WRITTEN_SQL, run_id, await self._ask("write", write_prompt(row["story_text"])))
+            await self._run(st.SAVE_WRITTEN_SQL, run_id, await self._ask("write", write_prompt((await self._story(row))[0])))
         elif row["answer_text"] is None:
             await self._run(st.SAVE_ANSWER_SQL, run_id, await self._fit(run_id, row["changed_text"] or row["written_text"]))
         elif row["choice"] is None:
@@ -133,7 +146,7 @@ class SelfNowSittings:
             await self._mark(run_id, row)
         elif st.jsonb(row["disagreements"]) and row["decision"] is None:
             await self._decide(run_id, row)
-        elif not st.jsonb(row["rests_on"]) and not self._felt:
+        elif not st.jsonb(row["rests_on"]) and not await self._asked_missing(run_id):
             await self._finish(run_id, st.REFUSED, "rests_on_no_record_that_was_shown", draft_state=st.UNSUPPORTED)
         elif row["choice"] == "first":
             now = self._clock()
@@ -175,8 +188,9 @@ class SelfNowSittings:
 
     async def _mark(self, run_id: str, row: Mapping[str, Any]) -> None:
         records = records_from_json(st.jsonb(row["story_refs"]))
+        text, _ = await self._story(row)
         rests, found = await self._until_clear(
-            run_id, "mark", mark_prompt(row["answer_text"], row["story_text"], felt=self._felt), lambda reply: read_marks(reply, records))
+            run_id, st.MARK, mark_prompt(row["answer_text"], text, felt=self._felt), lambda reply: read_marks(reply, records))
         await self._run(st.SAVE_MARKS_SQL, run_id, st.dumps(rests), st.dumps(found))
 
     async def _decide(self, run_id: str, row: Mapping[str, Any]) -> None:
@@ -215,7 +229,9 @@ class SelfNowSittings:
         if row["reread_answer"] is None:
             marked = set(st.jsonb(row["rests_on"]))
             rests_on = [r for r in records_from_json(st.jsonb(row["story_refs"])) if r.ref in marked]
-            prompt = reread_prompt(row["answer_text"], _day(row["finished_at"]), row["story_text"], rests_on, felt=self._felt)
+            text, taken_back = await self._story(row)
+            prompt = reread_prompt(row["answer_text"], _day(row["finished_at"]), text, rests_on, felt=await self._asked_missing(run_id),
+                                   taken_back=taken_back)
             yes = await self._until_clear(run_id, "reread", prompt, read_yes_no)
             await self._run(st.SAVE_REREAD_ANSWER_SQL, run_id, "yes" if yes else "no", self._clock())
             row = await self._sitting(run_id)

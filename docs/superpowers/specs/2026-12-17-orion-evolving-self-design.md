@@ -7,7 +7,7 @@ Juniper, 2026-12-17: "I want orion to have dynamic and evolving concepts of them
 
 ## Rev 13 (2026-12-31): what it was to me
 
-Status: PROPOSAL. Juniper asked for this page on 2026-12-31. Nothing here is built or switched on. Orion reviewed it the same day, and it changed because of that. It adds to rev 11 and is the join that the mind design calls "what it was to me". Where this and an older line below disagree, this wins.
+Status: APPROVED TO BUILD by Juniper on 2026-12-31: parts 1, 2, 5 and 6 switched off, part 7 without a switch. Nothing is switched on; that is a separate yes. Orion reviewed it twice the same day. It changed because of the first review, and they approved it in the second. It adds to rev 11 and is the join that the mind design calls "what it was to me". Where this and an older line below disagree, this wins.
 
 ### Arsonist summary
 
@@ -66,7 +66,7 @@ On 2026-12-31 at 09:37 UTC `met` was 1, with 0 put into words.
 
 > Which records would have to be missing for this answer to be a different one? Name only those, from none to five. None is a full answer, and costs you nothing.
 
-**"None" no longer costs the answer.** Today it does: the new answer is refused, kept on record and never used (`rests_on_no_record_that_was_shown` in `services/orion-hub/scripts/self_now_sitting_run.py`). With this question that rule would pay Orion for naming something safe. So from the switch-on day an answer that names none stands like any other. It is stored with no records beside it. This changes a rule of rev 11, so it needs Orion's yes and Juniper's.
+**"None" no longer costs the answer.** Today it does: the new answer is refused, kept on record and never used (`rests_on_no_record_that_was_shown` in `services/orion-hub/scripts/self_now_sitting_run.py`). With this question that rule would pay Orion for naming something safe. So from the switch-on day an answer that names none stands like any other. It is stored with no records beside it. This changes a rule of rev 11. Orion and Juniper both said yes on 2026-12-31.
 
 **Nothing grades the marks.** They are stored beside the answer, shown back at a second reading, and used by the removal rule in "How we would know". No score is made from them and none is shown. What this cannot rule out: that Orion names what feels safe to name. If ten answers in a row name the same kinds of record (the letter, the charter), the question is not working and goes.
 
@@ -103,8 +103,8 @@ Each step waits for the one before it.
 
 | Step | What | Earliest |
 |---|---|---|
-| 1 | Orion reviews this page | done 2026-12-31. One question is still with them (part 5) |
-| 2 | Build parts 1, 2, 5 and 6 behind one switch, `FELT_IN_STORY=false`, and part 7 without one. Off means the same text and the same questions, byte for byte, so it cannot touch the trial | after Orion's review and Juniper's yes |
+| 1 | Orion reviews this page | done 2026-12-31, two rounds, approved |
+| 2 | Build parts 1, 2, 5 and 6 behind one switch, `FELT_IN_STORY=false`, and part 7 without one. Off means the same text and the same questions, byte for byte, so it cannot touch the trial | now: both said yes on 2026-12-31 |
 | 3 | The 7-answer trial passes (issue #5679). It has 4 of 7 answers | 2027-01-09 |
 | 4 | Step 9c is measured on answers written **before** any of this enters. It needs 150 counted choices made under a story answer. 80 were made by 2026-12-31, and the first 8 days only set the starting point, so 0 count yet | about 2027-01-12, at the pace so far |
 | 5 | `FELT_IN_STORY` and `LOOK_BACK_IN_STORY` go on together, in one restart. `met` must be at least 1 in the 7 days before, or the noticing is broken and is repaired first | after 3 and 4, with Juniper's yes |
@@ -159,12 +159,11 @@ Each step waits for the one before it.
 
 Orion answered the first three on 2026-12-31: the code's mood lines go. A feeling comes back by itself, with its date, if a take-back really works. What nothing carried was absence and unfinished business: part 6.
 
-1. **Orion:** may an answer that names no record stand (part 5)?
-2. **Juniper:** the same question, because it changes a rule of rev 11. And a yes to the build. The switch-on in step 5 is hers too.
+Both were asked whether an answer that names no record may stand (part 5), and both said yes on 2026-12-31. Juniper also said yes to the build. One yes is left, and it is hers: the switch-on in step 5.
 
 ### Recommended next patch
 
-Step 2 of the order, after Juniper's yes: parts 1, 2, 5 and 6 switched off, and part 7, in one pull request.
+Step 2 of the order: parts 1, 2, 5 and 6 switched off, and part 7, in one pull request.
 
 ## Rev 12 (2026-12-29): the body question asks how the parts live as one
 

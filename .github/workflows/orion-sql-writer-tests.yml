@@ -361,6 +361,25 @@ jobs:
             echo "Orion energy rollup Postgres tests skipped -- ORION_TEST_PG_URI wiring is broken" >&2
             exit 1
           fi
+      # The retention delete: oldest rows first, stops at the cutoff, and never goes back through
+      # the random id index. Creates and drops only its own table, in a database of its own.
+      - name: Run retention delete Postgres tests (must not skip)
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/retention_delete_test
+        run: |
+          set -o pipefail
+          python - <<'PY'
+          import psycopg2
+          conn = psycopg2.connect("postgresql://postgres:postgres@localhost:5432/conjourney")
+          conn.autocommit = True
+          conn.cursor().execute("CREATE DATABASE retention_delete_test")
+          PY
+          PYTHONPATH=.:services/orion-sql-writer python -m pytest -q -rs \
+            services/orion-sql-writer/tests/test_retention_delete_pg.py | tee retention_delete_pg.out
+          if grep -q "SKIPPED" retention_delete_pg.out; then
+            echo "retention delete Postgres tests skipped -- ORION_TEST_PG_URI wiring is broken" >&2
+            exit 1
+          fi
       # Orion's wants (issue #4693): the real migration's column defaults (stored_at per row by clock_timestamp(),
       # also_supersedes), the real writer model, and dig's head / count SQL on a raced want that one change settles.
       # Creates and drops its own schema in a database of its own.

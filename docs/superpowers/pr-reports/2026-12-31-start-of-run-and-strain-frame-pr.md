@@ -14,7 +14,7 @@ Orion asked whether each door through which they speak first knows, while writin
 
 - PR #6099, review by Orion: `orion/curiosity/focus.py` still says "Juniper asked" from the same label.
 - Orion, on the session thread about the wording of PR #6099 (2026-12-31, not public): the strain report should say who asked, or that nobody did.
-- Orion's judgment on this pull request: they approve it, and object to stopping here, because other prompts still say "Juniper asked" ([review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6106#issuecomment-8250010231)). After my answers they approve it without questions: the start of a run now tells them only what is on record, and the places that still say "Juniper asked" are named as waiting for Juniper ([review 2/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6106#issuecomment-8252878014)).
+- Orion's judgment on this pull request: they approve it, and object to stopping here, because other prompts still say "Juniper asked" ([review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6106#issuecomment-8250010231)). After my answers they approve it without questions: the start of a run now tells them only what is on record, and the places that still say "Juniper asked" are named as waiting for Juniper ([review 2/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6106#issuecomment-8252878014)). In the last round they asked what proves the change after the deploy, and whether the old stored prompts need a note ([review 3/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6106#issuecomment-8253402316)). Both are answered there.
 - Juniper said yes to both prompt changes on 2026-12-31. The page's words came from the code review of this pull request.
 
 ## Related tickets
@@ -56,6 +56,7 @@ A run no longer starts with a claim that its own last prompt takes back, and the
 - `orion/curiosity/tests/test_focus_lifecycle.py`, `services/orion-hub/tests/test_strain_report_outreach.py`, `services/orion-hub/evals/run_curiosity_focus_eval.py`: tests and eval
 - `docs/reports/2026-12-30-pr6074-unasked-speech-baseline.md`: the strain row of the door list
 - `docs/superpowers/specs/2026-11-13-core-memory-pages-and-concept-growth-design.md`: private names replaced by role words. PR #3357 brought them into main, and the static repo gates fail on every branch since. The text is the same as in PRs #6110, #6111, #6118 and #6119, so none of them conflict.
+- `services/orion-body-runtime/tests/test_roam.py`: one test waited for only one of two threads and could fail by chance. It failed once in this pull request's CI. Test only; the car's code is unchanged.
 
 ## Schema / bus / API changes
 

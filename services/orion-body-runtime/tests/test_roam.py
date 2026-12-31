@@ -1414,6 +1414,7 @@ def test_talk_can_be_pressed_again_while_the_first_answer_is_on_its_way(rig, mon
     assert rig.operator("talk", talk_seconds=3, request_id="three") is None
     answer.set()
     first.join(5)
+    second.join(5)  # the same answer ends it too; left running, it could write into `live` after the clear below
     answer.clear()
     assert rig.operator("talk", talk_seconds=3, request_id="four")["reason"] == "talk_busy", "the first answer ended, not her clip"
     mic.set()

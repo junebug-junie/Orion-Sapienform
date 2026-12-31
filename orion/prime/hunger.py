@@ -356,7 +356,8 @@ def is_own_thought_act(source_kind: Any, payload: Any) -> bool:
 # (services/orion-durable-runs/app/run_acts.py) are never a surprise for Prime either. Orion's own work
 # would become a need, and the 2026-12-08 rule says it must not (docs/superpowers/specs/2026-12-25-orion-pursuit-design.md, Prime,
 # "Not a wake"). An act row carries its actor as target_id (orion/grammar/act_ledger.py). The act stays in the diary; only hunger skips it.
-OWN_PURSUIT_ACTORS = (PURSUIT_ACTOR, PURSUIT_FAMILY)
+# The same for what Orion says about somebody (orion/dig/someone.py): opening a person is Orion's own doing, and no news to them.
+OWN_PURSUIT_ACTORS = (PURSUIT_ACTOR, PURSUIT_FAMILY, "orion.someone")
 
 
 def is_own_pursuit_act(source_kind: Any, payload: Any) -> bool:

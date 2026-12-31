@@ -145,6 +145,10 @@ TOLD_NAMES_MAY_SQL = """SELECT to_regclass('orion_someone_event') IS NOT NULL AS
   to_regclass('orion_someone_event')::oid, c, 'SELECT')) FROM unnest(ARRAY['person_id', 'person_kind', 'said_name']) c), false) AS may"""
 TOLD_NAMES_SQL = ("SELECT DISTINCT e.said_name AS text FROM orion_someone_event e LEFT JOIN person p ON p.person_id = e.person_id "
                   "WHERE e.said_name IS NOT NULL AND e.person_kind IS DISTINCT FROM 'ai' AND to_jsonb(p) ->> 'kind' IS DISTINCT FROM 'ai'")
+# The handles somebody is known by at a public door. ``login`` roads are not among them: a login is not public.
+HANDLES_MAY_SQL = """SELECT coalesce((SELECT bool_and(has_column_privilege(to_regclass('person_link')::oid, c, 'SELECT'))
+  FROM unnest(ARRAY['source_kind', 'source_ref', 'revoked_at']) c), false) AS may"""
+HANDLES_SQL = "SELECT DISTINCT source_ref AS text FROM person_link WHERE source_kind = 'handle' AND revoked_at IS NULL"
 
 # Juniper's own chat (2026-12-24): read by the GitHub writers only (``public_hits``), never by email or the consult.
 # A "review PR ..." she types in Hub starts no chat turn, so her words are only in the thread's note.
@@ -664,8 +668,19 @@ def _told_names(cur: Any) -> List[str]:
     return [str(r["text"] or "") for r in cur.fetchall()]
 
 
+def _handles(cur: Any) -> List[str]:
+    """None that can be read: then a handle that holds a name is held back, as before."""
+    cur.execute(HANDLES_MAY_SQL)
+    row = next(iter(cur.fetchall()), None)
+    if not row or not row.get("may"):
+        logger.info("mesh_edge_handles_unread: a public handle that holds a name is held back")
+        return []
+    cur.execute(HANDLES_SQL)
+    return [str(r["text"] or "") for r in cur.fetchall()]
+
+
 def _load_sync(dsn: str) -> MeshEdgeGuard:
-    from orion.privacy.public_text import name_hashes
+    from orion.privacy.public_text import handle_marks, name_hashes
 
     with _reader(dsn) as cur:
         cur.execute(CORE_PAGES_SQL)
@@ -682,6 +697,7 @@ def _load_sync(dsn: str) -> MeshEdgeGuard:
         cur.execute(PERSON_NAMES_SQL)
         labels = [str(r["text"] or "") for r in cur.fetchall()]
         labels += _told_names(cur)
+        handles = _handles(cur)
         chat, chat_unread = None, ""
         try:
             chat = _load_chat(cur)
@@ -700,6 +716,7 @@ def _load_sync(dsn: str) -> MeshEdgeGuard:
     logger.info("mesh_edge_people labels=%d without_a_name=%d", len(labels), sum(not name_hashes([x]) for x in labels))
     if not guard.names:   # like an empty hashed list: a check that knows nobody checks nothing (a view or grant that hides rows)
         raise MeshEdgeUnavailable(f"the person table gave no names ({len(labels)} rows)")
+    guard.names |= handle_marks(handles)
     return guard
 
 

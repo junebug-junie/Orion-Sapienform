@@ -8,6 +8,10 @@ The repo is public. Two sources say which names are private:
   capital, so a person called Will does not hide the word "will". Juniper names people on camera cards all the
   time and nobody adds them to the hashed list by hand, so the list alone misses most of them.
 
+A public handle on record ("reddit:Quillon", a ``person_link`` of kind ``handle``) is read as a handle and not as a name, also when it holds
+the name Orion was told: it is the address that person made public. Only the whole handle, with its platform in front. "Quillon" alone beside
+it is still the name, a handle nobody has on record is not known to be one, and the hashed list is over all of it.
+
 What this does not see: a private fact written in new words with no name in it. The mesh-edge guard
 (``orion/memory/mesh_edge.py``) sees one copied from memory; nothing sees one that is reworded. A person whose
 card label is not written as a name ("quillon", "Mail carrier") is not covered either.
@@ -36,6 +40,9 @@ PUBLIC_NAMES = frozenset({"juniper", "orion"})
 _NOT_NAMES = PUBLIC_NAMES | frozenset({"person", "visitor", "stranger", "guest", "neighbor", "unknown", "kid", "child",
                         "boy", "girl", "man", "woman", "worker", "the",
                         "mrs", "mr", "ms", "dr", "st", "de", "la", "le", "it", "my", "mom", "dad"})
+# <platform>:<handle> in running text; the marks after it may be the sentence's.
+_HANDLE = re.compile(r"(?<![\w:/.@-])[a-z][a-z0-9_]{0,31}:[^\s\\'\"]{1,200}")
+_HANDLE_MARK = "handle:"    # before the hash of a handle, in the same set as the names. A name's hash never has it
 _JSON_ESCAPE = re.compile(r"\\(?:u([0-9a-fA-F]{4})|([nrt]))")
 
 
@@ -65,6 +72,30 @@ def name_hashes(display_names: Iterable[str]) -> frozenset[str]:
     return frozenset(out)
 
 
+def public_handles(handles: Iterable[str]) -> List[str]:
+    """The ones that may stand in public text. An address with an @ is a contact detail, whatever it was filed as."""
+    return [h for h in (str(x or "").strip() for x in handles) if h and "@" not in h]
+
+
+def handle_marks(handles: Iterable[str]) -> frozenset[str]:
+    """What to put beside ``name_hashes`` so that these handles are read as handles. Capitals do not matter."""
+    return frozenset(_HANDLE_MARK + _h(_ascii_fold(h).lower()) for h in public_handles(handles))
+
+
+def _without_handles(folded: str, people: Collection[str]) -> str:
+    """The line with every handle on record blanked out, each letter in its place."""
+    def blank(m: re.Match[str]) -> str:
+        whole = m.group(0)
+        for end in range(len(whole), whole.index(":") + 1, -1):
+            if _HANDLE_MARK + _h(whole[:end].lower()) in people:
+                return " " * end + whole[end:]
+            if whole[end - 1].isalnum():    # only marks may be cut off: "reddit:Quillon2" is not "reddit:Quillon"
+                break
+        return whole
+
+    return _HANDLE.sub(blank, folded)
+
+
 def wholly_known(label: str, people: Collection[str]) -> bool:
     """Would a public text that uses any word of this label be held? ``people``: name_hashes of the person table. False for
     "Quillon (Zelda)" or "Quillon's sister Zelda", where the check knows only the first name, and for a name in small letters."""
@@ -83,9 +114,13 @@ def _is_person(token: str, people: Collection[str], any_case: bool = False) -> b
 
 
 def holds_name(line: str, hashes: set[str], people: Collection[str] = (), *, any_case: bool = False) -> bool:
-    """any_case: people count without a capital too, for branch and file names, which are written in lower case."""
-    return bool(line_hits(line, hashes)) or bool(people) and any(
-        _is_person(t, people, any_case) for t in _TOKEN.findall(_ascii_fold(line)))
+    """any_case: people count without a capital too, for branch and file names, which are written in lower case and hold no handle."""
+    if line_hits(line, hashes):
+        return True
+    if not people:
+        return False
+    folded = _ascii_fold(line)
+    return any(_is_person(t, people, any_case) for t in _TOKEN.findall(folded if any_case else _without_handles(folded, people)))
 
 
 def leave_names_out(text: str, hashes: set[str], people: Collection[str] = ()) -> tuple[str, int]:
@@ -94,8 +129,10 @@ def leave_names_out(text: str, hashes: set[str], people: Collection[str] = ()) -
     for line in text.split("\n"):
         if holds_name(line, hashes, people):
             held += 1
-            line = redact_terms(_TOKEN.sub(lambda m: REPLACEMENT if _is_person(m.group(0), people) else m.group(0),
-                                           _ascii_fold(line)), hashes)
+            folded = _ascii_fold(line)
+            seen = _without_handles(folded, people)     # the same length: a word that is blank here is part of a handle
+            line = redact_terms(_TOKEN.sub(lambda m: REPLACEMENT if seen[m.start():m.end()] == m.group(0) and _is_person(m.group(0), people)
+                                           else m.group(0), folded), hashes)
             for mark in (LINE_WITHHELD, REPLACEMENT):
                 line = line.replace(mark, LEFT_OUT)
         out.append(line)
@@ -106,5 +143,5 @@ def lines_with_names(text: str, hashes: set[str], people: Collection[str] = ()) 
     return [n for n, line in enumerate(text.split("\n"), 1) if holds_name(line, hashes, people)]
 
 
-__all__ = ["LEFT_OUT", "PUBLIC_NAMES", "holds_name", "leave_names_out", "lines_with_names", "load_hashes", "load_terms", "name_hashes",
+__all__ = ["LEFT_OUT", "PUBLIC_NAMES", "handle_marks", "holds_name", "leave_names_out", "lines_with_names", "load_hashes", "load_terms", "name_hashes", "public_handles",
            "unescaped", "wholly_known"]

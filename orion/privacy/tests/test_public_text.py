@@ -43,6 +43,23 @@ def test_a_name_that_is_also_a_word_only_counts_with_a_capital():
     assert pub.leave_names_out("then Will left", set(), people)[0] == f"then {pub.LEFT_OUT} left"
 
 
+def test_a_public_handle_on_record_is_read_as_a_handle_and_the_name_beside_it_as_a_name():
+    people = pub.name_hashes(["Quillon Vantreese"]) | pub.handle_marks(["reddit:Quillon", "reddit:Zoë_V", "email:Quillon@example.org"])
+    for text in ("To reddit:Quillon", "(reddit:Quillon), then", "`reddit:quillon`.", "**reddit:QUILLON**", "reddit:Quillon's post", "Is it reddit:Quillon?"):
+        assert not pub.holds_name(text, set(), people), text
+        assert pub.leave_names_out(text, set(), people) == (text, 0)
+    # The name alone, a handle nobody has on record, a longer one, and an address: still held.
+    for text in ("Quillon wrote", "discord:Quillon", "reddit:Quillon-Vantreese", "reddit:Quillon/Vantreese", "u/Quillon", "https://reddit.com/u/Quillon",
+                 "email:Quillon@example.org", "xreddit:Quillon"):
+        assert pub.holds_name(text, set(), people), text
+    assert pub.leave_names_out("reddit:Quillon is Quillon", set(), people) == (f"reddit:Quillon is {pub.LEFT_OUT}", 1)
+    # The hashed list is over all of it, and so is the check of branch and file names.
+    assert pub.holds_name("reddit:Quillon", {_h("quillon")}, people)
+    assert "uillon" not in pub.leave_names_out("reddit:Quillon", {_h("quillon")}, people)[0]
+    assert pub.holds_name("docs/quillon.md", set(), people, any_case=True)
+    assert pub.name_hashes(["Quillon"]).isdisjoint(pub.handle_marks(["reddit:Quillon"]))
+
+
 def test_a_missing_or_empty_list_raises(tmp_path):
     with pytest.raises(OSError):
         pub.load_hashes(tmp_path)

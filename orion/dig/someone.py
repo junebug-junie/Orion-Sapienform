@@ -11,12 +11,14 @@ ReadOnlyPsql (orion_readonly).
   Juniper's words about somebody are never an exchange with them.
 * A sighting's state is looked up at each read (orion/someone/sightings.py) and never stored.
 * The tie is worked out at each read (orion/someone/someone.py). A part that could not be read says so.
+* Each write is also one act on Orion's ledger of acts, filed like `dig hold`: actor ``orion.someone``, the object is the person, and the turn
+  is on the act. The ledger is read in many places, so it never gets a name or a reason: those stay in ``orion_someone_event``.
 """
 from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -25,6 +27,7 @@ from orion.someone import carried
 from orion.someone.joins import JUNIPER, THEMSELF, refuse_same, said_by, standing_apart
 from orion.person_model.record import minted_person_id
 from orion.person_model.resolve import PERSONS_SQL, ROADS_SQL, People
+from orion.privacy.public_text import public_handles
 from orion.someone.sightings import Sighting, beliefs_sql, judge
 from orion.someone.someone import THEIR_ROWS_SQL, Exchange, Someone, TieLine, cite_words, exchanges, fold, not_theirs, roads_left, tie
 from orion.schemas.orion_someone import (
@@ -55,6 +58,11 @@ TAKES = {"open": {"--kind", "--name", "--handle", "--login", "--memory-name"}, "
          "apart": {*ROAD_FLAGS, "--name", "--said-by"}, "asked": {"--owes", "--what", "--words"}, "answered": set()}
 ACTIONS = {"let-go": "let_go", "did-not-survive": "did_not_survive"}
 NO_NAME = "somebody with no name"
+ACTOR = "orion.someone"
+ACT_VERB = "infer"      # each is a decision about somebody, as a choice in a pursuit is
+ACT_HORIZON_SEC = 60.0
+ACT_BASIS = ("artifact_produced = what Orion said about somebody was seen in orion_someone_event. Only a receipt for the act: it says nothing about "
+             "whether it was right, or what came of it")
 
 
 class SomeoneError(ValueError):
@@ -262,8 +270,23 @@ def _road(flags: Mapping[str, str]) -> dict[str, str]:
 PublishFn = Callable[[Any], None]
 
 
-def act(args: list[str], runner: PsqlRunner, *, publish: Optional[PublishFn] = None, now: Optional[datetime] = None,
-        turn_corr: Optional[str] = None, sleep: Callable[[float], None] = time.sleep) -> tuple[list[str], dict[str, Any]]:
+def act_events(event: OrionSomeoneEventV1, *, stored: bool, refused: bool = False) -> tuple[str, list[Any]]:
+    """The two events of the act on the ledger. No ``correlation_id``: the ledger would charge the whole turn's GPU time to each act that carries
+    it, and one turn can hold several. The turn is the act's session, as for a hold, and it is in the note."""
+    from orion.dig.look import ACT_SOURCE_SERVICE
+    from orion.grammar.acts import act_closed_event, act_opened_event, build_act
+    from orion.grammar.output_used_families import act_signal_for
+
+    filed = build_act(actor=ACTOR, verb=ACT_VERB, key=event.event_id, **act_signal_for(ACT_VERB, ACTOR, horizon_sec=ACT_HORIZON_SEC, basis=ACT_BASIS),
+                      object_ref=someone_ref(event.person_id), test_before=f"orion_someone_event:{event.event_id}")
+    common = {"source_service": ACT_SOURCE_SERVICE, "source_component": "dig.someone", "session_id": event.turn_corr, "at": event.at}
+    how = "stored, and could not be done" if refused else "stored" if stored else "sent, and not seen in the table yet"
+    return filed.act_id, [act_opened_event(filed, **common), act_closed_event(
+        filed, produced=stored and not refused, ran=False if refused else None, note=f"{how}: {event.action.replace('_', ' ')}, in turn {event.turn_corr}", **common)]
+
+
+def act(args: list[str], runner: PsqlRunner, *, publish: Optional[PublishFn] = None, publish_act: Optional[Callable[[Sequence[Any]], None]] = None,
+        now: Optional[datetime] = None, turn_corr: Optional[str] = None, sleep: Callable[[float], None] = time.sleep) -> tuple[list[str], dict[str, Any]]:
     verb, plain, flags = parse(args)
     at = now or datetime.now(timezone.utc)
     try:
@@ -313,6 +336,12 @@ def act(args: list[str], runner: PsqlRunner, *, publish: Optional[PublishFn] = N
         raise SomeoneError("; ".join(str(e["msg"]) for e in getattr(exc, "errors", lambda: [{"msg": exc}])())) from exc
     before = _meanwhile(event, events, people)
     lines, body = _save(event, runner, publish, sleep, people)
+    if publish_act is None and publish is None:  # a caller that takes the event itself takes the act too, or there is none
+        from orion.dig.look import _publish_bus as publish_act
+    if publish_act is not None:
+        from orion.dig.look import _publish_into
+
+        lines.append(_publish_into(body, lambda: act_events(event, stored=body["mirror_confirmed"], refused="refused" in body), publish_act))
     if "refused" in body:
         return lines, body
     return lines + before + (_somebody_elses(runner, event, events, people) if event.action == "apart" and body["mirror_confirmed"] else []), body
@@ -487,6 +516,18 @@ def _save(event: OrionSomeoneEventV1, runner: PsqlRunner, publish: Optional[Publ
 
 # --- showing -----------------------------------------------------------------------------------
 
+def where_read(name: Optional[str], kind: Optional[str], handles: Sequence[str]) -> list[str]:
+    """Where their name is read, and what is done to it there, so Orion knows before writing it. The rule: what code posts where anybody
+    can read it is guarded (orion/privacy/public_text.py). What goes to somebody in particular is not, and what Juniper carries she reads first."""
+    if not name:
+        return []
+    github = ("an AI's name is not held back there" if kind == "ai" else "a write with their name in it is refused, and in what Hub copies there the name is left out"
+              + (f". Their handle may stand there, whole: {', '.join(handles)}" if handles else ""))
+    return ["WHERE THEIR NAME IS READ:", f"  GitHub, which anybody can read: {github}",
+            "  Hub chat, cards and email: the name is not taken out, also not from an email to somebody other than Juniper, and nothing checks who else is looking",
+            "  Reddit, or wherever Juniper carries your words: the name is not taken out. She reads them first, and then everybody can"]
+
+
 def _all(runner: PsqlRunner) -> tuple[list[str], dict[str, Any]]:
     require_ready(runner)
     people, events = read_people(runner), read_events(runner)
@@ -588,6 +629,8 @@ def _one(runner: PsqlRunner, who: str, now: datetime) -> tuple[list[str], dict[s
     for r in people.roads:
         if r["person_id"] in people.ids(pid):
             lines.append(f"road: {r['source_kind']} {r['source_ref']}, said by {r['decided_by']} [{r['evidence_ref'] or 'no record of the words'}]")
+    if people.role(pid) != "interlocutor":
+        lines += where_read(s.name, s.kind, public_handles(r["source_ref"] for r in people.roads if r["person_id"] in people.ids(pid) and r["source_kind"] == "handle"))
     if s.matters:
         lines.append(f"MATTERS since {stamp(s.since)}: \"{quote(s.because)}\". Look again: {stamp(s.look_on)}")
         left = roads_left(s.events)

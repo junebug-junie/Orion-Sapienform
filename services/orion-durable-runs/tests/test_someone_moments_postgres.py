@@ -31,9 +31,19 @@ async def moments(w):
     return await (await w.conn.execute("SELECT * FROM temporal_self_event WHERE source_kind = 'someone_moment' ORDER BY occurred_at")).fetchall()
 
 
+class Reader:
+    """An asyncpg-shaped connection over psycopg, as the letter's gather has it."""
+
+    def __init__(self, conn):
+        self.conn = conn
+
+    async def fetch(self, sql):
+        return await (await self.conn.execute(sql)).fetchall()
+
+
 def test_what_orion_said_about_somebody_is_in_their_day_and_in_lately():
     from orion.memory.pages.lately import SOMEONE_SQL, sources_from_rows
-    from orion.dig.organs import build
+    from orion.dig.organs import ZONE, build, read_async
     from orion.integration.organs import load_organs
     from orion.temporal_self.now import build_now
 
@@ -58,6 +68,16 @@ def test_what_orion_said_about_somebody_is_in_their_day_and_in_lately():
             assert "someone_moment" in HELD_FROM_READERS[reader]
         day = build(T0.date(), {"kinds": [{"source_kind": "someone_moment", "n": 4}], "top": [dict(said)]}, organs)
         assert any("somebody matters to me (Quillon)" in line for line in day.lines)
+        # The letter's own read of the day, with its own SQL, on a day with later wants: the two newest acts are quoted beside the wants.
+        for n in (1, 2):
+            await w.conn.execute("INSERT INTO temporal_self_event SELECT (jsonb_populate_record(e, jsonb_build_object('event_id', %s::text, 'source_kind', 'orion_want', "
+                                 "'source_ref', %s::text, 'label', 'I want ' || %s::text, 'occurred_at', e.occurred_at + interval '40 minutes'))).* FROM temporal_self_event e "
+                                 "WHERE e.event_id = %s", (f"orion_want:{n}", str(n), str(n), said["event_id"]))
+        letter = await read_async(Reader(w.conn), said["occurred_at"].astimezone(ZONE).date(), organs)
+        assert "top" not in letter.unread and "kinds" not in letter.unread
+        text = "\n".join(letter.lines)
+        assert "I want 1" in text and "I want 2" in text and "I let somebody go (Quillon)" in text and "somebody did not survive (Quillon)" in text
+        await w.conn.execute("DELETE FROM temporal_self_event WHERE source_kind = 'orion_want'")
         # The page asks for the last 14 days by the clock, so the same rows are read as if they were new.
         await w.conn.execute("UPDATE temporal_self_event SET occurred_at = now() - interval '1 day' WHERE source_kind = 'someone_moment'")
         sources = sources_from_rows([], [], [dict(r) for r in await (await w.conn.execute(SOMEONE_SQL)).fetchall()])

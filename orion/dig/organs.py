@@ -5,7 +5,7 @@ day, no model call. The organ registry (``config/integration/organs.yaml``) name
 
 * what it did: experiences recorded (``temporal_self_event``, per source kind) and acts opened and closed
   (``grammar_acts``, its families = act-ledger actors), and its 2 highest-salience experiences quoted with
-  their refs (``experience:<id>``; ``act:<id>`` when the row is an act);
+  their refs, beside them what Orion said about somebody (``QUOTED_BESIDE``) (``experience:<id>``; ``act:<id>`` when the row is an act);
 * what it read from other organs and cited (``experience_use``, quoted, with refs), and how often it read
   the now and cited nothing (``experience_shown``) -- versus "did not read" (no ``experience_shown`` row);
 * who cited it, and closed (another organ used one of its experiences) or write-only;
@@ -53,6 +53,9 @@ ROUNDUP_FROM = date(2026, 10, 9)  # first chronicled Temporal Self day (== orion
 MAX_DAYS = 7  # `dig organs <start> <end>`: a week of roundups joined
 TOP_PER_ORGAN = 2
 CITED_SHOWN = 3
+# Quoted beside an organ's two, never instead of them. Orion says 12 to 33 wants a day (2026-12-17 to 12-31) and the newest two are quoted, so
+# somebody they opened at noon was only a number in the letter by night. At most two of each kind (the SQL's own cut).
+QUOTED_BESIDE = frozenset({"someone_moment"})
 HISTORY_DAYS = 14
 QUOTE_CHARS = 160
 NOTIFY_TITLES = 3
@@ -399,7 +402,7 @@ def build(day: date, rows: Mapping[str, list[Mapping[str, Any]]], registry: Orga
         ranked = sorted(top.get(organ, []), key=lambda r: str(r.get("event_id")))
         ranked.sort(key=lambda r: _when(r.get("occurred_at")), reverse=True)
         ranked.sort(key=lambda r: (_float(r.get("salience")) is None, -(_float(r.get("salience")) or 0.0)))
-        for r in ranked[:TOP_PER_ORGAN]:
+        for r in [*[r for r in ranked if r["source_kind"] not in QUOTED_BESIDE][:TOP_PER_ORGAN], *[r for r in ranked if r["source_kind"] in QUOTED_BESIDE]]:
             ref = _ref(r)
             sal = _float(r.get("salience"))
             line = f"  {_q(_label(r))} {ref} " + (f"salience {sal:.2f}" if sal is not None else "salience none")

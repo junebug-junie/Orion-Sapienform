@@ -107,6 +107,22 @@ def _posterior(sess, kind, actor, signal):
         "WHERE dispatch_kind = :k AND target_id = :t AND signal_id = :s"), {"k": kind, "t": actor, "s": signal}).first()
 
 
+def test_what_orion_said_about_somebody_is_an_act_that_leads_to_the_person_and_the_turn(session):
+    """`dig someone`'s own two events, through the real writer. The name is invented."""
+    from orion.dig.someone import act_events
+    from orion.schemas.orion_someone import OrionSomeoneEventV1
+
+    event = OrionSomeoneEventV1(event_id="someoneev_0123456789ab", person_id="person-a", action="open", person_kind="human", said_name="Quillon",
+                                because="Quillon asked", cites=[{"kind": "exchange", "ref": "chat_history_log:row-1", "speaker": "reddit:mossy"}],
+                                at=datetime.now(timezone.utc) - timedelta(minutes=1), turn_corr="turn-1")
+    act_id, events = act_events(event, stored=True)
+    assert apply_grammar_trace_batch(session, events) == 2
+    row = _row(session, act_id)
+    assert (row["actor"], row["verb"], row["object_ref"], row["test_before"]) == ("orion.someone", "infer", "someone:person-a", f"orion_someone_event:{event.event_id}")
+    assert (row["session_id"], row["correlation_id"], row["outcome_value"]) == ("turn-1", None, 1.0) and row["closed_at"] is not None
+    assert "Quillon" not in str(dict(row)) and row["outcome_note"] == "stored: open, in turn turn-1"
+
+
 def test_open_then_producer_close_grades_into_l10(session):
     t0 = datetime.now(timezone.utc) - timedelta(minutes=5)
     act = _make_act()

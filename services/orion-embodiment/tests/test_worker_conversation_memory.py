@@ -8,7 +8,9 @@ from app.worker import CHAT_HISTORY_TURN_CHANNEL, SOCIAL_TURN_CHANNEL, SOCIAL_TU
 from orion.embodiment.salience import SalienceState
 from orion.journaler.schemas import JournalTriggerV1
 from orion.schemas.chat_history import ChatHistoryTurnV1
+from orion.regulation.juniper_turns import is_juniper_turn
 from orion.schemas.embodiment import WorldPerceptionV1
+from orion.schemas.said import somebody_elses_words
 from orion.schemas.social_chat import SocialRoomTurnV1
 
 
@@ -103,6 +105,10 @@ def test_speak_once_publishes_to_both_channels_with_shared_correlation_id():
 
     assert chat_turn.prompt == "hey Orion"
     assert chat_turn.response == "Hi Juniper!"
+    # Readers of this event take a turn without a speaker for Juniper's: cards and profiles were made from it.
+    assert (chat_turn.speaker, chat_turn.speaker_basis, chat_turn.door) == ("unknown", "none", "town")
+    assert somebody_elses_words(chat_turn.model_dump()) and not is_juniper_turn(chat_turn.model_dump())
+    assert somebody_elses_words(social_env.payload)    # the same words, sent again without speaker fields
     assert social_turn.prompt == "hey Orion"
     assert social_turn.response == "Hi Juniper!"
     # Both publishes for one exchange share a correlation_id, so a later

@@ -3,7 +3,7 @@
 Spec: docs/superpowers/specs/2026-12-28-orion-map-and-ways-design.md (sections 2, 5, 6, 7, 9, 10).
 Files (all inside wiki_root, no new Postgres table):
   - .about.jsonl   : page -> external ref ties (waiting=True when added on a marked turn)
-  - .ways.jsonl    : offered / used / skipped / went / rested / unrested / wrong events
+  - .ways.jsonl    : offered / used / skipped / went / unanswered / silent_in_review / could_not_answer / rested / unrested / wrong events
   - .clears.jsonl  : Juniper's one-click version clears in Hub
   - .map_prefs.json: Orion's own quiet/speak toggle
 """
@@ -16,7 +16,7 @@ import re
 import urllib.error
 import urllib.request
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
@@ -30,6 +30,9 @@ WAY_DOMAIN = "mind:ways"
 WAY_BODY = "mind"
 WAY_TOPICS: frozenset[str] = frozenset({"thing", "question", "making", "how-i-am"})
 JUNIPER_PRIOR = {"successes": 3.0, "failures": 0.0}
+USE_EXPIRES_AFTER = timedelta(days=14)
+# Any of these in the same turn closes an offer. A turn with an offer and none of them is still running, or was killed.
+OFFER_CLOSING_EVENTS = frozenset({"used", "skipped", "unanswered", "silent_in_review", "could_not_answer"})
 
 # Outcome refs that grade Orion on Juniper's reaction, merge, or review (section 5 & check 11).
 _REFUSED_OUTCOME_PREFIXES = (
@@ -174,8 +177,33 @@ def record_clear(root: Path, slug: str, version: int, *, cleared_by: str = "juni
 
 # --- .about.jsonl (page -> external ref ties) ---------------------------------------------------
 
+# A file that every checkout of this repo has and no other repo does (Orion's own projects are git checkouts too).
+_REPO_MARK = Path("orion") / "schemas" / "registry.py"
+
+
+def checkout_relative(path: str) -> str | None:
+    """``orion/x.py`` for a file in any checkout of this repo, whatever its folder is called. None outside one.
+    Orion works in many checkouts (``repo``, ``repo-*``, ``wt/*``), and a tie to a file means the file, not one copy of it."""
+    if not path.startswith("/"):
+        return None
+    p = Path(os.path.normpath(path))
+    try:
+        for folder in p.parents:
+            if (folder / ".git").exists():  # a folder in a clone, a file in a worktree
+                return p.relative_to(folder).as_posix() if (folder / _REPO_MARK).is_file() else None
+    except (OSError, ValueError):  # a name too long, a null byte: whatever a model put there. This runs inside the turn's own loop.
+        pass
+    return None
+
+
+def same_file_ref(ref: str) -> str:
+    """A ``file:`` ref in the form that every checkout shares; any other ref as it is."""
+    rel = checkout_relative(ref[len("file:"):]) if ref.startswith("file:") else None
+    return f"file:{rel}" if rel else ref
+
+
 def check_about_ref(ref: str) -> str:
-    clean = (ref or "").strip()
+    clean = same_file_ref((ref or "").strip())
     if not clean or not _REF_RE.fullmatch(clean):
         raise WaysError(f"bad ref {ref!r}: use exact ref form like pr:123, pursuit:pursuit_..., file:path, table:name")
     if names_a_person(clean) or clean.lower().startswith("person:"):
@@ -389,31 +417,36 @@ def open_uses_for_way(root: Path, slug: str, *, turn_id: str | None = None) -> l
     return out
 
 
-def way_stats(root: Path, slug: str) -> dict[str, int]:
-    """Full denominator for section 7 (against superstition)."""
+def way_stats(root: Path, slug: str, *, now: datetime | None = None) -> dict[str, int]:
+    """Full denominator for section 7 (against superstition). ``expired`` is read, not written: uses with no outcome after USE_EXPIRES_AFTER."""
     rows = way_events(root, slug)
-    offered = used = skipped = worked = did_not = cannot_tell = expired = 0
+    cutoff = (now or datetime.now(timezone.utc)) - USE_EXPIRES_AFTER
+    expired = sum(str(r.get("at") or "") < cutoff.strftime("%Y-%m-%dT%H:%M:%SZ") for r in open_uses_for_way(root, slug))
+    closed_turns = {str(r.get("turn_id") or "") for r in rows if r.get("event") in OFFER_CLOSING_EVENTS}
+    open_offers = len({str(r.get("turn_id") or "") for r in rows if r.get("event") == "offered"} - closed_turns)
+    offered = unanswered = silent_in_review = could_not_answer = used = skipped = worked = did_not = cannot_tell = 0
     prompted_used = unprompted_used = code_settled = orion_settled = marked_events = 0
     after_skip_worked = after_skip_did_not = 0
-    answered_turns: set[str] = set()
-    offer_turns: list[dict[str, Any]] = []
     for r in rows:
         ev = r.get("event")
         if r.get("marked_turn"):
             marked_events += 1
         if ev == "offered":
             offered += 1
-            offer_turns.append(r)
+        elif ev == "unanswered":
+            unanswered += 1
+        elif ev == "silent_in_review":
+            silent_in_review += 1
+        elif ev == "could_not_answer":
+            could_not_answer += 1
         elif ev == "used":
             used += 1
-            answered_turns.add(str(r.get("turn_id") or ""))
             if r.get("prompted"):
                 prompted_used += 1
             else:
                 unprompted_used += 1
         elif ev == "skipped":
             skipped += 1
-            answered_turns.add(str(r.get("turn_id") or ""))
         elif ev == "went":
             outcome = r.get("outcome")
             if r.get("after_skip"):
@@ -428,25 +461,18 @@ def way_stats(root: Path, slug: str) -> dict[str, int]:
                     did_not += 1
                 elif outcome in ("cannot-tell", "cannot_tell"):
                     cannot_tell += 1
-                elif outcome == "expired":
-                    expired += 1
             if r.get("settled_by") == "code":
                 code_settled += 1
             else:
                 orion_settled += 1
-    unanswered = sum(
-        1 for o in offer_turns
-        if o.get("can_answer", True)
-        and str(o.get("turn_id") or "") not in answered_turns
-        and str(o.get("turn_id") or "") not in {
-            str(r.get("turn_id") or "") for r in rows if r.get("event") == "could_not_answer"
-        }
-    )
     return {
         "offered": offered,
         "used": used,
         "skipped": skipped,
         "unanswered": unanswered,
+        "silent_in_review": silent_in_review,
+        "open_offers": open_offers,
+        "could_not_answer": could_not_answer,
         "worked": worked,
         "did_not": did_not,
         "cannot_tell": cannot_tell,
@@ -462,10 +488,12 @@ def way_stats(root: Path, slug: str) -> dict[str, int]:
 
 
 def finalize_turn_offers(root: Path, *, turn_id: str, completed: bool) -> list[dict[str, Any]]:
-    """At turn end: if the turn was cut off or failed (completed=False), record ``could_not_answer``
-    for any way offered in this turn that was neither used nor skipped so it never feeds the 14-day silence rule."""
+    """At turn end, close each way offered in this turn that was neither used nor skipped: ``unanswered`` when the turn
+    finished, ``could_not_answer`` when it did not. Only ``unanswered`` feeds the 14-day silence rule, so an offer whose
+    process was killed counts as nothing. A review turn that finished writes ``silent_in_review``, which rests nothing:
+    silence there is no answer (Juniper's yes of 2026-12-30, issue #6048)."""
     tid = (turn_id or "").strip()
-    if completed or not tid:
+    if not tid:
         return []
     rows = way_events(root)
     offered_rows = [r for r in rows if r.get("event") == "offered" and str(r.get("turn_id") or "") == tid]
@@ -474,7 +502,7 @@ def finalize_turn_offers(root: Path, *, turn_id: str, completed: bool) -> list[d
     answered = {
         str(r.get("slug") or "")
         for r in rows
-        if r.get("event") in ("used", "skipped", "could_not_answer") and str(r.get("turn_id") or "") == tid
+        if r.get("event") in OFFER_CLOSING_EVENTS and str(r.get("turn_id") or "") == tid
     }
     written: list[dict[str, Any]] = []
     for o in offered_rows:
@@ -482,14 +510,15 @@ def finalize_turn_offers(root: Path, *, turn_id: str, completed: bool) -> list[d
         if not slug or slug in answered:
             continue
         answered.add(slug)
+        closing = "could_not_answer" if not completed else "silent_in_review" if o.get("review") else "unanswered"
         written.append(
             append_way_event(
                 root,
-                "could_not_answer",
+                closing,
                 slug,
                 turn_id=tid,
                 spot=o.get("spot"),
-                can_answer=False,
+                by="code",
             )
         )
     return written

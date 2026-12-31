@@ -108,3 +108,12 @@ def test_own_thought_renders_as_orions_own_view_not_an_unconfirmed_fact():
         "My own thought, which I told Juniper (10-04); not checked with her: Hecate is flashed and racked.")
     assert render_memory(item("orion_thought", "chat", state="own_thought")) == (
         "My own thought (chat, 10-04), not checked with Juniper: Hecate is flashed and racked.")
+
+
+@pytest.mark.parametrize("state", ["auto", "not_asked", "pending_confirmation"])
+@pytest.mark.parametrize("prompt,reply", EVIDENCE)
+def test_somebody_elses_words_are_never_junipers_and_never_put_to_her(prompt, reply, state):
+    it = item("someone_said", "chat", prompt, reply, state)
+    assert speaker(it) == "someone"
+    assert render_memory(it) == ("Someone told me (10-04), and I do not know that it was Juniper: "
+                                 "Hecate is flashed and racked.")

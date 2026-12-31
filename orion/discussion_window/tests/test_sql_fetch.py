@@ -95,6 +95,7 @@ def test_fetch_keeps_newest_rows_when_capped(monkeypatch) -> None:
 
     captured = {}
     rows_desc = [_row(10 - i, f"t{10 - i}") for i in range(3)]  # t10, t9, t8
+    rows_desc[0].update(speaker="unknown", speaker_basis="none", door="car")
 
     class _Result:
         def mappings(self):
@@ -128,3 +129,15 @@ def test_fetch_keeps_newest_rows_when_capped(monkeypatch) -> None:
     assert "ORDER BY created_at DESC" in captured["sql"]
     assert captured["params"]["row_limit"] == 500
     assert [t.correlation_id for t in out.turns] == ["t9", "t10"]
+    assert [t.prompt for t in out.turns] == ["prompt-t9", "(Someone at the car said this) prompt-t10"]
+    assert "speaker, speaker_basis, door" in captured["sql"]
+
+
+def test_another_speakers_prompt_says_so_in_the_digest_text() -> None:
+    from orion.discussion_window.sql_fetch import _named_prompt
+
+    row = _row(0, "t")
+    assert _named_prompt(row) == _named_prompt({**row, "speaker": "juniper", "door": "hub"}) == "prompt-t"
+    assert _named_prompt({**row, "speaker": "unknown", "door": "hub"}) == "(Someone (not known to be Juniper) said this) prompt-t"
+    assert _named_prompt({**row, "speaker": "unknown", "door": "car"}) == "(Someone at the car said this) prompt-t"
+    assert _named_prompt({**row, "speaker": "orion", "door": "car"}) == "(Orion spoke first)"

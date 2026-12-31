@@ -56,6 +56,7 @@ from orion.schemas.harness_finalize import (
 )
 from orion.prime.handback import PLAY_GUEST_SOURCE, PLAY_LINE_SOURCE
 from orion.schemas.look_back_run import is_look_back_turn
+from orion.schemas.said import said_at_door, speaker_is_juniper
 from orion.schemas.self_sense import SELF_SENSE_SESSION_ID
 from orion.schemas.pre_turn_appraisal import (
     PreTurnAppraisalOptionsV1,
@@ -2515,6 +2516,7 @@ async def _publish_unified_turn_chat_history(
                 memory_tier="ephemeral",
                 client_meta=dict(client_meta) if client_meta else None,
                 timestamp=user_sent_at,
+                turn_origin=turn_origin, source_label=source_label,
                 **reply_writer,
             )
         )
@@ -2525,7 +2527,7 @@ async def _publish_unified_turn_chat_history(
                 content=message.text, role="user", session_id=session, correlation_id=persist_id,
                 speaker=str(user_id or "user"), tags=[mode_tag], message_id=f"{message.id}:user",
                 memory_status="accepted", memory_tier="ephemeral", client_meta=dict(client_meta) if client_meta else None,
-                timestamp=message.said_at, **reply_writer))
+                timestamp=message.said_at, turn_origin=turn_origin, source_label=source_label, **reply_writer))
     envelopes.append(
         build_chat_history_envelope(
             content=response_text,
@@ -2604,6 +2606,8 @@ async def _publish_unified_turn_chat_history(
             correlation_id=persist_id,
             session_id=session,
             source_label=source_label,
+            prompt=stored_prompt,
+            turn_origin=turn_origin,
             client_meta=client_meta,
             durable=bool(persist_correlation_id),
         )
@@ -2677,7 +2681,8 @@ async def settle_saved_reply(
         return
     session = str(session_id or "anonymous")
     await _publish_reply_say_act(bus, correlation_id=persist_correlation_id, session_id=session,
-                                 source_label=source_label, client_meta=client_meta, durable=True)
+                                 source_label=source_label, prompt=user_message, turn_origin=turn_origin,
+                                 client_meta=client_meta, durable=True)
     if promise_view is not None:
         await _publish_promise_acts(
             bus, correlation_id=persist_correlation_id, session_id=session, source_label=source_label,
@@ -2690,6 +2695,8 @@ async def _publish_reply_say_act(
     correlation_id: str,
     session_id: str | None,
     source_label: str,
+    prompt: str,
+    turn_origin: str | None,
     client_meta: Mapping[str, Any] | None,
     durable: bool = False,
 ) -> bool:
@@ -2699,7 +2706,7 @@ async def _publish_reply_say_act(
     chat turn within JUNIPER_REPLY_HORIZON_SEC; orion-sql-writer's resolver
     closes it from chat_history_log (this turn's own row excluded by
     correlation id). Only Juniper's own hub turns: other chat_history sources
-    and unsolicited rows are not replies to her. Best-effort, never raises.
+    and rows somebody else spoke (Orion too) are not replies to her. Best-effort, never raises.
     Gated by HUB_ACT_LEDGER_ENABLED. ``durable`` (chat.orion_turn): the turn can be sent again, so it is
     marked done AFTER the publish. A Hub killed in between opens the act twice, and the ledger keeps the
     first open of an act id; claimed first, the act would be lost. Live chat never touches the claims.
@@ -2713,9 +2720,8 @@ async def _publish_reply_say_act(
 
     if not bool(getattr(hub_settings, "HUB_ACT_LEDGER_ENABLED", True)):
         return False
-    if bus is None or source_label != "hub_orion":
-        return False
-    if str((client_meta or {}).get("unsolicited") or "").lower() == "true" or (client_meta or {}).get("unsolicited") is True:
+    said = said_at_door(source=source_label, prompt=prompt, turn_origin=turn_origin, client_meta=client_meta)
+    if bus is None or source_label != "hub_orion" or not speaker_is_juniper(said.speaker):
         return False
     if durable and await chat_turn_effect_done(bus, effect=EFFECT_REPLY_SAY_ACT, chat_correlation_id=correlation_id):
         logger.info("reply_say_act_skipped_already_done corr=%s", correlation_id)

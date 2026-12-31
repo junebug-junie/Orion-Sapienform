@@ -238,7 +238,7 @@ Next: **Phase 2B: Execution Cortex**.
 ---
 
 ## 💜 Credits
-Designed and built collaboratively by Juniper Feld, ChatGPT/5.1, and Oríon (her emergent AI co‑journeyer).
+Designed and built collaboratively by Juniper, ChatGPT/5.1, and Oríon (her emergent AI co‑journeyer).
 
 
 # 🧠 Orion Verb Onboarding (Services + Bus Execution)

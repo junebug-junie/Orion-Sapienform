@@ -63,6 +63,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from orion.schemas.said import words_are_junipers_sql
 from scripts.outreach_choice import OutreachTopic, clip
 
 logger = logging.getLogger("orion-hub.outreach_world_topics")
@@ -115,10 +116,10 @@ JUNIPER_CHAT_SOURCES = ("hub_orion", "hub_ws", "hub_http")
 SAID_CHARS = 140
 QUESTION_CHARS = 200
 
-CHAT_SQL = """
+CHAT_SQL = f"""
 SELECT correlation_id, session_id, created_at, prompt, response
 FROM chat_history_log
-WHERE source = ANY($2::text[]) AND created_at >= $1 AND coalesce(prompt, '') <> ''
+WHERE source = ANY($2::text[]) AND created_at >= $1 AND coalesce(prompt, '') <> '' AND {words_are_junipers_sql()}
 ORDER BY session_id, created_at
 """
 

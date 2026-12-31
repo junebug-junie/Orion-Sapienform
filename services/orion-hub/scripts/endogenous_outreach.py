@@ -299,6 +299,7 @@ from orion.quiet_hours import in_quiet_hours
 from orion.rest_mode.state import LLM_HOST
 from orion.rest_mode.store import RestReader
 from orion.schemas.notify import HubNotificationEvent
+from orion.schemas.said import speaker_is_juniper_sql, words_are_junipers_sql
 from orion.schemas.thought import TURN_REFUSED_PREFIX, refused_error
 from orion.situational.perception_reader import fetch_presence, fetch_room_visits, presence_fragment
 from orion.regulation.arousal_view import AROUSAL_STRAINED_REASON
@@ -1088,7 +1089,9 @@ def _age_phrase(seconds: float) -> str:
 # Sources of a message Juniper typed in Hub. Rows with other sources (NULL: dream-cycle and
 # Collapse Mirror automation; collapse_mirror_reply) have a prompt but are not her talking now.
 _JUNIPER_CHAT_SOURCES = ("hub_orion", "hub_ws", "hub_http")
-_JUNIPER_SOURCE_SQL = "source IN ('hub_orion', 'hub_ws', 'hub_http')"
+_JUNIPER_SPOKE_SQL = f"source IN ('hub_orion', 'hub_ws', 'hub_http') AND {speaker_is_juniper_sql()}"
+# A row with no prompt is Orion's own line.
+_NOT_ANOTHERS_TURN_SQL = f"(COALESCE(btrim(prompt), '') = '' OR {speaker_is_juniper_sql()})"
 
 
 def _seconds_since_juniper_spoke() -> Optional[float]:
@@ -1103,7 +1106,7 @@ def _seconds_since_juniper_spoke() -> Optional[float]:
     with engine.connect() as conn:
         value = conn.execute(text(
             "SELECT EXTRACT(EPOCH FROM ((now() AT TIME ZONE 'UTC') - max(created_at))) "
-            "FROM chat_history_log WHERE COALESCE(prompt, '') <> '' AND " + _JUNIPER_SOURCE_SQL
+            "FROM chat_history_log WHERE COALESCE(prompt, '') <> '' AND " + _JUNIPER_SPOKE_SQL
         )).scalar()
     return None if value is None else float(value)
 
@@ -1118,7 +1121,7 @@ def _juniper_spoke_since(epoch: float) -> bool:
         return False
     with engine.connect() as conn:
         row = conn.execute(text(
-            "SELECT 1 FROM chat_history_log WHERE COALESCE(prompt, '') <> '' AND " + _JUNIPER_SOURCE_SQL +
+            "SELECT 1 FROM chat_history_log WHERE COALESCE(prompt, '') <> '' AND " + _JUNIPER_SPOKE_SQL +
             " AND created_at > (to_timestamp(:t) AT TIME ZONE 'UTC') LIMIT 1"
         ), {"t": float(epoch)}).first()
     return row is not None
@@ -1216,6 +1219,8 @@ def _fetch_recent_turns(session_id: Optional[str]) -> List[Tuple[str, str]]:
     (``client_meta.unsolicited``, every outreach door) are left out. Juniper already got them, and
     the tick re-reading them is how one finding reached her three times on 2026-11-09 (15:05,
     16:03, 16:53 UTC). See ``scripts/outreach_door_policy.py``.
+
+    A turn somebody else spoke is left out whole. A clip from the car that is only assumed to be hers stays, without her name.
     """
     from scripts.pg_engine import get_engine
 
@@ -1233,12 +1238,13 @@ def _fetch_recent_turns(session_id: Optional[str]) -> List[Tuple[str, str]]:
         if session_id:
             rows = conn.execute(
                 text(
-                    """
-                    SELECT prompt, response,
+                    f"""
+                    SELECT prompt, response, {words_are_junipers_sql()} AS words_are_hers,
                            EXTRACT(EPOCH FROM ((now() AT TIME ZONE 'UTC') - created_at)) AS age_sec
                     FROM chat_history_log
                     WHERE session_id = :sid
                       AND coalesce(client_meta->>'unsolicited', '') <> 'true'
+                      AND {_NOT_ANOTHERS_TURN_SQL}
                     ORDER BY created_at DESC LIMIT :lim
                     """
                 ),
@@ -1247,11 +1253,12 @@ def _fetch_recent_turns(session_id: Optional[str]) -> List[Tuple[str, str]]:
         else:
             rows = conn.execute(
                 text(
-                    """
-                    SELECT prompt, response,
+                    f"""
+                    SELECT prompt, response, {words_are_junipers_sql()} AS words_are_hers,
                            EXTRACT(EPOCH FROM ((now() AT TIME ZONE 'UTC') - created_at)) AS age_sec
                     FROM chat_history_log
                     WHERE coalesce(client_meta->>'unsolicited', '') <> 'true'
+                      AND {_NOT_ANOTHERS_TURN_SQL}
                     ORDER BY created_at DESC LIMIT :lim
                     """
                 ),
@@ -1264,7 +1271,8 @@ def _fetch_recent_turns(session_id: Optional[str]) -> List[Tuple[str, str]]:
         # read as tonight and Orion wrote to her as if she were still there.
         age = row.get("age_sec")
         when = f"({_age_phrase(float(age))}) " if age is not None else ""
-        for role, raw in (("Juniper", row.get("prompt")), ("Orion", row.get("response"))):
+        asker = "Juniper" if row["words_are_hers"] else "Someone at the car"
+        for role, raw in ((asker, row.get("prompt")), ("Orion", row.get("response"))):
             body = str(raw or "").strip()
             if not body:
                 continue

@@ -15,6 +15,7 @@ if str(SQL_WRITER_ROOT) not in sys.path:
     sys.path.insert(0, str(SQL_WRITER_ROOT))
 
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+from orion.schemas.said import somebody_elses_words
 
 WORKER_PATH = SQL_WRITER_ROOT / "app" / "worker.py"
 SPEC = importlib.util.spec_from_file_location("sql_writer_worker_social_stored_tests", WORKER_PATH)
@@ -72,6 +73,7 @@ async def test_social_turn_stored_reconnects_when_bus_disconnected(monkeypatch):
             "prompt": "vision learning",
             "response": "I'd like to explore that with you",
             "session_id": "sess-social",
+            "client_meta": {"external_room": {"platform": "aitown", "room_id": "aitown-town"}},
         },
     )
 
@@ -84,3 +86,5 @@ async def test_social_turn_stored_reconnects_when_bus_disconnected(monkeypatch):
     assert channel == "orion:chat:social:stored"
     assert out_env.kind == worker.SOCIAL_TURN_STORED_KIND
     assert str(out_env.correlation_id) == corr
+    # The profiles tell a town turn by its room, so the stored copy must still carry it.
+    assert somebody_elses_words(out_env.payload)

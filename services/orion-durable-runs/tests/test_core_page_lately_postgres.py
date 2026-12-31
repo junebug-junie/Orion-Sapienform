@@ -33,12 +33,12 @@ NOW = datetime(2026, 11, 15, 8, 30, tzinfo=timezone.utc)
 
 DDL = """
 CREATE TABLE episode_memory (memory_id uuid PRIMARY KEY, purpose text NOT NULL, statement text NOT NULL,
-  occurred_at timestamptz, confirmation_state text NOT NULL, status text NOT NULL DEFAULT 'active',
+  voice text NOT NULL DEFAULT 'juniper_said', occurred_at timestamptz, confirmation_state text NOT NULL, status text NOT NULL DEFAULT 'active',
   stakes text NOT NULL DEFAULT 'low', strength numeric NOT NULL DEFAULT 0.5, supersedes_memory_id uuid,
   expires_at timestamptz, invalid_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE chat_history_log (id varchar PRIMARY KEY, correlation_id varchar, prompt text, response text,
-  created_at timestamp without time zone DEFAULT now());
+  created_at timestamp without time zone DEFAULT now(), speaker text, speaker_basis text, door text);
 CREATE TABLE memory_episode_shadow (episode_id text PRIMARY KEY, turns jsonb NOT NULL DEFAULT '[]'::jsonb,
   last_turn_at timestamptz NOT NULL);
 CREATE TABLE episode_distill_run (episode_id text PRIMARY KEY, run_id text NOT NULL,

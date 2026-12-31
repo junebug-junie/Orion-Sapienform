@@ -832,8 +832,9 @@ def build_self_inquiry_prompt(
     showing_readout=None,
     current_gists: Sequence[CurrentLivedGist] = (),
     shown: Optional[RunShown] = None,
+    self_test_answer: Sequence[str] = (),
 ) -> str:
-    """Assemble the whole invitation. Same three graph states as
+    """Assemble the whole invitation. ``self_test_answer`` as in `build_kickoff_prompt`. Same three graph states as
     `build_kickoff_prompt`, same gating: read sections on `graph_enabled`,
     write sections on readability. ``now`` (``TemporalNowV1``): Orion's now for
     the curiosity organ (integration patch 3), after the senses; None renders nothing.
@@ -874,6 +875,7 @@ def build_self_inquiry_prompt(
     if shown is not None:
         lines += shown.section("self_inquiry", graph=writable, missing=shown.what_is_missing(
             "self_inquiry", view=as_read, now=now, graph_enabled=graph_enabled))
+    lines += self_test_answer
     if graph_enabled:
         lines += _continuation_section(view.continuation)
         if family == "lived":

@@ -46,7 +46,7 @@ async def test_chat_reply_opens_a_say_act_expecting_juniper():
 
     bus = _Bus()
     assert await _publish_reply_say_act(bus, correlation_id="7d3c6f8e-1111-4222-8333-444455556666",
-                                        session_id="s1", source_label="hub_orion", client_meta=None)
+                                        session_id="s1", source_label="hub_orion", prompt="hi", turn_origin=None, client_meta=None)
     (ev,) = bus.events()
     assert ev.event_kind == "act_opened" and ev.correlation_id == "7d3c6f8e-1111-4222-8333-444455556666"
     act = ev.act
@@ -56,18 +56,33 @@ async def test_chat_reply_opens_a_say_act_expecting_juniper():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("source_label,client_meta", [
-    ("aitown", None),
-    ("hub_orion", {"unsolicited": True}),
-    ("hub_orion", {"unsolicited": "true"}),
+@pytest.mark.parametrize("source_label,turn_origin,client_meta", [
+    ("aitown", None, None),
+    ("retro_guest", None, None),
+    ("hub_orion", "car_clock", None),
+    ("hub_orion", None, {"unsolicited": True}),
+    ("hub_orion", None, {"unsolicited": "true"}),
 ])
-async def test_chat_reply_skips_non_juniper_turns(source_label, client_meta):
+async def test_chat_reply_skips_non_juniper_turns(source_label, turn_origin, client_meta):
     from orion.hub.turn_orchestrator import _publish_reply_say_act
 
     bus = _Bus()
     assert not await _publish_reply_say_act(bus, correlation_id="c", session_id=None,
-                                            source_label=source_label, client_meta=client_meta)
+                                            source_label=source_label, prompt="hi", turn_origin=turn_origin,
+                                            client_meta=client_meta)
     assert bus.sent == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("speaker,opens", [("juniper", True), ("unknown", False), ("orion", False)])
+async def test_the_bet_that_juniper_will_reply_needs_a_turn_she_spoke(monkeypatch, speaker, opens):
+    """No door says anybody else yet, so what the door says is replaced here."""
+    from orion.hub import turn_orchestrator as t
+    from orion.schemas.said import SaidV1
+
+    monkeypatch.setattr(t, "said_at_door", lambda **_kw: SaidV1(speaker=speaker, speaker_basis="none", door="hub"))
+    assert await t._publish_reply_say_act(_Bus(), correlation_id="c", session_id="s1", source_label="hub_orion", prompt="hi",
+                                          turn_origin=None, client_meta=None) is opens
 
 
 @pytest.mark.asyncio
@@ -76,11 +91,11 @@ async def test_chat_reply_flag_off_and_bus_failure(monkeypatch):
     from scripts.settings import settings
 
     assert not await _publish_reply_say_act(_BrokenBus(), correlation_id="c", session_id=None,
-                                            source_label="hub_orion", client_meta=None)
+                                            source_label="hub_orion", prompt="hi", turn_origin=None, client_meta=None)
     monkeypatch.setattr(settings, "HUB_ACT_LEDGER_ENABLED", False, raising=False)
     bus = _Bus()
     assert not await _publish_reply_say_act(bus, correlation_id="c", session_id=None,
-                                            source_label="hub_orion", client_meta=None)
+                                            source_label="hub_orion", prompt="hi", turn_origin=None, client_meta=None)
     assert bus.sent == []
 
 

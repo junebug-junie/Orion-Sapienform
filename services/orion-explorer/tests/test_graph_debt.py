@@ -77,6 +77,30 @@ def test_a_start_that_owes_a_graph_look_is_looked_at_again_before_the_daily_rule
 
 
 @needs_pg
+def test_between_two_repair_looks_the_ledger_is_not_read_for_them(db):
+    """Every pass with time left comes by here, and the repair may start one look in 2 h (Orion's second question on PR #6090)."""
+    async def go(c, world, clock, presence):
+        owe(db, "referent:a")
+        owe(db, "referent:b")
+        readable(world)
+        assert await c._graph_debt(NOW) is not None
+        reads, real = [], c.store._do
+
+        async def told(sql, params=None):
+            reads.append(sql)
+            return await real(sql, params)
+        c.store._do = told
+        assert await c._graph_debt(NOW + timedelta(minutes=1)) is None
+        between = len(reads)
+        assert c.graph_debt["owing"] == 2
+        assert await c._graph_debt(NOW + rules.DEBT_SPACING) is not None      # and the next one still comes
+        return between, len(reads)
+
+    between, later = play(go)
+    assert between == 0 and later > 0
+
+
+@needs_pg
 def test_a_start_that_has_had_a_graph_look_since_owes_nothing(db):
     async def go(c, world, clock, presence):
         owe(db, "referent:b")

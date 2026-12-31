@@ -8,7 +8,7 @@
 ## Outcome moved
 
 - The one-time cleanup is a review Juniper can actually do: **3 cards need her call** out of 120 decisions (53 auto-merge, 64 auto-reject). File: `docs/superpowers/evals/2026-10-14-person-cleanup-review.html`.
-- The three that need her: "juniper feld" (her full name; the card also covers the matching chat mentions), "[team member 1]" vs "[team member 1 full name]" (the card also decides where the matching graph nodes go), and "[team member 2], [team member 2]" (one name, two people; the matching node merge waits on her answer).
+- The three that need her: "juniper [last name]" (her full name; the card also covers the matching chat mentions), "[team member 1]" vs "[team member 1 full name]" (the card also decides where the matching graph nodes go), and "[team member 2], [team member 2]" (one name, two people; the matching node merge waits on her answer).
 - Misgendering in the live chat prompt path is gone and has a regression test tied to the pronoun source of truth.
 
 ## Current architecture
@@ -87,7 +87,7 @@ The graph had 11 nodes for Juniper from four producers, no person nodes for her 
 1. Provenance: vector-host `/embedding` (bge-large-en-v1.5), centered in `scripts/run_person_linkage.py` (`CenteredEmbedder`).
 2. Independence: a transform of string meaning; overlaps the string features, so it is capped and zeroed on exact matches.
 3. Theory: All-but-the-Top (Mu & Viswanath 2018), as measured on this host in PR #2647.
-4. Live check: 2,867 live labels, 0 embedding errors. 3,000 random label pairs: raw cosine p50 0.535 / p95 0.617 (no calm state); centered p50 -0.008 / p95 0.139, so it rests at about 0. Only 1.1% of random pairs reach the 0.3 "weak" bin and 0.3% the 0.5 "agree" bin. Real pairs: "juniper" vs "juniper feld" 0.54, "[team member 1]" vs "[team member 1 full name]" 0.63. Exact-string pairs read 1.000, which is why the feature is zeroed on exact matches.
+4. Live check: 2,867 live labels, 0 embedding errors. 3,000 random label pairs: raw cosine p50 0.535 / p95 0.617 (no calm state); centered p50 -0.008 / p95 0.139, so it rests at about 0. Only 1.1% of random pairs reach the 0.3 "weak" bin and 0.3% the 0.5 "agree" bin. Real pairs: "juniper" vs "juniper [last name]" 0.54, "[team member 1]" vs "[team member 1 full name]" 0.63. Exact-string pairs read 1.000, which is why the feature is zeroed on exact matches.
 5. Existing mechanism: `orion/world_pulse_read/resonance_similarity.py` (PR #2647) does the same centering for reading; not merged into a shared helper here.
 6. Reversible: one weight in `linkage_config.yaml`; nothing persisted.
 

@@ -50,7 +50,7 @@ def db():
     cur.execute("CREATE TABLE cockpit_turn_sighting (correlation_id text, seq int, ts timestamptz, stage text, "
                 "visor_line text, status text, summary jsonb, raw jsonb, producer text, created_at timestamptz)")
     cur.execute("CREATE TABLE chat_history_log (id varchar primary key, correlation_id text, session_id text, "
-                "prompt text, response text, created_at timestamp default now())")
+                "prompt text, response text, created_at timestamp default now(), speaker text, speaker_basis text, door text)")
     engine = create_engine(PG)
     HarnessTurnTraceSQL.__table__.create(engine)
     cur.execute("ALTER TABLE harness_turn_trace DROP COLUMN chat_correlation_id")    # as it is live before the migration

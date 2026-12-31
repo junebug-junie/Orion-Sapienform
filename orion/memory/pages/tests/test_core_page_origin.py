@@ -365,3 +365,10 @@ def test_the_standing_answer_is_the_newest_written_not_the_highest_version():
     rows[-1]["created_at"] = _t(11, 30)   # version 4, written before version 3
     by_ref = {s.ref.split(":", 1)[1]: s for s in sources_from_rows([], [], rows)}
     assert "my answer today" in by_ref["now-1"].label and "since replaced" in by_ref["now-2"].label
+
+
+def test_a_memory_somebody_else_said_is_labelled_on_the_page():
+    row = {"record_id": "m", "purpose": "happened", "occurred_at": _t(11, 7), "text": "A boat is for sale."}
+    label = lambda voice: sources_from_rows([], [{**row, "voice": voice}], [])[0].label  # noqa: E731
+    assert label("juniper_said") == "my memory (happened)"
+    assert label("someone_said") == "my memory (happened, somebody else said it, not known to be Juniper)"

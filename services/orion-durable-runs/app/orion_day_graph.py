@@ -304,6 +304,9 @@ def letter_row(state: dict, brief: OrionDayRunBriefV1, now: datetime) -> dict[st
         prime_act_id=brief.prime_act_id,
         missed_letters=list(brief.missed_letters),
     )
+    material = brief.material.model_dump(mode="json")
+    if material.get("ways") is None:
+        material.pop("ways", None)  # a Hub from before the field (2026-12-30) refuses even a null when it reads the letter back
     return {
         "letter_date": brief.letter_date,
         "run_id": state["run_id"],
@@ -311,7 +314,7 @@ def letter_row(state: dict, brief: OrionDayRunBriefV1, now: datetime) -> dict[st
         "window_end": brief.window_end,
         "note_md": state["note_md"],
         "carry_forward_md": state["carry_forward_md"],
-        "material": brief.material.model_dump(mode="json"),
+        "material": material,
         "sources": sources.model_dump(mode="json"),
         "journal_entry_id": orion_day_journal_entry_id(brief.letter_date),
         "created_at": now,

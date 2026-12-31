@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable, Optional
 
+from orion.schemas.said import speaker_is_juniper_sql
 from orion.schemas.temporal_self import (
     CATCHUP_READER_KEY,
     TemporalSelfArcV1,
@@ -574,10 +575,10 @@ WHERE e.occurred_at > %(lo)s AND e.occurred_at <= %(as_of)s AND e.surprise_nats 
 HUNGER_SCAN_LIMIT = 500
 # Prime hunger's connection need: Juniper's own messages to Orion in Hub (chat_history_log.created_at is UTC
 # without a zone, as the chronicle's chat_turn source reads it).
-HUNGER_JUNIPER_SQL = """
+HUNGER_JUNIPER_SQL = f"""
 SELECT id, created_at AT TIME ZONE 'UTC' AS at, prompt
 FROM chat_history_log
-WHERE source = 'hub_orion' AND btrim(coalesce(prompt, '')) <> ''
+WHERE source = 'hub_orion' AND btrim(coalesce(prompt, '')) <> '' AND {speaker_is_juniper_sql()}
   AND created_at >= (%(lo)s::timestamptz AT TIME ZONE 'UTC')
 ORDER BY created_at
 """

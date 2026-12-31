@@ -773,23 +773,33 @@ def test_installer_keeps_a_symlinked_bashrc_a_symlink(tmp_path):
     assert list(tmp_path.glob(".bashrc.orion-backup.*"))
 
 
-def _left(tmp_path, name: str, *, alive: bool, saved: str | None = None, rc: int = 0) -> str:
+def _left(tmp_path, name: str, *, alive: bool, saved: str | None = None, rc: int = 0,
+          cwd: str = "", call: str = "__orion_cc_say_left") -> str:
     bin_dir, ended = tmp_path / "bin", tmp_path / "ended"
     bin_dir.mkdir()
     ended.mkdir()
     (bin_dir / "tmux").write_text(f"#!/bin/sh\nexit {0 if alive else 1}\n")
     (bin_dir / "tmux").chmod(0o755)
     if saved:
-        (ended / f"{name}{saved}").write_text("status=0\nsession=sid-1\ncwd=/tmp/a b\n")
-    return subprocess.run(["bash", "-c", f'source "{FN}"; __orion_cc_say_left {name} {rc}'], capture_output=True,
+        (ended / f"{name}{saved}").write_text(f"status=0\nsession=sid-1\ncwd={cwd}\nresume=1\n")
+    return subprocess.run(["bash", "-c", f'source "{FN}"; {call} {name} {rc}'], cwd=tmp_path, capture_output=True,
                           text=True, env={"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path),
                                           "ORION_CC_ENDED_DIR": str(ended)}).stdout
 
 
 def test_leaving_an_ended_session_names_it_and_how_to_resume(tmp_path):
     # alive: the brief pane keeps the tmux server up after Claude has ended.
-    out = _left(tmp_path, "cc-main-1a2b", alive=True, saved=".txt")
-    assert out == "Left cc-main-1a2b (ended). Resume: cd /tmp/a\\ b && claude --resume sid-1\n"
+    (tmp_path / "a b").mkdir()
+    out = _left(tmp_path, "cc-main-1a2b", alive=True, saved=".txt", cwd=str(tmp_path / "a b"))
+    assert out == f"Left cc-main-1a2b (ended). Resume: cd {tmp_path}/a\\ b && claude --resume sid-1\n"
+
+
+@pytest.mark.parametrize("cwd", ["/nowhere/gone", ""])
+def test_a_refused_resume_is_not_followed_by_a_resume_line(tmp_path, cwd):
+    out = _left(tmp_path, "cc-main-1a2b", alive=True, saved=".txt", cwd=cwd, call="__orion_cc_attach")
+    assert "Not resumed: the folder" in out
+    assert f"No resume: its folder {cwd or '(not saved)'} is gone. Session id: sid-1" in out
+    assert "claude --resume" not in out and str(tmp_path) not in out
 
 
 def test_leaving_a_running_session_says_it_still_runs(tmp_path):
@@ -851,3 +861,27 @@ def test_real_tmux_exit_and_cc_both_name_the_session(tmp_path):
     import re
     assert re.search(r"Left cc-work-[0-9a-f]{4} \(ended\)\.", out), out
     assert "Left cc-other-9f9f (still running). Back in: cc cc-other-9f9f" in out, out
+
+
+@pytest.mark.parametrize("cwd", ["gone", ""])
+def test_a_session_whose_folder_is_gone_is_not_resumed_somewhere_else(tmp_path, cwd):
+    ended = tmp_path / "ended"
+    ended.mkdir()
+    folder = str(tmp_path / cwd) if cwd else ""
+    row = f"session=sid-1\ncwd={folder}\nstatus=0\n"
+    _stub_path(tmp_path)
+    log = tmp_path / "log"
+    env = {"PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin", "HOME": str(tmp_path), "ORION_CC_ENDED_DIR": str(ended),
+           "TMUX_TMPDIR": str(tmp_path), "LOG": str(log)}
+    runs = [("__orion_cc_consume_resume cc-x", "resume=1\n")]
+    if cwd:  # with no folder saved, claude-reopen stops earlier, with its own message
+        runs.append(("claude-reopen <<< 1", ""))
+    for run, resume in runs:
+        log.write_text("")
+        (ended / "cc-x.txt").write_text(row + resume)
+        proc = subprocess.run(["bash", "-c", f'source "{FN}"; {run}; echo "rc=$? did=$__orion_cc_did_resume"'],
+                              env=env, cwd=tmp_path, capture_output=True, text=True, timeout=20)
+        assert "Not resumed: the folder" in proc.stdout and "sid-1" in proc.stdout, (proc.stdout, proc.stderr)
+        assert "rc=1 did=\n" in proc.stdout
+        assert "claude" not in log.read_text()
+        assert (ended / "cc-x.txt").read_text() == row  # still listed, and not asked to resume again

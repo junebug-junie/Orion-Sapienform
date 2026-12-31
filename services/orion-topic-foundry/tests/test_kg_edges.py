@@ -66,7 +66,7 @@ def test_generate_edges_for_run_computes_and_persists_edges(monkeypatch) -> None
         kg_edges,
         "fetch_segments",
         lambda run_id, has_enrichment=True: [
-            _segment(segment_id, entities=["Juniper Feld", "Orion"], questions=["what next?"])
+            _segment(segment_id, entities=["Juniper Quill", "Orion"], questions=["what next?"])
         ],
     )
 
@@ -87,7 +87,7 @@ def test_generate_edges_for_run_computes_and_persists_edges(monkeypatch) -> None
     mention_objects = sorted(
         edge["object"] for edge in persisted["edges"] if edge["predicate"] == "mentions"
     )
-    assert mention_objects == ["juniper feld", "orion"]
+    assert mention_objects == ["juniper quill", "orion"]
 
 
 def test_generate_edges_for_run_filters_below_min_confidence(monkeypatch) -> None:

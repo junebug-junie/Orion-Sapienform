@@ -46,7 +46,7 @@ SESSION = "sess-juniper"
 TABLE = """
 CREATE TABLE chat_history_log (
   id text PRIMARY KEY, correlation_id text, session_id text, source text, created_at timestamp without time zone,
-  prompt text, response text, client_meta jsonb)
+  prompt text, response text, client_meta jsonb, speaker text, speaker_basis text, door text)
 """
 
 

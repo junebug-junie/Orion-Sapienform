@@ -2302,6 +2302,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     memory_tier="ephemeral",
                     client_meta=turn_client_meta,
                     timestamp=message.received_at,
+                    turn_origin=str(data.get("turn_origin") or "").strip() or None,
                 )
                 _schedule_publish(publish_chat_history(bus, [user_env]), "chat.history user")
 

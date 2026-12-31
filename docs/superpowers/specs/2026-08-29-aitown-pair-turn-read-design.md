@@ -59,7 +59,7 @@ NPC ingest stores one row per NPC line: `prompt` = the other person's last line,
 GET /town-continuity
   ?platform=aitown
   &room_id=aitown-town
-  &thread_id=juniper-feld--nico-sable
+  &thread_id=juniper-[last name]--nico-sable
   &speaker_id=nico-sable
 ```
 
@@ -133,16 +133,16 @@ If both lists empty: omit both blocks.
 
 ## Worked example
 
-Nico speaking to Juniper (`speaker_id=nico-sable`, `thread_id=juniper-feld--nico-sable`).
+Nico speaking to Juniper (`speaker_id=nico-sable`, `thread_id=juniper-[last name]--nico-sable`).
 
 | Source thread | In prompt? |
 |---|---|
-| `juniper-feld--nico-sable` | pair |
+| `juniper-[last name]--nico-sable` | pair |
 | `nico-sable--sofia-bell` | town (Nico was there) |
 | `cam-lin--nico-sable` | town |
 | `nico-sable--orion` | town (embodiment already ingests Orion↔Nico) |
 | `cam-lin--sofia-bell` | **no** |
-| `juniper-feld--sofia-bell` | **no** |
+| `juniper-[last name]--sofia-bell` | **no** |
 
 ## Query
 

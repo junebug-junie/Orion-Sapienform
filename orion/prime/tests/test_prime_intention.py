@@ -416,3 +416,12 @@ def test_the_frame_says_why_a_taken_on_run_could_not_be_closed():
     assert "\n" not in line and len(line) < 450
     sent = op.model_copy(update={"deliver_status": "published", "deliver_detail": "40 chars; Juniper was told"})
     assert "Juniper was told" not in it.frame_lines(it.PrimeIntentionsStateV1(open=[sent]), T0)[0]
+
+
+def test_a_promise_made_to_somebody_else_is_not_told_as_made_to_juniper():
+    prompt = lambda **said: turn_promise.adapt(f"turn:{CORR}", row(**said), why="w").prompt  # noqa: E731
+    assert prompt() == prompt(speaker="juniper", speaker_basis="assumed", door="hub")
+    assert "something I told Juniper I would do" in prompt() and "Juniper: have a look at the PRs" in prompt()
+    car = prompt(speaker="unknown", speaker_basis="none", door="car")
+    assert "something I said I would do" in car and "Someone at the car: have a look at the PRs" in car
+    assert "told Juniper" not in car and "Juniper: have" not in car

@@ -6,6 +6,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, List, Sequence
 
+from orion.regulation.chat_asker import JUNIPER, ORION, chat_asker
 from orion.schemas.discussion_window import (
     DiscussionWindowRequestV1,
     DiscussionWindowResultV1,
@@ -66,6 +67,14 @@ def sql_row_limit(max_turns: int) -> int:
     return min(10_000, max(500, 2 * int(max_turns)))
 
 
+def _named_prompt(row: dict[str, Any]) -> str:
+    """The prompt as every digest and journal reads it. Juniper's own is unchanged; anybody else's says so in the text."""
+    prompt, asker = str(row.get("prompt") or ""), chat_asker(row)
+    if asker == JUNIPER or not prompt.strip():
+        return prompt
+    return "(Orion spoke first)" if asker == ORION else f"({asker} said this) {prompt}"
+
+
 def _format_transcript(turns: List[DiscussionWindowTurnV1]) -> str:
     lines: List[str] = []
     for t in turns:
@@ -111,7 +120,7 @@ def fetch_discussion_window(database_url: str, request: DiscussionWindowRequestV
 
     sql = text(
         """
-        SELECT created_at, source, user_id, correlation_id, prompt, response
+        SELECT created_at, source, user_id, correlation_id, prompt, response, speaker, speaker_basis, door
         FROM chat_history_log
         WHERE created_at >= :start_ts AND created_at <= :end_ts
           AND (:user_id IS NULL OR user_id = :user_id)
@@ -169,7 +178,7 @@ def fetch_discussion_window(database_url: str, request: DiscussionWindowRequestV
                 source=str(r.get("source") or "") or None,
                 user_id=str(r.get("user_id") or "") or None,
                 correlation_id=str(r.get("correlation_id") or "") or None,
-                prompt=str(r.get("prompt") or ""),
+                prompt=_named_prompt(r),
                 response=str(r.get("response") or ""),
             )
         )

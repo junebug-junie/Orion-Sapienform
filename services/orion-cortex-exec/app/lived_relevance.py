@@ -50,6 +50,7 @@ from typing import Any, Awaitable, Callable, Dict, Optional, Sequence
 from uuid import uuid4
 
 from orion.curiosity.self_question_pool import is_voice_question
+from orion.schemas.said import words_are_junipers_sql
 from orion.text_fit import fit_to_budget
 from orion.world_pulse_read.resonance_similarity import center, dot, mean_vector
 
@@ -88,6 +89,7 @@ FULL_TEXT_CAP = 1200
 CENTER_SQL = (
     "SELECT prompt FROM chat_history_log "
     "WHERE source = 'hub_orion' AND prompt IS NOT NULL AND length(prompt) BETWEEN 10 AND 3000 "
+    f"AND {words_are_junipers_sql()} "
     "ORDER BY created_at DESC LIMIT :n"
 )
 

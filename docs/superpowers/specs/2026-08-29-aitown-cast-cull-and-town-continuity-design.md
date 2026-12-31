@@ -152,7 +152,7 @@ platform     = aitown
 room_id      = aitown-town
 thread_id    = "{slug_a}--{slug_b}"   # sorted, e.g. cam-lin--sofia-bell
 participant_id = card slug            # mara-vale | nico-sable | sofia-bell | cam-lin
-                                      # juniper-feld for the human
+                                      # juniper-[last name] for the human
 participant_kind = npc | human
 ```
 

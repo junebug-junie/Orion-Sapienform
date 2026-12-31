@@ -22,6 +22,7 @@ from orion.memory.episode.name_aliases import JUNIPER_CHAT_SOURCES
 from orion.prime.found import NO_LINE, NO_REASON, found_line, own_words
 from orion.prime.project_concerns import project_half
 from orion.schemas.intention import intention_run_id
+from orion.schemas.said import words_are_junipers_sql
 from orion.temporal_self.sources import REPLICA_ACTORS
 
 Fetch = Callable[[str, Mapping[str, Any]], Awaitable[Sequence[Mapping[str, Any]]]]
@@ -92,7 +93,11 @@ SELECT created_at, response FROM chat_history_log WHERE correlation_id = %(corr)
 """
 # chat_history_log.created_at has no zone; it is UTC. Only a message Juniper typed is called hers. A prompt from
 # any other source is not: a rest note is Hub's own text, sent when she presses a button, and one without a source comes from a program.
-_HERS = f"source IN ({', '.join(repr(s) for s in JUNIPER_CHAT_SOURCES)}) AND coalesce(client_meta ->> 'room_claude', '') = ''"
+# Nor is a prompt whose speaker is somebody else, or not known to be her (orion/schemas/said.py).
+_HERS = (f"source IN ({', '.join(repr(s) for s in JUNIPER_CHAT_SOURCES)}) AND coalesce(client_meta ->> 'room_claude', '') = '' "
+         f"AND {words_are_junipers_sql()}")
+# A turn that may be called chat with Juniper: Orion wrote first, or nobody else is known to have asked.
+_WITH_HER = f"(coalesce(btrim(prompt), '') = '' OR {words_are_junipers_sql()})"
 NEXT_CHAT_SQL = f"""
 SELECT correlation_id, created_at, prompt FROM chat_history_log
  WHERE {_HERS} AND coalesce(btrim(prompt), '') <> '' AND created_at > %(after)s ORDER BY created_at LIMIT 3
@@ -105,15 +110,16 @@ SELECT v.chain_id, v.created_at, v.chain_json ->> 'artifact_sha256' AS sha256, v
 """
 CHAT_NAMING_SQL = f"""
 SELECT correlation_id, created_at, prompt, response FROM chat_history_log
- WHERE created_at > %(after)s AND (strpos(coalesce(response, ''), %(key)s) > 0 OR strpos(coalesce(prompt, ''), %(key)s) > 0 AND {_HERS})
+ WHERE created_at > %(after)s AND (strpos(coalesce(response, ''), %(key)s) > 0 AND {_WITH_HER}
+                                    OR strpos(coalesce(prompt, ''), %(key)s) > 0 AND {_HERS})
  ORDER BY created_at LIMIT 3
 """
 # A picture is on a chat message by the hash of its file, or by the run that painted it. Only `attachments` was shown to Juniper: `attach` is
 # what Orion was given to see.
-SHOWN_SQL = """
+SHOWN_SQL = f"""
 SELECT correlation_id, created_at, response, client_meta ->> 'source' AS source FROM chat_history_log
  WHERE created_at > %(after)s AND (client_meta ->> 'run_id' = %(run)s AND client_meta ->> 'source' = 'orion_paint'
-                                    OR strpos((client_meta -> 'attachments')::text, %(sha)s) > 0)
+                                    OR strpos((client_meta -> 'attachments')::text, %(sha)s) > 0) AND {_WITH_HER}
  ORDER BY created_at LIMIT 3
 """
 NEXT_PICTURE_SQL = """

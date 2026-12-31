@@ -1484,6 +1484,17 @@ def test_mapping_starts_the_writer_before_the_vision_window_and_a_failed_writer_
     assert mod.blocked_by_predecessor("orion-vision-window", ["orion-sql-writer"], order)
 
 
+def test_mapping_starts_memory_consolidation_before_the_writer_and_a_failed_one_holds_it() -> None:
+    """An old memory-consolidation refuses initiated_by someone_else from a new writer."""
+    import yaml
+
+    mod = _module()
+    order = yaml.safe_load((ROOT / "scripts" / "service_rebuild_paths.yaml").read_text(encoding="utf-8"))["start_before"]
+    assert mod.apply_start_before(["orion-sql-writer", "orion-memory-consolidation"], order) == [
+        "orion-memory-consolidation", "orion-sql-writer"]
+    assert mod.blocked_by_predecessor("orion-sql-writer", ["orion-memory-consolidation"], order)
+
+
 def test_mapping_starts_the_governor_before_hub_and_a_failed_governor_holds_hub() -> None:
     """An old governor refuses the longer recent-message list a new Hub sends (PR #5715)."""
     import yaml

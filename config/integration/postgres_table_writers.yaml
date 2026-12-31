@@ -1161,6 +1161,8 @@ services:
     - orion_scope.model_call_budget_refusal
     - orion_scope.model_call_budget_status
     - orion_scope.orion_day_correction
+    - orion_scope.orion_self_test
+    - orion_scope.orion_self_test_draw
     - orion_scope.personality_choice
     - orion_scope.personality_evidence
     - orion_scope.reading_comparison
@@ -1643,6 +1645,13 @@ services:
     - name: public.self_now_sitting
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-hub/scripts/self_now_sitting_run.py
+    # Orion's tests on their own mind (design of 2026-12-30, issue #3291).
+    - name: public.orion_self_test
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: orion/self_tests/store.py
+    - name: public.orion_self_test_draw
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: orion/self_tests/store.py
     # Orion's guess of Juniper's answer, the stranger's, her tap, and what Orion took (design of 2026-12-29).
     - name: public.juniper_guess
       privileges: [INSERT, UPDATE, SELECT]
@@ -1970,6 +1979,7 @@ services:
       tables:
       - public.want_ledger
     reads:
+    - public.chat_history_log
     - public.chat_message
     - public.closet_env_sample
     - public.curiosity_finding_bet

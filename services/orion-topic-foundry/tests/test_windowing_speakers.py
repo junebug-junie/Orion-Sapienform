@@ -332,3 +332,30 @@ def test_dedup_extend_survives_a_materialized_sequence():
     ids, ts = dedup_row_provenance(["r1", "r1", "r2"], ["t1", "t1b", "t2"])
     assert ids == ["r1", "r2"]
     assert ts == ["t1", "t2"]
+
+
+def test_a_prompt_somebody_else_wrote_is_not_junipers_utterance():
+    def speakers(**said):
+        rows = [{**r, **said} for r in _rows()[:1]]
+        [prompt, response] = build_blocks_for_conversation(rows, spec=_split_spec(), text_columns=TEXT_COLUMNS,
+                                                           time_column="created_at", id_column="correlation_id")
+        return prompt.speakers, response.speakers
+
+    assert speakers() == speakers(words_are_junipers=True) == (["juniper"], ["orion"])
+    assert speakers(words_are_junipers=False) == ([], ["orion"])
+
+
+@pytest.mark.parametrize("table,asked", [("chat_history_log", True), ("other_log", False)])
+def test_the_dataset_read_says_whose_the_prompt_is(monkeypatch, table, asked):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from app.services import data_access
+
+    conn = MagicMock()
+    monkeypatch.setattr(data_access, "pg_conn", lambda: conn)
+    data_access.fetch_dataset_rows(
+        dataset=SimpleNamespace(id_column="correlation_id", time_column="created_at", text_columns=TEXT_COLUMNS, source_table=table,
+                                where_sql=None, where_params=None), start_at=None, end_at=None, limit=5)
+    execute = conn.__enter__.return_value.cursor.return_value.__enter__.return_value.execute
+    assert ("AS words_are_junipers" in repr(execute.call_args.args[0])) is asked

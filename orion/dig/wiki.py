@@ -1333,7 +1333,8 @@ def open_page(slug: str, environ: dict | None = None, marks: Optional[Marks] = N
         lines.append(
             f"record (not a fair comparison): offered={st['offered']} used={st['used']} "
             f"(prompted={st['prompted_used']}, unprompted={st['unprompted_used']}) "
-            f"skipped={st['skipped']} unanswered={st['unanswered']} "
+            f"skipped={st['skipped']} unanswered={st['unanswered']} silent-in-review={st['silent_in_review']} could-not-answer={st['could_not_answer']} "
+            f"turns-with-an-open-offer={st['open_offers']} "
             f"worked={st['worked']} did-not={st['did_not']} cannot-tell={st['cannot_tell']} expired={st['expired']}"
         )
         settled_parts = ([f"code={st['code_settled']}"] if st["code_settled"] else []) + [
@@ -2294,15 +2295,17 @@ def _check_no_personal_terms(text: str, environ: dict | None, label: str) -> Non
 
 
 def _default_juniper_turn_check(turn_id_to_check: str) -> bool:
-    """Verify turn_id_to_check was a real chat turn from Juniper (fails closed if DB unreadable)."""
+    """Were the words of this chat turn Juniper's? Says no when the database cannot be read."""
     if not TURN_ID_RE.fullmatch(turn_id_to_check):
         return False
     from orion.evals.model_replay.sandbox import ReadOnlyPsql
+    from orion.regulation.juniper_turns import JUNIPER_TURN_PREDICATE
+    from orion.schemas.said import words_are_junipers_sql
 
     out, _err, code = ReadOnlyPsql(timeout_sec=10.0).run_csv(
         "SELECT 1 FROM chat_history_log "
         f"WHERE (correlation_id = '{turn_id_to_check}' OR id = '{turn_id_to_check}') "
-        "AND role = 'user' AND coalesce(session_id, '') NOT LIKE 'orion\\_%%' LIMIT 1",
+        f"AND {JUNIPER_TURN_PREDICATE} AND {words_are_junipers_sql()} LIMIT 1",
         ["-At"],
     )
     return code == 0 and out.strip() == "1"
@@ -2534,6 +2537,7 @@ def _run_way(args: list[str], environ: dict | None = None, *, http_call: Optiona
         is_refused_outcome_ref,
         open_uses_for_way,
         place_way_bet,
+        same_file_ref,
         settle_way_bet,
         ways_enabled,
     )
@@ -2579,7 +2583,7 @@ def _run_way(args: list[str], environ: dict | None = None, *, http_call: Optiona
         from orion.ways.record import way_events
         turn_offers = [e for e in way_events(root, slug) if e.get("event") == "offered" and e.get("turn_id") == tid]
         if "--spot" in flags:
-            spot = flags["--spot"][-1].strip()
+            spot = same_file_ref(flags["--spot"][-1].strip())
         else:
             spot_offers = [e for e in turn_offers if e.get("spot")]
             spot = str(spot_offers[-1]["spot"]) if spot_offers else "general"
@@ -2618,7 +2622,7 @@ def _run_way(args: list[str], environ: dict | None = None, *, http_call: Optiona
             raise WikiError("--because must not be empty")
         _check_no_personal_terms(because, environ, "way skip --because")
         if "--spot" in flags:
-            spot = flags["--spot"][-1].strip()
+            spot = same_file_ref(flags["--spot"][-1].strip())
         else:
             from orion.ways.record import way_events
             turn_offers = [e for e in way_events(root, slug) if e.get("event") == "offered" and e.get("turn_id") == tid and e.get("spot")]
@@ -2652,7 +2656,7 @@ def _run_way(args: list[str], environ: dict | None = None, *, http_call: Optiona
         settled_by = "orion"
         marked = _turn_is_currently_marked(tid, environ)
         bet_id = flags["--bet"][-1].strip() if "--bet" in flags else None
-        spot = flags["--spot"][-1].strip() if "--spot" in flags else None
+        spot = same_file_ref(flags["--spot"][-1].strip()) if "--spot" in flags else None
         settled_bet = None
         if not after_skip:
             opens = open_uses_for_way(root, slug, turn_id=tid)
@@ -2695,7 +2699,7 @@ def _run_way(args: list[str], environ: dict | None = None, *, http_call: Optiona
     because = (flags.get("--because") or [""])[-1].strip()
     topic = (flags.get("--topic") or [""])[-1].strip()
     unless = (flags.get("--unless") or [""])[-1].strip()
-    ats = [a.strip() for a in flags.get("--at", []) if a.strip()]
+    ats = [same_file_ref(a.strip()) for a in flags.get("--at", []) if a.strip()]
     raw_shapes = [s.strip() for s in flags.get("--shape", []) if s.strip()]
     from_who = (flags.get("--from") or ["orion"])[-1].strip()
 
@@ -2736,4 +2740,7 @@ def _run_way(args: list[str], environ: dict | None = None, *, http_call: Optiona
     lines, payload = write_page(slug, title, "\n".join(body_lines), environ, kind="way", from_who=from_who, topic=topic)
     if _turn_is_currently_marked(tid, environ):
         lines.append("note: this turn is already marked, so this way will not be offered until rewritten in a clean turn or cleared by Juniper in Hub.")
+    if ats and not shapes and all(a.startswith("pr:") for a in ats):
+        lines.append("note: this way is tied only to pull requests, so your review turns do not show it. To meet it there, tie it to "
+                     "something else you touch in a review: --at file:<path>, --at <page>, or --shape <shape>.")
     return f"wiki-way-{slug}", lines, payload

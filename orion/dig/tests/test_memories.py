@@ -105,7 +105,7 @@ def test_what_is_left_out_is_counted_and_a_changed_one_names_what_replaced_it(sh
 
 def test_every_count_prints_when_it_is_zero(show):
     text, _ = show()
-    assert ("by voice: orion_thought 0, orion_self_knowledge 0, orion_read 0, worked_out_together 0, juniper_said 0") in text
+    assert ("by voice: orion_thought 0, orion_self_knowledge 0, orion_read 0, worked_out_together 0, juniper_said 0, someone_said 0") in text
     assert "not shown: 0 (orion_thought 0," in text and "left out: rejected 0, corrected 0, replaced" in text
     assert "before 2026-07-23 0, with no day at all 0" in text and "does not know" not in text
 
@@ -135,7 +135,7 @@ def test_a_week_of_34_prints_whole_and_a_bigger_one_is_cut_on_whole_lines_and_co
     text, saved = show(*many)
     shown = text.count("\n  episode_memory:")
     assert len(text) <= mem.MAX_CHARS and text.count("\n") < mem.MAX_LINES and shown > 31
-    assert f"not shown: {115 - shown} (orion_thought 0," in text and f"juniper_said {115 - shown})" in text
+    assert f"not shown: {115 - shown} (orion_thought 0," in text and f"juniper_said {115 - shown}, someone_said 0)" in text
     assert "by voice: orion_thought 31," in text and len(saved["memories"]) == 115
     assert all(CHAT in ln for ln in text.splitlines() if ln.startswith("  episode_memory:"))  # whole lines
     short, _ = show(*[row(n, statement="s", chats="") for n in range(115)])

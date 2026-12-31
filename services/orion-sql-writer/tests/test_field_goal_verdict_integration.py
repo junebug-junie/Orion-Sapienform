@@ -42,7 +42,7 @@ CREATE TABLE grammar_acts (act_id varchar PRIMARY KEY, actor varchar NOT NULL, v
   signal_id varchar, horizon_sec double precision, opened_at timestamptz, closed_at timestamptz,
   outcome_value double precision);
 CREATE TABLE chat_history_log (id varchar PRIMARY KEY, prompt text, client_meta jsonb, source varchar,
-  created_at timestamp without time zone);
+  created_at timestamp without time zone, speaker text, speaker_basis text, door text);
 CREATE TABLE experience_use (use_id text PRIMARY KEY, event_id text NOT NULL, citing_organ text NOT NULL,
   citing_ref text NOT NULL, shown_id text NOT NULL, cited_at timestamptz NOT NULL DEFAULT now())
 """

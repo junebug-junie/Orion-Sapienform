@@ -156,3 +156,49 @@ def test_two_reads_making_the_same_link_each_show_it():
 def test_a_link_belongs_to_the_moment_it_was_accepted():
     [f] = wf.link_findings([_link_row(projected_at=T0 + timedelta(days=1))])
     assert f.observed_at == T0 and f.projected is True
+
+
+def test_a_week_of_reads_normalizes_each_text_once(monkeypatch):
+    """This runs on Hub's event loop. Normalizing per (move, read) froze every Hub page for about
+    2.5 s a tick (live 2026-12-30: 236 reads x 138 moves = 70,880 calls)."""
+    reads = [_read(seed_id=f"reading:seed-number-{i}", request_id=f"request-number-{i}",
+                   url=f"https://example.com/article/{i}") for i in range(50)]
+    row = {**MOVE_ROW, "per_prior": json.dumps(
+        [{"kind": "tested", "before": 0.1, "after": 0.2, "prior_id": f"self:p{i}"} for i in range(40)])}
+    texts = {f"self:p{i}": [{"prior_id": f"self:p{i}", "claim": "c", "last_run_id": "e5eb9cfcf7ea",
+                             "why": f"per https://example.com/article/{i}."}] for i in range(40)}
+    calls, real = [], wf.normalize_url_text
+    monkeypatch.setattr(wf, "normalize_url_text", lambda t: calls.append(t) or real(t))
+    found = wf.belief_findings(reads, wf.prior_moves([row]), texts)
+    assert sorted((f.seed_id, f.prior_id) for f in found) == sorted(
+        (f"reading:seed-number-{i}", f"self:p{i}") for i in range(40))
+    # Per read: its url (once in tokens(), once as a needle), seed id, request id. Per move: its one text.
+    assert len(calls) <= 50 * 4 + 40
+
+
+def test_every_prior_is_read_past_one_query(caplog):
+    """The graph read used to keep the first 200 ids in alphabetical order and skip the rest."""
+    asked = []
+
+    class Reader:
+        def query(self, cypher):
+            ids = json.loads(cypher.split("ids=", 1)[1].split(" MATCH", 1)[0])
+            asked.append(len(ids))
+            return [{"prior_id": i, "why": "w"} for i in ids]
+
+    texts = wf.read_prior_texts(Reader(), [f"self:p{i:04d}" for i in range(450)])
+    assert len(texts) == 450
+    assert asked == [200, 200, 50]
+
+
+def test_each_belief_check_logs_what_it_compared(caplog):
+    async def lookup(ids):
+        return _texts()
+
+    with caplog.at_level("INFO", logger=wf.logger.name):
+        for rows in ([MOVE_ROW], []):
+            asyncio.run(wf.findings_for_reads(_Conn([], rows), [_read()], until=T0 + timedelta(days=1), prior_lookup=lookup))
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("reading_belief_check")]
+    assert len(lines) == 2
+    assert "moves=2 moves_with_text=2 findings=1" in lines[0]
+    assert "moves=0" in lines[1]

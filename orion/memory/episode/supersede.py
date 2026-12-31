@@ -65,6 +65,7 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional, Sequence
 
+from orion.memory.episode.validate import SOMEONE_VOICE
 from orion.memory.lived_memory import EPISODE_SQL
 
 logger = logging.getLogger(__name__)
@@ -260,7 +261,8 @@ def row_supersede_blocked(row: MemoryRow, allow_purposes: Iterable[str] = ()) ->
 
 
 def can_correct(row: MemoryRow) -> bool:
-    return (row.purpose not in SKIPPED_PURPOSES and bool(row.statement)
+    # Somebody else's words never retire what Juniper said.
+    return (row.purpose not in SKIPPED_PURPOSES and row.voice != SOMEONE_VOICE and bool(row.statement)
             and row.confirmation_state in CORRECTION_STATES)
 
 

@@ -13,7 +13,7 @@ REPLY = f"Last time {QUOTE}, and the glaze held."
 
 TABLES = """
 CREATE TABLE chat_history_log (id text PRIMARY KEY, correlation_id text, source text, session_id text, prompt text, response text,
-  created_at timestamp);
+  created_at timestamp, speaker text, speaker_basis text, door text);
 CREATE TABLE recall_telemetry (id bigserial PRIMARY KEY, corr_id text, created_at timestamptz, lived_status text, lived_trace jsonb);
 CREATE TABLE episode_memory (memory_id uuid PRIMARY KEY, statement text, occurred_at timestamptz, created_at timestamptz,
   strength double precision, status text, confirmation_state text, supersedes_memory_id uuid, invalid_reason text);

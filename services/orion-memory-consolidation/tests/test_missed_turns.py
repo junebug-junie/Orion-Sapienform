@@ -12,6 +12,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from orion.schemas.said import SPEAKER_ORION, speaker_is_juniper
+
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = SERVICE_ROOT.parents[1]
 
@@ -34,7 +36,7 @@ def _sql_writer_initiator():
     src = (REPO_ROOT / "services/orion-sql-writer/app/worker.py").read_text(encoding="utf-8")
     fn = next(n for n in ast.parse(src).body
               if isinstance(n, ast.FunctionDef) and n.name == "_memory_turn_initiator")
-    ns: dict = {"json": json, "Any": object}
+    ns: dict = {"json": json, "Any": object, "SPEAKER_ORION": SPEAKER_ORION, "speaker_is_juniper": speaker_is_juniper}
     exec(compile(ast.Module(body=[fn], type_ignores=[]), "worker.py", "exec"), ns)  # noqa: S102
     return ns["_memory_turn_initiator"]
 
@@ -43,15 +45,24 @@ def _sql_writer_initiator():
 @pytest.mark.parametrize("meta", [None, {}, {"unsolicited": True}, {"unsolicited": "yes"}, {"room_claude": True},
                                   {"room_claude": True, "unsolicited": True}, '{"room_claude": true}',
                                   '{"unsolicited": true}', "not json"])
-@pytest.mark.parametrize("origin", [None, "", "car_clock", "hub"])
-def test_rule_matches_the_live_publisher(prompt, meta, origin):
+@pytest.mark.parametrize("origin", [None, "", "car_clock", "car_voice", "hub"])
+@pytest.mark.parametrize("speaker", [None, "juniper", "unknown", "orion"])
+def test_rule_matches_the_live_publisher(prompt, meta, origin, speaker):
     """sql-writer decides which turns are sent; looking for any other set would invent memories."""
-    assert missed.memory_turn_initiator(prompt, meta, origin) == _sql_writer_initiator()(prompt, meta, origin)
+    assert (missed.memory_turn_initiator(prompt, meta, origin, speaker)
+            == _sql_writer_initiator()(prompt, meta, origin, speaker))
+
+
+@pytest.mark.parametrize("speaker, opened_by", [
+    (None, "juniper"), ("juniper", "juniper"), ("unknown", "someone_else"), ("orion", "orion")])
+def test_somebody_elses_turn_is_kept_and_is_not_junipers(speaker, opened_by):
+    turn, _ = missed.turn_from_row(_row(speaker=speaker))
+    assert (turn.initiated_by, turn.prompt) == (opened_by, "hi")
 
 
 def _row(**over):
     return {"correlation_id": "c1", "prompt": "hi", "response": "hey", "spark_meta": "{}", "client_meta": None,
-            "turn_origin": None, "session_id": "s", "created_at": datetime(2026, 12, 14, 3, 57), "prior_prompt_at": None, **over}
+            "turn_origin": None, "speaker": None, "session_id": "s", "created_at": datetime(2026, 12, 14, 3, 57), "prior_prompt_at": None, **over}
 
 
 def test_orions_own_message_is_a_turn_and_a_claude_room_row_is_not():

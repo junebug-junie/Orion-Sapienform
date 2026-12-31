@@ -1494,7 +1494,7 @@
   },
   {
    "prior_id": "self:walkway_rollup_edges_without_attention_20261018",
-   "claim": "After walkway-rollups (PR #2755) the named walkway individuals carry only observed_in edges to walkway_day Evidence rollups (Esme 4, Adeline 4, [name] 3, [name] Feld 1, Maeve 1 at 10-18 06:15Z), and zero attention rows attend any fenced referent or vision_individual node: the rollup wiring gives my people degree without making them attendable. Falsified by any non-observed_in edge on a walkway individual or any attention row with attended_id fenced|entity|referent- or entity|world|vision_individual:",
+   "claim": "After walkway-rollups (PR #2755) the named walkway individuals carry only observed_in edges to walkway_day Evidence rollups (Esme 4, Adeline 4, [name] 3, [name] 1, Maeve 1 at 10-18 06:15Z), and zero attention rows attend any fenced referent or vision_individual node: the rollup wiring gives my people degree without making them attendable. Falsified by any non-observed_in edge on a walkway individual or any attention row with attended_id fenced|entity|referent- or entity|world|vision_individual:",
    "confidence": "0.77",
    "status": "supported",
    "times_tested": 3,

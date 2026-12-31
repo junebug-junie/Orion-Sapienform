@@ -17,10 +17,47 @@ See docs/superpowers/specs/2026-07-31-recall-aitown-source-tagging-design.md.
 from __future__ import annotations
 
 import json
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
+
+from orion.schemas.said import SPEAKER_ORION, words_are_junipers
 
 AITOWN_TAG = "aitown"
 AITOWN_MARKER = "[ai-town]"
+
+# Who spoke the row (orion/schemas/said.py), for a chat table aliased t. Read through the whole row, so a table without
+# the three columns (the ai-town mirror) reads as "not recorded" instead of failing the query.
+SAID_COL = "(SELECT ARRAY[r ->> 'speaker', r ->> 'speaker_basis', r ->> 'door'] FROM to_jsonb(t) AS r) AS said"
+SOMEONE_LABEL = "Someone (not known to be Juniper)"
+TO_THEM_LABEL = "Orion (to them)"
+_SOMEONE_KEY = "someone_said"
+
+
+def said_row(prompt: Any, client_meta: Any, said: Optional[Sequence[Optional[str]]]) -> tuple[Any, Any]:
+    """(prompt, client_meta) as every renderer here may show them. Juniper's own row and an old row: unchanged. A row
+    Orion started: no prompt, nobody else spoke. Anybody else's words: marked, so they are never shown as Juniper's."""
+    speaker, basis, door = said or (None, None, None)
+    if not str(prompt or "").strip() or words_are_junipers(speaker=speaker, speaker_basis=basis, door=door):
+        return prompt, client_meta
+    if speaker == SPEAKER_ORION:
+        return "", client_meta
+    return prompt, {**_meta_dict(client_meta), _SOMEONE_KEY: True}
+
+
+def is_someones(client_meta: Any) -> bool:
+    return _meta_dict(client_meta).get(_SOMEONE_KEY) is True
+
+
+def _meta_dict(client_meta: Any) -> dict:
+    if isinstance(client_meta, str):
+        try:
+            client_meta = json.loads(client_meta)
+        except Exception:
+            return {}
+    return client_meta if isinstance(client_meta, dict) else {}
+
+
+def _someones_text(prompt: str, response: str) -> str:
+    return f'{SOMEONE_LABEL}: "{prompt}"\n{TO_THEM_LABEL}: "{response}"'
 
 
 def chat_source_platform(client_meta: Any) -> tuple[Optional[str], Optional[str]]:
@@ -55,6 +92,8 @@ def render_labeled_chat_text(prompt: str, response: str, client_meta: Any) -> st
     if platform == AITOWN_TAG:
         who = participant_name or "NPC"
         return f"{AITOWN_MARKER} {who}: {prompt}\nOrion (in ai-town): {response}".strip()
+    if is_someones(client_meta):
+        return _someones_text(prompt, response)
     return f"User: {prompt}\nOrion: {response}".strip()
 
 
@@ -66,6 +105,8 @@ def render_quoted_chat_text(prompt: str, response: str, client_meta: Any) -> str
     if platform == AITOWN_TAG:
         who = participant_name or "NPC"
         return f'{AITOWN_MARKER} {who}: "{prompt}"\nOrion (in ai-town): "{response}"'.strip()
+    if is_someones(client_meta):
+        return _someones_text(prompt, response)
     return f'ExactUserText: "{prompt}"\nOrionResponse: "{response}"'.strip()
 
 

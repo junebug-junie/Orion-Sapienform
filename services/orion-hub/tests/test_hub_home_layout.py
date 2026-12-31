@@ -33,8 +33,8 @@ def test_waiting_panels_live_in_pop_ups_outside_the_tab_panels():
 def test_every_tile_has_its_card_in_the_deck():
     decks = _between('id="hubDecks"', 'id="visionSource"')
     assert re.findall(r'data-hub-tile="(\w+)"', decks) == [
-        "asks", "chores", "people", "sitting", "pages", "wiki", "projects", "arcs", "wants", "shown", "pursuits"]
-    for card in ("visionAsksCard", "choresCard", "peopleCard", "sittingCard", "memoryPagesCard", "wikiCard", "projectsCard", "arcsCard", "wantsCard", "shownCard", "pursuitsCard"):
+        "asks", "chores", "people", "sitting", "pages", "wiki", "projects", "arcs", "wants", "shown", "selftests", "pursuits"]
+    for card in ("visionAsksCard", "choresCard", "peopleCard", "sittingCard", "memoryPagesCard", "wikiCard", "projectsCard", "arcsCard", "wantsCard", "shownCard", "selfTestsCard", "pursuitsCard"):
         assert f'<div id="{card}"' in decks, card
     assert decks.index('id="memoryPagesCard"') < decks.index('id="wikiCard"') < decks.index('id="projectsCard"')
     assert decks.index('id="projectsCard"') < decks.index('id="arcsCard"') < decks.index('id="wantsCard"')

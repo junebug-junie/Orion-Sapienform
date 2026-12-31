@@ -21,6 +21,7 @@ from orion.core.contracts.memory_cards import (
 from orion.core.storage import memory_cards as mc_dal
 from orion.core.storage.memory_extraction import CandidateCard, extract_candidates, fingerprint_from_candidate
 from orion.schemas.chat_history import ChatHistoryTurnV1
+from orion.schemas.said import words_are_junipers
 
 from .settings import get_settings
 
@@ -324,6 +325,8 @@ async def handle_memory_history_turn(env: BaseEnvelope) -> None:
     turn = _coerce_turn(env)
     if turn is None or not (turn.prompt or "").strip():
         return
+    if not words_are_junipers(speaker=turn.speaker, speaker_basis=turn.speaker_basis, door=turn.door):
+        return  # a card is a fact about Juniper, and somebody else said this
 
     pool = await _get_memory_pool()
     if pool is None:

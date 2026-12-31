@@ -197,15 +197,27 @@ def _is_chat(item: MemoryItemV1) -> bool:
     return str(item.source or "").strip().lower() in CHAT_SOURCES
 
 
+def _split_item(item: MemoryItemV1) -> Optional[Tuple[str, str]]:
+    """The halves of a chat line, None when it is not a Juniper/Orion pair. Somebody else's row never is: its label
+    already says who spoke, and nothing they typed may be read as a pair."""
+    if ca.item_author(item)[0] == ca.SOMEONE:
+        return None
+    return split_chat_line(str(item.snippet or ""), item_pair_user_chars(item))
+
+
 def measure(items: List[MemoryItemV1]) -> Dict[str, Any]:
     """Chars by author over the chat lines of a belief digest (other sources are not chat)."""
-    c = {"user": 0, "quoted": 0, ca.ORION_REPLY: 0, ca.ORION_UNPROMPTED: 0, ca.PEER: 0, ca.NPC: 0, "unknown": 0}
+    c = {"user": 0, "quoted": 0, ca.ORION_REPLY: 0, ca.ORION_UNPROMPTED: 0, ca.PEER: 0, ca.NPC: 0,
+         ca.SOMEONE: 0, "unknown": 0}
     lines = unknown_lines = 0
     for item in items:
         if not _is_chat(item):
             continue
         lines += 1
-        parts = split_chat_line(str(item.snippet or ""), item_pair_user_chars(item))
+        if ca.item_author(item)[0] == ca.SOMEONE:
+            c[ca.SOMEONE] += len(str(item.snippet or ""))
+            continue
+        parts = _split_item(item)
         if parts is None:
             c["unknown"] += len(str(item.snippet or "").strip())
             unknown_lines += 1
@@ -231,6 +243,7 @@ def measure(items: List[MemoryItemV1]) -> Dict[str, Any]:
         "orion_unprompted_chars": c[ca.ORION_UNPROMPTED],
         "peer_chars": c[ca.PEER],
         "npc_chars": c[ca.NPC],
+        "someone_chars": c[ca.SOMEONE],
         "unknown_chars": c["unknown"],
         "unknown_lines": unknown_lines,
         "orion_share": round(orion / denom, 4) if c["user"] else None,
@@ -254,7 +267,7 @@ def rendered_allowance(items: List[MemoryItemV1], max_share: float, floor_chars:
     for i, item in enumerate(items):
         if not _is_chat(item):
             continue
-        parts = split_chat_line(str(item.snippet or ""), item_pair_user_chars(item))
+        parts = _split_item(item)
         if parts and parts[1] and ca.item_reply_author(item)[0] in ca.ORION_AUTHORS:
             bodies[i] = parts[1]
     user_chars = measure(items)["user_chars"]
@@ -281,7 +294,7 @@ def apply_belief_bound(
     for i, item in enumerate(out):
         if not _is_chat(item):
             continue
-        parts = split_chat_line(str(item.snippet or ""), item_pair_user_chars(item))
+        parts = _split_item(item)
         if parts is None:
             continue
         user, reply = parts

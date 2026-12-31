@@ -63,7 +63,7 @@ class ShownDesk:
         self.timeout_sec = float(timeout_sec)
         self._synced_once = False
         self._task: Optional[asyncio.Task] = None
-        self.unread: deque[str] = deque(maxlen=50)     # runs whose choices could not be read
+        self.unread: deque[str] = deque(maxlen=50)     # runs whose choices could not be read: no test may draw them
 
     # --- the copy -----------------------------------------------------------------------------------
     async def start(self) -> None:

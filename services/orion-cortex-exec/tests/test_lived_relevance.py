@@ -529,3 +529,14 @@ def test_a_near_tie_uses_the_weaker_header_and_shows_the_margin() -> None:
         "full_cut": False, "margin": 0.091,
     })
     assert clear[0] == f"{LIVED_FULL_HEADER} (lived / care, answer of 2026-11-29, margin 0.091):"
+
+
+def test_the_center_is_built_from_junipers_own_words_only():
+    import sqlite3
+
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE chat_history_log (prompt text, source text, created_at text, speaker text, speaker_basis text, door text)")
+    db.executemany("INSERT INTO chat_history_log VALUES (?, 'hub_orion', '2026-12-30', ?, ?, ?)", [
+        ("an old row, no speaker", None, None, None), ("a row she typed", "juniper", "assumed", "hub"),
+        ("somebody else spoke", "unknown", "none", "car"), ("only assumed to be her", "juniper", "assumed", "car")])
+    assert {r[0] for r in db.execute(lr.CENTER_SQL, {"n": 10})} == {"an old row, no speaker", "a row she typed"}

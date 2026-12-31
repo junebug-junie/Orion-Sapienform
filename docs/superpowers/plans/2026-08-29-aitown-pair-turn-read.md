@@ -56,7 +56,7 @@ def test_town_continuity_schemas_are_registered() -> None:
 
 def test_empty_lists_are_valid() -> None:
     body = TownContinuityReadV1(
-        thread_id="juniper-feld--nico-sable",
+        thread_id="juniper-[last name]--nico-sable",
         speaker_id="nico-sable",
         pair_turns=[],
         town_turns=[],
@@ -68,9 +68,9 @@ def test_empty_lists_are_valid() -> None:
 def test_turn_roundtrip() -> None:
     turn = TownContinuityTurnV1(
         speaker="Nico Sable",
-        other="Juniper Feld",
+        other="Juniper [last name]",
         text="the pie sat out",
-        thread_id="juniper-feld--nico-sable",
+        thread_id="juniper-[last name]--nico-sable",
         created_at="2026-08-29T22:00:00+00:00",
     )
     again = TownContinuityTurnV1.model_validate(turn.model_dump())
@@ -81,9 +81,9 @@ def test_forbids_extra_fields() -> None:
     with pytest.raises(ValidationError):
         TownContinuityTurnV1(
             speaker="Nico Sable",
-            other="Juniper Feld",
+            other="Juniper [last name]",
             text="hi",
-            thread_id="juniper-feld--nico-sable",
+            thread_id="juniper-[last name]--nico-sable",
             created_at="2026-08-29T22:00:00+00:00",
             client_meta={"nope": True},
         )

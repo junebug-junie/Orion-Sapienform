@@ -5,8 +5,16 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "install_git_safety_hooks.sh"
+
+
+@pytest.fixture(autouse=True)
+def not_in_a_session(monkeypatch):
+    """Inside a coding session the pre-push hook would also run, and note, the check for private words."""
+    monkeypatch.delenv("CLAUDECODE", raising=False)
 
 
 def _init_repo(path: Path) -> None:
@@ -427,6 +435,12 @@ def test_session_start_warns_when_the_pre_push_block_is_missing(tmp_path: Path) 
     assert "pre-push env check not installed" in ssw.pre_push_note(repo)
     assert _run_installer(repo).returncode == 0
     assert ssw.pre_push_note(repo) == ""
+    source = repo / "scripts" / "git_hooks" / "pre-push"
+    source.parent.mkdir(parents=True)
+    source.write_text((ROOT / "scripts" / "git_hooks" / "pre-push").read_text())
+    assert ssw.pre_push_note(repo) == ""
+    source.write_text(source.read_text() + "echo newer\n")
+    assert "not the primary checkout's version" in ssw.pre_push_note(repo)
 
 
 def test_pre_push_chains_a_non_sh_hook_instead_of_running_it_under_sh(tmp_path: Path) -> None:

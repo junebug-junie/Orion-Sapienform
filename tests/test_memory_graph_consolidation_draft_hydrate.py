@@ -61,3 +61,14 @@ async def test_hydrate_consolidation_draft_dict_fetches_chat_history() -> None:
     }
     hydrated = await hydrate_consolidation_draft_dict(pool, draft, ["corr-a"])
     assert hydrated["utterance_text_by_id"]["turn-id-1"] == "User: p1\nOrion: r1"
+
+
+def test_another_speakers_line_is_not_the_users() -> None:
+    def text(**said):
+        out = hydrate_draft_utterance_text({"utterance_ids": ["c"]}, turn_correlation_ids=["c"],
+                                           turns_by_correlation={"c": {"prompt": "hello", "response": "hi", **said}})
+        return out["utterance_text_by_id"]["c"]
+
+    assert text() == text(speaker="juniper", door="hub") == "User: hello\nOrion: hi"
+    assert text(speaker="unknown", door="hub") == "Someone (not known to be Juniper): hello\nOrion: hi"
+    assert text(speaker="orion", door="car") == "hi"

@@ -14,6 +14,7 @@ from datetime import datetime
 from typing import Any, Iterable
 from zoneinfo import ZoneInfo
 
+from orion.memory.episode.validate import quote_is_junipers_sql
 from orion.memory.voice_render import VoicedMemory, render_memory
 
 EPISODES_SQL = """
@@ -33,17 +34,18 @@ ORDER BY c.kind, c.summary
 CONFIRMATION_FLAG = {
     "pending_confirmation": " (waiting to ask Juniper)",
     "unconfirmed": " (asked, no answer in 7 days: unconfirmed)",
-    "not_asked": " (high stakes, backfilled; never asked)",
+    "not_asked": " (high stakes; never asked)",
     "own_thought": " (Orion's own thought; never asked)",
     "confirmed": " (confirmed by Juniper)",
     "corrected": " (Juniper revised this; superseded)",
     "rejected": " (rejected by Juniper; never recalled)",
 }
-NEW_ROWS_SQL = """
+NEW_ROWS_SQL = f"""
 SELECT m.memory_id::text AS id, m.purpose, m.voice, m.channel, m.statement, m.stakes, m.stakes_reason,
        m.confirmation_state, coalesce(m.occurred_at, m.created_at) AS remembered_at,
        EXISTS (SELECT 1 FROM episode_memory_evidence e WHERE e.memory_id = m.memory_id
-               AND e.source_kind = 'chat_prompt' AND e.verified) AS has_verified_juniper_quote,
+               AND e.source_kind = 'chat_prompt' AND e.verified
+               AND {quote_is_junipers_sql('e')}) AS has_verified_juniper_quote,
        EXISTS (SELECT 1 FROM episode_memory_evidence e WHERE e.memory_id = m.memory_id
                AND e.source_kind = 'chat_response' AND e.verified) AS has_verified_orion_quote
 FROM episode_memory m WHERE m.episode_id = $1 ORDER BY m.purpose, m.statement
@@ -52,7 +54,7 @@ EVENTS_SQL = """
 SELECT op, reason, count(*) AS n FROM episode_memory_event
 WHERE episode_id = $1 AND op IN ('rejected_invalid', 'downgraded_voice', 'stakes_raised', 'stakes_reason_missing',
                                     'stakes_reason_set', 'stakes_uncategorized', 'evidence_dropped',
-                                    'ungrounded_name', 'validity_dropped')
+                                    'ungrounded_name', 'validity_dropped', 'purpose_changed')
 GROUP BY op, reason ORDER BY op, reason
 """
 # Closed (not skipped) episodes in the window whose distill run has not finished yet: while any

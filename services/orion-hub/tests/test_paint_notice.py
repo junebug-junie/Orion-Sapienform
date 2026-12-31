@@ -625,3 +625,13 @@ def test_hub_starts_the_paint_loop_and_the_chat_kind_is_not_outreach():
     branch = app[start:end]
     assert "appendMessage('Orion'" in branch
     assert "unsolicited" not in branch
+
+
+def test_the_notice_names_juniper_only_for_her_words():
+    def lines(**asker):
+        return notice_lines(turn_id=TURN, prompt="a blue stair", quote={"prompt": "paint a stair", "response": "ok", "has_chat_row": True, **asker},
+                            decision="send", caption=None, failure_reason=None, file_path=None)
+
+    assert "Juniper: paint a stair" in lines() and lines() == lines(asker="Juniper")
+    assert "Someone at the car: paint a stair" in lines(asker="Someone at the car")
+    assert "Orion: (spoke first)" in lines(asker="Orion")

@@ -792,3 +792,18 @@ def test_a_degraded_fallback_search_that_finds_nothing_still_says_so(monkeypatch
     out = asyncio.run(reader.recall("running a test, do you recall when I traveled to Lakeport?"))
     assert out.debug["rewrite"]["outcome"] == "fallback" and out.degraded and not out.quiet_empty
     assert out.lines == [] and out.rendered.startswith("[Lived memory search ran degraded")
+
+
+def test_another_speakers_message_is_not_shown_to_the_rewrite_as_hers():
+    def prompt(**said):
+        chat = [{"session_id": "s1", "created_at": NOW.replace(tzinfo=None) - timedelta(minutes=5), "prompt": "is the kiln hot", "response": "Yes.",
+                 "correlation_id": "c-old", **said}]
+        return build_prompt("and now?", asyncio.run(fetch_context(Pool({}, chat=chat), "s1", before=NOW)))
+
+    assert prompt() == prompt(speaker="juniper", speaker_basis="assumed", door="hub")
+    assert "User: is the kiln hot" in prompt() and "Someone" not in prompt()
+    other = prompt(speaker="unknown", speaker_basis="none", door="car")
+    assert "Someone at the car: is the kiln hot" in other and "User: is the kiln hot" not in other
+    assert "not known to be from Juniper" in other
+    clock = prompt(speaker="orion", speaker_basis="none", door="car")
+    assert "is the kiln hot" not in clock and "Orion: Yes." in clock

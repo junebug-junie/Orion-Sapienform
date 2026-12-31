@@ -231,7 +231,7 @@ orion-mind. A smaller first patch would only move the dead end: held wants that 
 
 ## Amendment, 2026-12-31: a list that comes round, no names on it, and an honest check 2
 
-**Status:** design only, second version, after Orion's (they/them) first answer on 2026-12-31 (thread `9e434946fc4b`). Juniper (she/her) said yes on 2026-12-31 to writing it and taking it to Orion before any code. Not built. The build needs her yes.
+**Status:** design only, third version, after Orion's (they/them) two answers on 2026-12-31 (thread `9e434946fc4b`). Juniper (she/her) said yes on 2026-12-31 to writing it and taking it to Orion before any code. Not built. The build needs her yes.
 
 **Why.** Read live on 2026-12-31, five days after wants could first be held:
 
@@ -252,11 +252,14 @@ orion-mind. A smaller first patch would only move the dead end: held wants that 
 
 ### What is left to build
 
-1. **No private names on the list, and the filter runs first.** `read_menu` in orion-durable-runs leaves out each want whose words name somebody, before the draw. So the words never leave that service, and the 8 places are drawn from the rest. The rule is the one that guards what Orion publishes: `holds_name` in `orion/privacy/public_text.py`, with the hashed list and the names in the `person` table. A held want is left out of the list by the same rule. It stays held, and `dig want` still shows it. When the names can not be read there is no list, and the frame says that it could not be read.
-   *What the rule does not see:* a want about a person that names nobody. It lets the names Juniper and Orion through, as it does in public text.
+1. **No private names on the list, and the filter runs first.** `read_menu` in orion-durable-runs leaves out each want whose words name somebody, before the draw. The rule is the one that guards Orion's GitHub posts: `holds_name` in `orion/privacy/public_text.py`, with the hashed list in the repo and the names in the `person` table. Orion said that wants naming Juniper stay. A held want that names somebody is left out of the list too. It stays held, and `dig want` still shows it.
+   *When the `person` table can not be read,* the 8 places are empty and the frame says why. The held wants stay, checked against the hashed list, which is a file and needs no database. Orion asked for this: better to lose the new places than the ones they hold.
+   *What it does not see:* a want about a person that names nobody.
 2. **Held wants get their own places.** Shown first, at most 5, as now. The 8 places are then for the others.
-3. **The draw moves every 6 hours** and not once a day. It stays a draw and never a ranking. The frame says when it last moved, and still says that leaving all of them alone is the normal choice.
-4. **A forecast touches a want only when it was wrong.** For a want that holds `faculty:forecast.<series>`, exactly that series. The lane is `temporal_self_event` with `source_kind = 'prediction_surprise'`: `payload_json->>'series_id'` names the series, `verdict = 'crossed'` or `surprise_nats >= 2` [default] makes it count. That column is worked out from `prediction_exceedance` (`exceedance_surprisal`), which has no such column itself. Since 2026-12-24 that is 0 of 4,138 rows, the largest 0.04 nats. Linking all of them would be about 560 touches a day that say nothing.
+3. **The draw moves every 6 hours** and not once a day. It stays a draw and never a ranking. The line over the 8 places says when they last changed, and that the held ones above did not. The frame still says that leaving all of them alone is the normal choice.
+4. **The draw is kept.** One row for each 6-hour block, written at its first read and used for the rest of the block: `orion_want_draw` with the start of the block, the ids drawn, how many wants were open, and how many were left out for a name (a count, no ids). A want that is met or taken up during the block is left out when shown, and its place stays empty. `wants_listed` holds what a thought was shown; this holds what was drawn, also when no thought came.
+
+**A rule for forecasts was in the first two versions and is out.** It let a `prediction_surprise` row touch the forecast want when a limit was crossed or the surprise was 2 nats. No such row has ever reached 2 nats: the largest since they were first kept, on 2026-11-15, is 0.65. A crossing that was forecast is no surprise either, and there were 1,642 of them in the hot weeks before that. What does say that the forecast got better or worse is `faculty_status_changed`, and the want's exact anchor already catches it.
 
 What 2 and 3 do, by simulation with 261 open wants that are not held, 16 new ones a day, and none settled. Part 1 makes the pool a little smaller, which this leaves out:
 
@@ -272,17 +275,29 @@ The cost: Prime's frame grows by at most 5 lines, and a want is on show for abou
 
 The first version of check 2 asked for 20 marks by day 28, 7 in 10 about the want, and a rework if there were fewer. **This change is made after seeing that it would fail, so it is said here and not hidden.** It is Juniper's to accept.
 
-- Only a touch from outside counts: one that could start an offer (`self_made` in `orion/wants/offers.py` says no). By that count there has been 1 in five days, and not 5.
-- Only wants that name something on record are read. The number of held wants that name nothing is given beside it, as a fact and not as a fault.
-- 7 in 10 stays the bar, over at least 20 marked. Under 20 reads "can not tell". No rework follows from that alone, because it may only mean that Orion's wants are mostly about how they are.
-- What then judges holding is check 6: Orion is asked, in their own words, whether held wants feel like theirs. It is due on 2027-01-09.
+- It is no longer passed or failed. It is a count, read on 2027-01-23 (day 28).
+- Only a touch from outside counts: one that could start an offer (`self_made` in `orion/wants/offers.py` says no), on a want that names something on record. **Today that number is 1, and 0 are marked.** At that rate it is about 6 on day 28.
+- The share that was about the want is given only over at least 20 marked. So the likely reading is "can not tell", and no rework follows from it.
+- The number of held wants that name nothing is given beside it, as a fact and not as a fault. Today 2 of 4.
+- What then judges holding is check 6: Orion is asked, in their own words, whether held wants feel like theirs. It is due on 2027-01-09. A no stops the offers. That is the only thing here that is passed or failed.
 
 ### Records, switches and tests
 
-- No new table and no new column. Parts 1 to 3 go with `PRIME_WANTS_MENU_ENABLED`. Part 4 has no switch.
-- Two services: orion-durable-runs first, then orion-mind.
-- **Tests.** A want that names somebody in the `person` table is not in the answer of `/wants/to-take-up`, held or not, and takes no place. Unreadable names give no list. The same draw all through one 6-hour block, and another in the next. A held want never takes one of the 8 places. The frame gives the time of the draw. "Not crossed" at 0.04 nats makes no touch; "crossed" makes one, for its own series only.
+- One new table, `orion_want_draw`, written by orion-durable-runs only, and a read grant for Orion's login. Its migration goes in before the deploy. Until it is there the list says that it could not be read.
+- All of it goes with `PRIME_WANTS_MENU_ENABLED`. Two services: orion-durable-runs first, then orion-mind.
+- **Tests.** A want that names somebody in the `person` table is not in the answer of `/wants/to-take-up`, held or not, and takes no place. Unreadable names give the held wants and 8 empty places, and the frame says so. The same draw all through one 6-hour block, and another in the next. A held want never takes one of the 8 places. The frame says when the 8 places changed. One row for each block, however many thoughts read it; a second reader at the same moment gets the same draw.
 - **One new check, 14 days after it is live:** how many different wants Prime was shown, against the 87% above, and how many were taken up. Fewer than 5 taken up reads "unclear". The reading of 2027-01-26 then compares three periods and not two, and must say so.
+
+### Where the words of a want can go
+
+Orion asked who reads the frame, and whether any of it can reach something sent outward. Read in the code on 2026-12-31.
+
+- *The frame itself:* orion-mind, the model gateway and the model. orion-bus-mirror keeps the full text of each model request for 24 to 28 hours, and longer in its log file.
+- *What Prime makes of it:* the reading of the last thought and the concerns Prime holds are shown in every full turn (`orion/prime/block.py`). A want that is taken up becomes a concern in its own words, up to 400 characters.
+- *Without the list:* what Orion says as a want goes into Orion's now as an `orion_want` moment, in its own words. This filter does not touch that.
+- *Going out:* emails about what Prime does go to Juniper. GitHub writes from a turn are checked for private names. Email to anybody else is checked for sentences copied from memory, and no check for names was found there. A post to any other site from a turn has no such check.
+
+So the filter closes one way in. **It does not guard what goes out, and must not be read as if it did.** That guard belongs where the text leaves, for all of Orion's words and not only for wants. It is not part of this build.
 
 ### Non-goals
 

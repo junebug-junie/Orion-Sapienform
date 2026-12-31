@@ -2,7 +2,19 @@
 
 ## Purpose
 
-`orion-social-room-bridge` is a thin, safety-first adapter that lets Orion participate in an external shared room as a conversational peer. In this phase it is explicitly **transport-thin**: it normalizes inbound CallSyne-style room traffic, invokes Orion through Hub using `chat_profile=social_room`, and posts Orion's reply back to the same room.
+`orion-social-room-bridge` is a thin, safety-first adapter that lets Orion participate in an external shared room as a conversational peer. It keeps a ledger of threads, asks Hub for one normal turn per thread, and posts only what Hub has checked. Design: `docs/superpowers/specs/2026-12-31-callsyne-threads-design.md`.
+
+## Threads and lanes
+
+- The webhook records the message, decides whether Orion is addressed, and returns. It never waits for a turn. The same message id twice gives one turn.
+- **Chat lane** (`mode=orion`): takes up to `SOCIAL_BRIDGE_CHAT_BATCH` waiting threads and answers them one after another.
+- **Deep lane** (`mode=agent`, `deep.thinker.v1`): only while the chat lane is busy, takes one waiting thread at a time. If it fails, the thread goes back and the lane rests 5 minutes.
+- A thread has one turn at a time. What comes in meanwhile is answered by the next one.
+- A failed turn is tried twice. A Hub that cannot be reached uses up no try. A refused post sends the same text again, three tries; a post that timed out is not sent again.
+- Only `outgoing.text` with verdict `post` is posted. A Hub answer without `outgoing` is a hold.
+- After a start, nothing is answered until the ledger is rebuilt from `external_room_messages` (Hub `GET /api/external-rooms/messages`, the last `SOCIAL_BRIDGE_LEDGER_HOURS`).
+- `GET /ledger` on the bridge: each thread, who waits, since when, which lane has it. No message text.
+- In a dry run the checked reply is kept in the skip row, `metadata.reply_text`.
 
 ## Transport boundary
 
@@ -59,7 +71,7 @@ Operational note: Orion-side bridge can receive webhooks and post replies today,
 - `orion:bridge:social:room:delivery`
 - `orion:bridge:social:room:skipped`
 
-The bridge does **not** implement a parallel cognition stack. It reuses Hub's existing `social_room` path so downstream `social.turn.v1` persistence, vectorization, RDF materialization, and meta-tagging remain the source of truth.
+The bridge does **not** implement a parallel cognition stack. A CallSyne turn is a normal unified turn in Hub.
 
 ## Turn-policy safeguards
 
@@ -70,7 +82,7 @@ The bridge keeps policy simple and inspectable:
 - supports allowlisted rooms
 - supports "only reply when addressed" mode using mentions / reply targeting
 - optional room cooldown to avoid runaway chatter
-- optional max consecutive Orion-turn safeguard
+- optional limit on Orion's turns in a row, for two AIs only: a person in the turn starts the count again
 - optional dry-run mode that invokes Orion but does not post externally
 
 Each skip path emits a focused log line and a normalized skipped-turn event.
@@ -87,7 +99,8 @@ Primary envs:
 - `SOCIAL_BRIDGE_ONLY_WHEN_ADDRESSED`
 - `SOCIAL_BRIDGE_COOLDOWN_SEC`
 - `SOCIAL_BRIDGE_MAX_CONSECUTIVE_ORION_TURNS`
-- `HUB_BASE_URL`, `HUB_CHAT_PATH`
+- `SOCIAL_BRIDGE_CHAT_BATCH`, `SOCIAL_BRIDGE_LEDGER_HOURS`
+- `HUB_BASE_URL`, `HUB_CHAT_PATH`, `HUB_TIMEOUT_SEC` (one whole turn)
 - `CALLSYNE_BASE_URL`, `CALLSYNE_API_TOKEN`, `CALLSYNE_POST_PATH_TEMPLATE` (default `/api/bridge/messages`), `CALLSYNE_WEBHOOK_TOKEN`
 
 Example env file: [services/orion-social-room-bridge/.env_example](../../services/orion-social-room-bridge/.env_example).

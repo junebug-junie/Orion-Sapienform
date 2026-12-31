@@ -3039,7 +3039,7 @@ Then open the Hub Memory tab → **Review queue**, or `GET /api/memory/cards?sta
 | **Compute** | GPU/model lane via `llm_route` (`chat`, `quick`, …) | **Still applies** — pick which model serves `chat_social_room` |
 | **Social room** checkbox | `chat_profile=social_room`, `social_room_mode=hub_direct` | Forces verb **`chat_social_room`** (not `chat_general` / `chat_quick`) |
 
-Bridge env keys `SOCIAL_BRIDGE_HUB_MODE` / `SOCIAL_BRIDGE_HUB_VERB` affect **CallSyne bridge → Hub** calls only; the Hub UI toggle ignores them.
+The CallSyne bridge does not use this toggle: it asks for a normal unified turn (`mode=orion`, or `mode=agent` on `deep.thinker.v1` for its second lane). See `docs/architecture/social-room-bridge.md`.
 
 **Agent mode → FCC:** As of 2026-09-02, Hub **Agent** mode routes through the same FCC/harness-governor `claude -p` mechanism as **Orion** mode (`websocket_handler.py`'s `client_mode in ("orion", "agent")` branch over WebSocket; `handle_chat_request`'s matching `mode in ("orion", "agent")` branch over the HTTP `/api/chat` fallback) — real Claude, same subprocess-spawn machinery, just tagged `"agent"` for tracing instead of `"orion"`. The older context-exec Agent lane, the Pending Decisions proposal-review panel, and `orion-context-exec` itself were deleted 2026-10-10 (a completed experiment with no production use).
 

@@ -28,6 +28,7 @@ SpeakerBasis = Literal["login", "said_so", "carrier_said", "orion_asked", "assum
 GAME_GUEST_SOURCE = "retro_guest"   # orion/regulation/juniper_turns.py GUEST_SOURCE is this same value
 CAR_VOICE_ORIGIN = "car_voice"      # services/orion-hub/scripts/explore_talk.py TURN_ORIGIN_CAR_VOICE
 CAR_CLOCK_ORIGIN = "car_clock"
+CALLSYNE_PLATFORM = "callsyne"      # client_meta.external_room.platform, set by Hub from the bridge's payload
 
 
 @dataclass(frozen=True)
@@ -50,7 +51,24 @@ def said_at_door(
         return SaidV1(speaker=SPEAKER_ORION, speaker_basis="none", door=door)     # Orion spoke first
     if source == GAME_GUEST_SOURCE:
         return SaidV1(speaker=SPEAKER_UNKNOWN, speaker_basis="none", door="game")
+    room = meta.get("external_room")
+    if isinstance(room, Mapping) and room.get("platform") == CALLSYNE_PLATFORM:
+        return _said_on_callsyne(meta)
     return SaidV1(speaker=SPEAKER_JUNIPER, speaker_basis="assumed", door=door)
+
+
+def _said_on_callsyne(meta: Mapping[str, Any]) -> SaidV1:
+    """CallSyne has accounts, so the sender's id is known. Several people answered by one turn are named as several."""
+    people = meta.get("external_participants")
+    ids = {str(p.get("participant_id") or "").strip() for p in people if isinstance(p, Mapping)} if isinstance(people, list) else set()
+    one = meta.get("external_participant")
+    if not ids and isinstance(one, Mapping):
+        ids = {str(one.get("participant_id") or "").strip()}
+    ids.discard("")
+    if not ids:
+        return SaidV1(speaker=SPEAKER_UNKNOWN, speaker_basis="none", door="other")
+    who = ids.pop() if len(ids) == 1 else "several"
+    return SaidV1(speaker=f"{CALLSYNE_PLATFORM}:{who}", speaker_basis="login", door="other")
 
 
 def speaker_is_juniper(speaker: Optional[str]) -> bool:

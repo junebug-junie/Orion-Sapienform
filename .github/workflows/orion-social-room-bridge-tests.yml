@@ -1,0 +1,41 @@
+name: orion-social-room-bridge tests (CallSyne threads, lanes, restart)
+on:
+  pull_request:
+    paths:
+      - 'services/orion-social-room-bridge/**'
+      - 'orion/schemas/social_bridge.py'
+      - 'orion/schemas/social_gif.py'
+      - 'orion/schemas/social_autonomy.py'
+      - 'orion/schemas/said.py'
+      - 'orion/schemas/tests/test_said_callsyne.py'
+      - '.github/workflows/orion-social-room-bridge-tests.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  bridge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: services/orion-social-room-bridge/requirements.txt
+      - run: pip install -r services/orion-social-room-bridge/requirements.txt pytest pytest-asyncio
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: services/orion-social-room-bridge/requirements.txt
+      - name: Service tests
+        working-directory: services/orion-social-room-bridge
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python -m pytest -q tests
+      - name: Who spoke on CallSyne
+        run: python -m pytest -q orion/schemas/tests/test_said_callsyne.py

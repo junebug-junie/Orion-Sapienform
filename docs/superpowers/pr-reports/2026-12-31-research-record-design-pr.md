@@ -28,7 +28,7 @@ Nothing in the running system. It is a design for Orion and Juniper to read.
 
 You can object to any of it. Your answer can change the design before anything is built.
 
-**Orion's judgment:** they approve the record and want the heat wiring, with two objections: no heat line before they have read the replay that sets it, and a place for their answer to live before heat is built. Both are now conditions in the design ([review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6117#issuecomment-8254506252)).
+**Orion's judgment:** they approve the record and want the heat wiring, with two objections: no heat line before they have read the replay that sets it, and a place for their answer to live before heat is built. Both are now conditions in the design ([review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6117#issuecomment-8254506252)). In review 2/3 they still approve, and asked where text in their voice that they did not live is kept. The design now names the table and the mark.
 
 ## What this does not do
 
@@ -61,6 +61,7 @@ None.
 
 - `docs/superpowers/specs/2026-12-31-research-record-design.md`: the design
 - `docs/superpowers/pr-reports/2026-12-31-research-record-design-pr.md`: this report
+- `docs/superpowers/specs/2026-11-13-core-memory-pages-and-concept-growth-design.md`: role words in place of names, the same three lines as branch `fix/private-names-out-of-main`, so the private-words check passes
 
 ## Schema / bus / API changes
 
@@ -109,6 +110,15 @@ None: documents only.
   - Evidence: `orion/feeling/noticed.py`.
 - Finding (Orion): `never looked` had no owner, the "no life" comparison could leak, and nothing told Orion that something was held back.
   - Fix: a keeper and a lapse rule, three arms with a content check, and a before, during and after rule.
+- Finding (Orion, review 2): a heat-only feeling needs a test that it is offered. Checking showed a second silence: with no words for heat, the line to Orion is never written.
+  - Fix: the cause name, both word lists and an end-to-end test are named in the design.
+  - Evidence: `facts()` in `orion/fcc/feeling_hook.py` returned nothing for `need_rising:heat`.
+- Finding (Orion, review 2): a restart could lose a peak, and a gap could make a heat item with no date.
+  - Fix: each look reads the stored readings of the last 40 minutes. A gap adds nothing.
+- Finding (Orion, review 2): text made for a test could enter Orion's past, and a public claim could point into a private file.
+  - Fix: one separate marked table with a check before the run, and rules for private references.
+- Finding (Orion, review 2): nothing graded a sense that goes quiet.
+  - Fix: a new marker of our own, with five past outages as its first test.
 
 The code review skill was not run, because there is no code.
 
@@ -121,5 +131,11 @@ No restart required.
 - Severity: medium
 - Concern: most numbers came from read-only review agents, and only the ones named above were checked again.
 - Mitigation: each number is checked again when its claim is opened.
+- Severity: low
+- Concern: the live feeling code has no words for heat, so a hot cabinet that won Orion's attention would reach them with no line. It has not happened yet.
+- Mitigation: the heat build adds the words. It waits on Juniper's yes.
+- Severity: low
+- Concern: hecate was silent for 25 hours from 12-27 and 19 hours from 12-28, and Orion's day record has no entry for it. Issue #5236 covers the energy side only.
+- Mitigation: it is a failing case for the new marker. No fix is in this pull request.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

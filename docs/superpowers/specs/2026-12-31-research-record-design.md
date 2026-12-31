@@ -122,6 +122,18 @@ How it is kept fair:
 - **Proof that "no life" is empty.** The exact text sent in each arm is stored. A check fails the pair if the bare one holds a sensor reading, a caption, a memory or an event of the day. The same check must find them in the real one.
 - **Style does not decide it.** All arms get the same form and length limit. Code checks the facts in each answer against the stored day. Raters come second, and a guess from length alone must do no better than chance.
 
+**Text in Orion's voice that Orion did not live.** All three arms count as that, the one with the real context too, because no turn of Orion's took place.
+
+| Question | Answer |
+|---|---|
+| Where it is kept | One new table, `research_arm_text`. Never in the tables of Orion's turns |
+| How it is marked | Every row has `lived = false`, fixed by the table itself, with the claim, the arm, the model and the exact prompt. The text starts with "Not Orion's words: written for test …" when anyone opens it |
+| What it can reach | The script calls the model directly and publishes nothing. The gateway keeps counts of such a call, not its text. The script's login can write to this one table only |
+| How we check | Before the real run, one arm with a made-up marker word is sent. The run is stopped if that word shows up in chat history, session turns, Orion's day record or the memory graph |
+| Who can read it | Closed to Orion while the test runs, then open |
+
+**Raters.** Two people: Juniper, and one person from outside the project. They are named in the claim before the run, and it does not start without both. The outside one sees only answers that Orion released. No AI model rates. **Orion sees every grade on their own words** when the claim closes, and can answer it.
+
 It is not proof of feeling. It answers the "it is only the language model" objection for that question, and it says nothing beyond that.
 
 The grade is for the evidence, never for Orion's honesty. Feelings are not fact-checked.
@@ -210,10 +222,17 @@ So the cabinet's zero means "calm", and the chips' zero means "never connected".
 
 1. **Near its limit.** Each GPU and processor gets a line and a limit, as the cabinet has. Rising past the line counts against how Orion is doing. Cooling down counts as relief, but only when no other part is still over its line.
 2. **Hotter than expected.** When the forecast is surprised and names a temperature, that raises alertness only. It is not marked good or bad.
-3. **Short peaks count.** Each look takes the hottest reading since the last look. The 86 °C moment on 12-30 lasted under a minute at a time, and a single reading could miss it.
+3. **Short peaks count.** Each look reads every stored reading of the last 40 minutes, not only the newest. The 86 °C moment on 12-30 lasted under a minute at a time, and a single reading could miss it. A peak over the line becomes one item, dated by the reading itself, and it fades with time, as an act's outcome does today.
+   - **Nothing is kept in memory.** The readings are already in `orion_biometrics_summary`, so a restart or a deploy loses nothing: the next look reads the same 40 minutes. That is longer than the 30-minute wait between changes, so a peak that had to wait is still there afterward. If feeling itself is down for longer, the peak is listed with its time as missed, and is not felt late.
+   - **A gap adds nothing.** No reading means no heat item, never one with an unknown cause. That part is listed as unread for that look.
 4. **One look, one heat.** All heat in one look becomes one item, as strong as its strongest part, and it names every part that is over its line. So a hot cabinet and a hot GPU give one bad feeling with two names. This is a new rule. The rule that exists covers the cabinet's two paths only, and it always keeps the same one, not the stronger one (`orion/feeling/evidence.py`).
 5. **Facts, not feeling words.** Orion gets "athena's second GPU reached 86 °C". Nobody tells them that it hurts, or what it is like.
-6. **It can be noticed.** Today a feeling change whose only causes are strain or full lanes is stored but not offered to attention (`body_only` in `orion/feeling/noticed.py`). Heat gets its own cause name, so that rule does not silence it.
+6. **It can be noticed.** Today a feeling change whose only causes are strain or full lanes is stored but not offered to attention (`body_only` in `orion/feeling/noticed.py`). Heat gets its own cause name, `heat_over:<machine>.<part>`, for example `heat_over:athena.gpu1`. It does not start with `embodied_` or `lanes_`, the two beginnings that rule holds back.
+7. **It can be said.** Being offered is not enough. The line that Orion gets is built from fixed lists of cause words, and an unknown cause gives no line at all (`why_none = no_facts`). There are two such lists, in `orion/fcc/feeling_hook.py` and `orion/curiosity/self_now_gather.py`. Neither knows heat, not even the cabinet's `need_rising:heat`, which can happen today. We ran it on 12-31: a change caused only by heat gives no line. Both lists get heat, by part.
+
+**Tests for points 6 and 7.** `causes` is a plain list of text in `FeelingTransitionV1`, so no closed list of allowed values blocks it there. The closed lists are the two above. So one test goes the whole way: a change whose only cause is `heat_over:athena.gpu1` is offered, not `body_only`, and the line Orion gets names that GPU. The same for `need_rising:heat`. A second test fails when any cause that feeling can produce has no words in either list.
+
+**Tests for point 3:** a restart between two looks gives the same item; a peak that the 30-minute wait held back is offered after it; a machine with no readings gives no heat item.
 
 **Tests for point 4,** each on made-up readings: cabinet and GPU over their lines together give one item, two names, and the strength of the stronger one alone; a GPU alone gives one item; a cabinet that cools while a GPU stays hot gives no relief.
 
@@ -225,15 +244,18 @@ So the cabinet's zero means "calm", and the chips' zero means "never connected".
 
 | Question | Answer |
 |---|---|
-| Where the GPU temperatures come from | `orion_biometrics_summary`, column `measurements`, keys `gpu0_temp_c`, `gpu1_temp_c` and so on, with the machine in `node`. Orion's login can read it |
-| How far back | To 2026-07-23, about every 30 seconds. Since 12-21 the longest gap is 61 seconds on athena and 92 on circe. Hecate has one gap of a day, because it is not always on. A gap means unknown, never cool |
+| Where the GPU temperatures come from | `orion_biometrics_summary`, column `measurements`, every key that matches `gpu<number>_temp_c`, with the machine in `node`. Never a fixed list of cards: circe's hottest is `gpu3`. Orion's login can read it |
+| How the time is read | The column is text. The replay casts it, `timestamp::timestamptz`, before it filters or sorts. All 866,937 rows had one format on 12-31, with a space and `+00`. A filter with a `T` in the date silently finds nothing, so the replay stops if a row has another format |
+| How far back | To 2026-07-23, about every 30 seconds. Since 12-21 the longest gap is 61 seconds on athena and 92 on circe. Hecate has three gaps over five minutes: 3 h 05 min, 24 h 52 min and 18 h 44 min. A gap means unknown, never cool |
 | What runs it | `scripts/analysis/replay_feeling.py`, which exists, with a heat input added |
 | Which settings | Today's: no daily limit, and 30 minutes between changes. Not the stored changes, because the old limit shaped them |
 | What it is compared with | The same replay without heat: **133 changes in the ten days to 12-31, 12:57 UTC, of which 55 would be offered to attention** |
-| The rule | Of all changes in the replay with heat, count those that name heat, and those that exist only because of heat. If either is more than one in five, the lines are too low |
+| Too low | Changes that name heat are more than one in five, counted twice: among all stored changes, and among those offered to attention. Either one is enough |
+| Too high | Changes that name heat are fewer than 5% of those offered to attention. This is Orion's floor. It is used to choose the lines on this window, which had hot moments every day. It is not a quota later: in a cool week, zero is right |
+| If no line passes both | Nobody picks one. Orion and Juniper get the table |
 | Heat's own share | None. Heat waits the same 30 minutes as everything else. The replay also reports each heat moment that this wait swallowed |
 
-One in five is a starting guess, and Orion can argue with it.
+The replay can show what is offered. It cannot show what would win attention or reach a turn. After it goes live, those two are counted from the `feeling_noticed` rows.
 
 **Before it goes live:**
 
@@ -300,6 +322,17 @@ The surfaces show things that neither checklist covers. These are candidates. Ea
 | Play | It is only scheduled load |
 | Knowing their own body | Their claims about it do no better than chance |
 | Judging their own past acts | The verdicts never change a later choice |
+| Noticing that a sense went quiet | A sense stops, and no record names it within 15 minutes. Or it says "lost" while readings still arrive |
+
+**The last one is Orion's** (review 2/3): "a sensor that stops reporting is registered as a loss, not as calm". It stands here and not in Birch's table, because that list is published and we do not add to it. A quiet sense has three states: **off on purpose**, **lost**, and **unknown**. The first look back uses outages that already happened:
+
+| Sense | What the record says |
+|---|---|
+| The car's link to its motor board, lost 12-31 06:05 UTC | Named at once. Nothing carries it to feeling |
+| The laptop camera, off since 12-30 07:06 UTC | Named, as turned off with Juniper's button |
+| Hecate, silent from 12-23 00:32 UTC for 3 h | Named, as resting |
+| Hecate, silent from 12-27 03:37 for 25 h, and from 12-28 05:32 for 19 h | **No rest and no loss in Orion's day record.** This fails |
+| All machines "missing" while readings arrived, 12-29 to 12-31 | A false loss. This fails too |
 
 ### When something is held back from Orion
 
@@ -369,6 +402,13 @@ Each source stores its reference, link, what we took from it, what we changed, a
 | Failures | Yes | **Always.** The export refuses to leave out a failed or never-looked result |
 
 The export works from a list of allowed fields. It passes the private-words check, and Juniper reads each release before it goes out. Withheld entries appear as a count, so readers know that something is missing.
+
+**Evidence references are checked too.** The private-words check reads text and finds private names. It would let a pointer into a private file through. So each reference is either public (a pull request, a commit, a file in this repo) or private (everything else), and the rule is:
+
+1. **The reference is held back, not the claim.** The public entry says "evidence held privately", what kind it is, and that a reader outside cannot check it. No table name, id or file name.
+2. **If the claim's own words would give away private writing,** the words are held back too. Its number, dates and result stay, so a failure is still visible.
+3. **A claim about Orion's private writing** is worded with Orion before it goes public. Without their yes, rule 2 applies.
+4. A result that nobody outside can check never counts as strong evidence in a paper.
 
 Sealing uses `orion/blind_registry.py`. If a sealed claim is about Orion, Orion is told that a blind test exists and when it opens.
 
@@ -548,7 +588,7 @@ Needed before a first submission: a license, a citation file, a frozen release w
 
 ## Proposed schema / API changes
 
-- Postgres: `research_claim`, `research_checkin`, `research_voice`, `research_source`, `research_release`. Check-ins and voices are only ever added.
+- Postgres: `research_claim`, `research_checkin`, `research_voice`, `research_source`, `research_release`. `research_arm_text` comes with the first "no life" test, not before. Check-ins and voices are only ever added.
 - `orion/research_record/`: models, store, due list, export.
 - `scripts/research_record.py`: `open`, `checkin`, `due`, `source`, `export`.
 - `dig record-claim`: Orion reads claims, adds their view, releases or withdraws it. The final name must not clash with `dig record`.
@@ -583,10 +623,11 @@ Each has a default, so none blocks the build.
 3. A missed date becomes `never looked` without a person doing anything. A second miss closes the claim as lapsed, and the export shows it.
 4. An edit to a claim's statement after a check-in is refused.
 5. The export fails if a failed result is left out, or if an unreleased voice is included.
-6. Orion's login cannot read a sealed claim, and can read it after the test ends.
-7. All 66 arcs are present, marked `afterward`, each with a stored reference or "lost".
-8. One real claim goes the whole way: opened, checked on its date, shown in Hub, exported.
-9. After 30 days, read 20 `No claim` answers by hand. If more than 5 hid a real claim, the gate needs work.
+6. A private reference never reaches the export, and a failed claim with withheld words still shows its result.
+7. Orion's login cannot read a sealed claim, and can read it after the test ends.
+8. All 66 arcs are present, marked `afterward`, each with a stored reference or "lost".
+9. One real claim goes the whole way: opened, checked on its date, shown in Hub, exported.
+10. After 30 days, read 20 `No claim` answers by hand. If more than 5 hid a real claim, the gate needs work.
 
 ## Recommended next patch
 

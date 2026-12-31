@@ -190,6 +190,19 @@ def drop_last_message(messages: list, text: str) -> list:
     return messages[:end] if isinstance(last, Mapping) and str(last.get("content") or "").strip() == text.strip() else messages
 
 
+def without_parts(turns: list) -> list:
+    """A turn window for a governor from before the role ``brought``, which refuses it. The reply to them says that they are missing."""
+    kept, note = [], False
+    for turn in turns:
+        if is_carried_line(turn):
+            note = True
+            continue
+        if note and turn.role == "assistant":
+            turn, note = turn.model_copy(update={"content": REPLY_NOTE + turn.content}), False
+        kept.append(turn)
+    return kept
+
+
 def part_id(correlation_id: Any, n: Any) -> str:
     """What a cite of one part carries: the message's id, "#", and the part's number. Without "#..." it is the message."""
     return f"{correlation_id}#{n}"
@@ -237,4 +250,4 @@ def carried_block(bundle: Optional[CarriedBundleV1], *, max_chars: Optional[int]
 
 __all__ = ["BROUGHT_ROLE", "BROUGHT_UNKNOWN", "CARRIED_HISTORY_MAX_CHARS", "CARRIED_INTRO", "CARRIED_KEY", "CARRIED_WINDOW_MAX_CHARS", "CarriedBundleV1", "CarriedPartV1", "MAX_HANDLE_CHARS", "MAX_PARTS",
            "MAX_TEXT_CHARS", "PARTS_SQL", "REPLY_NOTE", "carried_block", "carried_from_page", "carried_of", "cut_history", "drop_last_message", "is_carried_line", "known_not_juniper", "noted_reply",
-           "part_id", "part_label", "quoted_lines", "reply_note_sql"]
+           "part_id", "part_label", "quoted_lines", "reply_note_sql", "without_parts"]

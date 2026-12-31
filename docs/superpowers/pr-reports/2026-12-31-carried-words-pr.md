@@ -102,11 +102,11 @@ Hub page, socket and `/api/chat`; the unified turn; the harness motor's task anc
 
 ## Schema / bus / API changes
 
-- Added: `CarriedBundleV1`; `carried` on the chat socket message and `/api/chat`; `carried_words` on `connection_ready`; evidence kind `chat_carried`; stance input `words_juniper_brought`.
+- Added: `CarriedBundleV1`; `carried` on the chat socket message and `/api/chat`; `carried_words` on `connection_ready` and on the governor's `/health`; the role `brought` on `TurnWindowMessageV1`; evidence kind `chat_carried`; stance input `words_juniper_brought`.
 - Added on the harness messages: `HarnessRunV1.heard_message_read` (did this governor tell her line from the thread). `HarnessRunRequestV1.recent_turns` still takes 12 messages, and now also the parts brought with them.
 - Renamed: `mesh_edge.strip_carried_text` is `strip_markdown_headings`. It never had to do with brought words. No bus channel changed.
 - Behavior changed: the task anchor uses `heard_message` when it is set. That is also so when a chat turn is tried again after a cut: the anchor then quotes her message without Orion's own cut text.
-- Compatibility: no migration. A new value in `episode_memory.said_by`: `unknown:brought`. A page shows the button only when Hub says it can keep the words. An older distiller sees only her line. An older governor would refuse a turn whose history holds 12 messages and parts, so the governor goes first. No stored evidence row changes or becomes invalid: none of kind `chat_carried` exists yet, and the other kinds keep their ids.
+- Compatibility: no migration. A new value in `episode_memory.said_by`: `unknown:brought`. A page shows the button only when Hub says it can keep the words. An older distiller sees only her line. An older governor refuses the role `brought`. Hub asks its `/health` first and leaves the parts out, so either order of deploy is safe, and the button appears on the next page connection after both are new. No stored evidence row changes or becomes invalid: none of kind `chat_carried` exists yet, and the other kinds keep their ids.
 
 ## Env/config changes
 
@@ -174,6 +174,16 @@ Fifteen mutations in the second round and ten in the third: every one makes a te
 
 Eight mutations in the first round, each undoing one rule (whose name a part gets, the reply rule, the evidence kind, the outbound guard, the live check, the stance input, what counts as heard, joining a running turn): every one made a test fail.
 
+After the fifth round, without Postgres on this host (CI runs those):
+
+```text
+orion/memory, carried and recent-turns schemas, appraisal, task anchor   4187 passed, 88 skipped
+Hub: carried words (last run)                                            28 passed
+governor: health and interject 18 passed; durable-runs distill graph 29 passed; distill eval scoring 2 passed
+tests/scripts with orion/memory/episode    2454 passed, 68 skipped, 15 failed: the ones I could read are session-thread hooks and
+                                           deploy catch-up, which this branch does not touch. Cause not looked for; see CI
+```
+
 ## Evals run
 
 ```text
@@ -190,6 +200,25 @@ The memory prompt's evals on a real model were not run. They need GPU time on th
 No image was built and nothing was restarted. A read-only look at the live database: `client_meta` is `jsonb`, every login that can read `chat_history_log` can read it, and no row has parts yet.
 
 ## Review findings fixed
+
+### Fifth round: Orion's second review, and an independent review of these fixes
+
+Orion approved "more cleanly than last round". Live still waits for one real thread that gives one real `someone_said` memory.
+
+- **The parts still had the role "system" in the history.** No model got them as a system message: the history is text in the prompt, under "Other people's words, brought by Juniper". The role itself is now `brought` (`TurnWindowMessageV1`), and only the role marks them, never the text.
+- **Hub learned too late that the governor is old.** The governor's `/health` now says `carried_words: true`. Hub shows the button, and takes a message with parts, only while it does. No answer counts as no.
+  - Evidence: `test_no_button_and_no_message_while_the_governor_cannot_tell_her_line_apart`
+- **A governor put back later would have refused plain messages too,** because an earlier thread is in the history (independent review). Hub now leaves the parts out then, logs `carried_words_left_out`, and the reply to them says so.
+  - Evidence: `test_an_earlier_thread_never_fails_a_plain_turn_when_the_governor_was_put_back`
+- **The older chat lanes dropped the parts in silence.** The reply that may repeat them now says so, also when turns overlap.
+  - Evidence: `test_a_saved_message_comes_back_with_its_parts_beside_it`
+- **A sentence can name a handle over a summary, and only the prompt asks it to say "summary".** The validator does not judge that sentence. Every reader of such a memory (`said_by = unknown:brought`) now says: "Who, or whether these are their exact words, is not certain".
+  - Evidence: `test_a_brought_memory_does_not_read_as_if_it_could_be_hers`
+- **Refusals over brought words shared a reason with refusals over a visitor's words.** They are now `brought_words_labelled_as_junipers` and `brought_words_labelled_as_orions`, op `rejected_invalid`. `quotes_from_two_speakers` is still shared.
+- **CI:** two tests still had the old shape, and the private names on main failed the repo gate. The three-line fix for the names is commit d8dd65abb7, the same one as on PR #6116 and PR #6125.
+- Not fixed, low: with the switch on, a governor that answers its health check slowly (up to 2 seconds) can let a message sent just after, on the other lane, be recorded first.
+
+Six of these fixes were undone one at a time. Every one makes a test fail.
 
 ### Fourth round: a second independent review
 
@@ -275,11 +304,12 @@ This one was done inline by the session that wrote the code.
 
 ## Restart required
 
-The normal pull rebuilds Hub, orion-harness-governor, orion-durable-runs, orion-recall and the other services that ship `orion/`. It needs Juniper's yes. Until the governor is new, the anchor finding above still holds there, so they should go live together.
+The normal pull rebuilds Hub, orion-harness-governor, orion-durable-runs, orion-recall and the other services that ship `orion/`. It needs Juniper's yes. Hub keeps the button away until the governor is new.
 
 ## Risks / concerns
 
 - Severity: low. Earlier brought words make the motor's prompt longer. An earlier version of this report said that at most six messages with parts can be in view. That was wrong: it is twelve, and they came to about 75,000 characters. Now all of them together get about 18,000 characters, the newest up to 6,000, and the text says what is not shown. With a new thread of 20,000 characters that is about 38,000 characters. At a guess of two to four characters a token it is 10,000 to 19,000 tokens, in a window of 262,144 tokens on the chat lane.
 - Severity: medium. A stranger's text reaches Orion's motor, as it does today with a paste. It is now labelled as not hers and stays out of the system prompt.
 - Severity: low. PR #6102 also edits `turn_orchestrator.py`. PR #6036 and PR #6037 read the chat prompt for conversation threads, so they will see her line without the parts.
+- Severity: low. A thread that no memory was written about does not come back to Orion. The live check counts messages with parts and memories kept or refused, for the whole period and not for each thread, and tells coding sessions, not Orion.
 - After the deploy: bring one real thread, wait for its episode to be distilled, then run `scripts/check_who_said_memories.py`.

@@ -57,7 +57,7 @@ from orion.schemas.harness_finalize import (
 )
 from orion.prime.handback import PLAY_GUEST_SOURCE, PLAY_LINE_SOURCE
 from orion.schemas.look_back_run import is_look_back_turn
-from orion.schemas.carried import carried_block, carried_of, drop_last_message, is_carried_line
+from orion.schemas.carried import carried_block, carried_of, drop_last_message, is_carried_line, without_parts
 from orion.schemas.said import said_at_door, speaker_is_juniper
 from orion.schemas.self_sense import SELF_SENSE_SESSION_ID
 from orion.schemas.pre_turn_appraisal import (
@@ -1630,6 +1630,13 @@ async def _execute_unified_turn_body(
     # "User message: ..."). _run_pre_turn_appraisal's turn_window above is left
     # alone -- that RPC may legitimately want the current message included.
     recent_turns = recent_turns_before(heard_message, continuity_messages)
+    if any(is_carried_line(t) for t in recent_turns):
+        # A governor put back to an older version refuses the whole turn over such a line. Rare, so it is asked only here.
+        from scripts.carried_words import governor_reads_them
+
+        if not await governor_reads_them(cfg):
+            logger.error("carried_words_left_out corr=%s: orion-harness-governor does not say it can read them", correlation_id)
+            recent_turns = without_parts(recent_turns)
 
     appraisal = (mind_appraisal_text or "").strip()
     # stance_inputs["harness_user_message"] below also takes the stance view:

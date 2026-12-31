@@ -119,7 +119,7 @@ HER_LINE, HER_REPLY = quote("t1", LINE), quote("t1", "They say pears rot from th
 ])
 def test_a_claim_of_the_thread_is_refused_when_it_cites_only_her_own_line(evidence, voice, statement):
     refused = run(episode(), mem(*evidence, voice=voice, statement=statement, purpose="about_juniper"))
-    assert refused.memories == [] and [r.reason for r in refused.rejections] == ["somebody_elses_words_labelled_as_junipers"]
+    assert refused.memories == [] and [r.reason for r in refused.rejections] == ["brought_words_labelled_as_junipers"]
 
 
 def test_a_claim_of_the_thread_is_refused_when_it_cites_another_message_of_hers():
@@ -190,7 +190,7 @@ def test_a_question_does_not_say_she_said_it_either(text, kept):
 
     asked = EpisodeDistillationV1.model_validate({"memories": [], "questions": [{"text": text, "kind": "question", "scope": "juniper", "evidence": [HER_LINE]}]})
     result = validate_distillation(asked, episode(), episode_id="e")
-    assert bool(result.questions) is kept and [r.reason for r in result.rejections] == ([] if kept else ["somebody_elses_words_labelled_as_junipers"])
+    assert bool(result.questions) is kept and [r.reason for r in result.rejections] == ([] if kept else ["brought_words_labelled_as_junipers"])
 
 
 @pytest.mark.parametrize("theirs, line, statement, own", [

@@ -2893,8 +2893,8 @@ every clip, and `{"kind": "tts_finished"}` when no more clips will come, also af
   turns after it as a line of their own (up to 6000 characters).
 - A message that cannot be kept whole is refused with a reason: another mode than Orion or Agent, the game page, no line of
   hers, over 20 people or 20000 characters. It never joins a running turn. The page shows the button only when
-  `connection_ready.carried_words` says that this Hub can keep them.
-- Switch: `HUB_CARRIED_WORDS_ENABLED`, off by default. Deploy orion-harness-governor before it goes on: an older one takes the thread for her request. Then Hub logs `carried_words_governor_too_old` and `scripts/check_who_said_memories.py` fails.
+  `connection_ready.carried_words` says that this Hub can keep them and the governor's `/health` says `carried_words`.
+- Switch: `HUB_CARRIED_WORDS_ENABLED`, off by default. While orion-harness-governor is older or does not answer, there is no button, a message with parts is refused with the reason, and earlier parts are left out of the history (`carried_words_left_out` in the log). `carried_words_governor_too_old` in the log, and a failing `scripts/check_who_said_memories.py`, mean that one got through.
 
   ```bash
   docker logs orion-athena-hub 2>&1 | grep -E "quick_line_failed|quick_ack_failed|autopilot_lines_|interject_"

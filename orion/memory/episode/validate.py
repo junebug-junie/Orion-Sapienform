@@ -567,8 +567,11 @@ def validate_distillation(
                 reply_quotes=[ev.quote for ev, _, fld in verified if fld == "response"],
                 replies=[turn.response for _, turn, fld in verified if turn is not None and fld == "response"],
                 speakers=brought_by):
-            voice, why_not = None, "somebody_elses_words_labelled_as_junipers"
+            voice, why_not = None, "brought_words_labelled_as_junipers"
         if voice is None:
+            if brought or any(turn is not None and turn.carried for _, turn, _ in checked):
+                # Its own name in episode_memory_event, so it is not counted with somebody who spoke to Orion directly.
+                why_not = why_not.replace("somebody_elses_words", "brought_words")
             rejections.append(Rejection("memory", idx, why_not, raw))
             continue
         channel = cand.channel  # never rewritten: an internal channel stays internal
@@ -672,7 +675,7 @@ def validate_distillation(
             rejections.append(Rejection("question", idx, "no_verified_quote" if text else "empty_question", raw))
             continue
         if puts_their_words_in_her_mouth(text, voice=QUESTION, her_prompts=juniper_prompts, parts=parts, speakers=brought_by):
-            rejections.append(Rejection("question", idx, "somebody_elses_words_labelled_as_junipers", raw))
+            rejections.append(Rejection("question", idx, "brought_words_labelled_as_junipers", raw))
             continue
         keys = [k for k in (normalize_referent_key(r.key) for r in q.referents) if k]
         questions.append(

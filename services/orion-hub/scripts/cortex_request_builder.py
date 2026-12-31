@@ -277,7 +277,7 @@ def build_continuity_messages(
     max_msgs = 2 * max_turns if max_turns else 0
     normalized: List[Dict[str, str]] = []
     bundles: Dict[int, CarriedBundleV1] = {}
-    not_shown: Any = None
+    left_out: Dict[Any, Any] = {}
 
     if isinstance(history, list):
         for item in history:
@@ -299,9 +299,11 @@ def build_continuity_messages(
                 continue
             if not keep_timestamps:
                 # These lanes take user, assistant and system lines only, so the parts stay out and the reply to them says so.
-                if role == "assistant" and not_shown:
-                    content = noted_reply({"response": content, "carried": not_shown})
-                not_shown = item.get("carried") if role == "user" else None
+                # By turn, because turns on two lanes overlap. A line without a turn id goes with the message before it.
+                if role == "user":
+                    left_out[None] = left_out[item.get("turn_id")] = item.get("carried")
+                elif role == "assistant":
+                    content = noted_reply({"response": content, "carried": left_out.get(item.get("turn_id"))})
             entry = {"role": role, "content": content}
             ts = item.get("ts")
             if keep_timestamps and isinstance(ts, str) and ts.strip():

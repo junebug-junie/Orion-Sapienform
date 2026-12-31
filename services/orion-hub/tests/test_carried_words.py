@@ -241,6 +241,9 @@ def test_a_saved_message_comes_back_with_its_parts_beside_it():
     # The older chat path takes role and content alone, and no other line in the middle. The reply says what is missing.
     older = build(history=history, latest_user_prompt="")
     assert [m["role"] for m in older] == ["user", "assistant", "user", "assistant"] and all(set(m) == {"role", "content"} for m in older)
+    crossed = [{"role": "user", "content": "a", "turn_id": "A", "carried": STORED}, {"role": "user", "content": "b", "turn_id": "B"},
+               {"role": "assistant", "content": "to a", "turn_id": "A"}, {"role": "assistant", "content": "to b", "turn_id": "B"}]
+    assert [m["content"].startswith("(Juniper brought") for m in build(history=crossed, latest_user_prompt="")] == [False, False, True, False]
     assert older[1]["content"].startswith("(Juniper brought other people's words") and older[3]["content"] == "hey"
     other = _SCRIPTS["scripts.chat_history_rehydrate"].blend_other_chats(
         [], [{**rows[0], "session_id": "22222222-2222-4222-8222-222222222222"}], session_id="s", max_turns=5)
@@ -328,6 +331,27 @@ async def test_a_governor_that_cannot_tell_her_line_from_the_thread_is_reported(
         bus=_FakeBus(), correlation_id="8f138a84-9520-4abc-8def-0123456789ab", session_id="s-1", payload={"mode": "orion"}, utterance_origin="juniper",
         user_message=ASK, client_meta={"carried": STORED}, emit_observation_fn=lambda **_kw: None)
     assert ("carried_words_governor_too_old" in caplog.text) is says
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ready", [True, False])
+async def test_an_earlier_thread_never_fails_a_plain_turn_when_the_governor_was_put_back(monkeypatch, _governor, ready):
+    _governor["carried_words"] = ready
+    seen = {}
+
+    def _stance(**kw):
+        seen.update(kw["stance_inputs"])
+        raise _Stop
+
+    monkeypatch.setattr(turn_orchestrator, "_run_pre_turn_appraisal", AsyncMock(return_value=(None, {})))
+    monkeypatch.setattr(turn_orchestrator, "StanceReactRequestV1", _stance)
+    build = _SCRIPTS["scripts.cortex_request_builder"].build_continuity_messages
+    history = build(history=[{"role": "user", "content": ASK, "carried": STORED}, {"role": "assistant", "content": "I like pears."}],
+                    latest_user_prompt="", keep_timestamps=True)
+    with pytest.raises(_Stop):
+        await _turn(user_message="and now?", continuity_messages=history, emit_observation_fn=lambda **_kw: None)
+    text = "\n".join(seen["recent_conversation"])
+    assert (PEAR in text) is ready and ("(Juniper brought other people's words" in text) is not ready and "I like pears." in text
 
 
 @pytest.mark.asyncio

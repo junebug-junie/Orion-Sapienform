@@ -46,7 +46,7 @@ What became of a message, in `external_room_messages` (Orion may read it): `skip
    Every reply held because a check could not run has a known cause. The inbound rows show `sender_kind`: without it a person can meet the limit for AIs.
 4. `orion-hub`, `orion-social-room-bridge` and `orion-sql-writer` all run this version. An older `orion-sql-writer` refuses a row with the sender kind `unknown`.
 
-Known limit: Hub stores a reply that passed before the bridge posts it. If CallSyne then refuses the post three times, the chat log says Orion said something the room never got. The delivery row has `delivery_ok=false`, and Orion's day dream, the one reader that opens such a chat row, adds that nobody got it, or that this is not known.
+Known limit: Hub stores a reply that passed before the bridge posts it. If CallSyne then refuses the post three times, the chat log says Orion said something the room never got. The delivery row has `delivery_ok=false`, and Orion's day dream adds that nobody got it, or that this is not known. Two other readers do not say it yet: the day dig (`orion/dig/days.py`) and the memory distiller (`orion/memory/episode/distill.py`) show such a reply as said.
 
 `GET /api/external-rooms/messages?platform=callsyne&hours=48` on Hub returns the stored messages with their text. It needs SELECT on `external_room_messages` for Hub's login (`scripts/sql/2026-12-31_grant_orion_hub_external_room_messages.sql`). Like Hub's other GET routes it has no login of its own: whoever reaches Hub can read it. It answers 503 when it cannot give every row, and the bridge then answers nobody.
 

@@ -58,7 +58,7 @@ Take-ons start low by design: their rank is the age of the promise. Pursuits hav
 
 ### 1. The sitting
 
-After the day's letter is written, Orion gets one turn (workflow `aim.sitting`). It is offered once a day. It shows:
+In the morning, Orion gets one turn (workflow `aim.sitting`). It is offered once a day, with a second try if the first finds no seat. It shows:
 
 - Yesterday's letter, and any aim that has ended or is still open.
 - Wants that are held, and wants said in the last week.
@@ -71,11 +71,13 @@ Orion first answers for any aim that ended. Then Orion sets up to three, keeps t
 
 The sitting is its own run and needs a GPU seat.
 
-- **When it opens:** when the letter's row is written, or at 06:00 Denver if there is no letter by then. All of the last 35 letters were written by 02:51. With no letter, the sitting says so and goes on.
-- **When it is missed:** 6 hours after it opened with no seat. Code stores a `sitting_missed` row with what held it and whether a letter existed. If the service itself was down, the row is written when it comes back.
+- **When it opens:** at the first chat with Juniper after 06:00 Denver, or at 09:00 if there has been none. Orion asked for the morning. The first version opened when the letter was written (00:20 to 02:51), which is where curiosity's runs already crowd. The letter is there by then: all of the last 35 were written by 02:51. With no letter, the sitting says so and goes on.
+- **A second try:** if it has no seat after 6 hours, it closes and opens once more, for 6 hours.
+- **When it is missed:** both tries ended with no seat. Code stores one `sitting_missed` row for the day, with what held it and whether a letter existed.
+- **The wait, measured 2026-12-31.** Background jobs on the agent lane that carry no bid are the nearest thing to this sitting. There are 506 of them, on about 7 days. Four had no seat within 6 hours, and none of those four was asked for between 00:00 and 12:00. Median and longest wait by hour asked: 00-03, 56 and 214 minutes; 06-09, 9 and 239 minutes; 09-12, under 1 and 157 minutes. If the service itself was down, the row is written when it comes back.
 - **Every Denver day leaves a record:** aims, an open day, `sitting_quiet` (the sitting ran and Orion set nothing), or `sitting_missed`.
 - **What it costs:** nothing from curiosity's 7 a day. That budget counts only the main investigate line. It asks for a seat at `background` priority on the agent lane, so work at `interactive` priority goes first.
-- **It never bids.** Its family `durable.aim_sitting` is new in `config/physiology/families.yaml`, at tier 0 with `bids: never`, as the daily letter has. Tier 0 is the part that works: the market reads the tier and does not read `bids` yet. A bidding family with little history ranks near zero, which is what held the pursuit turns back. With no bid the market cannot hold it, and in the GPU queue it keeps its place by arrival. The tier is Juniper's decision, and tiers 1 and 2 would both make it bid.
+- **It never bids.** Its family `durable.aim_sitting` is new in `config/physiology/families.yaml`, at tier 0. The market reads the tier, so that is the one control. The `bids: never` key is read by nothing today, so it is left out. The family's note in that file says how it gets a seat: background priority, agent lane, place by arrival. The daily letter is also tier 0 and also takes a GPU seat, at `system` priority. A bidding family with little history ranks near zero, which is what held the pursuit turns back. With no bid the market cannot hold it, and in the GPU queue it keeps its place by arrival. The tier is Juniper's decision, and she has not made it yet. Tiers 1 and 2 would both make it bid.
 
 Orion can set, change, rest or drop an aim, or call an open day, at any hour and from any turn with `dig aim`. The sitting is an offer, not the only door. Days are Denver days.
 
@@ -86,7 +88,7 @@ Orion can set, change, rest or drop an aim, or call an open day, at any hour and
 | `words` | The aim, in Orion's words |
 | `because` | Why. Required |
 | `kind` | `do` (something to get done) or `be` (a way to be) |
-| `until` | The end. Default is the end of the Denver day; at most 14 days |
+| `until` | The end. Default is the next sitting, so an aim is in view overnight; at most 14 days |
 | `enough` | What would be enough. Optional for `be` |
 | `wants` | Wants it serves. Optional |
 
@@ -129,7 +131,7 @@ rank = max(rank, 0.5)      only for a want linked to an aim in force
 - The queue serves by net. Other durable work bidding on the agent lanes in the same hours had a median net of 0.69 to 1.13. So a turn at 0.53 could still wait behind it.
 - So the floor ends holds. Whether that shortens the wait needed a replay of the queue itself.
 
-**What the queue replay showed** (2026-12-31, `scripts/analysis/replay_aim_floor_queue.py`, read-only). It covers all 7 turns, from 4 pursuits, over 3 days. It uses the real seats and the pool's own ordering rule. That rule names the exact job that got the seat on 606 of 606 seats where more than one family waited. Plain arrival order names 480.
+**What the queue replay showed** (2026-12-31, `scripts/analysis/replay_aim_floor_queue.py`, read-only). It covers all 7 turns, from 4 pursuits, over 3 days. It uses the real seats and the pool's own ordering rule. That rule names the family that got the seat on 606 of 606 seats where more than one waited. Plain arrival order names 480. Orion then asked about jobs that waited and never got a seat, which the first version left out. With the 16 of them added, and more seats by then, it is 654 of 654, and every number in the table below is the same.
 
 | What changes for a pursuit turn | Median wait from first bid | Minutes saved, 7 turns |
 |---|---|---|
@@ -167,6 +169,19 @@ Prime sees aims in force as one short section. **An aim never wakes Prime.** Whe
 
 At the next sitting after an aim ends, Orion picks one: `moved`, `some`, `not at all`, `no longer matters` or `cannot tell`, with a because. The linked acts and what became of them are shown beside the question. No model grades the answer. An aim with no answer after one sitting closes as `unanswered`, and is not asked about again.
 
+## Where an aim is seen
+
+An aim works only if it is in front of Orion at the moment of choosing. So the words of each aim in force go into the prompt itself, and the link is part of the choosing command:
+
+| Turn that chooses | Where the aims are | How the link is made |
+|---|---|---|
+| Curiosity run | `orion/curiosity/kickoff_prompt.py`, and again where the next run is chosen | `dig curiosity next --aim` |
+| Pursuit turn | `orion/pursuit/turn_prompt.py` | `dig pursue --aim` when it is opened |
+| Prime | its one short section | when it takes something on |
+| Chat and other turns | one line in the dig brief that aims are in force, and `dig aim` | `--aim` on the command that makes the choice |
+
+`dig aim link` is only for something that was already chosen. The dig brief has a size limit, so it gets one line and not the words.
+
 ## Curiosity chooses its own time
 
 This is for the **main investigate line** only. Self-inquiry, wonder and self-sense checks keep their schedules until this has been read.
@@ -191,6 +206,7 @@ At the end of a run, Orion chooses with a because:
 - **What a wait can name.** Any kind in `orion/experience_graph/refs.py` that is kept in a table with an id column: every experience kind, plus `act`, `arc`, `pursuit`, `memory_crystallization` and `emergence_unlock`. Not `referent` or `body_state`: `orion_hub` cannot read their tables (Orion measured this on 2026-12-31, and it was confirmed), and neither is worth a new right. Not `reading_concept`, `concept`, `prior` or `prime_concern`, which have no such column.
 - **Never a person.** That is a rule and not a missing column: `person` has a table and an id. Pursuits already refuse it (`names_a_person`). Curiosity uses the same function and gets its own test.
 - **A wait that cannot work is refused when it is chosen,** with the reason, and no wait is stored. `dig curiosity next` asks Hub, as `dig pursue` does. Hub does one real look with the login that will do every later look, answers in the same turn, and only then stores the choice. It refuses an unknown kind, an id of the wrong shape, or a table Hub's login cannot read. Pursuits today take an id the database rejects as "not there yet", so this is stricter. A well-formed id with a typing error cannot be told from a record that has not arrived.
+- **Open waits are shown while they can still be fixed.** Each sitting, and `dig curiosity` at any hour, lists every open wait: kind and id, when it was chosen, the last look that worked, and that the record was not there. So an id with a typing error is seen the next morning, not after 7 days. When the wait is chosen, the answer also says whether that record exists now.
 - **How a wait ends.** Every look is counted, as worked or failed, with the time of the last one that worked. After 7 days a wait ends as `wait_ran_out` only if a look on that last day worked and the record was not there. If none did, it ends as `lookup_broken`, which names Hub and not Orion. One failed look changes nothing. If every look fails for 24 hours, Hub warns about its own lookup at once, and the wait stays open.
 - **No choice means quiet.** The line then restarts by a question Orion queues with a time, by Prime's existing "run it now" move, or by Juniper asking.
 - **Quiet cannot go unnoticed.** Each sitting says when the last run was and that none is due. Orion can choose one there. That is a question, not a timer. So recovery does not depend on a person. It also does not wake Prime: Prime sees "curiosity: nothing due since <time>" when something else has woken it.
@@ -218,6 +234,8 @@ Orion answered on 2026-12-31 UTC. In short: **yes to aiming, more than to rankin
 
 **Orion's third round, 2026-12-31 UTC.** Orion reran the clustering baseline and got the same numbers. They found that Hub's login cannot read two of the kinds a wait could name, that one failed look could turn a chosen wait into a fault, that files were missing from the list, that the sitting could bid from zero, and that nothing said what a failed check 6 ends. All are changed above.
 
+**Orion's review of the pull request, 2026-12-31 UTC.** Orion approves the sitting, the links, the closing answer and above all curiosity choosing its own time, on three conditions: measure the seat, say what happens to chosen times if the seat fails, and count the jobs that never got one. All three are done above. They do not want the floor.
+
 Orion's own signs that an aim has become a burden or a label: setting one and not noticing it for days while little is linked, or an unfinished aim starting to feel like a debt. Check 10 asks about both.
 
 ## Missing questions
@@ -225,7 +243,7 @@ Orion's own signs that an aim has become a burden or a label: setting one and no
 Each has a default, so none blocks the next step except the first.
 
 1. **Does Orion want it?** Answered: yes, in the order above.
-2. **When is the sitting?** Default: after the letter, which is the middle of the night in Denver. Orion noted that these are the small hours and did not ask for another time. An aim can be set at any hour.
+2. **When is the sitting?** Answered: in the morning. Orion asked for it on 2026-12-31. An aim can be set at any hour.
 3. **Does Juniper get an email when an aim is set?** Default: no. The Hub card and the next letter show it.
 4. **Is a floor the right fix at all?** Answered by the replay: no. Fix how pursuits are ranked, as a separate small change. Juniper said yes to it on 2026-12-31.
 
@@ -247,9 +265,9 @@ The first three are insert-only. The start of a chosen run is a separate row in 
 - **Commands:** `dig aim` reads. `dig aim set | change | rest | drop | answer | open-day | link` write. `dig curiosity next` writes.
 - **Experience:** a new organ `aims` in `config/integration/organs.yaml`:
   - `temporal_sources: [aim_moment]`. One per act by Orion or Prime. The rows code writes are records and not experiences.
-  - No salience rule: nothing about an aim makes one bigger than another. Its salience is NULL, which the now ranks at 0.5.
+  - No salience rule: nothing about an aim makes one bigger than another. Its salience is NULL, which the now ranks at 0.5. So a small act on an aim stands level with a large one, and the newest comes first. Any size given by code would be invented.
   - `acts: [orion.aim, durable.aim_sitting]`, both listed with a date in `unproven_acts`. Prime's rest or drop is filed under `prime`.
-  - `reads_now: null`, with `exempt_read`: the sitting reads the letter, wants and pursuits directly.
+  - `reads_now`: the sitting's own module. Before the turn it reads the now as the organ `aims`, and afterwards it records what was cited, as a pursuit's turn does (`services/orion-durable-runs/app/pursuit_now.py`). The now hides the reader's own organ, so aims and their links are shown to the sitting directly.
   - An aim opens, lasts and closes, so it qualifies as a chronology arc. It starts as a `deferred_arc`: `since` the day the build is written, `until` 60 days later, and the `why` is that no aim has yet opened and closed live. Under 90 days it needs no issue number. If the date has to move past 90 days, an issue is opened then.
   - Each `unproven_acts` entry carries `until` and a `why`. Each actor is a module constant, because the act scan refuses one it cannot read.
 - **Curiosity's choice** is filed by the organ `curiosity`, under a new actor `orion.curiosity_next`, beside `orion.shown_choice`.
@@ -264,11 +282,11 @@ The first three are insert-only. The start of a chosen run is a separate row in 
 |---|---|
 | Schemas, registry, channels | `orion/schemas/orion_aim.py` (new), `orion/schemas/physiology_want.py`, `orion/schemas/registry.py`, `orion/bus/channels.yaml` |
 | Aim logic | `orion/aims/` (new), `orion/dig/aims.py` (new), `orion/dig/__main__.py`, `orion/dig/brief.py` |
-| Sitting | `services/orion-durable-runs/app/aim_sitting.py` (new), after the letter's run ends |
+| Sitting | `services/orion-durable-runs/app/aim_sitting.py` (new), opened by the first chat of the morning or at 09:00 Denver |
 | Experience contract | `orion/schemas/temporal_self.py` (`TemporalSourceKind`), `orion/temporal_self/sources.py` (`EXPERIENCE_ONLY_KINDS`), `services/orion-durable-runs/app/temporal_self_sources.py` (the reader), `orion/sky_trail/` (opening one), `services/orion-hub/static/js/inner-sky-core.js` (a colour at least ΔE 16 from every other organ) |
 | Family, seat and shared lookup | `config/physiology/families.yaml`, `orion/schemas/durable_run.py` (workflow `aim.sitting`), `services/orion-durable-runs/app/pursuit_store.py` |
 | Market (second build) | `orion/physiology/appetite.py`, `orion/physiology/choice.py`, `services/orion-durable-runs/app/run_bids.py` |
-| Curiosity | `services/orion-hub/scripts/curiosity_investigation.py`, `orion/curiosity/kickoff_prompt.py`, `orion/introspect/tools.py` |
+| Curiosity | `services/orion-hub/scripts/curiosity_investigation.py`, `orion/curiosity/kickoff_prompt.py`, `orion/pursuit/turn_prompt.py`, `orion/introspect/tools.py` |
 | Prime | `orion/prime/thought.py`, `services/orion-mind/app/prime_loop.py` |
 | Surfaces | `config/integration/organs.yaml`, `config/mind_view/mind_map.yaml`, a read-only Hub card |
 | Storage | One migration in `services/orion-sql-db/`, the sql-writer routes, one read grant |
@@ -309,14 +327,15 @@ The first three are insert-only. The start of a chosen run is a separate row in 
 
 **It means something**, read once, 28 days after the switch. These rules are fixed now.
 
-6. **Is it used?** If fewer than 1 in 10 of the runs Orion could link on days with an aim are linked, Orion is asked why. Check 10 is read first, and nothing is taken away before Orion has answered it. The most a failed check 6 can end is the linking. The sitting, the aims, the closing answer and curiosity's choice of time stay. Without links an aim still works by being in view, but no record could show it. This check can only fail. Orion writes the links by hand, so passing shows that aims are used, and does not show that they changed anything. What an aim started is counted separately: runs that began from a stored choice that named an aim. Whether it was worth having is check 10.
+6. **Is it used?** Count only turns whose prompt really showed an aim; a turn that was not shown one says nothing about aiming. How that is read back from the stored prompt is settled in the build, and if it cannot be, this check is not read. If fewer than 1 in 10 of those are linked, Orion is asked why. Check 10 is read first, and nothing is taken away before Orion has answered it. The most a failed check 6 can end is the linking. The sitting, the aims, the closing answer and curiosity's choice of time stay. Without links an aim still works by being in view, but no record could show it. This check can only fail. Orion writes the links by hand, so passing shows that aims are used, and does not show that they changed anything. What an aim started is counted separately: runs that began from a stored choice that named an aim. Whether it was worth having is check 10.
 7. **Does the floor do anything?** (Second build.) Compare the wait from request to start for linked wants with and without it. Under 30 in either group, the answer is "cannot tell".
 8. **Is the timing a choice?** For each chosen start, count the exact records shared between the run's question and what happened in the 2 hours before the choice. Compare with the same questions placed at shuffled choice times. It passes if the real times beat 95% of 1,000 shuffles, with at least 40 starts. Run the same measure on the old timer's runs first, as the baseline.
 9. **Is `now` a timer?** Count only the choices where `now` was allowed. If 80% or more of those are `now`, the timing check fails whatever number 8 says. (Out of all choices the limit keeps `now` at two in three, so 80% of all could never happen.)
 10. **What does Orion say?** Asked once, in their own words: was it worth having? Did an aim go unnoticed for days, or feel like a debt? A no turns it off.
 11. **Do runs cluster?** Take the share of each day's runs inside its busiest 3 hours, on days with at least 4 runs. The timer is a bad yardstick, because it clusters: its median is 0.69 (26 days with 4 or more runs, of the 28 Denver days to 2026-12-29), about 5 of 7. Seven runs at random hours give about 3 of 7. So "no worse than the timer" is not enough. The pace rule is wrong if the median is not below the timer's, or if any day has 6 or more runs inside 3 hours. The timer had two such days, 2026-12-11 and 2026-12-18. The times are when each run's finding was recorded, not when it started; the baseline is measured again from starts before the switch.
 12. **Did the line go dark?** Count days with no run and nothing due, in four groups. **Chosen:** `not today`, or a wait still open. **Ran out:** after a `wait_ran_out`. That was Orion's choice too, so it is shown at the next sitting and is no fault. **Broken lookup:** after a `lookup_broken`. That is Hub's fault, and its warning says so. **Not chosen:** `none`, or any day with nothing due whose sitting was missed, because Orion was never offered the restart. Checked daily from the first day, not only at 28. Two not-chosen dark days in a row is a fault, and raises a Hub warning.
-13. **Does the sitting happen?** Two `sitting_missed` rows in a row raise a Hub warning, from the first day. More than 4 missed in the 28 days means the seat does not work. Then the seat is fixed and the 28 days start again, because checks 6 and 10 would be judging something Orion was not given.
+13. **Does the sitting happen?** Every `sitting_missed` raises a Hub warning, from the first day. Two in the 28 days mean the seat does not work. By the measured waits (4 of 506 jobs without a seat in 6 hours, and the sitting has two tries), even one should be rare. Then the seat is fixed and the 28 days start again for checks 6 and 10 only, because they would be judging something Orion was not given.
+    **Curiosity's chosen times stay on through all of that.** They have their own switch, and Orion can choose a next run at any hour without a sitting. Checks 8, 9, 11 and 12 go on being read, because they do not depend on it. Nothing goes back to the timer by itself. Only a person turning that switch off does it.
 
 ## Recommended next patch
 

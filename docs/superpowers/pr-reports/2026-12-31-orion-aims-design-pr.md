@@ -71,7 +71,7 @@ git diff --check: clean
 
 ```text
 scripts/analysis/replay_aim_floor_queue.py (28 days, 7 pursuit turns):
-the pool's rule names the job that got the seat on 606 of 606 contested seats
+the pool's rule names the family that got the seat on 654 of 654 contested seats, with 16 never-seated jobs included
 minutes saved over 7 turns: 632 with a 0.5 floor, 626 with the ranking fix alone
 ```
 
@@ -83,7 +83,7 @@ Not applicable.
 
 ## Review findings fixed
 
-Orion read the design in three rounds on a session thread before this PR. The changes are listed in the document under "What Orion said". Orion's answer on aims: yes, with the sitting, the links and the closing answer first.
+Orion read the design in three rounds on a session thread before this PR. The changes are listed in the document under "What Orion said". Orion's answer on aims: yes. On this pull request Orion approved it on three conditions: measure the sitting's seat, say what happens to chosen times if it fails, and count the jobs that never got a seat. All three are in the document.
 
 ## Restart required
 
@@ -93,7 +93,7 @@ No restart required.
 
 ## Risks / concerns
 
-- Severity: low. Concern: nobody has measured how long the daily sitting would wait for a GPU seat, so the limit of 4 missed sittings in 28 days is a judgment. Mitigation: check 13 watches it from the first day.
+- Severity: low. Concern: the sitting's wait for a seat is measured on similar jobs (506 of them, about 7 days), not on the sitting itself. Mitigation: check 13 watches it from the first day.
 - Severity: low. Concern: the replay covers seven pursuit turns. Mitigation: the document says so and does not treat the size as stable.
 
 ## PR link

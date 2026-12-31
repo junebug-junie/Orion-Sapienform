@@ -38,7 +38,8 @@ class Job:
     net: Optional[float]
     arrived: datetime
     avail: datetime     # when it could be served (a re-queued job keeps its arrival)
-    start: datetime     # when it really got a seat
+    start: datetime     # when it really got a seat (seated=False: when it stopped waiting)
+    seated: bool = True
 
 
 KW = dict(net=lambda j: j.net, family=lambda j: j.family, arrived=lambda j: j.arrived)
@@ -54,7 +55,7 @@ def replay_one(jobs: list[Job], real: Job, arrived: datetime, net: float) -> tup
     """(the turn with its new start, [(job, minutes later)] for each job it pushed back)."""
     turn = replace(real, arrived=arrived, avail=arrived, net=net)
     others = [j for j in jobs if j.key != real.key]
-    seats = [j for j in others if arrived <= j.start < real.start]
+    seats = [j for j in others if j.seated and arrived <= j.start < real.start]
     loose, new_start, moved = turn, real.start, []
     for holder in seats:                                  # in start order
         now = holder.start
@@ -91,6 +92,14 @@ def load(days: float):
                AND e.event IN ('granted', 'aborted', 'expired', 'queued')
                AND e.generated_at > CAST(:s AS timestamptz) - interval '1 day'
              ORDER BY e.generated_at"""), {"s": since}).mappings().all() if since else []
+        # Waited and never got a seat: they compete, and give up at their last event (still queued: now).
+        lost = c.execute(text("""
+            SELECT l.lease_id, l.holder, l.want_net, l.want_family, l.created_at,
+                   CASE WHEN l.status = 'queued' THEN now() ELSE max(e.generated_at) END AS gone_at
+              FROM gpu_pool_leases l JOIN gpu_pool_events e USING (lease_id)
+             WHERE l.kind = 'hold' AND l.priority = 'background' AND l.work_class = 'agent'
+               AND l.created_at > CAST(:s AS timestamptz) - interval '1 day'
+             GROUP BY l.lease_id HAVING count(*) FILTER (WHERE e.event = 'granted') = 0"""), {"s": since}).mappings().all() if since else []
         c.rollback()
     engine.dispose()
     jobs, seen, free = [], Counter(), {}
@@ -104,6 +113,10 @@ def load(days: float):
         avail = r["created_at"] if seen[k] == 1 else free.get(k, r["created_at"])
         jobs.append((r["holder"], Job(f"{k}#{seen[k]}", fam, r["want_net"], r["created_at"],
                                       max(avail, r["created_at"]), r["generated_at"])))
+    for r in lost:
+        fam = r["want_family"] or "no bid: " + r["holder"].split(":", 1)[-1].split("-")[0]
+        jobs.append((r["holder"], Job(r["lease_id"], fam, r["want_net"], r["created_at"], r["created_at"],
+                                      max(r["gone_at"], r["created_at"]), seated=False)))
     return bids, sorted(jobs, key=lambda x: x[1].start)
 
 
@@ -119,10 +132,11 @@ def main() -> int:
     fit = n = 0
     for j in jobs:
         w = [o for o in jobs if o.avail <= j.start <= o.start]
-        if j.start >= since and len(w) > 1:
+        if j.seated and j.start >= since and len(w) > 1:
             n += 1
             fit += family_key(pick(w, j.start, **KW).family) == family_key(j.family)
-    print(f"seats since {since:%m-%d %H:%M}: {sum(j.start >= since for j in jobs)}; contested {n}; "
+    print(f"seats since {since:%m-%d %H:%M}: {sum(j.seated and j.start >= since for j in jobs)}; waited and never seated "
+          f"{sum(not j.seated and j.start >= since for j in jobs)}; contested {n}; "
           f"the rule names the family that really got it: {fit}/{n}")
 
     first, turns = {}, {}
@@ -130,7 +144,7 @@ def main() -> int:
         first.setdefault(b["want_id"], b)
     for holder, j in held:
         w = holder.split(":", 1)[-1]
-        if w in first:
+        if w in first and j.seated:
             turns.setdefault(w, j)
     variants = [("no hold, same net", None), ("rank = own urgency (as with no history)", "own"),
                 ("floor 0.5", 0.5), ("floor 0.75", 0.75)]

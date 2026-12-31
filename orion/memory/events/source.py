@@ -8,11 +8,13 @@ never printed.
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from typing import Any, Callable, Iterable
 
 from orion.memory.episode.distill import is_workflow_command_reply
 from orion.memory.episode.validate import MIN_NAME_CHARS, _contains_word, fold_text, referent_name
 from orion.memory.events.store import Pool
+from orion.person_model.told_name import told_name_in
 from orion.schemas.said import SPEAKER_ORION, words_are_junipers_sql
 from orion.schemas.memory_event import (
     DETAIL_PREFIX,
@@ -53,8 +55,10 @@ WHERE e.status = 'closed' AND e.episode_status = 'closed' AND e.source_platform 
 ORDER BY e.started_at
 """
 # Somebody Orion opened ('met') comes with the name they gave (said_name, through jsonb: older databases have no such column), or with none.
+# ``told``: the name is only what somebody told Orion.
 PEOPLE_SQL = """
 SELECT p.person_id, coalesce(nullif(btrim(p.display_name), ''), to_jsonb(p) ->> 'said_name') AS display_name, p.role, p.merged_into,
+       btrim(coalesce(p.display_name, '')) = '' AS told,
        (SELECT f.value_text FROM person_fact f
         WHERE f.person_id = p.person_id AND f.category = 'pronouns' AND f.removed_at IS NULL
         ORDER BY f.created_at DESC LIMIT 1) AS pronouns
@@ -101,8 +105,38 @@ def people_from_rows(rows: Iterable[dict[str, Any]]) -> list[StoryThingV1]:
         for r in rows if not r.get("merged_into") and names[r["person_id"]]]
 
 
-def pool_from_rows(rows: Iterable[dict[str, Any]], people: list[StoryThingV1]) -> Pool:
-    by_name = {fold_text(n): p for p in people for n in (p.name, *p.aliases)}
+@dataclass(frozen=True)
+class KnownName:
+    ref: str
+    name: str
+    told: bool = False      # only told to Orion, by whoever it is about
+
+
+def names_from_rows(rows: Iterable[dict[str, Any]]) -> list[KnownName]:
+    return [KnownName(THING_PREFIX + (r.get("merged_into") or r["person_id"]), r["display_name"], bool(r.get("told"))) for r in rows if r.get("display_name")]
+
+
+def whose_name(names: Iterable[KnownName], people: list[StoryThingV1]) -> dict[str, StoryThingV1]:
+    """A name -> the one person it leads to. Juniper and Orion come first, then a name on record, then one that was only told: nobody takes a
+    person's memories by choosing their name. Two of equal standing lead to nobody, and a wrong link is worse than none."""
+    things: dict[str, StoryThingV1] = {p.ref: p for p in people}
+    best: dict[str, tuple[int, set[str]]] = {}
+    for n in names:
+        if n.ref not in things:
+            continue
+        rank = 0 if things[n.ref].role in ("juniper", "orion") else 2 if n.told else 1
+        had = best.get(fold_text(n.name))
+        if had is None or rank < had[0]:
+            best[fold_text(n.name)] = (rank, {n.ref})
+        elif rank == had[0]:
+            had[1].add(n.ref)
+    return {name: things[next(iter(refs))] for name, (_, refs) in best.items() if len(refs) == 1}
+
+
+def pool_from_rows(rows: Iterable[dict[str, Any]], people: list[StoryThingV1], names: Iterable[KnownName] | None = None) -> Pool:
+    """``names``: from names_from_rows. Without it every name counts as one on record."""
+    names = [KnownName(p.ref, n) for p in people for n in (p.name, *p.aliases)] if names is None else list(names)
+    by_name = whose_name(names, people)
     pool = Pool()
     for r in rows:
         if not r.get("turns") or not r.get("details"):
@@ -126,17 +160,22 @@ def pool_from_rows(rows: Iterable[dict[str, Any]], people: list[StoryThingV1]) -
                                          voice=d["voice"], things=list(dict.fromkeys(shared))))
         turns = [StoryTurnV1(turn_id=t["turn_id"], prompt=t["prompt"], response=t["response"], created_at=t["created_at"],
                              is_command=is_workflow_command_reply(t["response"])) for t in r["turns"]]
-        said = fold_text("\n".join(x for t in turns for x in (t.prompt, t.response)))
-        for p in people:   # someone named in the chat whom no memory is linked to
-            if any(len(fold_text(n)) >= MIN_NAME_CHARS and _contains_word(said, fold_text(n)) for n in (p.name, *p.aliases)):
-                things.setdefault(p.ref, p)
+        as_said = "\n".join(x for t in turns for x in (t.prompt, t.response))
+        said = fold_text(as_said)
+        for n in names:   # someone named in the chat whom no memory is linked to
+            key = fold_text(n.name)
+            thing = by_name.get(key)
+            if thing is not None and thing.ref == n.ref and len(key) >= MIN_NAME_CHARS and (
+                    told_name_in(as_said, n.name) if n.told else _contains_word(said, key)):
+                things.setdefault(thing.ref, thing)
         pool.conversations.append(StoryConversationV1(conversation_id=r["episode_id"], turns=turns, details=details))
         pool.things[r["episode_id"]] = list(things.values())
     return pool
 
 
 def load_pool(fetch: Fetch, *, days: int, min_details: int) -> Pool:
-    people = people_from_rows(fetch(PEOPLE_SQL))
+    rows = fetch(PEOPLE_SQL)
+    people = people_from_rows(rows)
     if sum(1 for p in people if p.role == "juniper") != 1:
         raise RuntimeError("the people page does not name Juniper exactly once")
-    return pool_from_rows(fetch(CONVERSATIONS_SQL.format(days=int(days), min_details=int(min_details))), people)
+    return pool_from_rows(fetch(CONVERSATIONS_SQL.format(days=int(days), min_details=int(min_details))), people, names_from_rows(rows))

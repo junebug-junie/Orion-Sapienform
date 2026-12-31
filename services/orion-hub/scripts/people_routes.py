@@ -398,8 +398,8 @@ async def same_as(request: Request, person_id: str, body: SameAsBody) -> dict[st
                 else:
                     if into == person_id:
                         raise HTTPException(status_code=422, detail="same_as_itself")
-                    # The interlocutor's own card is always the one kept.
-                    if me["role"] == "interlocutor":
+                    # The interlocutor's own card is always the one kept, also when it was joined to this one before that was a rule.
+                    if any(people.rows[i]["role"] == "interlocutor" for i in people.ids(person_id) | {person_id}):
                         raise HTTPException(status_code=422, detail="interlocutor_is_kept")
                     target = await conn.fetchrow(
                         "SELECT merged_into, status, role FROM person WHERE person_id = $1 AND role <> 'self' FOR UPDATE",

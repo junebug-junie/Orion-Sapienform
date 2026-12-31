@@ -76,3 +76,32 @@ def test_a_session_start_says_it_is_due_and_is_silent_before_and_long_after():
         raise RuntimeError("no database")
 
     assert "could not be read" in say(30, broken)
+
+
+def test_docker_is_asked_only_when_it_is_due(monkeypatch, capsys):
+    import sys
+    from types import SimpleNamespace
+
+    asked = []
+    monkeypatch.setitem(sys.modules, "session_start_letter_inputs",
+                        SimpleNamespace(DATABASE_CONTAINER="db", database_on_this_host=lambda c: asked.append(c) or True))
+    monkeypatch.setattr(check, "_mattered", lambda: 0)
+    now = datetime.now(timezone.utc)
+    for merged in (None, now - timedelta(days=3), now - timedelta(days=99)):
+        monkeypatch.setattr(check, "merged_at", lambda merged=merged: merged)
+        assert check.main(["--session-start"]) == 0
+    assert asked == [] and capsys.readouterr().out == ""
+    monkeypatch.setattr(check, "merged_at", lambda: now - timedelta(days=30))
+    assert check.main(["--session-start"]) == 0 and asked == ["db"] and "is due" in capsys.readouterr().out
+
+
+def test_the_command_it_names_runs_with_the_hosts_own_python():
+    """It said UNREAD: ModuleNotFoundError there. Nothing listens at that address, so what is left is the database's own answer."""
+    import subprocess
+    from pathlib import Path
+
+    host = Path("/usr/bin/python3")
+    if not host.exists() or not Path("/mnt/scripts/Orion-Sapienform/.venv/bin/python").exists():
+        pytest.skip("not the host this is run on")
+    got = subprocess.run([str(host), check.__file__, "--since", "2026-01-01", "--dsn", "postgresql://x@127.0.0.1:1/x"], capture_output=True, text=True, timeout=60)
+    assert got.returncode == 2 and "UNREAD: OperationalError" in got.stderr

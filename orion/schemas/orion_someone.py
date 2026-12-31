@@ -78,6 +78,9 @@ class SomeoneCiteV1(BaseModel):
     # sighting only: who the camera said it was, when it said a name. Whether that holds is never stored here: it is looked up at each
     # read (orion/someone/sightings.py), so a ruling of Juniper's, or one she takes back, is always the current one.
     camera_said: Optional[str] = Field(default=None, max_length=200)
+    # exchange and carried only: the speaker that row has. It never changes there, and who it is, is looked up at each read. So an act that
+    # rested on somebody's own words is seen when those turn out to be another's.
+    speaker: Optional[str] = Field(default=None, max_length=256)
 
     @model_validator(mode="after")
     def _shape(self) -> "SomeoneCiteV1":
@@ -86,6 +89,8 @@ class SomeoneCiteV1(BaseModel):
             raise ValueError(f"a cite of kind {self.kind} points at one of {', '.join(CITE_TABLES[self.kind])}, as <table>:<id>; got {self.ref!r}")
         if self.camera_said is not None and self.kind != "sighting":
             raise ValueError("only a sighting says who a camera took somebody for")
+        if self.speaker is not None and self.kind not in ("exchange", "carried"):
+            raise ValueError("only somebody's own words have a speaker")
         return self
 
 

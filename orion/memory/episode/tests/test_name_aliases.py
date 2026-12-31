@@ -208,7 +208,14 @@ def test_pairs_come_from_the_rename_pass_or_a_cited_message_of_hers():
     assert f"n.prompt_version LIKE '{MINTED_BY_PREFIX}%%'" in ALIAS_PAIRS_SQL
     assert "e.source_kind = 'chat_prompt' AND e.verified" in ALIAS_PAIRS_SQL
     assert "c.source IN ('hub_orion', 'hub_ws', 'hub_http')" in ALIAS_PAIRS_SQL
-    assert "FROM person p WHERE (p.status = 'active' OR (p.status = 'met'" in ALIAS_PAIRS_SQL
+    assert "FROM person p WHERE p.status = 'active'" in ALIAS_PAIRS_SQL and "AS told_names" in ALIAS_PAIRS_SQL
+
+
+def test_a_name_somebody_told_orion_drops_a_pair_only_when_it_is_the_whole_name():
+    # Review 2 of PR #6116: whoever tells a name picks it, so one word of it must not switch a rule off.
+    rows = [{"old_statement": "Pip slept.", "new_statement": "Biscuit (formerly Pip) slept.", "person_names": ["Ada Smith"], "told_names": ["Pip Marrow"]}]
+    assert aliases_from_rows(rows) == [NameAlias("Biscuit", "Pip")]
+    assert aliases_from_rows([{**rows[0], "told_names": ["pip"]}]) == []
 
 
 # Issue #4705: a rename Juniper states herself in chat becomes a rule; "(formerly X)" written on its own does not.

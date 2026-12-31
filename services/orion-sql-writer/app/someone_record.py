@@ -24,6 +24,7 @@ from orion.someone import groups
 from orion.someone.joins import refuse_same, said_by, standing_apart, unproven_camera
 from orion.person_model.record import Link
 from orion.person_model.resolve import PERSONS_SQL, ROADS_SQL, People
+from orion.schemas.orion_someone import ROAD_KINDS
 
 logger = logging.getLogger("sql-writer.someone")
 
@@ -145,10 +146,13 @@ def _join_road(sess: Any, e: dict, people: People, pid: str) -> Optional[str]:
 
 
 def _leave_road(sess: Any, e: dict, people: People, pid: str) -> Optional[str]:
-    if _owner(people, e) != pid:
-        return "that road is not theirs"
-    sess.execute(text("UPDATE person_link SET revoked_at = now() WHERE source_kind = :k AND source_ref = :r AND revoked_at IS NULL"),
-                 {"k": e["road_kind"], "r": e["road_ref"]})
+    """Not theirs. Said before anybody was joined to it, it stands all the same: it keeps that road from them later."""
+    owner = _owner(people, e)
+    if owner not in (None, pid):
+        return f"that road leads to somebody else on record: {owner}"
+    # By the string, whatever kind of road it was joined as: that is how a reader looks it up.
+    sess.execute(text("UPDATE person_link SET revoked_at = now() WHERE source_kind = ANY(:k) AND source_ref = :r AND revoked_at IS NULL"),
+                 {"k": list(ROAD_KINDS), "r": e["road_ref"]})
     return None
 
 

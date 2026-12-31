@@ -132,11 +132,19 @@ OWN_VIEWS = {"orion_scope.juniper_card_words": "the card-words view"}
 # Everyone Orion knows, except pets and cards Juniper marked "not a person". Juniper's and Orion's own rows are read too:
 # ``PUBLIC_NAMES`` (orion/privacy/public_text.py) is the one place that says which names are public, so a second row with
 # their role is still protected. A role or status in any other spelling keeps its row protected.
-# ``said_name``: what somebody Orion opened said they are called (2026-12-31). Such a row has no display_name. Read through jsonb, so this
+# ``said_name``: what somebody Orion opened said they are called (2026-12-31). An AI's name is left out: it is no private person's, and one
+# that is also the name of a product would hold back ordinary text about that product. Such a row has no display_name. Read through jsonb, so this
 # also runs on a database that has no such column yet.
 CARD_NAMES_SQL = ("SELECT display_name AS text FROM person WHERE role IS DISTINCT FROM 'animal' "
                   "AND status IS DISTINCT FROM 'not_a_person'")
-PERSON_NAMES_SQL = (f"{CARD_NAMES_SQL} UNION ALL SELECT to_jsonb(p) ->> 'said_name' FROM person p WHERE to_jsonb(p) ->> 'said_name' IS NOT NULL")
+PERSON_NAMES_SQL = (f"{CARD_NAMES_SQL} UNION ALL SELECT to_jsonb(p) ->> 'said_name' FROM person p WHERE to_jsonb(p) ->> 'said_name' IS NOT NULL "
+                    "AND to_jsonb(p) ->> 'kind' IS DISTINCT FROM 'ai'")
+# The names Orion was told that no row holds any more: replaced by a newer one, or taken back. They are still somebody's. Only for a login
+# that may read what Orion said; for any other the names on the rows are all there is, and the log says so (``_told_names``).
+TOLD_NAMES_MAY_SQL = """SELECT to_regclass('orion_someone_event') IS NOT NULL AS there, coalesce((SELECT bool_and(has_column_privilege(
+  to_regclass('orion_someone_event')::oid, c, 'SELECT')) FROM unnest(ARRAY['person_id', 'person_kind', 'said_name']) c), false) AS may"""
+TOLD_NAMES_SQL = ("SELECT DISTINCT e.said_name AS text FROM orion_someone_event e LEFT JOIN person p ON p.person_id = e.person_id "
+                  "WHERE e.said_name IS NOT NULL AND e.person_kind IS DISTINCT FROM 'ai' AND to_jsonb(p) ->> 'kind' IS DISTINCT FROM 'ai'")
 
 # Juniper's own chat (2026-12-24): read by the GitHub writers only (``public_hits``), never by email or the consult.
 # A "review PR ..." she types in Hub starts no chat turn, so her words are only in the thread's note.
@@ -644,6 +652,18 @@ def _reader(dsn: str, *, readonly: bool = True) -> Iterator[Any]:
         conn.close()
 
 
+def _told_names(cur: Any) -> List[str]:
+    cur.execute(TOLD_NAMES_MAY_SQL)
+    row = next(iter(cur.fetchall()), None)
+    if not row or not row.get("there"):
+        return []
+    if not row.get("may"):
+        logger.warning("mesh_edge_told_names_unread: this login may not read orion_someone_event, so a name that Orion replaced or took back is not guarded")
+        return []
+    cur.execute(TOLD_NAMES_SQL)
+    return [str(r["text"] or "") for r in cur.fetchall()]
+
+
 def _load_sync(dsn: str) -> MeshEdgeGuard:
     from orion.privacy.public_text import name_hashes
 
@@ -661,6 +681,7 @@ def _load_sync(dsn: str) -> MeshEdgeGuard:
         taken_back = _marks_here or (TakenBack(ask_hub) if there_are_marks else None)
         cur.execute(PERSON_NAMES_SQL)
         labels = [str(r["text"] or "") for r in cur.fetchall()]
+        labels += _told_names(cur)
         chat, chat_unread = None, ""
         try:
             chat = _load_chat(cur)

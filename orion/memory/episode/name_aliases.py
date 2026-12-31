@@ -90,13 +90,16 @@ _JUNIPER_TURNS_SQL = (
 # Active successors next to the row they retired by an update, plus every active person's name (a
 # former name that is also a person's name is never a rule: "[old name]" the dog must not rewrite a man
 # named [old name] at the door). An animal's own card (role 'animal') is not a person's name: it must not
-# switch off the rule about its own former name. Somebody Orion opened (status 'met') has their name in said_name, read through jsonb so
-# a database without that column still answers. '%%' is a literal wildcard pair: safe whether or not the driver formats.
+# switch off the rule about its own former name. '%%' is a literal wildcard pair: safe whether or not the driver formats.
+# Somebody Orion opened (status 'met') has the name they told in said_name, read through jsonb so a database without that column still
+# answers. They picked it, so it is a column of its own and counts only whole: one word of it must not switch off a rule.
 _PERSON_NAMES_SQL = (
-    "(SELECT array_agg(CASE WHEN p.status = 'met' THEN to_jsonb(p) ->> 'said_name' ELSE p.display_name END) FROM person p "
-    "WHERE (p.status = 'active' OR (p.status = 'met' AND btrim(coalesce(to_jsonb(p) ->> 'said_name', '')) <> '')) "
-    "AND p.merged_into IS NULL AND p.role <> 'animal') "
-    "AS person_names "
+    "(SELECT array_agg(p.display_name) FROM person p "
+    "WHERE p.status = 'active' AND p.merged_into IS NULL AND p.role <> 'animal') "
+    "AS person_names, "
+    "(SELECT array_agg(to_jsonb(p) ->> 'said_name') FROM person p "
+    "WHERE p.status = 'met' AND btrim(coalesce(to_jsonb(p) ->> 'said_name', '')) <> '') "
+    "AS told_names "
 )
 _SUCCESSOR_FROM_SQL = (
     "FROM episode_memory n JOIN episode_memory o ON o.memory_id = n.supersedes_memory_id "
@@ -207,6 +210,15 @@ def _person_words(rows: Sequence[Mapping[str, Any]]) -> set[str]:
     return words
 
 
+def _told_names(rows: Sequence[Mapping[str, Any]]) -> set[str]:
+    return {_norm_ws(name).lower() for row in rows for name in row.get("told_names") or () if name}
+
+
+def _is_a_persons(former: str, words: set[str], told: set[str]) -> bool:
+    """It shares a word with the name of somebody on record, or it is the whole name somebody told Orion."""
+    return _norm_ws(former).lower() in told or any(w.lower() in words for w in re.findall(r"[^\W\d_]+", former))
+
+
 def _turns(value: Any) -> list[dict[str, str]]:
     """juniper_turns as a list of {"turn_id", "text"}. Drivers hand json back parsed or as a string."""
     if isinstance(value, (str, bytes)):
@@ -258,7 +270,7 @@ def minted_pairs(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     person's name; aliases_from_rows still uses such a pair to resolve a chain, then drops it).
     A row with no minted_by is an operator row (fixtures and replay files written before issue #4705)."""
     rows = [dict(r) for r in rows]
-    people = _person_words(rows)
+    people, told = _person_words(rows), _told_names(rows)
     out: list[dict[str, Any]] = []
     for row in rows:
         new, old = row.get("new_statement"), row.get("old_statement")
@@ -274,7 +286,7 @@ def minted_pairs(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
                     refused = "no_juniper_turn_names_both"
             elif minted_by != MINTED_BY_OPERATOR:
                 refused = "unknown_minter"
-            if refused is None and any(w.lower() in people for w in re.findall(r"[^\W\d_]+", alias.former)):
+            if refused is None and _is_a_persons(alias.former, people, told):
                 refused = "person_name"
             out.append({"current": alias.current, "former": alias.former, "minted_by": minted_by,
                         "successor_id": str(row.get("successor_id") or ""), "turn_id": turn_id,
@@ -288,7 +300,7 @@ def aliases_from_rows(rows: Iterable[Mapping[str, Any]]) -> list[NameAlias]:
     message states. A pair whose former name shares a word with an active person's name is dropped: the
     rewrite and the page check must never act on a person's name."""
     rows = [dict(r) for r in rows]
-    people = _person_words(rows)
+    people, told = _person_words(rows), _told_names(rows)
     out: list[NameAlias] = []
     for m in minted_pairs(rows):
         # Who minted it is checked here. The person rule runs after the chain below: a pair whose former
@@ -307,7 +319,7 @@ def aliases_from_rows(rows: Iterable[Mapping[str, Any]]) -> list[NameAlias]:
             seen.add(current)
             current = final[current]
         alias = NameAlias(current=current, former=a.former)
-        if any(w.lower() in people for w in re.findall(r"[^\W\d_]+", alias.former)):
+        if _is_a_persons(alias.former, people, told):
             logger.warning("name_alias_dropped_person_name current=%s", alias.current)
             continue
         if alias not in resolved and alias.current.lower() != alias.former.lower():

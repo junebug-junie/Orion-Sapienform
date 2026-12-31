@@ -261,6 +261,11 @@ def test_same_person_joins_two_names_moves_facts_and_closes_the_question() -> No
         assert r.status_code == 422 and r.json()["detail"] == "interlocutor_is_kept"   # her own card is kept
         r = await client.post("/api/people/p-ups/same-as", json={"into": "p-sam2"})
         assert r.status_code == 422 and r.json()["detail"] == "into_is_merged"
+        # Hers was folded under another name before that was a rule: that name can not be moved, and take her with it.
+        await pool.execute("UPDATE person SET merged_into = 'p-ups' WHERE person_id = 'r-you'")
+        r = await client.post("/api/people/p-ups/same-as", json={"into": "p-sam"})
+        assert r.status_code == 422 and r.json()["detail"] == "interlocutor_is_kept"
+        await pool.execute("UPDATE person SET merged_into = NULL WHERE person_id = 'r-you'")
         await pool.execute("UPDATE person SET status = 'not_a_person' WHERE person_id = 'p-typo'")
         r = await client.post("/api/people/p-ups/same-as", json={"into": "p-typo"})
         assert r.status_code == 422 and r.json()["detail"] == "into_is_not_a_person"

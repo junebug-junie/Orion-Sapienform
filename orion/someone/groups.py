@@ -109,8 +109,15 @@ def keeper_key(people: People, person_id: str) -> tuple:
     return row["status"] == "met", str(row.get("created_at") or ""), person_id
 
 
+def chosen(now: Standing, group: Collection[str]) -> set[str]:
+    """The names Juniper joined others to, in this group, and did not join to anybody herself."""
+    hers = [t for pair, t in now.ties.items() if t["said_by"] != ORION and pair <= set(group)]
+    return {str(t["b"]) for t in hers} - {str(t["a"]) for t in hers}
+
+
 def regroup(people: People, now: Standing, *, keep: Optional[str] = None) -> dict[str, Optional[str]]:
-    """The rows whose ``merged_into`` changes -> its new value. Whoever was kept stays the one kept; ``keep`` goes before that."""
+    """The rows whose ``merged_into`` changes -> its new value. Kept is, in this order: Juniper's own row, always (her role is on it, and what
+    only she may have on record); ``keep``; the name she joined the others to; whoever was kept so far; then ``keeper_key``."""
     out: dict[str, Optional[str]] = {}
     done: set[str] = set()
     for i in sorted(people.rows):
@@ -118,8 +125,9 @@ def regroup(people: People, now: Standing, *, keep: Optional[str] = None) -> dic
             continue
         group = now.group(i) & set(people.rows)
         done |= group
-        kept = [x for x in group if not people.rows[x].get("merged_into")]
-        root = keep if keep in group else min(kept or group, key=lambda x: keeper_key(people, x))
+        picked = chosen(now, group)
+        root = min(group, key=lambda x: (people.rows[x].get("role") != "interlocutor", x != keep, x not in picked,
+                                         bool(people.rows[x].get("merged_into")), keeper_key(people, x)))
         for x in group:
             want = None if x == root else root
             if (people.rows[x].get("merged_into") or None) != want:
@@ -144,4 +152,4 @@ def facts_home(sayings: Iterable[Mapping[str, Any]], before: People, changed: Ma
     return out
 
 
-__all__ = ["JUNIPER", "LOCK_SQL", "ON_RECORD", "ORION", "SAYINGS_SQL", "Standing", "facts_home", "keeper_key", "regroup", "said", "standing", "unsaid"]
+__all__ = ["JUNIPER", "LOCK_SQL", "ON_RECORD", "ORION", "SAYINGS_SQL", "Standing", "chosen", "facts_home", "keeper_key", "regroup", "said", "standing", "unsaid"]

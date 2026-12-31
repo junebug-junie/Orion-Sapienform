@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from collections.abc import Callable, Iterable, Mapping
@@ -25,7 +26,22 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+
+def _use_a_python_with_the_packages() -> None:
+    """The rules need pydantic and the database needs a driver. The host's own Python lacks them."""
+    try:
+        import psycopg  # noqa: F401
+        import pydantic  # noqa: F401
+    except ModuleNotFoundError:
+        for venv in (ROOT / ".venv", Path("/mnt/scripts/Orion-Sapienform/.venv")):
+            python = venv / "bin" / "python"
+            if python.exists() and Path(sys.prefix).resolve() != venv.resolve():
+                os.execv(python, [str(python), str(Path(__file__).resolve()), *sys.argv[1:]])
+        raise
+
 
 DAYS = 28
 SAY_IT_FOR_DAYS = 14        # how long a session start names it, once it is due
@@ -108,8 +124,12 @@ def merged_at(root: Path = Path(__file__).resolve().parents[1]) -> Optional[date
     return datetime.fromisoformat(lines[-1].replace("Z", "+00:00")) if out.returncode == 0 and lines else None
 
 
+def is_due(merged: Optional[datetime], now: datetime) -> bool:
+    return merged is not None and timedelta(days=DAYS) <= now - merged < timedelta(days=DAYS + SAY_IT_FOR_DAYS)
+
+
 def due(merged: Optional[datetime], now: datetime, mattered: Callable[[], int]) -> Optional[str]:
-    if merged is None or not timedelta(days=DAYS) <= now - merged < timedelta(days=DAYS + SAY_IT_FOR_DAYS):
+    if not is_due(merged, now):
         return None
     try:
         n = mattered()
@@ -131,9 +151,12 @@ def _mattered() -> int:
 def session_start() -> int:
     sys.path[:0] = [str(Path(__file__).resolve().parent / "hooks")]
     try:
+        merged, now = merged_at(), datetime.now(timezone.utc)
+        if not is_due(merged, now):     # before docker is asked anything: this runs at every session start
+            return 0
         from session_start_letter_inputs import DATABASE_CONTAINER, database_on_this_host
 
-        said = due(merged_at(), datetime.now(timezone.utc), _mattered) if database_on_this_host(DATABASE_CONTAINER) else None
+        said = due(merged, now, _mattered) if database_on_this_host(DATABASE_CONTAINER) else None
     except Exception:  # noqa: BLE001 -- never blocks a session
         said = "The check of the people Orion opened could not start (scripts/check_someone_used.py --session-start)."
     if said:
@@ -148,6 +171,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--since", required=True, help="the day it went live, YYYY-MM-DD (UTC)")
     ap.add_argument("--dsn", required=True)
     a = ap.parse_args(argv)
+    if argv is None:
+        _use_a_python_with_the_packages()
     since = datetime.strptime(a.since, "%Y-%m-%d").replace(tzinfo=timezone.utc)
     until, now = since + timedelta(days=DAYS), datetime.now(timezone.utc)
     if now < until:

@@ -7,7 +7,7 @@ A section that could not be read says so. It never reads as "nothing".
 """
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from statistics import median
@@ -17,6 +17,7 @@ from orion.someone.carried import NOT_THERE
 from orion.person_model.resolve import People
 from orion.someone.sightings import Sighting
 from orion.schemas.orion_someone import ENDS, HOLDS, LOOK_AGAIN
+from orion.schemas.said import SPEAKER_JUNIPER
 
 EXCHANGE_GAP = timedelta(minutes=30)  # a silence this long ends an exchange
 FEW_EXCHANGES = 4                     # with fewer, nobody can say what is usual
@@ -79,6 +80,30 @@ class Someone:
         return tuple(a for a in self.asked if a.closed_by is None)
 
 
+def not_theirs(cite: Mapping[str, Any], people: People, person_id: str, left: Collection[str] = ()) -> bool:
+    """These were cited as the person's own words, and somebody else said them, as things stand now. ``left``: the roads that were said not to
+    be theirs. Words of a speaker nobody knows are Orion's to judge, and Juniper's may settle something."""
+    s = str(cite.get("speaker") or "")
+    if cite["kind"] not in ("exchange", "carried") or s in ("", SPEAKER_JUNIPER):
+        return False
+    who = people.who(s)
+    return s in left if who is None else who != person_id
+
+
+def roads_left(events: Iterable[Mapping[str, Any]]) -> set[str]:
+    return {str(e["road_ref"]) for e in events if e["action"] == "apart" and e.get("road_ref") and not e.get("refused")}
+
+
+def _settles(kind: str, cites: Sequence[Mapping[str, Any]], people: People, pid: str, left: Collection[str]) -> bool:
+    """Whether an answer still closes what it closed. Not when only another person's words said so."""
+    still = [c for c in cites if not not_theirs(c, people, pid, left)]
+    if len(still) == len(cites):
+        return True
+    if kind == "correction":
+        return any(c.get("speaker") == SPEAKER_JUNIPER or people.who(c.get("speaker")) == pid for c in still)
+    return bool(still)
+
+
 def fold(events: Iterable[Mapping[str, Any]], people: People) -> dict[str, Someone]:
     """person id -> what stands about them. Events of two ids that are one person are read as one. A refused event counts for nothing."""
     by: dict[str, list[dict]] = {}
@@ -94,6 +119,7 @@ def _fold_one(pid: str, evs: list[dict], people: People) -> Someone:
     now: dict[str, Any] = {"matters": False, "because": "", "cites": (), "since": None, "look_on": None, "look_event": None, "ended": None}
     first = last_said = None
     asked: dict[str, Asked] = {}
+    left = roads_left(evs)
     for e in evs:
         a, at, cites = e["action"], _key(e)[0], tuple(dict(c) for c in e.get("cites") or ())
         if a != "looked":
@@ -113,7 +139,8 @@ def _fold_one(pid: str, evs: list[dict], people: People) -> Someone:
             now.update(look_on=as_time(e.get("look_on")) or at + LOOK_AGAIN, look_event=str(e["event_id"]))
         if a == "asked":
             asked[str(e["event_id"])] = Asked(str(e["event_id"]), e["owes"], e["open_kind"], e["words"], at, cites)
-        elif a == "answered" and (was := asked.get(str(e.get("closes_event_id")))) is not None and was.closed_by is None:
+        elif a == "answered" and (was := asked.get(str(e.get("closes_event_id")))) is not None and was.closed_by is None \
+                and _settles(was.kind, cites, people, pid, left):
             asked[was.event_id] = Asked(was.event_id, was.owes, was.kind, was.words, was.asked_at, was.cites, str(e["event_id"]), at, cites)
     kinds = [people.rows[i].get("kind") for i in sorted(people.ids(pid), key=lambda i: i != pid)]
     return Someone(person_id=pid, name=people.name(pid), kind=next((k for k in kinds if k), None),
@@ -230,4 +257,4 @@ def tie(s: Someone, *, got: Optional[Sequence[Exchange]], did: Optional[Sequence
 
 
 __all__ = ["Asked", "Exchange", "FEW_EXCHANGES", "Someone", "THEIR_ROWS_SQL", "TieLine", "TieSection", "as_time", "cite_words", "exchanges",
-           "fold", "last_and_usual", "span", "tie"]
+           "fold", "last_and_usual", "not_theirs", "roads_left", "span", "tie"]

@@ -26,7 +26,7 @@ from orion.someone.joins import JUNIPER, THEMSELF, refuse_same, said_by, standin
 from orion.person_model.record import minted_person_id
 from orion.person_model.resolve import PERSONS_SQL, ROADS_SQL, People
 from orion.someone.sightings import Sighting, beliefs_sql, judge
-from orion.someone.someone import THEIR_ROWS_SQL, Exchange, Someone, TieLine, cite_words, exchanges, fold, tie
+from orion.someone.someone import THEIR_ROWS_SQL, Exchange, Someone, TieLine, cite_words, exchanges, fold, not_theirs, roads_left, tie
 from orion.schemas.orion_someone import (
     HANDLE_RE, LOOK_AGAIN, MAX_CITES, MAX_TEXT_CHARS, NO_ROAD, ORION_SOMEONE_CHANNEL, ORION_SOMEONE_KIND, OrionSomeoneEventV1, new_event_id, someone_ref,
 )
@@ -151,7 +151,7 @@ def _cite(runner: PsqlRunner, text: str) -> tuple[dict[str, Any], dict[str, Any]
         row = _chat_row(runner, rest)
         if row["speaker"] in (None, SPEAKER_ORION) or not row["said"]:
             raise SomeoneError(f"{rest} has no speaker on record, or nobody but you spoke in it, so it is no exchange with somebody. Nothing was sent.")
-        return {"kind": kind, "ref": f"chat_history_log:{row['id']}"}, row
+        return {"kind": kind, "ref": f"chat_history_log:{row['id']}", "speaker": row["speaker"]}, row
     if kind == "carried" or (kind == "told_about" and rest.startswith("carried:")):
         if carried.SOURCE is None:
             raise SomeoneError(f"{carried.NOT_THERE}. Nothing was sent. What the carrier wrote to you can be cited as told_about:chat:<turn id>.")
@@ -160,7 +160,8 @@ def _cite(runner: PsqlRunner, text: str) -> tuple[dict[str, Any], dict[str, Any]
             raise SomeoneError(f"no carried words {quote(rest, 80)!r} are stored. Nothing was sent.")
         if kind == "carried" and not found[0]["own"]:
             raise SomeoneError(f"{rest} is a summary and not their own words. Cite it as told_about:carried:<id>. Nothing was sent.")
-        return {"kind": kind, "ref": f"carried_part:{found[0]['id']}"}, {**found[0], "speaker": found[0]["s"]}
+        said_by_them = {"speaker": found[0]["s"]} if kind == "carried" and found[0]["s"] else {}
+        return {"kind": kind, "ref": f"carried_part:{found[0]['id']}", **said_by_them}, {**found[0], "speaker": found[0]["s"]}
     if kind == "told_about":
         table, _, row_id = rest.partition(":")
         if table == "chat" and row_id:
@@ -312,7 +313,9 @@ def act(args: list[str], runner: PsqlRunner, *, publish: Optional[PublishFn] = N
         raise SomeoneError("; ".join(str(e["msg"]) for e in getattr(exc, "errors", lambda: [{"msg": exc}])())) from exc
     before = _meanwhile(event, events, people)
     lines, body = _save(event, runner, publish, sleep, people)
-    return lines + (before if "refused" not in body else []), body
+    if "refused" in body:
+        return lines, body
+    return lines + before + (_somebody_elses(runner, event, events, people) if event.action == "apart" and body["mirror_confirmed"] else []), body
 
 
 def _open(f: dict, flags: Mapping[str, str], pairs: list, people: People, events: list, someone: Any, plain: list, at: datetime) -> None:
@@ -371,8 +374,8 @@ def _same(f: dict, flags: Mapping[str, str], pairs: list, people: People, events
         why = refuse_same(f["person_id"], f["other_person_id"], people=people, events=events, cameras=(), different=False, spoke_a=spoke, spoke_b=spoke)
         if why:
             raise SomeoneError(f"{why}. Nothing was sent.")
-    if f["action"] == "apart" and f.get("road_ref") and people.who(f["road_ref"]) not in ids:
-        raise SomeoneError("that road does not lead to them. Nothing was sent.")
+    if f["action"] == "apart" and f.get("road_ref") and (owner := people.who(f["road_ref"])) is not None and owner not in ids:
+        raise SomeoneError(f"that road leads to {called(people, owner)} ({owner}) already, and not to them. Nothing was sent.")
 
 
 def _meanwhile(event: OrionSomeoneEventV1, events: list[dict], people: People) -> list[str]:
@@ -394,6 +397,38 @@ def _meanwhile(event: OrionSomeoneEventV1, events: list[dict], people: People) -
     if others:
         out.append(f"{', '.join(others)}: joined to them until now. Whoever you did not join to one of the two by a word that still stands is alone again. Look with {DIG}.")
     return out
+
+
+def _wrong_words(events: Iterable[Mapping[str, Any]], people: People, among: set[str]) -> dict[tuple[str, str], tuple[Mapping[str, Any], str]]:
+    """(the act, the row) -> (the act, who said that row): what Orion said about one of ``among`` that rests on another person's words."""
+    events, out = list(events), {}
+    for e in events:
+        if e["person_id"] not in among or e.get("refused") or e["action"] in ("same", "apart", "looked"):
+            continue
+        pid = people.kept(e["person_id"])
+        left = roads_left(x for x in events if people.kept(x["person_id"]) == pid)
+        for c in e.get("cites") or ():
+            if not_theirs(c, people, pid, left):
+                out[(e["event_id"], c["ref"])] = (e, str(c["speaker"]))
+    return out
+
+
+def _somebody_elses(runner: PsqlRunner, event: OrionSomeoneEventV1, before: list[dict], was: People) -> list[str]:
+    """After "these are two": what Orion said of either on words that are somebody else's now. The act stays where Orion put it."""
+    among = was.ids(event.person_id) | (was.ids(event.other_person_id) if event.other_person_id else set())
+    people, events = read_people(runner), read_events(runner)
+    known, old = fold(events, people), _wrong_words(before, was, among)
+    lines = []
+    for key, (e, speaker) in _wrong_words(events, people, among).items():
+        if key in old:
+            continue
+        who, pid = people.who(speaker), people.kept(e["person_id"])
+        again = [a.words for a in known[pid].open if a.event_id == e.get("closes_event_id")]
+        said = e.get("words") or e.get("because")
+        lines.append(f"  {e['action'].replace('_', ' ')} of {pid}" + (f": \"{quote(said, 160)}\"" if said else "")
+                     + f" [{e['event_id']}] rests on {key[1]}, which {called(people, who) + ' (' + who + ')' if who else speaker} said"
+                     + (f". So \"{quote(again[0], 160)}\" is open again" if again else ""))
+    return ["these rest on words that are somebody else's now. They stay as you said them: look whether they still hold.", *lines] if lines else []
 
 
 def _asked(f: dict, flags: Mapping[str, str], pairs: list, people: People, events: list, someone: Any, plain: list, at: datetime) -> None:
@@ -555,7 +590,8 @@ def _one(runner: PsqlRunner, who: str, now: datetime) -> tuple[list[str], dict[s
             lines.append(f"road: {r['source_kind']} {r['source_ref']}, said by {r['decided_by']} [{r['evidence_ref'] or 'no record of the words'}]")
     if s.matters:
         lines.append(f"MATTERS since {stamp(s.since)}: \"{quote(s.because)}\". Look again: {stamp(s.look_on)}")
-        lines += [f"  rests on {cite_words(c, states)}" for c in s.cites]
+        left = roads_left(s.events)
+        lines += [f"  rests on {cite_words(c, states)}" + (f", and somebody else said that: {c['speaker']}" if not_theirs(c, people, pid, left) else "") for c in s.cites]
     elif s.ended:
         lines.append(f"{'you let them go' if s.ended['action'] == 'let_go' else 'it did not survive'}, {stamp(s.ended['at'])}: \"{quote(s.ended['because'])}\"")
     lines.append("BETWEEN YOU (worked out now from stored rows, and no score):")

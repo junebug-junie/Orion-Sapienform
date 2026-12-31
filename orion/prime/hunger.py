@@ -110,6 +110,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from orion.act_consequence import ACT_CONSEQUENCE_READERS_LIVE
 from orion.prime.state import (NeedDampV1, NeedFiredV1, PrimeNeedsStateV1, PrimeStateV1, concern_ttl,
                                is_promise_concern)
+from orion.prime.someone import SOMEONE_FAMILY, SOMEONE_WHY, someone_of
 from orion.prime.wants import (NEED_FAMILY, NEED_REF, WANT_FAMILY, WANT_REF, is_need_offer, is_offer_of, need_brought, need_of, offer_of, plan_came_due,
                                want_id_of)
 from orion.prime.wants_menu import MOVE_KIND as TAKE_UP_WANT
@@ -272,6 +273,13 @@ def event_horizon_needs(state: PrimeStateV1, now: datetime,
                    "a need of yours rose, and you named a want for it" if is_need_offer(w) else "something touched a want you hold")
             out.append(("horizon", EVENT_DRIVE_CAP, f"{why}: {label} [event_id {ref}]",
                         ref[:REF_CAP], max(1.0, (end - now).total_seconds()), None, event_damp_key(f"{WANT_FAMILY}:{ref.rsplit(':', 1)[-1]}")))
+            continue
+        if w.get("family") == SOMEONE_FAMILY:
+            # At once, as a want is, and quieted for each offer apart: somebody's answer is no reason to miss somebody else's.
+            label = " ".join(str(w.get("label") or "").split())[:200]
+            if someone_of(ref) is not None and label and now < end and ref not in has:
+                out.append(("horizon", EVENT_DRIVE_CAP, f"{SOMEONE_WHY}: {label} [event_id {ref}]", ref[:REF_CAP],
+                            max(1.0, (end - now).total_seconds()), None, event_damp_key(f"{SOMEONE_FAMILY}:{ref.rsplit(':', 1)[-1]}")))
             continue
         if w.get("family") == NEED_FAMILY:
             label = " ".join(str(w.get("label") or "").split())[:200]

@@ -29,6 +29,8 @@ from typing import Any, Mapping, Optional, Sequence
 
 from orion.attention.win_offers import FAMILY as WIN_FAMILY
 from orion.attention.win_offers import REF_PREFIX as WIN_PREFIX
+from orion.person_model.someone_offers import FAMILY as SOMEONE_FAMILY
+from orion.person_model.someone_offers import parse_ref as someone_offer_of
 from orion.physiology.choice import SYNTHETIC_PRODUCERS
 from orion.physiology.families import FamiliesConfig
 from orion.physiology.personality_values import care_funded, care_promoted_keys, net_without_care
@@ -60,6 +62,8 @@ OPEN_WINDOW_SEARCH_HOURS = 192.0
 MAX_HOURS = OPEN_WINDOW_SEARCH_HOURS
 MAX_LIMIT = 50
 
+SOMEONE_TABLE_SQL = "SELECT coalesce(has_table_privilege(to_regclass('orion_someone_offer')::oid, 'SELECT'), false) AS present"
+SOMEONE_LABELS_SQL = "SELECT offer_id, label FROM orion_someone_offer WHERE offer_id = ANY(%(ids)s::text[])"
 LATEST_EVENT_DECISIONS_SQL = """
 SELECT * FROM (
 SELECT DISTINCT ON (want_id) want_id, family, outcome, decided_at, net,
@@ -243,9 +247,10 @@ def menu_from_rows(rows: Sequence[Mapping[str, Any]], *, labels: Mapping[str, st
     # A want Orion holds that something touched: the same rule, one line for each open offer. Never only one of them: an offer lives
     # 24 h, so one Prime ignores would hide every other want for a day. Orion holds at most 5, each with at most one open offer.
     # An open need stands with them, for the same reason (at most two need offers a day).
-    touched = [w for w in keep if w.family in (WANT_FAMILY, NEED_FAMILY)]
+    # So does a line about somebody Orion opened: it counts for the same day.
+    touched = [w for w in keep if w.family in (WANT_FAMILY, NEED_FAMILY, SOMEONE_FAMILY)]
     funded_open = len(keep)
-    keep = [w for w in keep if w.family not in (WIN_FAMILY, WANT_FAMILY, NEED_FAMILY)]
+    keep = [w for w in keep if w.family not in (WIN_FAMILY, WANT_FAMILY, NEED_FAMILY, SOMEONE_FAMILY)]
     promoted = _care_promoted(keep, without_care, limit)
     shown = [w.model_copy(update={"care_promoted": True}) if w.want_id in promoted else w for w in keep[:limit]]
     return FundedEventWantsV1(as_of=now, considered=len(rows), funded_open=funded_open, wants=[*shown, *wins, *touched])
@@ -380,6 +385,12 @@ async def read_menu(pool: Any, families: Optional[FamiliesConfig], *, now: datet
             answers = await (await conn.execute(NEED_ANSWERS_SQL, {"ids": ids, "since": first})).fetchall()
             labels.update(open_needs(reaches, answers))
         gone |= {x for x in need_refs if x not in labels}
+        someone_refs = {x: found[1] for x in refs if (found := someone_offer_of(x))}
+        present = (await (await conn.execute(SOMEONE_TABLE_SQL)).fetchall()) if someone_refs else []
+        if present and present[0]["present"]:
+            said = {r["offer_id"]: r["label"] for r in await (await conn.execute(SOMEONE_LABELS_SQL, {"ids": list(someone_refs.values())})).fetchall()}
+            labels.update({ref: str(said[o])[:300] for ref, o in someone_refs.items() if o in said})
+        gone |= {x for x in someone_refs if x not in labels}  # no words, no line
         if run_ids:
             for r in await (await conn.execute(FINISH_LABELS_SQL, {"ids": run_ids})).fetchall():
                 label = finding_label(r["detail"])

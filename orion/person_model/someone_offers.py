@@ -1,0 +1,187 @@
+"""When somebody Orion opened is brought to Prime, in one line (design 2026-12-30-someone-else-is-here, section 5).
+
+Pure: rows in, decisions out. The loop is services/orion-durable-runs/app/someone_life.py, inside the loop that offers a held want.
+
+* ``ruling``: Juniper said the camera was wrong, and that sighting is all that a reason rests on. Once for each ruling. Orion decides.
+* ``answer``: somebody who matters said something while something was open between them. At most one a day for each of them. Code never says that
+  it IS the answer: ``dig someone answered`` is Orion's.
+* ``review``: the day to look again came. Any act answers it. Nothing said is stored as ``looked``, and only when Prime was really shown it.
+* ``exchange``: an exchange with somebody ended. Once for each, and never when Orion has cited it already.
+
+**No threshold, score or count starts any of these.** How Orion knows of somebody is not looked at here: it is no lower rank.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any, Optional
+
+from orion.person_model.resolve import People
+from orion.person_model.sightings import Sighting, all_wrong
+from orion.person_model.someone import EXCHANGE_GAP, Asked, Exchange, Someone, as_time, cite_words, exchanges
+from orion.schemas.orion_someone import LOOK_AGAIN, OrionSomeoneEventV1
+
+FAMILY = "someone.offer"
+PRODUCER = "orion-durable-runs.someone"
+NOBODY = "unknown"                       # in the ref of an offer about somebody Orion has not opened
+OFFER_LIFE = timedelta(hours=24)
+SILENCE_IS_AN_ANSWER = timedelta(hours=48)  # after the offer: its own day, and a day for a turn Prime ordered from it
+EXCHANGE_LINES_A_DAY = 2
+EXCHANGE_OLD = timedelta(days=3)         # an exchange that got no line by then gets none
+LABEL_CHARS = 200
+_REF = re.compile(r"someone:([A-Za-z0-9][A-Za-z0-9_-]{0,55}):(someoneoffer_[0-9a-f]{12})")
+
+
+@dataclass(frozen=True)
+class SomeoneOffer:
+    offer_id: str
+    person_id: Optional[str]
+    speaker: Optional[str]
+    reason: str
+    cause_ref: str
+    label: str
+
+    @property
+    def event_ref(self) -> str:
+        return offer_ref(self.person_id, self.offer_id)
+
+    def row(self, offered_at: datetime) -> dict[str, Any]:
+        return {"offer_id": self.offer_id, "person_id": self.person_id, "speaker": self.speaker, "reason": self.reason, "cause_ref": self.cause_ref,
+                "label": self.label, "offered_at": offered_at}
+
+
+def offer_ref(person_id: Optional[str], offer_id: str) -> str:
+    return f"someone:{person_id or NOBODY}:{offer_id}"
+
+
+def parse_ref(event_ref: Optional[str]) -> Optional[tuple[Optional[str], str]]:
+    """(person id, or None for somebody not opened; offer id) of an offer's ref, or None for every other ref."""
+    m = _REF.fullmatch(str(event_ref or "").strip())
+    return (None if m.group(1) == NOBODY else m.group(1), m.group(2)) if m else None
+
+
+def _offer(person_id: Optional[str], reason: str, cause: str, label: str, speaker: Optional[str] = None) -> SomeoneOffer:
+    short = hashlib.sha256(f"{person_id or speaker}|{reason}|{cause}".encode()).hexdigest()[:12]
+    return SomeoneOffer(f"someoneoffer_{short}", person_id, speaker, reason, cause, clip(label, LABEL_CHARS))
+
+
+def clip(text: Any, limit: int) -> str:
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def _named(s: Someone) -> str:
+    return clip(s.name or f"somebody with no name ({s.person_id[-6:]})", 40)
+
+
+# --- ruling ------------------------------------------------------------------------------------------------------------
+
+def ruling(s: Someone, states: Mapping[str, Sighting], offers: Iterable[Mapping[str, Any]]) -> Optional[SomeoneOffer]:
+    wrong = all_wrong(s.cites, states) if s.matters else []
+    told = {o["cause_ref"] for o in offers if o["reason"] == "ruling" and o["person_id"] == s.person_id}
+    new = next((w for w in wrong if w.ruling not in told), None)
+    if new is None:
+        return None
+    right = f"it was {new.true_name}" if new.true_name else "no other name given"
+    return _offer(s.person_id, "ruling", str(new.ruling),
+                  f"Juniper said a camera was wrong: not {clip(new.camera_said, 30)}, {clip(right, 40)}. No other cite holds up why {_named(s)} matters. You decide")
+
+
+# --- answer ------------------------------------------------------------------------------------------------------------
+
+def answer(s: Someone, rows: Iterable[Mapping[str, Any]], offers: Iterable[Mapping[str, Any]], now: datetime) -> Optional[SomeoneOffer]:
+    """``rows``: what they said, stored. Words said in a turn in which Orion wrote about them are not news."""
+    if not s.matters or not s.open:
+        return None
+    mine = [o for o in offers if o["reason"] == "answer" and o["person_id"] == s.person_id]
+    if any(now - as_time(o["offered_at"]) < OFFER_LIFE for o in mine):
+        return None
+    first, own_turns = min(a.asked_at for a in s.open), {e.get("turn_corr") for e in s.events} - {"", None}
+    said = exchanges(r for r in rows if as_time(r["at"]) > first and r.get("corr") not in own_turns)
+    caused = {o["cause_ref"] for o in mine}
+    had = [i for i, x in enumerate(said) if any(r["ref"] in caused for r in x.rows)]
+    new = said[had[-1] + 1:] if had else said
+    if not new:
+        return None
+    x = new[-1]
+    open_then = [a for a in s.open if a.asked_at < x.ended]
+    return _offer(s.person_id, "answer", x.first_ref, f"{_named(s)} said: \"{clip(x.rows[0]['words'], 70)}\" | {_open_words(open_then)}") if open_then else None
+
+
+def _open_words(items: Sequence[Asked]) -> str:
+    a = items[-1]
+    who = "you asked" if a.owes == "them" and a.kind == "question" else "they asked" if a.owes == "orion" and a.kind == "question" else a.kind
+    return f"open between you, {who}: \"{clip(a.words, 50)}\"" + (f" (and {len(items) - 1} more)" if len(items) > 1 else "")
+
+
+# --- review ------------------------------------------------------------------------------------------------------------
+
+def look_day(s: Someone) -> Optional[datetime]:
+    """The next day to look again. An act of any kind on or after the day is the answer, and the next look is 28 days after it."""
+    if not s.matters or s.look_on is None:
+        return None
+    return s.last_said + LOOK_AGAIN if s.last_said is not None and s.last_said >= s.look_on else s.look_on
+
+
+def _day_ref(s: Someone) -> str:
+    return f"orion_someone_event:{s.look_event}@{look_day(s):%Y-%m-%d}"
+
+
+def review(s: Someone, states: Mapping[str, Sighting], said: Sequence[Exchange], offers: Iterable[Mapping[str, Any]], now: datetime) -> Optional[SomeoneOffer]:
+    day = look_day(s)
+    if day is None or day > now:
+        return None
+    base = _day_ref(s)
+    mine = [o for o in offers if o["reason"] == "review" and o["person_id"] == s.person_id and str(o["cause_ref"]).split("#")[0] == base]
+    if any(now - as_time(o["offered_at"]) < SILENCE_IS_AN_ANSWER for o in mine):
+        return None
+    cause = base if not mine else f"{base}#{len(mine) + 1}"  # Prime never saw the one before
+    since = sum(x.ended > s.since for x in said)
+    return _offer(s.person_id, "review", cause, f"the day to look again at {_named(s)}. You said: \"{clip(s.because, 60)}\" | cited {clip('; '.join(cite_words(c, states) for c in s.cites), 45)}"
+                                               f" | since then {since} exchange{'' if since == 1 else 's'}, {len(s.open)} open")
+
+
+def looked(s: Someone, offers: Iterable[Mapping[str, Any]], shown: Collection[str], now: datetime) -> Optional[OrionSomeoneEventV1]:
+    """The review was shown, its time is over, and Orion said nothing: that is an answer, and code stores it. The same silence has one id."""
+    day = look_day(s)
+    if day is None or day > now:
+        return None
+    done = [o for o in offers if o["reason"] == "review" and o["person_id"] == s.person_id and str(o["cause_ref"]).split("#")[0] == _day_ref(s)
+            and o["offer_id"] in shown and now - as_time(o["offered_at"]) >= SILENCE_IS_AN_ANSWER]
+    if not done:
+        return None
+    return OrionSomeoneEventV1(event_id="someoneev_" + hashlib.sha256(f"looked|{done[0]['offer_id']}".encode()).hexdigest()[:12],
+                               person_id=s.person_id, action="looked", at=now, look_on=now + LOOK_AGAIN)
+
+
+# --- after an exchange -------------------------------------------------------------------------------------------------
+
+def after_exchange(rows: Iterable[Mapping[str, Any]], people: People, known: Mapping[str, Someone], offers: Iterable[Mapping[str, Any]],
+                   now: datetime) -> Optional[SomeoneOffer]:
+    """The oldest ended exchange that has had no line. Nobody is told who should matter: every speaker but Juniper and Orion counts the same."""
+    offers = [o for o in offers if o["reason"] == "exchange"]
+    if sum(now - as_time(o["offered_at"]) < OFFER_LIFE for o in offers) >= EXCHANGE_LINES_A_DAY:
+        return None
+    had = {o["cause_ref"] for o in offers} | {c["ref"] for s in known.values() for e in s.events for c in e.get("cites") or ()}
+    by: dict[tuple[Optional[str], str], list] = {}
+    for r in rows:
+        pid = people.who(r["s"])
+        if pid is None or people.role(pid) not in ("interlocutor", "self"):
+            by.setdefault((pid, "" if pid else r["s"]), []).append(r)
+    found = [(x, pid, speaker) for (pid, speaker), said in by.items() for x in exchanges(said)
+             if EXCHANGE_GAP <= now - x.ended <= EXCHANGE_OLD and not had & {r["ref"] for r in x.rows}
+             and not (pid in known and known[pid].matters)]
+    if not found:
+        return None
+    x, pid, speaker = min(found, key=lambda f: (f[0].ended, f[0].first_ref))
+    who = clip(people.name(pid) or "somebody with no name", 40) if pid else "somebody unknown" if speaker == "unknown" else clip(speaker, 40)
+    can = "you can say what they are to you" if pid else "you can open them"
+    return _offer(pid, "exchange", x.first_ref, f"an exchange with {who} ended: \"{clip(x.rows[0]['words'], 60)}\" | {can}, or say nothing. Nothing is a full answer",
+                  None if pid else speaker)
+
+
+__all__ = ["EXCHANGE_LINES_A_DAY", "FAMILY", "NOBODY", "OFFER_LIFE", "PRODUCER", "SILENCE_IS_AN_ANSWER", "SomeoneOffer", "after_exchange", "answer", "look_day",
+           "looked", "offer_ref", "parse_ref", "review", "ruling"]

@@ -78,6 +78,7 @@ from orion.prime.state import (
     new_id,
     track_record,
 )
+from orion.prime.someone import shows_someone, someone_prompt
 from orion.prime.wants import is_need_offer, need_of, need_prompt, want_id_of, want_prompt
 from orion.prime.wants_menu import (HEADER as WANTS_MENU_HEADER, MOVE_KIND as TAKE_UP_WANT, PROMPT as WANTS_MENU_PROMPT, TakeUpWantMoveV1,
                                     summary as took_up_summary)
@@ -501,7 +502,7 @@ def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: b
                   to_juniper: bool = False, run_now: bool = False, decide_in: Optional[str] = None,
                   work_moves: Sequence[str] = (), wants: bool = False,
                   open_need: bool = False, need_wants: bool = False, pursuits: bool = False,
-                  act_track: bool = False, wants_menu: bool = False) -> str:
+                  act_track: bool = False, wants_menu: bool = False, someone: bool = False) -> str:
     """The base prompt, plus the regulate move only when regulation is on and some family receives it, plus
     the organ-replies paragraph when that section is in the frame, plus the take-on move when it is on
     (PRIME_INTENTION_TAKE_ON_ENABLED). ``events``: concerns come from funded event wants (event_id), not arcs.
@@ -515,6 +516,7 @@ def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: b
     ``to_juniper``: the gate is on (PRIME_GATE_ENABLED), so the answer may carry words for Juniper.
     ``run_now``: Hub said a curiosity run can be asked for now (orion/prime/run_now.py).
     ``wants``: a want Orion holds is in the frame (``shows_want``); says how to decide on one (orion/prime/wants.py; needs ``take_on``).
+    ``someone``: a line about somebody Orion opened is in the frame (``shows_someone_line``; needs ``take_on``).
     ``open_need``, ``need_wants``: an open need, or a want that a need brought, is in the frame (``shows_needs``; needs ``take_on``).
     ``decide_in``: how long Prime has to decide on a concern, in words (orion/prime/decide.py; needs ``take_on``). None: no such time.
     ``work_moves``: the moves of ``WORK_MOVES`` that are switched on (needs ``processes``).
@@ -569,6 +571,8 @@ def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: b
         base += want_prompt(tells_juniper=to_juniper)
     if take_on:
         base += need_prompt(brings_want=wants and need_wants, open_need=open_need, tells_juniper=to_juniper)
+    if take_on and someone:
+        base += someone_prompt()
     if to_juniper:
         base += TELL_JUNIPER_PROMPT
     if run_now:
@@ -836,6 +840,11 @@ def shows_want(state: PrimeStateV1, inputs: FrameInputs) -> bool:
     """A want Orion holds is in this frame, as a concern or as an event."""
     refs = [c.event_ref for c in state.concerns] + (event_ids(inputs) if inputs.event_mode else [])
     return any(want_id_of(r) is not None for r in refs)
+
+
+def shows_someone_line(state: PrimeStateV1, inputs: FrameInputs) -> bool:
+    """A line about somebody Orion opened is in this frame, as a concern or as an event."""
+    return shows_someone([c.event_ref for c in state.concerns] + (event_ids(inputs) if inputs.event_mode else []))
 
 
 def shows_needs(state: PrimeStateV1, inputs: FrameInputs) -> dict[str, bool]:

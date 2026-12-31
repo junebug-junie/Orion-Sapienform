@@ -132,8 +132,11 @@ OWN_VIEWS = {"orion_scope.juniper_card_words": "the card-words view"}
 # Everyone Orion knows, except pets and cards Juniper marked "not a person". Juniper's and Orion's own rows are read too:
 # ``PUBLIC_NAMES`` (orion/privacy/public_text.py) is the one place that says which names are public, so a second row with
 # their role is still protected. A role or status in any other spelling keeps its row protected.
+# ``said_name``: what somebody Orion opened said they are called (2026-12-31). Such a row has no display_name. Read through jsonb, so this
+# also runs on a database that has no such column yet.
 PERSON_NAMES_SQL = ("SELECT display_name AS text FROM person WHERE role IS DISTINCT FROM 'animal' "
-                    "AND status IS DISTINCT FROM 'not_a_person'")
+                    "AND status IS DISTINCT FROM 'not_a_person' "
+                    "UNION ALL SELECT to_jsonb(p) ->> 'said_name' FROM person p WHERE to_jsonb(p) ->> 'said_name' IS NOT NULL")
 
 # Juniper's own chat (2026-12-24): read by the GitHub writers only (``public_hits``), never by email or the consult.
 # A "review PR ..." she types in Hub starts no chat turn, so her words are only in the thread's note.

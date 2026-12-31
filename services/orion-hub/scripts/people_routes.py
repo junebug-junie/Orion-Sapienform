@@ -88,7 +88,7 @@ SELECT p.person_id, p.display_name, p.role, p.status,
 FROM person p
 LEFT JOIN person_link l ON l.person_id = p.person_id AND l.revoked_at IS NULL
 LEFT JOIN vision_individual i ON i.individual_id = l.source_ref
-WHERE p.role <> 'self' AND p.merged_into IS NULL
+WHERE p.role <> 'self' AND p.merged_into IS NULL AND p.status <> 'met'  -- 'met': opened by Orion, no camera behind them
 GROUP BY p.person_id
 -- A name left with no link and nothing said about it (a corrected typo) is not shown.
 HAVING p.role IN ('interlocutor', 'animal') OR count(l.link_id) > 0
@@ -104,7 +104,7 @@ _THUMB_SQL = confirmed_pictures_sql("$1::text[]")
 
 # Names she said are the same person as someone shown ("Also called ...").
 _ALIASES_SQL = """
-SELECT merged_into, person_id, display_name FROM person WHERE merged_into = ANY($1::text[])
+SELECT merged_into, person_id, display_name FROM person WHERE merged_into = ANY($1::text[]) AND status <> 'met'
 ORDER BY lower(display_name), person_id
 """
 

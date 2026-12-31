@@ -1308,7 +1308,8 @@ async def run_bus_worker(
     a deploy never waits for a turn. Each cut turn's caller gets a failed reply, or Hub would
     wait out its own timeout (8300 s live) for an answer that cannot come.
 
-    `main.py`'s lifespan runs TWO of these concurrently -- one per lane -- so a
+    `main.py`'s lifespan runs three of these concurrently -- one per lane, and one for turns that somebody other than
+    Juniper hears (orion/common_ground/fence.py) -- so a
     long agent-lane turn (curiosity, Mode=Agent+Compute=Agent) can never make a
     chat-lane turn wait behind it, or vice versa. Confirmed live 2026-09-07 that
     a single shared loop let a 40-minute agent-lane turn block a real chat turn
@@ -1316,7 +1317,7 @@ async def run_bus_worker(
     lanes -- only which channel feeds the loop differs.
 
     `channel` is normally omitted: it is resolved from `lane` via
-    `_LANE_DEFAULT_CHANNELS`, so `main.py`'s two call sites can never pass a
+    `_LANE_DEFAULT_CHANNELS`, so `main.py`'s call sites can never pass a
     lane/channel pair that disagree with each other. Pass `channel` explicitly
     only for tests that need a synthetic channel name.
 

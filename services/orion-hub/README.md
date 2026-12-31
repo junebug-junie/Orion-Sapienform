@@ -2892,10 +2892,29 @@ has no tools and no recall. Design: `docs/superpowers/specs/2026-12-30-someone-e
 
 - `HUB_LISTENER_FENCE_ENABLED` turns it on. It ships off.
 - Before it goes on, deploy orion-cortex-exec, orion-thought and orion-harness-governor, then Hub. An older one drops the request's
-  `listener` field without a word and loads everything.
+  `listener` field without a word and loads everything. So each of them returns the listener it applied (`listener_applied`), and Hub ends
+  the turn with `listener_fence_not_applied` when it is missing. A fenced run goes out on `orion:harness:run:request:fenced`, where an
+  older governor does not listen: such a run starts nowhere.
 - Hub decides once per turn (`orion/common_ground/fence.py` `turn_listener`). A caller says who is there with `listener=`. A caller
-  that says nothing, and is neither Juniper's nor Orion's own turn, counts as `unknown`: with the switch on, that is the game page's
-  guest and the relayed rooms.
+  that says nothing, and is neither Juniper's nor Orion's own turn, counts as `unknown`: with the switch on, that is a relayed room, and
+  the game page once it was told that a guest plays. A game page that was told nothing keeps what it had: it cannot tell, and Juniper
+  plays there too.
+- A fenced turn never takes an older way. Every mode goes through the full turn, and without `ORION_UNIFIED_TURN_ENABLED` it is refused.
+- Its row and its lines carry the speaker of the same decision (`speaker`, `speaker_basis`, `door`). It opens no "Juniper will answer"
+  act, writes no `hub.chat` trace, and its lines do not go to an open page of Juniper's.
+
+#### At the car
+
+With the switch on, `scripts/car_door.py` keeps who is at the car, for one lease of the body and no longer.
+
+- The drive has its own chat session, `car-<lease id>`. Its lines never reach Juniper's thread. Hers reach the car only for "Just me".
+- At first nobody is known. A person can say out loud who they are. orion-thought returns the name with the exact words, and Hub takes it
+  only when those words are in the transcript (`orion/common_ground/spoken_name.py`). The speaker is then `car:<name>`, for this drive.
+- "I am Juniper" out loud is stored as `juniper`, basis `said_so`, and the turn stays fenced. Only the Talk panel's "Just me" opens what
+  is private to her. When a second person speaks up, Orion answers both without it.
+- The Talk panel (Embodiment, `GET` and `POST /api/embodiment/car-door`) sets "Just me", a name, or "I don't know". "Don't keep what is
+  said" stores nothing: no row, no trace, no transcript, no autopilot line.
+- Orion tells each new speaker once per drive, in their own words, that Juniper can see what is said.
 - `door="callsyne"` is never fenced, by Juniper's decision.
 - A new field, argument or template variable that no list names fails
   `orion/common_ground/tests/test_producer_list.py`, and is dropped at run time.

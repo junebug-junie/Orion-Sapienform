@@ -22,6 +22,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Collection, Mapping, Sequence
 
+from orion.regulation.juniper_turns import JUNIPER_TURN_PREDICATE
 from orion.schemas.reverie import ReverieSeedV1
 
 CANARY_DAYS = 14
@@ -59,7 +60,7 @@ MOMENT_SQL: dict[str, str] = {
         "SELECT 'chat_turn:' || correlation_id AS ref, left(prompt, 700) AS words, created_at AS at "
         "FROM chat_history_log WHERE coalesce(turn_origin, '') = '' AND length(prompt) BETWEEN 25 AND 1500 "
         "AND prompt !~ '^/' AND prompt !~* 'gpu|commit|deploy|PR #|traceback' "
-        "AND created_at > now() - interval '90 days'"
+        f"AND created_at > now() - interval '90 days' AND {JUNIPER_TURN_PREDICATE}"    # a guest's words are not hers
     ),
     "picture": (
         "SELECT 'reverie_visual_chain:' || chain_id AS ref, left(prior_description, 700) AS words, created_at AS at "

@@ -240,3 +240,11 @@ def test_only_a_hand_is_told_about_cards():
     assert "dealt you three cards" in hand and "Picking none is a good answer" in hand
     assert "cards" not in old and "ONE piece of real material" in old
     assert "by asking Juniper" in hand and "by asking Juniper" in old
+
+
+def test_the_card_that_says_juniper_typed_it_holds_only_her_words():
+    """A guest's message at the game page, or one from a relayed room, has no turn_origin either."""
+    from app.reverie_dice import KIND_WORDS, MOMENT_SQL
+    from orion.regulation.juniper_turns import JUNIPER_TURN_PREDICATE
+
+    assert "Juniper" in KIND_WORDS["chat"] and MOMENT_SQL["chat"].endswith(JUNIPER_TURN_PREDICATE)

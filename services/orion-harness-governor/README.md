@@ -94,6 +94,7 @@ Hop key conventions: `orion/core/bus/rpc_health.py` module docstring.
 ```text
 LISTEN orion:harness:run:request          (chat lane, one loop)
 LISTEN orion:harness:run:request:agent    (agent lane, another loop — same code)
+LISTEN orion:harness:run:request:fenced   (a turn that somebody other than Juniper hears — same code, no tools)
   → validate HarnessRunRequestV1 + thought disposition
   → HarnessRunner.run() — fcc motor + grammar receipts + draft_text
   → run_harness_finalize_chain() — 5a substrate / 5b reflect / 5c voice / 6b outcome

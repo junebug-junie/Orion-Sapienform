@@ -402,21 +402,12 @@ class Planner:
                                       place_is_new=None, row=dict(look_taken_at=frame.taken_at,
                                                                   place_refused=True if refused else None))
         if nav.close_up:
-            # One blurred surface at the nose is a view of no place: it makes none and joins none. What it was of cannot
-            # be compared with the refusals either, so it is described only while nothing is refused.
+            # One blurred surface at the nose is a view of no place: it makes none and joins none. Orion forgets by place,
+            # so a forget would never reach this row: it says that the picture was blurred, and nothing of what it was of.
             self.keeper.no_place(decision_id, frame.taken_at)
-            clear = self.keeper.unchecked_look_may_be_named
-            options = nav_only
-            if clear:
-                options = mark_targets(build_options(
-                    free=nav.free, detections=look.detections, image_width=look.image_width, novelty=None, place_visits=None,
-                    intent=intent, blocked_free=self.cfg.blocked_free, close_up=True), look.detections, look.image_width,
-                    target_term)
-            return await self._choose(roam, current=current, decision_id=decision_id, intent=intent, options=options,
-                                      timings=timings, age_ms=age_ms, fetched_at=fetched_at, caption=caption if clear else None,
-                                      place=None, place_is_new=None,
-                                      row=dict(look_taken_at=frame.taken_at, look_sha=sha if clear else None,
-                                               caption=caption if clear else None))
+            return await self._choose(roam, current=current, decision_id=decision_id, intent=intent, options=nav_only,
+                                      timings=timings, age_ms=age_ms, fetched_at=fetched_at, caption=None, place=None,
+                                      place_is_new=None, row=dict(look_taken_at=frame.taken_at))
         if self.deps.save_place is not None:
             try:
                 save_from = self._mono()

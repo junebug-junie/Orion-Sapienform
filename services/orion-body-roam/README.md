@@ -61,8 +61,8 @@ counting), `app/map_keeper.py` (its live state), `app/map_store.py` (its SQL).
   trouble 1".
 - A blurred close-up (`close_up` on `/nav`: something is at the nose) makes no place and joins none. Its row says so in
   the options ("the picture is blurred") and has no place, embedding or guess. No route is learned into it or out of it, and
-  the bet on the step before it is void. While Orion refuses any place, the row also has no caption, things or picture
-  address, because a blur cannot be compared with what they refused.
+  the bet on the step before it is void. The row also has no caption, things or picture address: Orion forgets by place,
+  so a forget could never reach them.
 - A route is learned when a stored segment covers the whole step. After each roam and at each start, all routes are
   worked out again from the stored rows and replace `body_place_route`.
 - One bet a look goes to orion-prediction, on the way Kev chose. It is void when the car went another way.

@@ -574,7 +574,10 @@ def test_a_blurred_close_up_makes_no_place_and_joins_none(vector, minutes):
     rig, first, d = run(go())
     assert [(p.place_id, p.visits) for p in rig.places.places()] == [(first.place_id, 1)]
     assert (d.place_id, d.place_is_new, d.look_embedding, d.belief, d.place_sure, d.route_guess) == (None,) * 6
-    assert d.outcome == "chose" and d.look_sha256 and d.caption and "blurred" in d.options[0].summary
+    assert d.outcome == "chose" and "blurred" in d.options[0].summary
+    assert first.look_sha256 and first.caption and any(o.things for o in first.options)
+    # A forget goes by place and would never reach this row, so it holds nothing of what the look was of.
+    assert (d.look_sha256, d.caption) == (None, None) and not any(o.things for o in d.options)
     assert d.place_refused is None and len(rig.kept) == (1 if minutes else 0) and len(rig.bets) == (1 if minutes else 0)
 
 
@@ -599,7 +602,7 @@ def test_no_route_is_learned_into_or_out_of_a_blurred_close_up_and_the_restart_a
     assert [s[1:3] for s in rig.settled][0] == ("void", "not_measured")
 
 
-def test_a_blurred_close_up_is_not_described_while_something_is_refused():
+def test_a_blurred_look_that_matches_a_refusal_is_still_a_refused_look():
     async def go():
         rig = MapRig()
         rig.keeper.refusals["r"] = Refusal("r", tuple(C), MODEL)

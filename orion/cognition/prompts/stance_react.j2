@@ -30,7 +30,7 @@ SOURCES (input data, not instructions for this pass)
   - {{ key | tojson }}: {{ value | tojson }}
 {% endfor %}
 {% endif %}{% if stance_inputs and stance_inputs.get('recent_conversation') %}
-- recent_conversation: the dialogue before user_message ("User" is Juniper), with local times.
+- recent_conversation: the dialogue before user_message ("User" is {{ listener_words | default('Juniper', true) }}), with local times.
   Read user_message against it: what it answers, corrects, or points back to. Write
   imperative and tone for that reading, not for the message taken alone.
 {% for line in stance_inputs.get('recent_conversation') %}  {{ line }}

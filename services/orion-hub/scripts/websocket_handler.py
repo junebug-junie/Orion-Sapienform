@@ -83,11 +83,13 @@ from scripts.substrate_effect_pipeline import run_substrate_effect_pipeline
 from scripts.repair_pressure_wiring import attach_repair_pressure_contract
 from scripts.warm_start import mini_personality_summary
 from orion.schemas.cortex.contracts import CortexChatRequest, CortexChatResult
+from orion.schemas.listener import ListenerV1, juniper_alone
 from orion.schemas.metacognitive_trace import MetacognitiveTraceV1
 from orion.schemas.situation import SurfaceContextV1
 from orion.schemas.thought import refusal_words
 from orion.schemas.tts import TTSRequestPayload, TTSResultPayload, STTRequestPayload, STTResultPayload
 from orion.cognition.verb_activation import is_active
+from orion.common_ground.fence import turn_listener
 from orion.hub import quick_ack
 from orion.hub.runtime_activity import get_runtime_activity
 
@@ -1370,7 +1372,7 @@ async def websocket_endpoint(websocket: WebSocket):
     def _joins(running: LaneMessage, waiting: LaneMessage) -> bool:
         def kind(m: LaneMessage) -> tuple:
             return (str(m.data.get("session_id") or ""), str(m.data.get("mode") or "").strip().lower(),
-                    bool(m.data.get("no_write", settings.HUB_DEFAULT_NO_WRITE)))
+                    bool(m.data.get("no_write", settings.HUB_DEFAULT_NO_WRITE)), m.listener)
         return not running.stopped and not running.answered and _is_orion_chat(running.data) and kind(running) == kind(waiting)
 
     def _say_aside(line: str, aside: str, *, session_id: Any) -> None:
@@ -1378,13 +1380,17 @@ async def websocket_endpoint(websocket: WebSocket):
             _keep_task(asyncio.create_task(run_tts_remote(
                 line, tts_client, tts_q, correlation_id=quick_ack.speech_id(), session_id=str(session_id or "-"), aside=aside)))
 
+    def _fenced_for(message: LaneMessage) -> Optional[ListenerV1]:
+        return turn_listener(message.listener, utterance_origin="juniper", fence_on=settings.HUB_LISTENER_FENCE_ENABLED)
+
     async def _quick_ack(message: LaneMessage, words: str, *, spoken: bool) -> None:
         """One line on autopilot, beside the turn and never in front of it (orion/hub/quick_ack.py). Never raises."""
         chat_id, data = str(message.turn_id), message.data
         try:
             line, why = await quick_ack.ack_line(
                 user_message=words, before=quick_ack.before_lines([m for m in history if m.get("turn_id") != chat_id]),
-                doing=get_runtime_activity().doing_now(), message_id=chat_id, bus=rpc_bus or bus, settings=settings)
+                doing=get_runtime_activity().doing_now(), message_id=chat_id, bus=rpc_bus or bus, settings=settings,
+                listener=_fenced_for(message))
             if line:
                 await quick_ack.keep_ack(bus, chat_id, line)    # before the check: the turn can end while Redis is asked
                 if message.closed or message.stopped or message.answered:
@@ -1957,11 +1963,11 @@ async def websocket_endpoint(websocket: WebSocket):
                 durable_frames: Optional[List[Dict[str, Any]]] = None
                 mutters = _muttering(trace_id, transcript, spoken=not is_text_input and not disable_tts, session_id=session_id,
                                      save=not no_write) \
-                    if _is_orion_chat(data) else contextlib.nullcontext()
+                    if _is_orion_chat(data) and _fenced_for(message) is None else contextlib.nullcontext()
                 mutters.__enter__()
                 try:
                     brief = None
-                    if _durable_chat_applies(data=data, bus=bus, speaker=retro_origin, connection_id=connection_id,
+                    if message.listener is None and _durable_chat_applies(data=data, bus=bus, speaker=retro_origin, connection_id=connection_id,
                                              no_write=no_write, session_id=session_id):
                         brief = durable_chat_delivery.brief_for(
                             data, chat_id=trace_id, session_id=session_id, text=transcript, mode=client_mode,
@@ -2000,6 +2006,7 @@ async def websocket_endpoint(websocket: WebSocket):
                             # claim gate; None for every browser turn.
                             turn_origin=str(data.get("turn_origin") or "").strip() or None,
                             user_sent_at=message.received_at,
+                            listener=message.listener,
                         )
                 finally:
                     mutters.__exit__(None, None, None)
@@ -3251,6 +3258,8 @@ async def run_car_clock_line(
         # capture never fires here: it lives in websocket_endpoint's turn block,
         # which this runner bypasses by calling run_unified_turn directly.
         utterance_origin=None,
+        # Said to Juniper, in her thread.
+        listener=juniper_alone(),
         caller_outside_docker=False,
         turn_origin=explore_talk.TURN_ORIGIN_CAR_CLOCK,
     )

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable
 
 from orion.cockpit.markers import COCKPIT_MOTOR_BOOT_MARKER, COCKPIT_WORKING_NOTES_MARKER
+from orion.common_ground.fence import fence_run_request, is_fenced
 from orion.harness import working_notes
 from orion.fcc.context_budget import (
     apply_context_overflow_hint,
@@ -260,7 +261,12 @@ def is_chat_reply_request(request: Any) -> bool:
     Curiosity, self-inquiry and urgent runs carry utterance_origin="orion";
     outreach, collapse-mirror and reading turns carry none. Missing field (an
     older Hub build) reads as not-a-chat-reply, which is the pre-L7 behavior.
+
+    Never a turn somebody else hears, though Juniper typed it: what a chat reply gets (the session's notes, the refs of its last
+    turn, the warm process) is Juniper's.
     """
+    if is_fenced(getattr(request, "listener", None)):
+        return False
     return str(getattr(request, "utterance_origin", None) or "").strip().lower() == "juniper"
 
 
@@ -395,6 +401,7 @@ async def default_fcc_runner(
     max_output_tokens: int | None = None,
     reply_cap: dict[str, Any] | None = None,
     workspace: str | None = None,
+    no_tools: bool = False,
     **_: Any,
 ) -> AsyncIterator[dict[str, Any]]:
     env_path = expand_env_path(os.environ.get("HARNESS_FCC_ENV_PATH", "~/.fcc/.env"))
@@ -418,6 +425,7 @@ async def default_fcc_runner(
         reading_binding=reading_binding,
         reading_only=reading_only,
         wonder_binding=wonder_binding,
+        no_tools=no_tools,
         prompt=prompt,
         correlation_id=correlation_id,
         fcc_model_label=fcc_model_label,
@@ -550,6 +558,9 @@ class HarnessRunner:
         # the leg the 2400s deadline governs, so excluding them would understate
         # it in exactly the direction that hides a budget problem.
         fcc_started = time.monotonic()
+        fenced = is_fenced(getattr(request, "listener", None))
+        if fenced:
+            request = fence_run_request(request, request.listener, gate="motor")
         thought = request.thought_event
         overlay = repair_overlay or map_repair_pressure_contract(request.repair_pressure_contract)
         coalition = coalition_snapshot or build_coalition_snapshot(thought)
@@ -614,7 +625,7 @@ class HarnessRunner:
             return None
 
         prior_tool_fetch, serving_placement, notes_carry = await asyncio.gather(
-            read_last_tool_fetch(self.bus, session_id=thought.session_id),
+            _no_carry() if fenced else read_last_tool_fetch(self.bus, session_id=thought.session_id),
             _probe_serving_placement(),
             working_notes.read_carry(self.bus, session_id=notes_session) if notes_on else _no_carry(),
         )
@@ -685,6 +696,7 @@ class HarnessRunner:
             prime_block=None if wonder_binding is not None else getattr(request, "prime_block", None),
             first_reply=None if wonder_binding is not None else getattr(request, "first_reply", None),
             earlier_lines=[] if wonder_binding is not None else list(getattr(request, "earlier_lines", None) or []),
+            listener=getattr(request, "listener", None),
         )
 
         lived_block: dict[str, Any] | None = None
@@ -829,7 +841,8 @@ class HarnessRunner:
                    if getattr(request, "gpu_lease", None) is not None else {}),
                 **({"pool_state": turn_pool_state} if isinstance(turn_pool_state, dict) else {}),
                 **({"resume_key": request.resume_key} if getattr(request, "resume_key", None) else {}),
-                **({"task_anchor": anchor} if (wonder_binding is None and (anchor := compose_task_anchor(
+                **({"no_tools": True} if fenced else {}),
+                **({"task_anchor": anchor} if (wonder_binding is None and not fenced and (anchor := compose_task_anchor(
                     build_task_anchor(
                         request.user_message, reading_only=bool(getattr(request, "reading_only", False)),
                         utterance_origin=getattr(request, "utterance_origin", None)),

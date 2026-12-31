@@ -14,7 +14,9 @@ import uuid
 from typing import Any, Mapping, Optional, Sequence
 
 from orion.cognition.autopilot import QUICK_ACK_VERB, QUICK_MUTTER_VERB
+from orion.common_ground.fence import fence_context, is_fenced
 from orion.hub.chat_turn_idempotency import FACT_FIRST_REPLY, keep_chat_turn_fact
+from orion.schemas.listener import ListenerV1
 
 logger = logging.getLogger("orion.hub.quick_ack")
 
@@ -100,13 +102,20 @@ async def _line(verb: str, context: Mapping[str, Any], *, message_id: str, bus: 
 
 
 async def ack_line(*, user_message: str, before: str, doing: str, message_id: str, bus: Any,
-                   settings: Any) -> tuple[Optional[str], Optional[str]]:
-    return await _line(ACK_VERB, {"user_message": user_message[:MESSAGE_MAX_CHARS], "before": before, "doing": doing},
-                       message_id=message_id, bus=bus, settings=settings)
+                   settings: Any, listener: Optional[ListenerV1] = None) -> tuple[Optional[str], Optional[str]]:
+    """``listener``: set for a turn somebody other than Juniper hears (orion/common_ground/fence.py turn_listener). That line is
+    written from the message alone."""
+    context: Mapping[str, Any] = {"user_message": user_message[:MESSAGE_MAX_CHARS], "before": before, "doing": doing}
+    if is_fenced(listener):
+        context = fence_context(context, listener, space="quick", correlation_id=message_id)
+    return await _line(ACK_VERB, context, message_id=message_id, bus=bus, settings=settings)
 
 
 async def mutter_line(*, user_message: str, steps: Sequence[str], said: Sequence[str], message_id: str, bus: Any,
-                      settings: Any) -> Optional[str]:
+                      settings: Any, listener: Optional[ListenerV1] = None) -> Optional[str]:
+    """None for a turn somebody other than Juniper hears: a mutter is about the steps, and those are not for them."""
+    if is_fenced(listener):
+        return None
     line, _why = await _line(MUTTER_VERB, {"user_message": user_message[:MESSAGE_MAX_CHARS], "steps": "\n".join(steps),
                                            "said": "\n".join(said)}, message_id=message_id, bus=bus, settings=settings)
     return line

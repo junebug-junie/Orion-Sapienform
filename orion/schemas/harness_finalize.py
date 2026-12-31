@@ -365,6 +365,7 @@ class HarnessAttachmentV1(BaseModel):
 
 from orion.schemas.reading import ReadingToolBindingV1
 from orion.schemas.gpu_pool import GpuLeaseRefV1
+from orion.schemas.listener import ListenerV1
 from orion.schemas.curiosity_focus import CuriosityFocusAnchorV1
 
 
@@ -539,6 +540,10 @@ class HarnessRunRequestV1(BaseModel):
     # sandbox instead of the project folder. Only paths under /mnt/orion-fcc/projects/ are accepted
     # (orion.dig.project.assert_workdir_under_root in default_fcc_runner); anything else raises.
     workspace: str | None = Field(default=None, max_length=500)
+    # Who hears the reply. None = everything is loaded, as before this field. Anything but Juniper alone: no tools, and only the
+    # producers orion/common_ground/producers.py lists for that listener. Set by Hub only (HUB_LISTENER_FENCE_ENABLED). An older
+    # governor drops the key and gives the turn everything: deploy the governor before Hub sets it.
+    listener: ListenerV1 | None = None
 
 
 class HarnessRunCancelV1(BaseModel):

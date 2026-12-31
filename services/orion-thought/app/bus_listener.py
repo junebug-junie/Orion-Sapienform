@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from orion.cognition.plan_loader import build_plan_for_verb
 from orion.cognition.recall_query import cap_retrieval_query
+from orion.common_ground.fence import fence_context, fence_stance_request, is_fenced
 from orion.core.bus.async_service import OrionBusAsync, PubSubSilentError, PubSubWatchdog
 
 from .rpc_health import fold_bus
@@ -179,6 +180,8 @@ def build_stance_react_context(
     label_estimates: bool = False,
     head_start: str | None = None,
 ) -> dict[str, Any]:
+    if is_fenced(request.listener):
+        request = fence_stance_request(request, request.listener, gate="stance_request")
     stance_inputs = (
         dict(request.stance_inputs)
         if isinstance(request.stance_inputs, dict)
@@ -297,6 +300,10 @@ def build_stance_react_context(
         # _default_llm_route_for_step's hardcoded "chat" default for this
         # verb.
         context["llm_route"] = request.llm_route
+    if is_fenced(request.listener):
+        context = fence_context(context, request.listener, space="stance", correlation_id=request.correlation_id)
+        # cortex-exec builds nothing of its own for this turn, and recalls nothing (fence_exec_ctx).
+        context["listener"] = request.listener.model_dump(mode="json")
     return context
 
 
@@ -604,6 +611,18 @@ def _start_stance_prepare(
     )
 
 
+async def run_fenced_stance(request: StanceReactRequestV1, client: CortexExecClient) -> ThoughtEventV1:
+    """The stance for a turn somebody other than Juniper hears: the message, who is there, and what that person said before. No
+    Mind, no cues, no prepared context, and no capsule on the thought."""
+    request = fence_stance_request(request, request.listener, gate="thought")
+    exec_result, raw_payload = await execute_stance_react(request, client=client)
+    if _extract_grounding_capsule(exec_result) is not None or _extract_autonomy_slice(exec_result) is not None:
+        # A cortex-exec from before the fence built this stance from everything. Its words may carry any of it.
+        raise RuntimeError("listener_fence_not_applied_by_cortex_exec")
+    thought = parse_stance_react_payload(raw_payload, correlation_id=request.correlation_id, session_id=request.session_id)
+    return apply_stance_react_pipeline(thought, request, day_cue=None)
+
+
 async def run_stance_react(
     request: StanceReactRequestV1,
     *,
@@ -625,6 +644,8 @@ async def run_stance_react(
     imperative or stance slice looks wrong before the motor ever ran.
     """
     client = cortex_client or CortexExecClient(bus)
+    if is_fenced(request.listener):
+        return await run_fenced_stance(request, client)
     # The stance_react lane is decided once, here: the prepare goes to the
     # prepare channel of client.request_channel, the stance RPC to that channel.
     prepare_task = _start_stance_prepare(request, client)

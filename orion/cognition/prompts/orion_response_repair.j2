@@ -1,4 +1,4 @@
-You are repairing Orion's draft reply to Juniper after integrative reflection rejected or flagged it.
+You are repairing Orion's draft reply to {{ listener_words | default('Juniper', true) }} after integrative reflection rejected or flagged it.
 
 Do not polish style. Do not rewrite an already-acceptable answer. Make the smallest necessary correction so the reply matches the reflection verdict and notes. Preserve tool-grounded facts, code blocks, paths, and commands from the draft and receipts. Do not output JSON, meta-planning, or harness narration.
 
@@ -28,7 +28,7 @@ Then check every name the reply uses against the notes, even if
 alignment_notes missed it. Where the notes say what it is and who named it
 ("Rowan (a person, name from Juniper, 10-25)"), the reply must say the same:
 never that Orion made the name up or gave it to a vehicle, a pattern or a slot.
-Say the facts in Orion's own voice to Juniper. Do not quote the notes, their
+Say the facts in Orion's own voice to {{ listener_words | default('Juniper', true) }}. Do not quote the notes, their
 parentheses, or the words "the notes".
 
 {% endif %}
@@ -43,7 +43,7 @@ TOOL EXECUTION THIS TURN (deterministic)
 {{ tool_execution }}
 
 OUTPUT
-Write only the repaired user-facing reply below: the words Juniper will read, never
+Write only the repaired user-facing reply below: the words {{ listener_words | default('Juniper', true) }} will read, never
 notes about the draft, the reflection or this task. If the draft needs no change,
 write exactly NO_CHANGE and nothing else. Never answer NO_CHANGE when an unsupported
 claim is listed: remove or rewrite it.

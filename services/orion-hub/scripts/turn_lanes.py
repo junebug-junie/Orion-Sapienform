@@ -24,6 +24,8 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Deque, Dict, List, O
 
 from starlette.websockets import WebSocketDisconnect, WebSocketState
 
+from orion.schemas.listener import ListenerV1
+
 logger = logging.getLogger("hub.turn_lanes")
 
 CHAT_LANE = "chat"
@@ -89,6 +91,8 @@ class LaneMessage:
     deferred: bool = False
     # The page went away before it got a turn.
     dropped: bool = False
+    # Who hears the reply. Set only by Hub, never from the message itself. None: Juniper alone (orion/schemas/listener.py).
+    listener: Optional[ListenerV1] = None
     # A first reply is on its way to the page: nothing may confirm hearing after it.
     replied: bool = False
     # When it came off the socket (submit), before any wait for its lane: the saved row's send time.

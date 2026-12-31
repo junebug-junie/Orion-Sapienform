@@ -10,11 +10,14 @@ import os
 from collections.abc import Sequence
 from typing import Any
 
+from orion.common_ground.fence import Fence, is_fenced
+from orion.common_ground.prompt import fenced_prompt
 from orion.gpu_pool.placement import ServingPlacement
 from orion.harness.attachment_staging import describe_for_prompt
 from orion.harness.prefix import compile_harness_prefix, harness_motor_instruction
 from orion.schemas.cognition.answer_contract import AnswerContract
 from orion.schemas.harness_finalize import HarnessEarlierLineV1, HarnessRepairOverlayV1
+from orion.schemas.listener import ListenerV1
 from orion.schemas.pre_turn_appraisal import TurnWindowMessageV1
 from orion.schemas.thought import ThoughtEventV1
 
@@ -39,7 +42,22 @@ def build_harness_prompt(
     prime_block: str | None = None,
     first_reply: str | None = None,
     earlier_lines: Sequence[HarnessEarlierLineV1] = (),
+    listener: ListenerV1 | None = None,
 ) -> str:
+    if is_fenced(listener):
+        # Only these four can reach the prompt, whatever the caller passed.
+        fence = Fence(listener, "prompt", thought.correlation_id)
+        out = fenced_prompt(
+            listener=listener, thought=thought, user_message=user_message,
+            situation=fence.keep("prompt:situation_prompt_fragment", situation_prompt_fragment),
+            recent_turns=fence.keep("prompt:recent_turns", recent_turns, []) or [],
+            first_reply=fence.keep("prompt:first_reply", first_reply))
+        for name, value in (("working_notes_block", working_notes_block), ("map_reminder_block", map_reminder_block),
+                            ("prime_block", prime_block), ("earlier_lines", earlier_lines), ("attachments", attachments),
+                            ("prior_tool_fetch_names", prior_tool_fetch_names), ("serving_placement", serving_placement)):
+            fence.keep(f"prompt:{name}", value)
+        fence.log()
+        return out
     prefix = compile_harness_prefix(
         thought,
         repair_overlay=repair_overlay,

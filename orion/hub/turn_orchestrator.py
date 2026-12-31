@@ -37,7 +37,7 @@ from orion.harness.cut_short import GOVERNOR_RESTART_CUT_CODE, GOVERNOR_RESTART_
 from orion.schemas.context_exec import ContextExecPermissionV1
 from orion.gpu_pool.placement import discovered_role, placement_from_lease
 from orion.schemas.chat_turn_run import chat_turn_run_id
-from orion.situational.context import build_situation_for_ctx, hub_settings_to_runtime_namespace
+from orion.situational.context import build_situation_for_ctx, hub_settings_to_runtime_namespace, time_and_cabinet_text
 from orion.harness.attachment_staging import (
     harness_attachment_fields,
     prune_staging,
@@ -57,6 +57,9 @@ from orion.schemas.harness_finalize import (
 )
 from orion.prime.handback import PLAY_GUEST_SOURCE, PLAY_LINE_SOURCE
 from orion.schemas.look_back_run import is_look_back_turn
+from orion.common_ground.fence import (
+    Fence, StoredIds, fence_run_request, fence_stance_request, their_lines, turn_listener)
+from orion.schemas.listener import ListenerV1
 from orion.schemas.said import said_at_door, speaker_is_juniper
 from orion.schemas.self_sense import SELF_SENSE_SESSION_ID
 from orion.schemas.pre_turn_appraisal import (
@@ -1366,6 +1369,23 @@ async def dispatch_unified_harness_run(
         )
 
 
+async def _their_recent_lines(listener: ListenerV1, correlation_id: str, stored_ids: StoredIds | None) -> list[Any]:
+    """What the one known person listening said to Orion before, in any session. A read that fails gives no lines, and says so."""
+    if listener.kind != "someone":
+        return []
+    from scripts.chat_history_rehydrate import fetch_exchange_rows
+
+    person = listener.people[0]
+    try:
+        rows = await asyncio.to_thread(
+            fetch_exchange_rows, [person, *(stored_ids(person) if stored_ids else ())],
+            max_turns=HARNESS_RECENT_TURNS_MAX // 2, exclude_correlation_id=correlation_id)
+    except Exception:  # noqa: BLE001
+        logger.warning("their_exchanges_unread corr=%s", correlation_id, exc_info=True)
+        return []
+    return their_lines(rows, listener, stored_ids=stored_ids, limit=HARNESS_RECENT_TURNS_MAX)
+
+
 async def _execute_unified_turn_body(
     *,
     bus: Any,
@@ -1399,8 +1419,16 @@ async def _execute_unified_turn_body(
     chat_retry_remains: bool = False,
     persist_attempt: int | None = None,
     user_sent_at: str | None = None,
+    listener: ListenerV1 | None = None,
+    door: str | None = None,
+    stored_ids: StoredIds | None = None,
 ) -> list[dict[str, Any]]:
     """Orion capability: unified Hub chat turn.
+
+    ``listener``: who hears the reply (orion/schemas/listener.py decide_listener). With HUB_LISTENER_FENCE_ENABLED, a turn anybody but
+    Juniper hears loads only what orion/common_ground/producers.py lists for them, and has no tools. A caller that gives none, and
+    is neither Juniper's (``utterance_origin="juniper"``) nor Orion's own, is taken as ``unknown``. ``door``: names a door of
+    ``FULL_CONTEXT_DOORS``, which is never fenced. ``stored_ids``: every id a person's rows may be stored under.
 
     Owns the Hub-side saga: surface observation, optional pre-turn appraisal,
     association-bundle construction, the Thought stance RPC, defer/refuse
@@ -1451,6 +1479,20 @@ async def _execute_unified_turn_body(
 
     cfg = settings or hub_settings
     payload = dict(payload or {})
+    fenced_for = turn_listener(listener, utterance_origin=utterance_origin, door=door,
+                               fence_on=bool(getattr(cfg, "HUB_LISTENER_FENCE_ENABLED", False)))
+    fence: Fence | None = None
+    if fenced_for is not None:
+        fence = Fence(fenced_for, "hub", correlation_id)
+        continuity_messages = fence.keep("hub:continuity_messages", continuity_messages)
+        mind_appraisal_text = fence.keep("hub:mind_appraisal_text", mind_appraisal_text)
+        stance_view_message = fence.keep("hub:stance_view_message", stance_view_message)
+        retrieval_query = fence.keep("hub:retrieval_query", retrieval_query)
+        reading_context = fence.keep("hub:reading_context", reading_context)
+        workspace = fence.keep("hub:workspace", workspace)
+        # Not read at all, so there is nothing to drop: these are named so the log says what this turn went without.
+        for slot in ("hub:pre_turn_appraisal", "hub:situation", "hub:prime", "hub:outreach_provenance", "hub:game_sitting"):
+            fence.drop(slot)
 
     # Resolved once, here, rather than at the two places that used to each
     # compute it independently (the stance_react RPC below, and
@@ -1530,7 +1572,7 @@ async def _execute_unified_turn_body(
         if payload.get("gpu_lease") is not None
         else None
     )
-    repair_bundle, appraisal_texture = await _run_pre_turn_appraisal(
+    repair_bundle, appraisal_texture = (None, {"status": "skipped", "skipped_reason": "listener_fence"}) if fence else await _run_pre_turn_appraisal(
         bus=bus,
         correlation_id=correlation_id,
         session_id=session_id,
@@ -1629,7 +1671,8 @@ async def _execute_unified_turn_body(
     # the current question twice (once under RECENT CONVERSATION, once as
     # "User message: ..."). _run_pre_turn_appraisal's turn_window above is left
     # alone -- that RPC may legitimately want the current message included.
-    recent_turns = recent_turns_before(heard_message, continuity_messages)
+    recent_turns = (await _their_recent_lines(fenced_for, persist_correlation_id or correlation_id, stored_ids) if fence
+                    else recent_turns_before(heard_message, continuity_messages))
 
     appraisal = (mind_appraisal_text or "").strip()
     # stance_inputs["harness_user_message"] below also takes the stance view:
@@ -1681,6 +1724,8 @@ async def _execute_unified_turn_body(
         # Only an explicit False turns it off (a session round-up, set by Hub's _generate, issue #4131).
         background_metacog=payload.get("background_metacog", True) is not False,
     )
+    if fence:
+        stance_req = fence_stance_request(stance_req, fenced_for, gate="hub_stance_request")
     await _deliver_cockpit_frames(
         [
             emit_progress_hop(
@@ -1856,9 +1901,10 @@ async def _execute_unified_turn_body(
 
     # The Prime read (two Redis GETs plus the tending GET, concurrent, each <= 1 s) runs alongside the situation build, not after it.
     # Left out of a look-back: it says how Prime's bets and asks did, and the question is what one act was worth.
-    prime_task = None if is_look_back_turn(turn_workflow_label(payload, utterance_origin=utterance_origin)) else asyncio.create_task(
+    prime_task = None if fence or is_look_back_turn(turn_workflow_label(payload, utterance_origin=utterance_origin)) else asyncio.create_task(
         _build_prime_block(bus, settings=cfg, correlation_id=correlation_id))
-    situation_bundle = await _build_situation_prompt_fragment(
+    situation_bundle = {"compact_text": await time_and_cabinet_text(
+        hub_settings_to_runtime_namespace(cfg), cabinet=fenced_for.kind in ("someone", "several"))} if fence else await _build_situation_prompt_fragment(
         session_id=session_id,
         user_message=heard_message,
         payload=payload,
@@ -1878,14 +1924,15 @@ async def _execute_unified_turn_body(
     situation_prompt_fragment = situation_bundle.get("compact_text")
     if isinstance(situation_prompt_fragment, str) and not situation_prompt_fragment.strip():
         situation_prompt_fragment = None
-    situation_prompt_fragment = await _situation_with_outreach_provenance(
-        situation_prompt_fragment,
-        session_id,
-        correlation_id=correlation_id,
-    )
-    situation_prompt_fragment = await _situation_with_game_sitting(
-        situation_prompt_fragment, bus, settings=cfg, correlation_id=correlation_id
-    )
+    if not fence:
+        situation_prompt_fragment = await _situation_with_outreach_provenance(
+            situation_prompt_fragment,
+            session_id,
+            correlation_id=correlation_id,
+        )
+        situation_prompt_fragment = await _situation_with_game_sitting(
+            situation_prompt_fragment, bus, settings=cfg, correlation_id=correlation_id
+        )
     prime_block = await prime_task if prime_task is not None else None
     # Map builder statuses onto CockpitHopStatusV1 (no "empty" in the schema).
     situation_hop_status = str(situation_bundle.get("status") or "ok")
@@ -1930,6 +1977,8 @@ async def _execute_unified_turn_body(
     # Default-deny on picture origin: only a server lane that passes
     # picture_origin_trusted=True in code keeps origin/painted_at on its refs.
     raw_attachments = refs_to_stage(payload, picture_origin_trusted=picture_origin_trusted)
+    if fence:
+        raw_attachments = fence.keep("run_request:attachments", raw_attachments, [])
     if raw_attachments:
         staging_attempted = True
         try:
@@ -2004,7 +2053,7 @@ async def _execute_unified_turn_body(
         user_message,
         utterance_origin=utterance_origin,
         mind_work_shape=shape_for_splice,
-        enabled=bool(getattr(cfg, "HUB_CURIOSITY_ROLE_TEACH_DISCLOSURE", True)),
+        enabled=not fence and bool(getattr(cfg, "HUB_CURIOSITY_ROLE_TEACH_DISCLOSURE", True)),
         progress_lines=progress_lines,
     )
     inference_timeout_sec, reply_budget_sec = _held_turn_budgets(payload, correlation_id)
@@ -2013,7 +2062,7 @@ async def _execute_unified_turn_body(
     # this view can open promise acts (``_publish_promise_acts``), so this one test is the act-opening
     # rule too: Juniper's own turn, from a Hub browser surface or said at the car (``_promise_ledger_applies``).
     promise_view = None
-    if _promise_ledger_applies(utterance_origin, payload, cfg, turn_origin=turn_origin):
+    if not fence and _promise_ledger_applies(utterance_origin, payload, cfg, turn_origin=turn_origin):
         from orion.hub.promise_ledger import promise_view_for_turn
 
         promise_view = await promise_view_for_turn(session_id, persist_correlation_id or correlation_id)
@@ -2022,10 +2071,10 @@ async def _execute_unified_turn_body(
     # some seconds after the turn began. Kept under the message's own id, so every attempt reads it.
     first_reply = None
     earlier_lines = []
-    if utterance_origin == "juniper":
+    if utterance_origin == "juniper" or fence:
         first_reply = await chat_turn_fact(
             bus, fact=FACT_FIRST_REPLY, chat_correlation_id=persist_correlation_id or correlation_id)
-        if _settles_earlier_lines(payload, turn_origin):
+        if not fence and _settles_earlier_lines(payload, turn_origin):
             # What Orion said on autopilot before in this thread and no reply settled. This turn settles it.
             from scripts.autopilot_lines import autopilot_lines
 
@@ -2078,6 +2127,10 @@ async def _execute_unified_turn_body(
         # Only the curiosity path sets this (a project-step workdir). A chat payload cannot.
         workspace=workspace,
     )
+    if fence:
+        harness_req = fence_run_request(harness_req, fenced_for, gate="hub_run_request")
+        thought = harness_req.thought_event
+        fence.log()
     harness_bus = harness_rpc_bus or bus
     if harness_step_relay is not None and harness_step_queue is not None:
         harness_step_relay.register_queue(correlation_id, harness_step_queue)
@@ -2103,6 +2156,7 @@ async def _execute_unified_turn_body(
             prime_block=harness_req.prime_block,
             first_reply=harness_req.first_reply,
             earlier_lines=harness_req.earlier_lines,
+            listener=harness_req.listener,
         )
     except Exception:
         logger.warning(
@@ -3062,8 +3116,11 @@ async def run_unified_turn(
     stored_user_message: str | None = None,
     chat_retry_remains: bool = False,
     persist_attempt: int | None = None,
+    listener: ListenerV1 | None = None,
+    door: str | None = None,
+    stored_ids: StoredIds | None = None,
 ) -> list[dict[str, Any]]:
-    """Execute unified turn and emit WS frames.
+    """Execute unified turn and emit WS frames. ``listener``, ``door``, ``stored_ids``: as for ``execute_unified_turn``.
 
     The last four are for one attempt of a durable chat message (scripts/durable_chat_delivery.py): see
     ``_publish_unified_turn_chat_history``.
@@ -3210,6 +3267,9 @@ async def run_unified_turn(
             stored_user_message=stored_user_message,
             chat_retry_remains=chat_retry_remains,
             persist_attempt=persist_attempt,
+            listener=listener,
+            door=door,
+            stored_ids=stored_ids,
         )
     except Exception as exc:  # noqa: BLE001 -- re-raised below, after the drain flush
         # Held until the step drain has flushed, so a draft still queued is

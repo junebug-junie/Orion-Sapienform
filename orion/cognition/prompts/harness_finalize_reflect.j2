@@ -35,7 +35,7 @@ INPUTS
 INTEGRATIVE CHECK
 alignment_verdict answers two questions, and only these two:
 1. Does draft_text respond to what user_message asked? A draft that is a tool call, or tool-call
-   markup, instead of a reply to Juniper does not respond, however well-chosen the call is.
+   markup, instead of a reply to {{ listener_words | default('Juniper', true) }} does not respond, however well-chosen the call is.
 2. Is what draft_text says grounded in what this turn actually saw: grammar_receipts{% if situation_notes %},
    tool_execution, and situation_notes{% else %} and
    tool_execution{% endif %}?
@@ -167,7 +167,7 @@ FIRST REPLY (independent of alignment_verdict; does not change it)
   draft_text does not do it, name it or take it back, it still stands and the answer is false. true when draft_text settles every
   one, or when first_reply holds none. Only that a response is coming, or that Orion is looking or thinking about user_message,
   is settled by draft_text itself. Judge the meaning, not the wording.
-- adds_to_first_reply: false only when Juniper loses nothing if she never sees draft_text: user_message wanted no answer
+- adds_to_first_reply: false only when {% if listener_words %}they lose nothing if they never see{% else %}Juniper loses nothing if she never sees{% endif %} draft_text: user_message wanted no answer
   (thanks, a goodnight, "ok"), and draft_text only says the same kind of thing again. true when draft_text answers,
   informs, asks, reports something done, corrects, or responds to a feeling. In doubt: true.
 

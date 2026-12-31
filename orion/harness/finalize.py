@@ -2121,8 +2121,11 @@ async def run_harness_finalize_chain(
     heard_message: str | None = None,
     first_reply: str | None = None,
     earlier_lines: Sequence[HarnessEarlierLineV1] = (),
+    allow_tools: bool = True,
 ) -> HarnessFinalizeChainResult:
     """Orion capability: unified-turn reflection and conditional response repair.
+
+    ``allow_tools``: False for a turn somebody other than Juniper hears: the judge can ask for no camera look.
 
     ``heard_message``: what Juniper typed, when ``user_message`` also carries a retry's text
     (``HarnessRunRequestV1.heard_message``). The judge still reads ``user_message``.
@@ -2192,7 +2195,7 @@ async def run_harness_finalize_chain(
     # so the same tool is never dispatched twice regardless of the loop bound.
     finalize_loop_retried = False
     finalize_loop_tool: str | None = None
-    for _attempt in range(MAX_FINALIZE_LOOP_RETRIES):
+    for _attempt in range(MAX_FINALIZE_LOOP_RETRIES if allow_tools else 0):
         reflection, grammar_receipts, attempt_retried, attempt_tool, attempt_trace_id = (
             await maybe_run_finalize_tool_retry(
                 correlation_id=correlation_id,

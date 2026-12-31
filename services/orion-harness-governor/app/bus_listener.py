@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+from orion.common_ground.fence import fence_run_request, fenced_cortex_client, is_fenced
 from orion.core.bus.resilience import run_subscription
 from orion.fcc import interject
 from orion.harness.cortex_client import HarnessCortexClient
@@ -561,6 +562,9 @@ async def handle_harness_run_request(
     request = without_waited_time(request, time.monotonic() - received_monotonic)
     corr = correlation_id or request.correlation_id or str(uuid4())
     causality = list(causality_chain or [])
+    fenced = is_fenced(request.listener)
+    if fenced:
+        request = fence_run_request(request, request.listener, gate="governor")
     recall_debug, memory_digest = _recall_fields_from_thought(request.thought_event)
 
     refusal = validate_harness_run_request(request)
@@ -621,10 +625,11 @@ async def handle_harness_run_request(
     request, digest_name_hits = rewrite_request(request, name_aliases)
     # Turn-end review (issue #4769): the Stop hook's per-turn record, written before the motor starts.
     # Skipped for wonder sittings (section 9: no prompt or reply words leave wonder_turn).
-    if getattr(request, "wonder_binding", None) is None:
+    if getattr(request, "wonder_binding", None) is None and not fenced:
         await _write_turn_end_record(request)
     await _open_mailbox(request)
-    await feeling_offers.register(request)
+    if not fenced:
+        await feeling_offers.register(request)
     logger.info(
         "harness_motor_span corr=%s otel_trace_id=%s otel_span_id=%s",
         corr,
@@ -780,14 +785,15 @@ async def handle_harness_run_request(
             user_message=request.user_message,
             heard_message=getattr(request, "heard_message", None),
             voice_contract=request.answer_contract,
-            cortex_client=cortex,
+            cortex_client=fenced_cortex_client(cortex, request.listener) if fenced else cortex,
+            allow_tools=not fenced,
             substrate_client=_substrate_client,
             bus=bus,
             # v1 shortcut (default-off via EMBODIMENT_D_FINALIZE_ENABLED): treat every
             # finalized turn as relational and approach the default human interlocutor.
             # TODO(embodiment): derive `relational` + interlocutor from turn context
             # (request.thought_event / answer_contract) before enabling in a multi-human town.
-            embodiment_relational=True,
+            embodiment_relational=not fenced,
             embodiment_interlocutor_ref=DEFAULT_FINALIZE_INTERLOCUTOR,
             grammar_channel=settings.channel_grammar_event,
             closure_channel=settings.channel_post_turn_closure,
@@ -1046,6 +1052,8 @@ def _chat_id(request: Any) -> str:
 def _reads_interjections(request: Any) -> bool:
     from orion.fcc.turn_end_review_hook import REVIEWED_KINDS
 
+    if is_fenced(getattr(request, "listener", None)):
+        return False    # a message of Juniper's is not read into a turn somebody else hears
     return (getattr(request, "workflow", None) in REVIEWED_KINDS and getattr(request, "wonder_binding", None) is None
             and bool(_chat_id(request)) and bool(getattr(request, "correlation_id", None)))
 

@@ -273,6 +273,28 @@ def fetch_recent_rows(
     return [dict(r) for r in reversed(list(rows))]  # oldest first
 
 
+def fetch_exchange_rows(stored_ids: Iterable[str], *, max_turns: int, exclude_correlation_id: str = "") -> List[Dict[str, Any]]:
+    """The newest chat rows one person said, over every session, oldest first: the exchanges they were part of
+    (orion/common_ground/fence.py their_lines). By ``speaker`` only: a row that names nobody is not theirs."""
+    uri = os.getenv("POSTGRES_URI", "").strip()
+    ids = sorted({str(i) for i in stored_ids if str(i or "").strip()})
+    if not uri or not ids or max_turns <= 0:
+        return []
+    from sqlalchemy import create_engine, text
+
+    engine = create_engine(uri, pool_pre_ping=True)
+    try:
+        with engine.connect() as conn:
+            rows = conn.execute(text(
+                "SELECT prompt, response, created_at, speaker, correlation_id FROM chat_history_log WHERE speaker = ANY(:ids) "
+                "AND coalesce(client_meta->>'unsolicited', '') <> 'true' AND coalesce(client_meta->>'room_claude', '') = '' "
+                "AND (:exclude_corr = '' OR coalesce(correlation_id, '') <> :exclude_corr) ORDER BY created_at DESC LIMIT :lim"
+            ), {"ids": ids, "exclude_corr": str(exclude_correlation_id or ""), "lim": int(max_turns)}).mappings().all()
+    finally:
+        engine.dispose()
+    return [dict(r) for r in reversed(list(rows)) if not _is_error_shaped(str(r["response"] or ""))]
+
+
 # -- Side exchanges with Claude (open question 11, 2026-11-12) ---------------------
 #
 # Juniper: "Orion is welcome to see them, just don't want to clutter things with

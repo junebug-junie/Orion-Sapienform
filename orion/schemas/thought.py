@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_serializer
 from orion.schemas.attention_frame import AttentionBroadcastProjectionV1
 from orion.schemas.pre_turn_appraisal import TurnAppraisalBundleV1
 from orion.schemas.gpu_pool import GpuLeaseRefV1
+from orion.schemas.listener import ListenerV1
 from orion.schemas.temporal_self import DayCitationCheckV1
 
 
@@ -446,6 +447,10 @@ class StanceReactRequestV1(BaseModel):
     # MindRunRequestV1. Not in stance_inputs, because every stance_inputs key is rendered into the prompt.
     # Additive on a non-forbid model: deploy orion-mind, then orion-thought, then orion-hub.
     background_metacog: bool = True
+    # Who hears the reply. None = everything is loaded, as before this field. Anything but Juniper alone: orion-thought and
+    # cortex-exec leave out every producer orion/common_ground/producers.py does not list for that listener. Set by Hub only
+    # (HUB_LISTENER_FENCE_ENABLED). An older consumer drops the key and loads everything: deploy cortex-exec and orion-thought first.
+    listener: ListenerV1 | None = None
 
 
 def __getattr__(name: str) -> object:

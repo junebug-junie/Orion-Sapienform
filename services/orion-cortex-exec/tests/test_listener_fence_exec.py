@@ -1,0 +1,76 @@
+"""Acceptance check 2 in cortex-exec: what it builds for a plan by itself is built for Juniper, and for nobody else."""
+
+from __future__ import annotations
+
+import asyncio
+from unittest.mock import AsyncMock
+
+import pytest
+
+from app.router import PlanRunner
+from orion.core.bus.bus_schemas import ServiceRef
+from orion.schemas.cortex.schemas import ExecutionPlan, ExecutionStep, PlanExecutionArgs, PlanExecutionRequest, StepExecutionResult
+from orion.schemas.listener import ListenerV1, juniper_alone
+from orion.schemas.thought import GroundingCapsuleV1
+
+SOMEONE = "person-1b4e28ba-2fa1-5d2b-883f-0016d3cca427"
+LISTENERS = [ListenerV1(kind="someone", people=[SOMEONE]), ListenerV1(kind="several", people=["juniper", SOMEONE]),
+             ListenerV1(kind="unknown"), ListenerV1(kind="public")]
+
+
+def mark(name: str) -> str:
+    return f"MARK-{name}-END"
+
+
+def _result(step_name, result):
+    return StepExecutionResult(status="success", verb_name="stance_react", step_name=step_name, order=0, result=result, latency_ms=1,
+                               node="n", logs=[], error=None)
+
+
+def run(monkeypatch, listener):
+    """(what the model step saw, what came back)"""
+    seen = {}
+
+    async def brain(ctx):
+        ctx["chat_stance_inputs"] = {"said": mark("brain_context")}
+
+    async def recall(*a, **k):
+        a_ctx = next(x for x in [*a, *k.values()] if isinstance(x, dict) and "raw_user_text" in x)
+        a_ctx["memory_digest"] = mark("recall")
+        return _result("recall", {"RecallService": {"count": 1}}), {"count": 1}, mark("recall")
+
+    async def model(*a, **k):
+        seen["ctx"] = str(next(x for x in [*a, *k.values()] if isinstance(x, dict) and "raw_user_text" in x))
+        return _result("llm_stance_react", {"LLMGatewayService": {"content": '{"imperative":"Stay present.","tone":"warm"}'}})
+
+    monkeypatch.setattr("app.router.prepare_brain_reply_context", brain)
+    monkeypatch.setattr("app.router.run_recall_step", recall)
+    monkeypatch.setattr("app.router.call_step_services", model)
+    monkeypatch.setattr("app.router.assemble_stance_grounding", AsyncMock(return_value=GroundingCapsuleV1(memory_digest=mark("grounding_capsule"))))
+    plan = ExecutionPlan(
+        verb_name="stance_react", label="stance_react", description="", category="x", priority="normal", interruptible=True,
+        can_interrupt_others=False, timeout_ms=1000, max_recursion_depth=1, metadata={"mode": "brain"},
+        steps=[ExecutionStep(verb_name="stance_react", step_name="llm_stance_react", description="", order=0, services=["LLMGatewayService"],
+                             requires_memory=True)])
+    ctx = {"mode": "brain", "raw_user_text": "how are you?", "mind_coloring": {"m": mark("mind_reading")},
+           **({"listener": listener.model_dump(mode="json")} if listener else {})}
+    result = asyncio.run(PlanRunner().run_plan(
+        bus=object(), source=ServiceRef(name="x", version="0", node="n"), correlation_id="c-1", ctx=ctx,
+        req=PlanExecutionRequest(plan=plan, args=PlanExecutionArgs(request_id="r1", extra={"mode": "brain", "recall": {"enabled": True}}),
+                                 context=ctx)))
+    return seen["ctx"] + str(result.model_dump(mode="json"))
+
+
+EXECS = {"brain_context", "recall", "grounding_capsule", "mind_reading"}
+
+
+@pytest.mark.parametrize("listener", [None, juniper_alone()])
+def test_for_juniper_every_marker_arrives(monkeypatch, listener):
+    text = run(monkeypatch, listener)
+    assert {n for n in EXECS if mark(n) in text} == EXECS
+
+
+@pytest.mark.parametrize("listener", LISTENERS, ids=lambda v: v.kind)
+def test_for_anybody_else_none_does(monkeypatch, listener):
+    text = run(monkeypatch, listener)
+    assert not {n for n in EXECS if mark(n) in text} and "how are you?" in text

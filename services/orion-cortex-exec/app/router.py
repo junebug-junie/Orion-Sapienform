@@ -7,6 +7,7 @@ import re
 from typing import Any, Dict, List
 
 from orion.cognition.recall_query import RECALL_QUERY_MODE_KEY
+from orion.common_ground.fence import fence_exec_ctx
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import ServiceRef
 
@@ -962,7 +963,8 @@ class PlanRunner:
             or (isinstance(options, dict) and (options.get("diagnostic") or options.get("diagnostic_mode")))
         )
         mode = extra.get("mode") or ctx.get("mode") or "brain"
-        recall_cfg = extra.get("recall") or ctx.get("recall") or {}
+        fenced = fence_exec_ctx(ctx)
+        recall_cfg = {"enabled": False} if fenced else extra.get("recall") or ctx.get("recall") or {}
         if (
             isinstance(plan.metadata, dict)
             and str(plan.metadata.get("recall_enabled_default") or "").lower() == "false"
@@ -1456,6 +1458,7 @@ class PlanRunner:
 
             if (
                 settings.orion_unified_grounding_enabled
+                and not fenced
                 and str(plan.verb_name or "").strip().lower() == "stance_react"
                 and step.step_name == "llm_stance_react"
                 and step_res.status == "success"

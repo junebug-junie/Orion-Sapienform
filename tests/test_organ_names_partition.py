@@ -425,6 +425,7 @@ LOOK_BACK_FILES = frozenset({
     "orion/dig/look_back.py", "orion/dig/__main__.py",                                         # Orion's own command
     "services/orion-durable-runs/app/look_back_store.py", "services/orion-durable-runs/app/look_back_graph.py",   # the daily run
     "services/orion-durable-runs/evals/look_back_daily_replay.py", "scripts/report_look_back.py",
+    "scripts/strip_refused_saves.py",                                                          # rollback: drops one field, uses no answer
 })
 LOOK_BACK_STORY_READERS = ["orion/look_back/story.py", "services/orion-durable-runs/app/main.py", "services/orion-durable-runs/app/look_back_store.py",
                            "services/orion-hub/scripts/curiosity_investigation.py"]

@@ -95,6 +95,7 @@ async def world(pool):
     seat = json.dumps({"finding_bet:curiosity.finding:lost": [TEA]})
     await put(pool, "experience_shown", shown_id="s1", reader_organ="prime", reader_run_ref="thought-secret", event_ids=["e"], shown_at=ago(18), closed_at=ago(18), about_seats=seat)
     await put(pool, "experience_shown", shown_id="s2", reader_organ="dream", reader_run_ref="never-closed", event_ids=["e"], shown_at=ago(17), about_seats=seat)
+    await put(pool, "experience_shown", shown_id="s3", reader_organ="curiosity", reader_run_ref="drawn", event_ids=["e"], shown_at=ago(16), closed_at=ago(16), about_seats=seat)
     # a wrong guess that nobody asked about, one of the other half, and one with too few cases
     for ref, with_picture, usual_n in (("g1", True, 20), ("g2", False, 20), ("g3", True, 3)):
         await put(pool, "mind_expectation", expectation_id=ref, run_id=ref, root_claim_ids=["c1"] if with_picture else [], claim_ids=["c1"] if with_picture else [], item_text="a made-up thing", word="more", why="The kettle was on.",
@@ -120,6 +121,7 @@ def test_the_real_tables_give_each_trip_and_hold_back_what_is_held_back():
         assert body["unread"] == []
         by = {t["id"].partition("|")[0]: {p["title"]: p["lines"] for p in t["parts"]} for t in body["trips"]}
         assert set(by) == {"curiosity_finding_bet:lost", "mind_expectation:g1", "reading_resonance:a1", "asked"}
+        assert len(body["trips"]) == 4                       # the act's own answers are not read: they would be trips of their own
         whole = by["curiosity_finding_bet:lost"]
         assert 'The belief it is about: "Tea cools fast."' in whole["What happened"] and whole["The answer"] == ["Change.", 'Why: "I was wrong about the cup."']
         assert len(whole["Where it went"]) == 2 and whole["Where it went"][0].startswith("Prime gave it a seat")      # the showing that never closed is none
@@ -129,7 +131,7 @@ def test_the_real_tables_give_each_trip_and_hold_back_what_is_held_back():
         assert by["mind_expectation:g1"]["Where it stopped"] == ["It stopped where it began: it was not asked about."]
         assert by["reading_resonance:a1"]["The answer"] == ["No answer, shown twice."]
         text = json.dumps(body)
-        for word in ("secret", "held back reason", "let_go", "Let go", "never-closed", "thought", "Not from this run"):
+        for word in ("secret", "held back reason", "let_go", "Let go", "never-closed", "thought", "Curiosity gave", "Not from this run"):
             assert word not in text, word
         asked = next(t for t in body["trips"] if t["id"].startswith("asked|"))
         assert ago(7).isoformat()[:19] in asked["id"]            # the first asking, and no sign of a second

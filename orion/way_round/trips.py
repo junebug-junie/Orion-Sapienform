@@ -206,9 +206,10 @@ ORDER BY c.created_at, c.change_id""")
     if pursuits:
         out["pursuits"] = _sql(f"SELECT pursuit_id, words, state FROM orion_pursuit WHERE pursuit_id IN ({pursuits})")
     if events:
+        # Never curiosity's: whether a curiosity run got the feed is what a test on Orion's own mind draws, and a seat with its time would tell.
         out["seats"] = _sql(f"""
 SELECT reader_organ, shown_at, about_seats FROM experience_shown
-WHERE closed_at IS NOT NULL AND shown_at > {_SINCE} AND about_seats ?| ARRAY[{events}] ORDER BY shown_at LIMIT {ROWS_MAX}""")
+WHERE closed_at IS NOT NULL AND reader_organ <> 'curiosity' AND shown_at > {_SINCE} AND about_seats ?| ARRAY[{events}] ORDER BY shown_at LIMIT {ROWS_MAX}""")
     return out
 
 

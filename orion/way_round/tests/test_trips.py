@@ -151,6 +151,7 @@ def test_the_queries_never_select_what_is_held_back():
             assert word not in chosen, (word, sql)
     act = T.ASKED_ACTS_SQL
     assert act.count("answer") == act.count("answered_at") + act.count("mind_answer") and "reason" not in act and "shown_count" not in act and "count" not in act
+    assert "reader_organ <> 'curiosity'" in reads["seats"]                 # a seat there would tell that the run was not held back from the feed
     assert "'act'" not in T.ANSWERS_SQL and "article_summary" not in "".join(reads.values()) and "read_quote" not in "".join(reads.values())
     # Orion's login has no grant on the table with the article's text
     assert "orion_scope.reading_comparison" in reads["for_orion"] and "orion_scope" not in "".join(T.first_reads().values())
@@ -174,8 +175,8 @@ def test_a_read_that_failed_is_named_and_nothing_is_claimed_from_it():
 
 
 def test_newest_first_at_most_twenty_and_thirty_days():
-    many = page(bets=[bet(f"r{i}", hours=i + 1) for i in range(25)])
-    assert len(many["trips"]) == T.TRIPS_MAX and many["trips"][0]["id"].startswith("curiosity_finding_bet:r0|")
+    many = page(bets=[bet(f"r{40 - i}", hours=i + 1) for i in range(25)])
+    assert len(many["trips"]) == T.TRIPS_MAX and many["trips"][0]["id"].startswith("curiosity_finding_bet:r40|")
     assert many["status"] == "None of these has gone the whole way round yet. Newest first. These are the newest 20 of 25."
     assert page(bets=[bet(hours=31 * 24)])["trips"] == []
     # an old bet that was answered yesterday is news, and a bet about two beliefs is two trips

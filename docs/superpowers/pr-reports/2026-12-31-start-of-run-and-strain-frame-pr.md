@@ -55,6 +55,7 @@ A run no longer starts with a claim that its own last prompt takes back, and the
 - `services/orion-hub/README.md`: the strain report and the daily cap
 - `orion/curiosity/tests/test_focus_lifecycle.py`, `services/orion-hub/tests/test_strain_report_outreach.py`, `services/orion-hub/evals/run_curiosity_focus_eval.py`: tests and eval
 - `docs/reports/2026-12-30-pr6074-unasked-speech-baseline.md`: the strain row of the door list
+- `docs/superpowers/specs/2026-11-13-core-memory-pages-and-concept-growth-design.md`: private names replaced by role words. PR #3357 brought them into main, and the static repo gates fail on every branch since. The text is the same as in PRs #6110, #6111, #6118 and #6119, so none of them conflict.
 
 ## Schema / bus / API changes
 

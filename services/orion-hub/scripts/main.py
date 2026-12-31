@@ -32,7 +32,7 @@ from scripts.motion_story_routes import router as motion_story_router
 from scripts.people_routes import router as people_router
 from scripts.sitting_routes import router as sitting_router
 from scripts.juniper_guess_routes import router as juniper_guess_router
-from scripts import gc_pause_log, taken_back, taken_back_routes
+from scripts import external_room_routes, gc_pause_log, taken_back, taken_back_routes
 from orion.memory.mesh_edge import marks_are_here
 from scripts.saved_pictures_routes import router as saved_pictures_router
 from scripts.memory_page_routes import router as memory_page_router
@@ -2657,6 +2657,7 @@ app.include_router(shown_router)
 app.include_router(self_test_router)
 app.include_router(wonder_router)
 app.include_router(chore_router)
+app.include_router(external_room_routes.router)
 app.include_router(projects_router)
 app.include_router(arcs_router)
 app.include_router(walkway_rollup_router)

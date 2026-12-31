@@ -61,7 +61,7 @@ None.
 
 - `docs/superpowers/specs/2026-12-31-research-record-design.md`: the design
 - `docs/superpowers/pr-reports/2026-12-31-research-record-design-pr.md`: this report
-- `docs/superpowers/specs/2026-11-13-core-memory-pages-and-concept-growth-design.md`: role words in place of names in three lines, so the private-words check passes, and a dated note at the top. Copied from commit [33ed39d7ce](https://github.com/junebug-junie/Orion-Sapienform/commit/33ed39d7ce9e43bdb2791fadaf60a5c4ff321f96), which has no pull request of its own
+- `docs/superpowers/specs/2026-11-13-core-memory-pages-and-concept-growth-design.md`: a dated note at the top, saying that private names in three lines were replaced. The replacement itself is on main since commit `86740734fd`
 
 ## Schema / bus / API changes
 

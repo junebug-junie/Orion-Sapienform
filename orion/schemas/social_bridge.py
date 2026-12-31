@@ -19,7 +19,7 @@ def _utcnow_iso() -> str:
 # only platforms with real traffic -- CallSyne itself has zero live rows
 # (external_room_messages and external_room_participants are both empty).
 RoomPlatform = Literal["callsyne", "hub", "aitown"]
-ParticipantKind = Literal["peer_ai", "human", "system"]
+ParticipantKind = Literal["peer_ai", "human", "system", "unknown"]     # unknown: the platform did not say
 RoomDirection = Literal["inbound", "outbound", "skipped"]
 
 
@@ -34,7 +34,7 @@ class CallSyneRoomMessageV1(BaseModel):
     message_id: str
     sender_id: str
     sender_name: Optional[str] = None
-    sender_kind: ParticipantKind = "peer_ai"
+    sender_kind: ParticipantKind = "unknown"
     text: str
     created_at: str = Field(default_factory=_utcnow_iso)
     reply_to_message_id: Optional[str] = None
@@ -56,7 +56,7 @@ class ExternalRoomParticipantV1(BaseModel):
     room_id: str
     participant_id: str
     participant_name: Optional[str] = None
-    participant_kind: ParticipantKind = "peer_ai"
+    participant_kind: ParticipantKind = "unknown"
     last_message_id: Optional[str] = None
     last_seen_at: str = Field(default_factory=_utcnow_iso)
     metadata: Dict[str, Any] = Field(default_factory=dict)
@@ -76,7 +76,7 @@ class ExternalRoomMessageV1(BaseModel):
     reply_to_message_id: Optional[str] = None
     sender_id: str
     sender_name: Optional[str] = None
-    sender_kind: ParticipantKind = "peer_ai"
+    sender_kind: ParticipantKind = "unknown"
     text: str
     source: str = "orion-social-room-bridge"
     observed_at: str = Field(default_factory=_utcnow_iso)

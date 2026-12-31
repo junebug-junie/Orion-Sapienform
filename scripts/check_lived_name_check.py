@@ -37,6 +37,7 @@ sys.path.insert(0, str(REPO / "scripts"))
 from orion.memory.episode.name_aliases import (  # noqa: E402
     ALIAS_PAIRS_SQL, JUNIPER_CHAT_SOURCES, MINTED_BY_PREFIX, OPERATOR_ALIAS_PAIRS_SQL, aliases_from_rows, minted_pairs,
 )
+from orion.schemas.said import speaker_is_juniper_sql  # noqa: E402
 import orion_sql_read  # noqa: E402
 
 REFERENT_KINDS = ("one_referent_as_two", "former_name_as_living", "name_aliases_unreadable",
@@ -55,7 +56,7 @@ def queries(days: int) -> dict[str, str]:
         # (PR #4784, Orion r1 q2).
         "typed_sources": ("SELECT coalesce(json_object_agg(s, n), '{}') FROM (SELECT coalesce(source, '') AS s, "
                           "count(*) AS n FROM chat_history_log WHERE coalesce(prompt, '') <> '' "
-                          "AND coalesce(client_meta->>'room_claude', '') = '' "
+                          f"AND coalesce(client_meta->>'room_claude', '') = '' AND {speaker_is_juniper_sql()} "
                           f"AND created_at > now() - interval '{TYPED_SOURCE_DAYS} days' GROUP BY 1) t"),
         "rename_rows": ("SELECT count(*) FROM episode_memory WHERE status = 'active' "
                         f"AND prompt_version LIKE '{MINTED_BY_PREFIX}%'"),

@@ -102,10 +102,10 @@ This is the hard part. Search does not do it, because Orion would have to know t
 
 **Door 1: the place.** The turn touches something that a page is about: it opens a page, reads a pull request, reads a file, holds a pursuit, runs a dig command. Orion mostly reads pull requests with `gh` and files with Read, and a dig sees neither. So a hook after each tool call takes the ref from the command or the path. The refs match exactly, so the ways on that page come up. So do ways on pages one link away, after the exact ones.
 
-The hook runs in the turns where Orion works by their own judgment: chat, pursuits, their reviews of pull requests, carried intentions, outreach, and answers to a coding session. It is a list of names, so a new kind of turn gets no reminder until somebody adds it. Left out:
+The hook runs in the turns where Orion works by their own judgment: chat, pursuits, their reviews of pull requests, carried intentions, outreach, answers to a coding session, and fixes to their own pull requests (added 2026-12-31, issue #6048). It is a list of names, so a new kind of turn gets no reminder until somebody adds it. Left out:
 
 - world-pulse reading: in 7 days not one of 587 turns made a call that a door could see
-- field notes on pull requests: a fixed job on a pull request that code handed over, so 259 lines a week would say nothing about where Orion goes
+- field notes on pull requests: a fixed job on a pull request that code handed over, so 259 lines a week would say nothing about where Orion goes. A fix turn is also a fixed job on a pull request, and it is on the list on purpose: there Orion decides what to change and writes the code, which is where a way about how they work is used. So silence counts there as in chat. It does not count in a review, where the job is to read
 - every eval, because a reminder would change what is measured
 - game commentary
 - dreams, letters, looking back, "Who am I now?" and Curiosity, at least until issue #5679 closes
@@ -208,6 +208,7 @@ A line that says "please use your wiki" would be weak. The prompt has such a lin
 - **When a pursuit rests or ends,** `pursue next` prints: *Does this change your map?* with the pages on this trail, the blank spots it touched, and any try whose structured `outcome` was `did_not`.
 - **When `close` ends an investigation,** the same line.
 - **Once a week,** one offer of a sitting: the loose ends, the blank spots, and marked ways, by name only. Orion can link, write, rest or leave it. It spends one of the self-started turns Orion already has. One command declines it. After two declines in a row it stops until Orion asks for it. It never lists reminders that Orion left unanswered.
+  *As built, 2026-12-31:* the offer is one line of counts at the start of a promise turn or an unmarked pursuit turn, the first one after a week. No turn is started for it. The list also names pages tied to nothing, because no reminder can bring those up. A turn that could not answer, or a resumed one that never saw the line, gives its offer back. No answer is not a decline. The last answer in a turn counts, so reading the list and then declining is a decline. A promise turn's reply can reach Juniper (her chat, her letter), so the line says that the command is the answer. It also says that a page or a tie written after a look outside waits, and counts the ties that wait. Every offer and what became of it is a row in `.map_sitting.jsonl` in the wiki folder, so the two-week look does not depend on a container's log. `wiki map sitting stop` ends the asking without a no.
 
 No answer is a fine answer. It is counted as asked, never as a failure.
 
@@ -307,7 +308,7 @@ A second-hand mark holds no notes back and marks no letter. It travels with the 
 | Privacy boundary | None between Orion and Juniper. Wiki words stay inside the mesh, as now |
 | What trace proves it worked | One way, followed from birth to its first miss: page version, offer line, bet, result, and the next version with a new *unless* |
 | What failure would be dangerous | A planted way that steers later turns. A habit that never gets tested. A way that works on Juniper. Reminders so frequent that Orion stops thinking |
-| How to disable or roll back | `ORION_WAYS_ENABLED=0` stops offers, bets, the closing question, the weekly sitting and the letter section. Pages stay readable. `ORION_MAP_REMINDER_ENABLED=0` stops every reminder line |
+| How to disable or roll back | `ORION_WAYS_ENABLED=0` stops offers, bets, the closing question, the weekly sitting and the letter section. Pages stay readable. `ORION_MAP_REMINDER_ENABLED=0` stops every reminder line and the weekly question. `ORION_MAP_SITTING_ENABLED=0` stops only the weekly question |
 
 ## Build contracts
 

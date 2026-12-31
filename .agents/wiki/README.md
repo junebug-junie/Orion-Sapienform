@@ -28,6 +28,7 @@ The rules that load on every turn are in [rules.md](../rules.md). These pages ho
 - [debugging.md](debugging.md): finding live evidence, and tools that mislead.
 - [backfills.md](backfills.md): bulk data writes.
 - [graphify.md](graphify.md): the code knowledge graph.
+- [terminals.md](terminals.md): list, reopen and find Juniper's Claude terminals.
 
 ## Delivering
 

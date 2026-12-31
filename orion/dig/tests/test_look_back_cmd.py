@@ -61,11 +61,11 @@ def test_write_prints_the_receipt_and_read_shows_the_words(home, capsys):
 def test_the_lookups_of_the_turn_are_kept_and_shown(home, capsys, tmp_path, monkeypatch):
     from orion.look_back import lookups
 
-    monkeypatch.setattr(lookups, "of_answer", lambda h, day, n, act_id, run_id, **again: lookups.Lookups(4, "another_act", None, 2) if (act_id, run_id) == ("act_00000001", None) else None)
+    monkeypatch.setattr(lookups, "of_answer", lambda h, day, n, act_id, run_id, **again: lookups.Lookups(4, "another_act") if (act_id, run_id) == ("act_00000001", None) else None)
     assert run(capsys, "look-back", "write", "1", said=form())[0] == 0
     (saved,), _ = core.load_answers(home / "self")
-    assert (saved.lookups, saved.touched_marks, saved.refused_saves) == (4, "another_act", 2)
-    assert "looked up before saving: 4; a mark of code came up: another act's; saves refused first: 2" in run(capsys, "look-back")[1]
+    assert (saved.lookups, saved.touched_marks) == (4, "another_act")
+    assert "looked up before saving: 4; a mark of code came up: another act's; saves turned back first: 0" in run(capsys, "look-back")[1]
 
 
 def test_it_lists_what_is_covered_now_and_until_when(home, capsys, monkeypatch):
@@ -138,15 +138,53 @@ def test_a_second_asking_keeps_whether_the_first_answer_was_read(home, capsys, m
 
 def test_a_save_outside_the_run_says_not_known(home, capsys):
     run(capsys, "look-back", "write", "1", said=form())
-    assert "looked up before saving: not known; a mark of code came up: cannot tell; saves refused first: not known" in run(capsys, "look-back")[1]
+    assert "looked up before saving: not known; a mark of code came up: cannot tell; saves turned back first: 0" in run(capsys, "look-back")[1]
 
 
-def test_a_refusal_starts_as_the_count_of_refused_saves_expects(home, capsys):
-    from orion.look_back.lookups import _REFUSED
+def tries(home):
+    path = home / "self" / core.TRIES_FILE
+    return [core.SaveTryV1.model_validate_json(x) for x in path.read_text().splitlines()] if path.exists() else []
 
-    for said in (form(WHY="x" * 900), form(RESTS_ON="the journal"), form(DIFFERENTLY=None), ""):
-        code, out, err = run(capsys, "look-back", "write", "1", said=said)
-        assert code != 0 and len(_REFUSED.findall(out + err)) == 1, out + err
+
+def test_each_save_dig_turns_back_is_written_down_with_the_kind_of_reason_and_no_word(home, capsys):
+    bad = [form(WHY="lemon " * 200), form(RESTS_ON="the lemon"), form(RESTS_ON="7"), form(DIFFERENTLY=None), form(WORTH="lemon"), ""]
+    for said in bad:
+        assert run(capsys, "look-back", "write", "1", said=said)[0] != 0
+    assert run(capsys, "look-back", "write", "1", said=form())[0] == 0
+    assert run(capsys, "look-back", "write", "1", said=form())[0] == 0            # the same words: nothing new, so no line
+    kept, (saved,) = tries(home), core.load_answers(home / "self")[0]
+    assert [t.turned_back_for for t in kept] == ["too_long", "rests_on", "rests_on", "other", "other", "other", None]
+    assert [t.answer_id for t in kept] == [None] * 6 + [saved.answer_id] and {(t.day, t.n) for t in kept} == {(TODAY.isoformat(), 1)}
+    assert "lemon" not in (home / "self" / core.TRIES_FILE).read_text()
+    assert "saves turned back first: 6 (too long 1, RESTS ON 2, another reason 3)" in run(capsys, "look-back")[1]
+
+
+def test_a_refused_save_is_charged_to_its_own_number_and_never_to_an_answer_before_it(home, capsys):
+    """Two saves in one command: the first is saved, the second turned back (Orion's fourth review of PR #6108)."""
+    day = core.load_day(home / "self", TODAY)
+    core.save_day(home / "self", day.model_copy(update={"items": [*day.items, day.items[0].model_copy(update={"n": 2, "act_id": "act_00000002"})]}))
+    assert run(capsys, "look-back", "write", "1", said=form())[0] == 0
+    assert run(capsys, "look-back", "write", "2", said=form(WHY="x" * 900))[0] != 0
+    assert run(capsys, "look-back", "write", "1", said=form(WHY="shorter"))[0] == 0
+    assert run(capsys, "look-back", "write", "2", said=form())[0] == 0
+    before, every, bad = core.turned_back(home / "self")
+    ids = {a.n: a.answer_id for a in core.load_answers(home / "self")[0]}
+    assert (before[ids[1]], before[ids[2]], bad) == ([], ["too_long"], 0) and every == {(TODAY.isoformat(), 1): [], (TODAY.isoformat(), 2): ["too_long"]}
+
+
+def test_an_answer_from_before_the_tries_were_kept_is_not_known_and_a_number_not_asked_today_leaves_no_line(home, capsys):
+    core.write_answer(home / "self", TODAY, 1, worth="YES", why="x", changed="x", rests="nothing", differently="x")
+    assert "saves turned back first: not known" in run(capsys, "look-back")[1]
+    assert run(capsys, "look-back", "write", "9", said=form())[0] != 0 and tries(home) == []
+
+
+def test_a_try_that_cannot_be_written_down_never_hides_the_reason_or_the_answer(home, capsys):
+    (home / "self" / core.TRIES_FILE).mkdir()
+    code, out, err = run(capsys, "look-back", "write", "1", said=form(WHY="x" * 900))
+    assert code != 0 and "at most 800" in out + err and "could not be written down" in out + err
+    assert run(capsys, "look-back", "write", "1", said=form())[0] == 0
+    assert len(core.newest_lines(home / "self")[0]) == 1
+
 
 def test_the_second_asking_is_shown_beside_the_first_once_it_is_saved(home, capsys):
     first = core.write_answer(home / "self", TODAY, 1, worth="PARTLY", why="half", changed="x", rests="nothing", differently="x")[0]

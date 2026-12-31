@@ -132,28 +132,27 @@ def test_a_stored_day_with_no_page_key_stays_out_of_the_sixty_and_of_the_stop_ru
     assert "with a grade: 0 of 60" in out and "although records existed: 60 (yes 60)" in out and not core.stopped(tmp_path)
 
 
-def test_refused_saves_are_told_in_numbers_and_an_answer_without_that_field_is_not_known(tmp_path):
-    said = [answer(0, "yes", refused_saves=0), answer(1, "no", refused_saves=2), answer(2, "no")]
-    assert "refused_saves" not in said[2].model_dump_json()          # an old line, saved again, is the same line
-    assert "saves refused before the answer went through: 2, on 1 of 2 answers; not known for 1" in run(tmp_path, said)
+def _tried(tmp_path, *lines):
+    for day, n, answer_id, why in lines:
+        assert core.note_try(tmp_path, day, n, answer_id=answer_id, turned_back_for=why)
 
 
-def test_a_rollback_can_take_the_field_out_and_leaves_every_other_byte(tmp_path):
-    script = ROOT / "scripts" / "strip_refused_saves.py"
-    said = [answer(0, "yes", refused_saves=2), answer(1, "no")]
-    said[0] = said[0].model_copy(update={"why": "SECRET é" + chr(0x2028) + ' ,"refused_saves":7} "'})
-    path = tmp_path / core.LEDGER_FILE
-    path.write_text("".join(a.model_dump_json() + "\n" for a in said), encoding="utf-8")
-    was = path.read_bytes()
+def test_saves_dig_turned_back_are_told_in_numbers_and_an_answer_without_a_line_is_not_known(tmp_path):
+    said = [answer(0, "yes"), answer(1, "no"), answer(2, "no")]
+    day = date.fromisoformat(said[0].day)
+    _tried(tmp_path, (day, 1, said[0].answer_id, None), (day + timedelta(days=400), 1, None, "too_long"), (day + timedelta(days=400), 1, None, "rests_on"),
+           (day + timedelta(days=400), 1, said[1].answer_id, None))
+    assert "saves dig turned back before the answer went through: 2 (too long 1, RESTS ON 1), on 1 of 2 answers; not known for 1" in run(tmp_path, said)
 
-    def go(*more):
-        got = subprocess.run([sys.executable, str(script), "--self-dir", str(tmp_path), *more], capture_output=True, text=True)
-        assert got.returncode == 0 and "SECRET" not in got.stdout + got.stderr, got.stderr
-        return got.stdout
-    assert go().startswith("1 line(s)") and path.read_bytes() == was
-    assert "out of 1 line(s)" in go("--apply")
-    assert path.read_text(encoding="utf-8") == "".join(a.model_copy(update={"refused_saves": None}).model_dump_json() + "\n" for a in said)
-    assert [p.read_bytes() for p in tmp_path.glob("*.before-strip-*")] == [was] and go("--apply").startswith("0 line(s)")
+
+def test_a_lost_act_says_whether_dig_had_turned_a_save_back(tmp_path):
+    sheet, day = core.SheetV1(kind="k", when="w", meant="m", came="c"), date(2026, 1, 5)
+    core.save_day(tmp_path, core.LookBackDayV1(day=day.isoformat(), seed="s", drawn_at="t", cover_until="2026-01-06T03:00:00+00:00", items=[
+        core.DayItemV1(n=n, act_id=f"act_{n}", family="message", act_at="t", chosen_by="random", sheet=sheet, page=core.PAGE_VERSION) for n in (1, 2, 3)]))
+    _tried(tmp_path, (day, 1, None, "rests_on"), (day, 1, None, "too_long"), (day, 2, None, "other"))
+    out = run(tmp_path, [])
+    assert "lost to a failed or late turn, and not asked again: 3" in out
+    assert "of the lost, dig had turned a save back for its length: 1, only for something else: 1, none on record: 1" in out
 
 
 def _drawn(tmp_path, said, **item):

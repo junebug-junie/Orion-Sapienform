@@ -1,12 +1,13 @@
 """The day's sheets, the two turns' words, the checked answer and its ledger. No database here (orion/look_back/gather.py).
 
-Two files under ``$ORION_DIG_HOME/self/``:
+Three files under ``$ORION_DIG_HOME/self/``:
 
 * ``look_back/<day>.json`` -- the day as code drew it: which acts, their sheets, and Orion's first answer to each. Written
   once by orion-durable-runs before the run starts, so a retry asks about the same acts; only ``first`` is added later.
 * ``looked_back.jsonl`` -- the answers, one line each, append only, written only by ``dig look-back write``. Orion may correct an answer
   on its own day: that adds a line that names the one it replaces. The old line stays. Reading back and the
   story take the newest (``load_answers``); counts take the last one from before the marks came back (``load_counted``).
+* ``look_back_tries.jsonl`` -- one line for each time ``dig look-back write`` saved an answer or turned it back. No word of an answer.
 """
 from __future__ import annotations
 
@@ -30,6 +31,7 @@ from orion.schemas.look_back_run import LOOK_BACK_MAX_ITEMS
 
 LEDGER_FILE = "looked_back.jsonl"
 CHOICES_FILE = "look_back_choices.jsonl"
+TRIES_FILE = "look_back_tries.jsonl"
 DAY_DIR = "look_back"
 LOCK_FILE = ".look_back.lock"
 LOCK_WAIT_S = 60
@@ -75,8 +77,17 @@ LIMITS_WORDS = (
     "above, or: nothing, or: RATHER NOT SAY. Something that is not on the list goes after CHANGED, in your words.")
 
 
+#: Why ``dig look-back write`` turned a save back.
+TurnedBackFor = Literal["too_long", "rests_on", "other"]
+TURNED_BACK_WORDS = {"too_long": "too long", "rests_on": "RESTS ON", "other": "another reason"}
+
+
 class LookBackError(ValueError):
     """A refusal in plain words. Nothing was saved."""
+
+    def __init__(self, words: str, why: TurnedBackFor = "other"):
+        super().__init__(words)
+        self.why = why
 
 
 class _M(BaseModel):
@@ -181,10 +192,9 @@ class LookBackDayV1(_M):
     items: list[DayItemV1] = Field(default_factory=list)
 
 
-class LookedBackV1(_Later):
+class LookedBackV1(_M):
     """One answer, in Orion's words. Code adds ids and turns numbers into records; it never edits or grades the words."""
 
-    LATER = ("refused_saves",)
     schema_version: Literal["looked_back.v1"] = "looked_back.v1"
     answer_id: str
     day: str
@@ -212,8 +222,6 @@ class LookedBackV1(_Later):
     touched_marks: Literal["yes", "another_act", "no", "cannot_tell"] = "cannot_tell"
     #: Only on a second asking: did this turn show what Orion answered about the act the first time? None: not a second asking.
     read_earlier: Optional[Known] = None
-    #: Tries at saving in this turn that were refused before this one went through. None: not known, or saved before 2026-12-31, when it was not kept.
-    refused_saves: Optional[int] = Field(default=None, ge=0)
 
     @property
     def counts(self) -> bool:
@@ -226,6 +234,18 @@ class LookBackChoiceV1(_M):
     family: Family
     chosen_on: str
     written_at: str
+
+
+class SaveTryV1(_M):
+    """One time ``dig look-back write`` ran for a number of today: saved (``answer_id``) or turned back (``turned_back_for``). It is dig that
+    turned it back. A no by Orion is ``DayItemV1.refused``."""
+
+    schema_version: Literal["look_back_try.v1"] = "look_back_try.v1"
+    day: str
+    n: int
+    at: str
+    answer_id: Optional[str] = None
+    turned_back_for: Optional[TurnedBackFor] = None
 
 
 # --- files --------------------------------------------------------------------------------------------------------------
@@ -256,6 +276,30 @@ def versions(self_dir: str | Path) -> dict[tuple[str, int], list[str]]:
     for a in _load(Path(self_dir) / LEDGER_FILE, LookedBackV1)[0]:
         out.setdefault((a.day, a.n), []).append(a.answer_id)
     return out
+
+
+def note_try(self_dir: str | Path, day: date, n: int, *, answer_id: Optional[str] = None, turned_back_for: Optional[TurnedBackFor] = None) -> bool:
+    """False: it could not be written down. The answer, or the reason it was turned back, matters more than this line."""
+    try:
+        _append(Path(self_dir) / TRIES_FILE, SaveTryV1(day=day.isoformat(), n=n, at=_now(), answer_id=answer_id, turned_back_for=turned_back_for))
+    except OSError:
+        return False
+    return True
+
+
+def turned_back(self_dir: str | Path) -> tuple[dict[str, list[str]], dict[tuple[str, int], list[str]], int]:
+    """(answer id -> why each save before it was turned back, (day, number) -> the same for the whole day, how many lines could not be read).
+    An answer that is not in the first has no line of its own: it is from before this was kept, and the number is not known."""
+    before: dict[str, list[str]] = {}
+    every: dict[tuple[str, int], list[str]] = {}
+    lines, bad = _load(Path(self_dir) / TRIES_FILE, SaveTryV1)
+    for t in lines:
+        mine = every.setdefault((t.day, t.n), [])
+        if t.turned_back_for is not None:
+            mine.append(t.turned_back_for)
+        elif t.answer_id is not None:
+            before.setdefault(t.answer_id, list(mine))
+    return before, every, bad
 
 
 def said_no(item: DayItemV1, newest: Optional[LookedBackV1]) -> bool:
@@ -570,9 +614,10 @@ MARKS_WORDS = (
 
 #: Said before Orion looks, not found out after.
 KEPT_WORDS = (
-    "With your answer code keeps how many times you looked something up in this turn, how many of your saves were refused first, and whether one of those marks came up: yes for this "
+    "With your answer code keeps how many times you looked something up in this turn, whether one of those marks came up: yes for this "
     "act, another act's, no, or cannot tell. If you answered about this act before, it also keeps whether that earlier answer came up "
-    "in this turn: yes, no, or cannot tell. It does not keep what you looked at. You can read all of it back with look-back.")
+    "in this turn: yes, no, or cannot tell. It does not keep what you looked at. For each save that is turned back it keeps the time and the kind of reason (too long, RESTS ON, or another), "
+    "and not your words. You can read all of it back with look-back.")
 
 
 #: The labels of a saved answer, in the order the form shows them -> the name write_answer gives each.
@@ -657,7 +702,7 @@ def rests_refs(said: str, sheet: SheetV1) -> Optional[list[str]]:
     """The records behind the numbers. None: declined. []: nothing I can point to. A number that is not shown is refused."""
     text = " ".join(str(said or "").split()).strip(" .")
     if not text:
-        raise LookBackError("RESTS ON: is the numbers of the records it rests on, or: nothing. Nothing saved.")
+        raise LookBackError("RESTS ON: is the numbers of the records it rests on, or: nothing. Nothing saved.", "rests_on")
     if text.upper() == DECLINE:
         return None
     if re.fullmatch(r"(?i)nothing(?: i can point to)?|none", text):
@@ -665,12 +710,12 @@ def rests_refs(said: str, sheet: SheetV1) -> Optional[list[str]]:
     parts = [p.strip(" []") for p in re.split(r"[,\s]+", text) if p.strip(" []")]
     if not all(p.isdigit() for p in parts):
         raise LookBackError(f"RESTS ON: takes numbers from the list, or: nothing. Got {text[:80]!r}. Something that is not on the "
-                            "list goes after CHANGED: in your words. Nothing saved.")
+                            "list goes after CHANGED: in your words. Nothing saved.", "rests_on")
     by_n = {r.n: r.ref for r in sheet.after}
     missing = [p for p in parts if int(p) not in by_n]
     if missing:
         have = f"1 to {len(by_n)}" if by_n else "none: this act has no numbered records, so use: nothing"
-        raise LookBackError(f"no record numbered {', '.join(missing)} was shown (there are {have}). Nothing saved.")
+        raise LookBackError(f"no record numbered {', '.join(missing)} was shown (there are {have}). Nothing saved.", "rests_on")
     return list(dict.fromkeys(by_n[int(p)] for p in parts))
 
 
@@ -681,14 +726,14 @@ def _words(label: str, said: str, most: int, *, may_be_empty: bool = False) -> O
     if not text and not may_be_empty:
         raise LookBackError(f"{label}: is empty. Your words, or {DECLINE}. Nothing saved.")
     if len(text) > most:
-        raise LookBackError(f"{label}: is {len(text)} characters; at most {most}. Nothing saved.")
+        raise LookBackError(f"{label}: is {len(text)} characters; at most {most}. Nothing saved.", "too_long")
     return text
 
 
 def write_answer(self_dir: str | Path, today: date, n: int, *, worth: str, why: str, changed: str, rests: str,
                  differently: str, lookups: Optional[int] = None,
                  touched_marks: Literal["yes", "another_act", "no", "cannot_tell"] = "cannot_tell",
-                 read_earlier: Optional[Known] = None, refused_saves: Optional[int] = None) -> tuple[LookedBackV1, bool]:
+                 read_earlier: Optional[Known] = None) -> tuple[LookedBackV1, bool]:
     """(the saved answer, True when this call saved it). The same words twice are saved once. Other words on the same day are a
     correction: a new line that names the one it replaces. What Orion wrote is theirs to put right, and the shell can spoil it."""
     with ledger_lock(self_dir):
@@ -714,7 +759,7 @@ def write_answer(self_dir: str | Path, today: date, n: int, *, worth: str, why: 
             answer_id=f"lb:{day.day}:{n}:{digest}", day=day.day, n=n, act_id=item.act_id, act_name=act_name(item),
             family=item.family, act_at=item.act_at, chosen_by=item.chosen_by, recheck_of=item.recheck_of,
             first_worth=item.first.worth, first_text=item.first.text, first_model=item.first.model, written_at=_now(), supersedes=replaces,
-            lookups=lookups, touched_marks=touched_marks, refused_saves=refused_saves,
+            lookups=lookups, touched_marks=touched_marks,
             read_earlier=(read_earlier or "cannot_tell") if item.recheck_of else None, **body)
         _append(Path(self_dir) / LEDGER_FILE, rec)
         return rec, True
@@ -728,15 +773,22 @@ def act_name(item: DayItemV1) -> str:
 
 # --- reading back ---------------------------------------------------------------------------------------------------------
 
-def answer_lines(a: LookedBackV1) -> list[str]:
+def answer_lines(a: LookedBackV1, turned_back_for: Optional[Sequence[str]] = None) -> list[str]:
+    """``turned_back_for``: why each save before this answer was turned back; None: not known."""
     rests = "rather not say" if a.rests_on is None else ", ".join(a.rests_on) or "nothing I can point to"
     return [f"{a.day} number {a.n}: {a.act_name}", f"  worth doing: {GRADE_WORDS[a.worth]}" + (f". {a.why}" if a.why else ""),
             f"  what changed: {a.changed if a.changed is not None else 'rather not say'}", f"  rests on: {rests}",
             f"  what you would do differently: {a.differently if a.differently is not None else 'rather not say'}",
             f"  looked up before saving: {'not known' if a.lookups is None else a.lookups}; a mark of code came up: "
-            f"{TOUCHED_WORDS[a.touched_marks]}; saves refused first: {'not known' if a.refused_saves is None else a.refused_saves}",
+            f"{TOUCHED_WORDS[a.touched_marks]}; saves turned back first: {turned_back_words(turned_back_for)}",
             *([f"  read what you answered the first time before saving: {KNOWN_WORDS[a.read_earlier or 'cannot_tell']}"] if a.recheck_of else []),
             f"  act {a.act_id}, answer {a.answer_id}"]
+
+
+def turned_back_words(why: Optional[Sequence[str]]) -> str:
+    if why is None:
+        return "not known"
+    return f"{len(why)}" + (" (" + ", ".join(f"{TURNED_BACK_WORDS[k]} {n}" for k, n in Counter(why).items()) + ")" if why else "")
 
 
 def pair_lines(before: LookedBackV1, after: LookedBackV1) -> list[str]:

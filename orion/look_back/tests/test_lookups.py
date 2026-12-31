@@ -48,44 +48,34 @@ def test_lookups_are_counted_and_the_save_itself_is_not(tmp_path):
 
 def test_a_save_that_was_refused_and_tried_again_is_no_lookup(tmp_path):
     turn(tmp_path, (SAVE, "look-back: WHY: is empty. Nothing saved."), ("cd /repo && " + SAVE, None))
-    assert of(tmp_path) == Lookups(0, "no", refused=1)
+    assert of(tmp_path) == Lookups(0, "no")
 
 
 NO = "look-back: WHY: is 876 characters; at most 800. Nothing saved."
-GOT = "look-back 1 saved lb:2027-03-20:1:0123456789"
+TWO = SAVE + "\n" + core.save_command(2)
 
 
-def test_refused_saves_are_counted_over_restarts_and_only_for_this_number(tmp_path):
-    turn(tmp_path, (SAVE, NO), generation=0, last=1)
-    turn(tmp_path, (core.save_command(2), NO), (SAVE + "\nls", NO + "\na file"), (SAVE, GOT), (SAVE, None), generation=1)
-    assert of(tmp_path).refused == 2 and NOT_KNOWN.refused is None
+@pytest.mark.parametrize("running,lookups_seen,marks", [
+    (TWO, 1, "no"), (core.save_command(2) + "\n" + SAVE, 1, "no"), ("cd /repo && " + TWO, 1, "no"),        # two answers in one command
+    (SAVE + "\necho done", 1, "no"), (SAVE.replace("write 1", 'write "1"'), 1, "no"),
+    (SAVE.replace("<<'EOF'", "<<'EOF' && cat page"), 1, "no"), (SAVE.replace("python ", "python3.11 "), 1, "no"),
+    ("cat page\n" + SAVE, 2, "cannot_tell")])                      # that page is not in the record yet, and it was read before the save
+def test_a_save_is_found_whatever_else_its_command_does(tmp_path, running, lookups_seen, marks):
+    turn(tmp_path, ("ls /x", "a file"), (running, None))
+    assert of(tmp_path) == Lookups(lookups_seen, marks)
 
 
-def test_an_earlier_try_with_no_result_row_makes_the_count_not_known(tmp_path):
-    turn(tmp_path, (SAVE, NO), (SAVE, None), generation=0, last=1)             # cut in its second try
-    turn(tmp_path, (SAVE, None), generation=1)
-    assert of(tmp_path) == Lookups(0, "no", refused=None)
-    turn(tmp_path / "b", (SAVE, None), (SAVE, NO), (SAVE, None))
-    assert of(tmp_path / "b").refused is None
+def test_two_saves_in_one_finished_command_are_no_lookup_and_a_page_read_with_them_is_one(tmp_path):
+    turn(tmp_path, (TWO, NO), (SAVE + "\ncat page", NO + "\nwords"), (SAVE, None))
+    assert of(tmp_path) == Lookups(1, "no")
 
 
-@pytest.mark.parametrize("command,result,failed,refused", [
-    ("grep -rn 'python -P -m orion.dig look-back write 1' /x", "a file", False, 0),
-    ("echo \"python -P -m orion.dig look-back write 1\"", "x", False, 0),
-    (core.save_command(2).replace("WHY: your words", "WHY: I ran\npython -P -m orion.dig look-back write 1"), NO, True, 0),
-    (SAVE + "\n" + SAVE, NO + "\n" + NO, True, 2),
-    (SAVE + "\n" + SAVE, NO + "\n" + GOT, False, 1),
-    (SAVE.replace("write 1", 'write "1"'), NO, True, 1),
-    (SAVE, "This command is not allowed here.", True, 1),                                       # a guard, before dig ran
-    # The answer may be saved: not known, never a guess.
-    (SAVE.replace("<<'EOF'", "<<'EOF' >/dev/null"), "", False, None), (SAVE, "Command running in background with ID: b1", False, None),
-    (SAVE, "Command timed out after 2m 0s", True, None), (SAVE, "<persisted-output> Output too large", False, None)])
-def test_only_a_try_that_was_refused_counts_and_an_unclear_end_is_not_known(tmp_path, command, result, failed, refused):
-    turn(tmp_path, (command, result), (SAVE, None))
-    if failed:
-        path = tmp_path / "projects" / "-app" / f"{session_id_for(KEY, 0)}.jsonl"
-        path.write_text(path.read_text().replace('"type": "tool_result"', '"type": "tool_result", "is_error": true'))
-    assert of(tmp_path).refused == refused
+@pytest.mark.parametrize("running", [
+    "grep -rn 'python -P -m orion.dig look-back write 1' /x", "echo \"python -P -m orion.dig look-back write 1\"", core.save_command(2),
+    core.save_command(2).replace("WHY: your words", "WHY: I ran\npython -P -m orion.dig look-back write 1")])
+def test_a_command_that_only_names_the_save_is_not_the_save(tmp_path, running):
+    turn(tmp_path, (running, None))
+    assert of(tmp_path) == NOT_KNOWN
 
 
 @pytest.mark.parametrize("command,result,marks", [

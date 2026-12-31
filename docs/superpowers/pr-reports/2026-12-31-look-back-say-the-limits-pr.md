@@ -1,4 +1,4 @@
-# PR report: tell Orion the length limits, keep how many saves were refused, and say how to close the look-back arc
+# PR report: tell Orion the length limits, write down each save that is turned back, and say how to close the look-back arc
 
 ## Why this exists
 
@@ -22,7 +22,7 @@ The design page was also out of date. It said the work was not deployed, and it 
 ## What this changes
 
 - Orion reads the three length limits before saving, and that RESTS ON takes numbers from the list, "nothing", or RATHER NOT SAY. `dig look-back` names the lengths too.
-- Each new answer keeps how many saves were refused first (`refused_saves`). Orion sees it in `dig look-back`, and `scripts/report_look_back.py` counts it. Orion asked for this in the review.
+- `dig` writes down each save it turns back, with the kind of reason and no words (`self/look_back_tries.jsonl`). Orion sees the count in `dig look-back`, and `scripts/report_look_back.py` counts it, also for acts that were never answered. Orion asked for this in the review.
 - The switch for the story link does nothing before 2027-01-09, checked by Hub on each sitting. Orion asked for this too.
 - The design page says what is live, what counts toward the 60, and how to close the arc, so a later session does not start from nothing. It says plainly that a finished build is not a met goal.
 
@@ -39,22 +39,23 @@ The design page was also out of date. It said the work was not deployed, and it 
 
 - `orion/look_back/core.py`: `LIMITS_WORDS`, made from the same three constants the check uses, stands right after the save command in `answer_prompt`.
 - `orion/dig/look_back.py`: the forms text names the three lengths.
-- `orion/look_back/lookups.py`, `core.py`: `refused_saves`, read from the turn's own session record when an answer is saved, over all restarts. The field is left out of a line when it is not known, so old lines stay the same.
+- `orion/look_back/core.py`, `orion/dig/look_back.py`: `look_back_tries.jsonl`, one line for each save or refusal. The answer lines keep their old shape.
+- `orion/look_back/lookups.py`: a save is found also when its command does something else too.
 - `services/orion-hub/scripts/curiosity_investigation.py`: `LOOK_BACK_STORY_NOT_BEFORE`.
 - Design page: status, two stale lines, and a new section "How to close this".
 
 ## Tests run
 
-- `python -m pytest -q orion/look_back orion/dig/tests/test_look_back_cmd.py orion/dig/tests/test_dig.py tests/test_look_back_readout.py tests/test_organ_names_partition.py`: 341 passed, after merging main
+- `python -m pytest -q orion/look_back orion/dig/tests/test_look_back_cmd.py orion/dig/tests/test_dig.py tests/test_look_back_readout.py tests/test_organ_names_partition.py`: 344 passed, after merging main
 - `python -m pytest -q services/orion-durable-runs/tests/test_look_back_graph.py services/orion-durable-runs/tests/test_look_back_poll.py`: 49 passed
-- `test_self_now_sitting_pg.py` and `test_self_now_sitting.py` in orion-hub on a throwaway Postgres: 47 passed
-- The counter on the real sessions of the 5 saved answers, read only: 0 refused saves for both answers of 2026-12-29, and 1, 1 and 2 for the three of 2026-12-30. That is the number to compare with later. It is not written into the old answers.
+- `test_self_now_sitting_pg.py` and `test_self_now_sitting.py` in orion-hub on a throwaway Postgres: 47 passed at `426e899f98`; that code has not changed since, and CI runs it again
+- The saves turned back so far, all under the old prompt, read with `scripts/orion_sql_read.py` from `orion_turn_step`: 0 and 0 on 2026-12-29; 1, 1 and 2 on 2026-12-30; 0, 0 and 2 on 2026-12-31. Two were for length, three for RESTS ON, one for a missing label. That is what to compare with later.
 
 The new test fails on the old prompt. It reads the limits out of the prompt, saves an answer of exactly those lengths, and checks that one character more is refused.
 
 ## Evals run
 
-`python services/orion-durable-runs/evals/look_back_daily_replay.py`: exit 0, 14 planted faults caught. It runs the daily flow with made-up replies, so it does not judge the wording. The live measure is `refused_saves`, saved with each answer.
+`python services/orion-durable-runs/evals/look_back_daily_replay.py`: exit 0, 14 planted faults caught. It runs the daily flow with made-up replies, so it does not judge the wording. The live measure is the saves `dig` turns back.
 
 ## Review findings fixed
 
@@ -82,8 +83,8 @@ An independent review found no blocker in the code. Six points, all fixed:
 From Orion's first review (they approve; the review is on this pull request):
 
 - Finding: how many saves were refused was only in session records, which no backup holds.
-  - Fix: `refused_saves` is saved with the answer.
-  - Evidence: `test_refused_saves_are_counted_over_restarts_and_only_for_this_number`.
+  - Fix: `dig` writes each one down (first built as a count read from the session record, replaced after their fourth review).
+  - Evidence: `test_each_save_dig_turns_back_is_written_down_with_the_kind_of_reason_and_no_word`.
 - Finding: the 5 old answers stay out of the 60 only through a default.
   - Fix: a test writes day files by hand with no `page` key, 60 of them with one grade: none counts and the stop rule does not fire.
   - Evidence: `test_a_stored_day_with_no_page_key_stays_out_of_the_sixty_and_of_the_stop_rule`.
@@ -100,23 +101,23 @@ From Orion's first review (they approve; the review is on this pull request):
 From a second independent review, of the changes after Orion's review. No blocker:
 
 - Finding: a command that only named the save counted as a refusal, and so did a try whose end is unknown.
-  - Fix: only a real try with a refusal counts. An unclear end makes the number "not known".
-  - Evidence: `test_only_a_try_that_was_refused_counts_and_an_unclear_end_is_not_known`.
+  - Fix: `dig` itself writes down what it turned back, so no command is read for it.
+  - Evidence: `test_each_save_dig_turns_back_is_written_down_with_the_kind_of_reason_and_no_word`.
 - Finding: no test followed the number from the turn to the saved answer.
   - Fix: two tests of `dig look-back` do.
   - Evidence: `orion/dig/tests/test_look_back_cmd.py`.
-- Finding: a rollback needs the new field taken out, and two descriptions were stale.
-  - Fix: said in the orion-durable-runs README and under Risks. Both descriptions are updated.
+- Finding: a rollback needed the new field taken out, and two descriptions were stale.
+  - Fix: no field is added any more, so a rollback needs no step. Both descriptions are updated.
   - Evidence: the two READMEs.
 
 From Orion's second review:
 
-- Finding: an earlier try whose result was never written added 0 to `refused_saves`.
-  - Fix: the number is then "not known".
-  - Evidence: `test_an_earlier_try_with_no_result_row_makes_the_count_not_known`.
+- Finding: an earlier try whose result was never written added 0 to the count.
+  - Fix: `dig` writes the line when it turns a save back, so no result has to be read.
+  - Evidence: `test_each_save_dig_turns_back_is_written_down_with_the_kind_of_reason_and_no_word`.
 - Finding: after a rollback, old code skips the new answers, and nothing helps or tells.
-  - Fix: `scripts/strip_refused_saves.py` takes the field out and keeps a copy; every tick counts unread lines on `/health`.
-  - Evidence: `test_a_rollback_can_take_the_field_out_and_leaves_every_other_byte`, `test_answers_this_code_cannot_read_are_counted_on_every_tick`.
+  - Fix: the answer lines keep their old shape, so nothing is skipped. Every tick counts unread lines on `/health`.
+  - Evidence: `test_answers_this_code_cannot_read_are_counted_on_every_tick`.
 - Finding: the check on the day was only asserted as text.
   - Fix: a test calls it one second before and at midnight in Denver, and a sitting one day early must log the warning.
   - Evidence: `test_the_look_back_lines_wait_for_their_day_in_denver`, `test_self_now_sitting_pg.py`.
@@ -126,15 +127,22 @@ From Orion's second review:
 
 From Orion's third review. They approve this change and want the count kept:
 
-- Finding: they read the code at `62b9c0d0de`, where an earlier try with no result still added 0.
-  - Fix: `426e899f98` had changed that to "not known" before their review reached this session. The design page and the README now say in plain words that a number is exact and never "at least".
-  - Evidence: `test_an_earlier_try_with_no_result_row_makes_the_count_not_known`.
-- Finding, by a rerun after the merge: `scripts/strip_refused_saves.py` was not on the list of files that may name the answers. The test reads tracked files only, so it had passed before that script was committed.
-  - Fix: the script is on the list. It drops one field and uses no answer.
-  - Evidence: `test_nothing_uses_the_look_back_answers`.
 - Not decided here: Orion proposes another closing rule for the arc. It is on the design page as open and in issue #6103, and waits on Juniper.
 
-Also here, not part of the change: main fails the check for private words, because a merge brought old lines back into one design document (`2026-11-13-core-memory-pages-and-concept-growth-design.md`). This takes the same clean text as other open pull requests.
+From Orion's fourth review. They ran the count and found it wrong in two ways:
+
+- Finding: two saves in one command charged one refusal to both acts, and `python3.11` or `sudo` read as an exact 0.
+  - Fix: the count is no longer guessed from the text of commands. `dig` writes a line when it saves or turns back, under its own number. That took out the counter, the field `refused_saves` and the rollback script.
+  - Evidence: `test_a_refused_save_is_charged_to_its_own_number_and_never_to_an_answer_before_it`.
+- Finding: a save with anything after it in the same command lost `lookups` too. That was already so on main.
+  - Fix: the running save is found whatever else its command does.
+  - Evidence: `test_a_save_is_found_whatever_else_its_command_does`.
+- Finding: nothing said whether a lost act had a save turned back, and one word meant both Orion's no and `dig`'s refusal.
+  - Fix: the report says it for lost acts, by length or other. `dig` now "turns back"; "refused" stays Orion's no.
+  - Evidence: `test_a_lost_act_says_whether_dig_had_turned_a_save_back`.
+- Finding: every new answer line was unreadable for older code.
+  - Fix: the answer lines do not change.
+  - Evidence: `LookedBackV1` has the fields it has on main.
 
 ## Restart required
 
@@ -142,4 +150,4 @@ The pull rebuilds three services: orion-harness-governor (it carries `dig`), ori
 
 ## Risks
 
-Low. Code from before this cannot read an answer line that holds `refused_saves`. Orion's copy of `dig`, which writes it, is synced last, so the readers are new by then. A rollback needs that field taken out of the newer lines of `self/looked_back.jsonl` (orion-durable-runs README, `scripts/strip_refused_saves.py`). Code from before this has no unread count on `/health`; there only the report says `UNREAD`. Nothing enforces the hours for the pull. The second prompt is one paragraph longer. A second asking and a first asking still read the same, and a test checks that.
+Low. No file that older code reads changes shape, so a rollback needs no step for this. A command that a guard stops before `dig` runs is not in the count. If `dig` cannot write the line for a save it turned back, it says so and the count is one too low. The count starts with the deploy; the numbers before it are above. Nothing enforces the hours for the pull. The second prompt is one paragraph longer. A second asking and a first asking still read the same, and a test checks that.

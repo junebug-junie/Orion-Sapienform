@@ -84,9 +84,11 @@ def ends_report(graded: list[core.LookedBackV1], days: list[core.LookBackDayV1])
     return [f"  taken on, and the page shows {k}: {_counts(g)}" for k, g in on.items()]
 
 
-def fates(days: list[core.LookBackDayV1], graded: set[tuple[str, int]], declined: set[tuple[str, int]], now: datetime) -> dict[str, Counter]:
+def fates(days: list[core.LookBackDayV1], graded: set[tuple[str, int]], declined: set[tuple[str, int]], now: datetime,
+          turned_back: dict[tuple[str, int], list[str]]) -> dict[str, Counter]:
     """family -> what became of its drawn acts. "lost": its day is over with no answer from before the marks came back, because a turn
-    failed or came late. "open": its day is not over yet."""
+    failed or came late; "lost_too_long", "lost_turned_back" and "lost_no_save": dig had turned a save back for its length, or only for something
+    else, or no refused save is on record. "open": its day is not over yet."""
     out: dict[str, Counter] = {f: Counter() for f in core.FAMILY_WORDS}
     for d in days:
         for i in d.items:
@@ -94,13 +96,18 @@ def fates(days: list[core.LookBackDayV1], graded: set[tuple[str, int]], declined
                 key = (d.day, i.n)
                 over = i.marks_back is not None or datetime.fromisoformat(d.cover_until) <= now
                 out[i.family]["drawn"] += 1
-                out[i.family]["graded" if key in graded else "declined" if key in declined else "lost" if over else "open"] += 1
+                fate = "graded" if key in graded else "declined" if key in declined else "lost" if over else "open"
+                out[i.family][fate] += 1
+                if fate == "lost":
+                    why = turned_back.get(key)
+                    out[i.family]["lost_too_long" if why and "too_long" in why else "lost_turned_back" if why else "lost_no_save"] += 1
     return out
 
 
 def report(self_dir: Path, now: datetime | None = None) -> list[str]:
     every, (newest, bad) = core.load_days(self_dir), core.load_answers(self_dir)
     answers, later = core.load_counted(self_dir)      # each act's last answer from before its old marks came back
+    before_answer, tried, bad_tries = core.turned_back(self_dir)
     older = core.on_older_pages(every)
     days = [d.model_copy(update={"items": kept}) for d in every if (kept := [i for i in d.items if (d.day, i.n) not in older])]
     counted = [a for a in answers if a.counts and (a.day, a.n) not in older]
@@ -112,17 +119,22 @@ def report(self_dir: Path, now: datetime | None = None) -> list[str]:
     said += [(family, "declined") for family in refused.values()]
     graded = [a for a in counted if a.worth != "declined"]
     fate = fates(days, {(a.day, a.n) for a in graded}, refused.keys() | {(a.day, a.n) for a in counted if a.worth == "declined"},
-                 now or datetime.now(timezone.utc))
+                 now or datetime.now(timezone.utc), tried)
     total = sum(fate.values(), Counter())
     out = [f"random acts with a grade: {len(graded)} of {ENOUGH}. The {ENOUGH} and the {SAME_GRADE_LIMIT:.0%} rest only on these",
            f"declined, counted apart: {len(said) - len(graded)}",
            f"drawn on {len(days)} days: {total['drawn']}; lost to a failed or late turn, and not asked again: {total['lost']}; still open today: {total['open']}"]
     out += [f"  {f}: drawn {c['drawn']}, graded {c['graded']}, declined {c['declined']}, lost {c['lost']}" + (f", still open {c['open']}" if c["open"] else "")
             for f, c in fate.items() if c["drawn"]]
+    if total["lost"]:
+        out.append(f"  of the lost, dig had turned a save back for its length: {total['lost_too_long']}, only for something else: {total['lost_turned_back']}, "
+                   f"none on record: {total['lost_no_save']}")
     out.append(f"given on the first pages, which often listed nothing although records existed: {len(before)} ({_counts(before)}). Kept, and in no count here")
     out.append(f"answers changed or added after the old marks came back: {later} (the counts use the answer from before)")
     if bad:
         out.append(f"UNREAD: {bad} line(s) of the answers file could not be read")
+    if bad_tries:
+        out.append(f"UNREAD: {bad_tries} line(s) of the file of tries could not be read")
     if not graded:
         return out + ["not enough yet"]
     grades = Counter(a.worth for a in graded)
@@ -133,9 +145,9 @@ def report(self_dir: Path, now: datetime | None = None) -> list[str]:
     looked = {"none": lambda a: a.lookups == 0, "one or more": lambda a: bool(a.lookups), "not known": lambda a: a.lookups is None}
     out += [f"  looked up before saving, {k}: {_counts(a.worth for a in graded if f(a))}" for k, f in looked.items()]
     out += marks_report(graded)
-    tries = [a.refused_saves for a in graded if a.refused_saves is not None]
-    out.append(f"saves refused before the answer went through: {sum(tries)}, on {sum(t > 0 for t in tries)} of {len(tries)} answers"
-               + (f"; not known for {len(graded) - len(tries)}" if len(tries) < len(graded) else ""))
+    tries = [before_answer[a.answer_id] for a in graded if a.answer_id in before_answer]
+    out.append(f"saves dig turned back before the answer went through: {core.turned_back_words([w for t in tries for w in t])}, on "
+               f"{sum(map(bool, tries))} of {len(tries)} answers" + (f"; not known for {len(graded) - len(tries)}" if len(tries) < len(graded) else ""))
     out += ends_report(graded, days)
     both = [a for a in graded if a.first_worth is not None]
     out.append(f"saved grade differs from the first one, before anything could be looked up: {sum(a.first_worth != a.worth for a in both)} of {len(both)}"

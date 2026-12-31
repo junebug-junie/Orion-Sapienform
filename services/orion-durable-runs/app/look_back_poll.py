@@ -133,7 +133,7 @@ class LookBackTicker:
         except (OSError, ValueError) as exc:
             logger.warning("look_back_answers_not_looked_at %s", type(exc).__name__)
         if out.unread_answers:
-            logger.warning("look_back_answers_unread lines=%d: written by newer code? See scripts/strip_refused_saves.py", out.unread_answers)
+            logger.warning("look_back_answers_unread lines=%d: were they written by newer code?", out.unread_answers)
         inside = lo <= now < hi
         if not inside and not ignore_window:
             out.decision = "outside_window"

@@ -280,18 +280,16 @@ def fetch_exchange_rows(stored_ids: Iterable[str], *, max_turns: int, exclude_co
     ids = sorted({str(i) for i in stored_ids if str(i or "").strip()})
     if not uri or not ids or max_turns <= 0:
         return []
-    from sqlalchemy import create_engine, text
+    from scripts.pg_engine import module_engine
+    from sqlalchemy import text
 
-    engine = create_engine(uri, pool_pre_ping=True)
-    try:
-        with engine.connect() as conn:
-            rows = conn.execute(text(
-                "SELECT prompt, response, created_at, speaker, correlation_id FROM chat_history_log WHERE speaker = ANY(:ids) "
-                "AND coalesce(client_meta->>'unsolicited', '') <> 'true' AND coalesce(client_meta->>'room_claude', '') = '' "
-                "AND (:exclude_corr = '' OR coalesce(correlation_id, '') <> :exclude_corr) ORDER BY created_at DESC LIMIT :lim"
-            ), {"ids": ids, "exclude_corr": str(exclude_correlation_id or ""), "lim": int(max_turns)}).mappings().all()
-    finally:
-        engine.dispose()
+    # One cached pool for this reader (scripts.pg_engine), never one per turn.
+    with module_engine(__name__ + ".exchanges", uri).connect() as conn:
+        rows = conn.execute(text(
+            "SELECT prompt, response, created_at, speaker, correlation_id FROM chat_history_log WHERE speaker = ANY(:ids) "
+            "AND coalesce(client_meta->>'unsolicited', '') <> 'true' AND coalesce(client_meta->>'room_claude', '') = '' "
+            "AND (:exclude_corr = '' OR coalesce(correlation_id, '') <> :exclude_corr) ORDER BY created_at DESC LIMIT :lim"
+        ), {"ids": ids, "exclude_corr": str(exclude_correlation_id or ""), "lim": int(max_turns)}).mappings().all()
     return [dict(r) for r in reversed(list(rows)) if not _is_error_shaped(str(r["response"] or ""))]
 
 

@@ -1480,7 +1480,7 @@ async def _execute_unified_turn_body(
     cfg = settings or hub_settings
     payload = dict(payload or {})
     fenced_for = turn_listener(listener, utterance_origin=utterance_origin, door=door,
-                               fence_on=bool(getattr(cfg, "HUB_LISTENER_FENCE_ENABLED", False)))
+                               fence_on=getattr(cfg, "HUB_LISTENER_FENCE_ENABLED", False) is True)
     fence: Fence | None = None
     if fenced_for is not None:
         fence = Fence(fenced_for, "hub", correlation_id)

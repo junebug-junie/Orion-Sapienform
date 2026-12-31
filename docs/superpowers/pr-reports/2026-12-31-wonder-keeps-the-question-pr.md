@@ -24,7 +24,7 @@ Orion wonders is a place where Orion can think about hard questions, take a posi
 - A sitting opens with what has been going on in Orion lately: up to two wants of theirs, and up to two lines of what other parts of them lived.
 - A position is read when Orion says beside the label which one it is, as in "HOLD (this is a KEEP, sharpened): ...". On 2026-12-31 the first closing sitting ended as failed over that, and Orion's position was not kept.
 - A sitting gets a second try when the seat came late. It was given curiosity's limit of 2 hours 27 minutes for one attempt, so no retry fitted after 3.5 hours of waiting. It is now one hour.
-- Remembering works with a whole sentence. One word that is in no memory made the search find nothing: 4 of 4 asks in that sitting.
+- Remembering can work with a whole sentence. One word that is in no memory made the search find nothing: 4 of 4 asks in that sitting. Now three shared words are enough. It is still weak: of four long asks tried on the live memories, two found one, and those two fit only loosely.
 - Juniper can ask for a question on the wonder page. Orion can ask for one with `dig wonder ask`, or pass on one she asked for in chat. The next opening sitting offers it first, once, and says who asked. Orion can still pick another, or none.
 
 ## What this does not do

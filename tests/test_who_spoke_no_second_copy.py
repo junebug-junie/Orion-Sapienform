@@ -20,6 +20,8 @@ SHARED = re.compile(r"\b(chat_asker|speaker_is_juniper|words_are_junipers|junipe
 ANY_SPEAKER = {
     "orion/prime/agenda_view.py": "shows the turn as 'chat: ...', with no name",
     "orion/substrate/causal_geometry_channels.py": "counts messages reaching Orion, whoever sent them",
+    "orion/dig/someone.py": "looks up whose words one named row is; what follows asks orion/someone/joins.py, which uses the rule",
+    "orion/someone/someone.py": "the words of whoever a person id stands for, read by the stored speaker",
     "orion/understanding/sql.py": "asks the timeline's own speaker, which orion/temporal_self/sources.py sets by the rule",
     "services/orion-durable-runs/app/experience_graph.py": "the turn Orion is in now, whoever speaks",
     "services/orion-graphiti-adapter/scripts/graphiti_trial2_inputs.py": "one-off trial input, over old rows",

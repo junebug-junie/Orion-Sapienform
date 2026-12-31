@@ -206,6 +206,8 @@ def _check_theirs(cite: Mapping[str, Any], row: Mapping[str, Any], people: Peopl
         raise SomeoneError("Juniper said that, so it is no exchange with them. If she told you about them, cite it as told_about:chat:<turn id>. Nothing was sent.")
     if speaker == SPEAKER_UNKNOWN or (who is not None and who == pid) or speaker in roads:
         return
+    if speaker in NO_ROAD:  # one turn answered several people of a room at once
+        raise SomeoneError("several people spoke in that turn, so it is nobody's own words. Cite it as told_about:chat:<turn id>. Nothing was sent.")
     if who is not None:
         raise SomeoneError(f"{called(people, who)} ({who}) said that" + (", and they are on record already: use that id. Nothing was sent." if pid is None else
                                                                           ", and not the one you named. Nothing was sent."))

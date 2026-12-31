@@ -110,6 +110,20 @@ def test_no_line_after_an_exchange_with_juniper_or_orion(speaker):
     assert so.after_exchange([row(1, T, s=speaker)], PEOPLE, {}, [], T + H) is None
 
 
+def test_a_turn_that_answered_several_people_is_nobodys_exchange():
+    """A CallSyne room can be answered in one turn, stored with the speaker "several". One of them alone is somebody, by the account's id."""
+    assert so.after_exchange([row(1, T, s="several")], PEOPLE, {}, [], T + H) is None
+    assert so.after_exchange([row(1, T, s="several"), row(2, T + M, s="callsyne:42")], PEOPLE, {}, [], T + H).speaker == "callsyne:42"
+    from orion.dig.someone import SomeoneError, _check_theirs
+    from orion.schemas.orion_someone import HANDLE_RE
+
+    with pytest.raises(SomeoneError, match="told_about:chat:"):
+        _check_theirs({"kind": "exchange"}, {"speaker": "several"}, PEOPLE, None, [])
+    with pytest.raises(SomeoneError, match="add --handle callsyne:42"):
+        _check_theirs({"kind": "exchange"}, {"speaker": "callsyne:42"}, PEOPLE, None, [])
+    assert HANDLE_RE.fullmatch("callsyne:42")
+
+
 def test_the_line_after_an_exchange_names_no_reason_and_skips_what_was_cited():
     rows = [row(1, T, s="reddit:ada"), row(2, T + M, s="reddit:ada")]
     o = so.after_exchange(rows, PEOPLE, {}, [], T + H)

@@ -26,7 +26,8 @@ from typing import Any, Optional
 from orion.person_model.resolve import People
 from orion.someone.sightings import Sighting, all_wrong
 from orion.someone.someone import EXCHANGE_GAP, Asked, Exchange, Someone, as_time, cite_words, exchanges
-from orion.schemas.orion_someone import LOOK_AGAIN, OrionSomeoneEventV1
+from orion.schemas.orion_someone import LOOK_AGAIN, NO_ROAD, OrionSomeoneEventV1
+from orion.schemas.said import SPEAKER_UNKNOWN
 
 FAMILY = "someone.offer"
 PRODUCER = "orion-durable-runs.someone"
@@ -205,6 +206,8 @@ def after_exchange(rows: Iterable[Mapping[str, Any]], people: People, known: Map
     had = {o["cause_ref"] for o in offers} | {c["ref"] for s in known.values() for e in s.events for c in e.get("cites") or ()}
     by: dict[tuple[Optional[str], str], list] = {}
     for r in rows:
+        if r["s"] in NO_ROAD and r["s"] != SPEAKER_UNKNOWN:  # "several" is no one somebody, and dig opens nobody from it
+            continue
         pid = people.who(r["s"])
         if pid is None or people.role(pid) not in ("interlocutor", "self"):
             by.setdefault((pid, "" if pid else r["s"]), []).append(r)

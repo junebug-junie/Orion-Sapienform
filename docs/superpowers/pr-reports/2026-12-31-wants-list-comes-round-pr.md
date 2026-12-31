@@ -80,7 +80,7 @@ None.
 orion/prime, orion/wants, orion/privacy, role and values tests: 1845 passed (before the review fixes)
 services/orion-mind/tests: 1107 passed (before the review fixes, which do not touch orion-mind)
 orion/dig/tests, orion/temporal_self/tests: 1829 passed, 4 skipped
-After Orion's second round: want menu, want life and whole life on real Postgres: PASSN passed
+After Orion's second round: want menu, want life and whole life on real Postgres: 41 passed; grant, rules, privacy and frame tests: 1774 passed
 ```
 
 The whole orion-durable-runs suite: 2818 passed, 3 skipped (begun before the review fixes). CI passed on the commit before Orion's third answer.

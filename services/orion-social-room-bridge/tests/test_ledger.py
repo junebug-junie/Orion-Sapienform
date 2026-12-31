@@ -114,3 +114,22 @@ def test_an_answered_message_sent_again_before_the_rebuild_is_not_owed() -> None
     taken = ledger.take("callsyne:world:t1")
     assert taken.ids == ["m3"]                                                     # only the one that is really new
     assert [line.message_id for line in taken.history] == ["m1", "o1", "m2"]       # each once, where it was first said
+
+
+def test_a_message_still_being_taken_in_during_the_rebuild_is_not_owed_twice_nor_shown_twice() -> None:
+    ledger = Ledger()
+    done, new = _message("m1", text="text m1"), _message("m2", text="text m2")
+    assert ledger.first_sight(done, now=1.0) and ledger.first_sight(new, now=1.0)
+    ledger.restore([_row("inbound", "m1", minute=1), _row("outbound", "o1", minute=2, delivery_ok=True, answers=["m1"]),
+                    _row("inbound", "m2", minute=3)], now=2.0)
+    ledger.add_inbound(done, now=3.0, owed=True)
+    ledger.add_inbound(new, now=3.0, owed=True)
+    taken = ledger.take("callsyne:world:t1")
+    assert taken.ids == ["m2"] and [line.message_id for line in taken.history] == ["m1", "o1"]
+
+
+def test_a_row_that_cannot_be_read_stops_neither_the_rebuild_nor_the_live_lines() -> None:
+    ledger = Ledger()
+    ledger.add_inbound(_message("m9", text="live"), now=1.0, owed=True)
+    assert ledger.restore([_row("inbound", "m1", minute=1, sender_kind="toaster"), _row("inbound", "m2", minute=2)], now=2.0) == 1
+    assert ledger.take("callsyne:world:t1").ids == ["m9", "m2"]

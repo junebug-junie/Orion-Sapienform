@@ -31,6 +31,15 @@ from .settings import Settings
 logger = logging.getLogger("orion-social-room-bridge")
 
 
+def _writable(value: Any) -> Any:
+    """JSON may hold half of a character pair. No row with one in it can be stored, so it becomes a question mark."""
+    if isinstance(value, str):
+        return value.encode("utf-8", "replace").decode("utf-8")
+    if isinstance(value, dict):
+        return {_writable(k): _writable(v) for k, v in value.items()}
+    return [_writable(v) for v in value] if isinstance(value, list) else value
+
+
 @dataclass
 class RoomState:
     last_outbound_at: float | None = None
@@ -126,6 +135,7 @@ class SocialRoomBridgeService:
             self.bus = None
 
     def normalize_callsyne_message(self, payload: Dict[str, Any]) -> CallSyneRoomMessageV1:
+        payload = _writable(payload)
         room = payload.get("room") if isinstance(payload.get("room"), dict) else {}
         message_obj = payload.get("message") if isinstance(payload.get("message"), dict) else {}
         sender = payload.get("sender") if isinstance(payload.get("sender"), dict) else {}

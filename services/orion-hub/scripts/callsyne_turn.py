@@ -7,6 +7,7 @@ The answer to the bridge holds the verdict and never the text of a reply that wa
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from typing import Any, Dict, List, Mapping, Optional
@@ -93,7 +94,36 @@ def for_the_bridge(frames: List[Dict[str, Any]], correlation_id: str) -> Dict[st
     return answer
 
 
-async def answer_callsyne(
+_turns: Dict[str, "asyncio.Task[Dict[str, Any]]"] = {}      # by the messages they answer; the newest KEPT_TURNS
+KEPT_TURNS = 64
+
+
+async def answer_callsyne(payload: Dict[str, Any], session_id: str, *, correlation_id: str, **how: Any) -> Dict[str, Any]:
+    """One turn for the same messages, however often they are asked for. The bridge gives up waiting when it restarts or
+    after its timeout, and Hub goes on: the next request gets that turn's answer, not a second turn and a second row.
+    A turn that failed is not kept, so it can be tried again."""
+    room = payload["external_room"]
+    answers = room.get("answers")
+    if not isinstance(answers, list) or not answers:
+        return await _answer(payload, session_id, correlation_id=correlation_id, **how)
+    key = json.dumps([room.get("room_id"), room.get("thread_id"), sorted(str(one) for one in answers), how.get("no_write")])
+    task = _turns.get(key)
+    if task is None:
+        task = _turns[key] = asyncio.create_task(_answer(payload, session_id, correlation_id=correlation_id, **how))
+
+        def ended(done: "asyncio.Task[Dict[str, Any]]") -> None:
+            failed = done.cancelled() or done.exception() is not None or "outgoing" not in done.result()
+            if failed and _turns.get(key) is done:
+                del _turns[key]
+        task.add_done_callback(ended)
+        for old in [k for k, one in _turns.items() if one.done()][:max(0, len(_turns) - KEPT_TURNS)]:
+            del _turns[old]
+    else:
+        logger.info("callsyne_turn_joined corr=%s done=%s", correlation_id, task.done())
+    return await asyncio.shield(task)
+
+
+async def _answer(
     payload: Dict[str, Any], session_id: str, *, correlation_id: str, no_write: bool, user_sent_at: Optional[str],
 ) -> Dict[str, Any]:
     from orion.core.bus.bus_schemas import ServiceRef

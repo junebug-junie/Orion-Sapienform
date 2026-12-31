@@ -39,9 +39,10 @@ def payload(**over):
 
 
 async def turn(monkeypatch, *, final_text="A lamp is a small promise.", look='{"verdict": "post", "kinds": []}', body=None,
-               disposition="proceed", stance_failed=False, degraded=False, finalize_ran=True):
+               disposition="proceed", stance_failed=False, degraded=False, finalize_ran=True, again=False):
     """The answer to the bridge, and what the turn was given, stored and asked."""
     import scripts.api_routes as api
+    import scripts.callsyne_turn as callsyne_turn
     import scripts.chat_history as chat_history
     import scripts.harness_governor_client as governor
     import scripts.main as hub_main
@@ -51,6 +52,8 @@ async def turn(monkeypatch, *, final_text="A lamp is a small promise.", look='{"
     from orion.schemas.harness_finalize import HarnessRunV1
     from orion.schemas.thought import HubAssociationBundleV1, StanceHarnessSliceV1, ThoughtEventV1
 
+    if not again:
+        callsyne_turn._turns.clear()
     seen = SimpleNamespace(harness=None, stance=None, rows=[], turns=[], claims=AsyncMock(return_value={"text": "claimed"}), route=None)
 
     async def react(self, request, *, correlation_id):
@@ -220,6 +223,7 @@ async def test_the_stance_is_not_told_that_the_rooms_lines_are_junipers(monkeypa
     inputs = dict(seen.stance.stance_inputs)
     assert "not known to be Juniper" in told(inputs) and '"User" is Juniper' not in told(inputs)
     assert '"User" is Juniper)' in told({**inputs, "utterance_origin": "juniper"})
+    assert '"User" is Juniper)' in told({**inputs, "turn_origin": "car_clock"})      # that history is her own chat
 
 
 @pytest.mark.asyncio
@@ -230,3 +234,45 @@ async def test_the_turn_is_labelled_so_that_a_held_draft_is_not_read_as_a_reply(
     assert seen.harness.workflow == seen.stance.turn_workflow == "callsyne"
     sql = next(v for v in vars(dream_day).values() if isinstance(v, dict) and "harness_turn_trace" in v)["harness_turn_trace"]
     assert "WHEN workflow = 'callsyne' THEN 'draft for a CallSyne room, maybe never posted: '" in sql
+
+
+@pytest.mark.asyncio
+async def test_the_same_messages_asked_for_again_get_the_first_turns_answer(monkeypatch):
+    first, _ = await turn(monkeypatch)
+    second, seen = await turn(monkeypatch, final_text="Another reply.", again=True)
+    assert second == first and seen.harness is None and not seen.turns
+    more = payload()
+    more["external_room"] = {**more["external_room"], "answers": ["9", "10"]}
+    third, seen = await turn(monkeypatch, body=more, again=True)
+    assert third["correlation_id"] != first["correlation_id"] and len(seen.turns) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_running_turn_is_joined_and_goes_on_when_the_bridge_leaves(monkeypatch):
+    import asyncio
+
+    import scripts.callsyne_turn as callsyne_turn
+
+    callsyne_turn._turns.clear()
+    gate, started = asyncio.Event(), []
+
+    async def slow(payload, session_id, *, correlation_id, **_how):
+        started.append(correlation_id)
+        await gate.wait()
+        return {"type": "final", "correlation_id": correlation_id, "outgoing": {"verdict": "post", "text": "hi", "reason": ""}}
+
+    monkeypatch.setattr(callsyne_turn, "_answer", slow)
+    left = asyncio.create_task(callsyne_turn.answer_callsyne(payload(), "s", correlation_id="a", no_write=False, user_sent_at=None))
+    await asyncio.sleep(0)
+    left.cancel()
+    again = asyncio.create_task(callsyne_turn.answer_callsyne(payload(), "s", correlation_id="b", no_write=False, user_sent_at=None))
+    await asyncio.sleep(0.01)
+    gate.set()
+    assert (await again)["correlation_id"] == "a" and started == ["a"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_turn_can_be_tried_again(monkeypatch):
+    failed, _ = await turn(monkeypatch, final_text="")
+    answer, seen = await turn(monkeypatch, again=True)
+    assert failed["type"] == "turn_error" and answer["outgoing"]["verdict"] == "post" and len(seen.turns) == 1

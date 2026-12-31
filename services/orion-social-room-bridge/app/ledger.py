@@ -8,12 +8,15 @@ owed for the next turn.
 """
 from __future__ import annotations
 
+import logging
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Deque, Dict, Iterable, List, Literal, Mapping, Optional, Sequence
 
 from orion.schemas.social_bridge import CallSyneRoomMessageV1
+
+logger = logging.getLogger("orion-social-room-bridge")
 
 Lane = Literal["chat", "deep"]
 MAX_ATTEMPTS = 2
@@ -81,6 +84,7 @@ class Ledger:
         self._keep_sec = float(keep_sec)
         self._threads: Dict[str, Thread] = {}
         self._seen: Dict[str, float] = {}
+        self._done: set[str] = set()        # answered or skipped before the last restart
 
     # -- which messages are known ----------------------------------------------------------------
 
@@ -112,9 +116,12 @@ class Ledger:
 
     def add_inbound(self, message: CallSyneRoomMessageV1, *, now: float, owed: bool,
                     extras: Optional[Mapping[str, Any]] = None) -> None:
+        """A message sent again while the ledger was being rebuilt may come here after its own stored row: its line is there
+        already, and it is not owed when it was done with."""
         thread = self._thread(message)
-        thread.lines.append(Line(text=message.text, at=message.created_at, who=_who(message), message_id=message.message_id))
-        if owed:
+        if not message.message_id or all(line.by_orion or line.message_id != message.message_id for line in thread.lines):
+            thread.lines.append(Line(text=message.text, at=message.created_at, who=_who(message), message_id=message.message_id))
+        if owed and self._seen_key(message.platform, message.room_id, message.message_id) not in self._done:
             thread.owed[message.message_id] = Owed(message=message, since=now, extras=dict(extras or {}))
 
     # -- who answers what ------------------------------------------------------------------------
@@ -188,6 +195,8 @@ class Ledger:
             elif row.get("direction") == "outbound" and row.get("delivery_ok"):
                 named = row.get("answers") or [row.get("reply_to_message_id")]
                 done.update(self._seen_key(*room, str(one)) for one in named if one)
+        messages = [(row, message) for row in rows if (message := _message_of(row)) is not None]
+        self._done = done
         stored = {self._seen_key(row.get("platform"), row.get("room_id"), str(row.get("transport_message_id")))
                   for row in rows if row.get("direction") == "inbound"}
         came_since: Dict[str, List[Line]] = {}
@@ -200,17 +209,8 @@ class Ledger:
             came_since[key] = [line for line in thread.lines if of(line.message_id) not in stored]
             thread.lines.clear()
         owed = 0
-        for row in rows:
-            direction = row.get("direction")
-            if direction not in ("inbound", "outbound") or (direction == "outbound" and not row.get("delivery_ok")):
-                continue
-            message = CallSyneRoomMessageV1(
-                platform=row["platform"], room_id=row["room_id"], thread_id=row.get("thread_id") or None,
-                message_id=str(row["transport_message_id"]), sender_id=row["sender_id"], sender_name=row.get("sender_name"),
-                sender_kind=row.get("sender_kind") or "peer_ai", text=row["text"],
-                created_at=str(row.get("transport_ts") or row.get("created_at") or ""),
-                reply_to_message_id=row.get("reply_to_message_id"))
-            if direction == "outbound":
+        for row, message in messages:
+            if row["direction"] == "outbound":
                 self._thread(message).lines.append(
                     Line(text=message.text, at=message.created_at, message_id=message.message_id, by_orion=True))
                 continue
@@ -239,6 +239,22 @@ class Ledger:
             "thread": t.key, "lines": len(t.lines), "owed": len(t.owed), "waiting_since": t.waiting_since,
             "waiting_on": sorted({_who(o.message) for o in t.owed.values()}), "lane": t.claimed_by,
         } for t in sorted(self._threads.values(), key=lambda t: (t.waiting_since is None, t.waiting_since or 0.0, t.key))]
+
+
+def _message_of(row: Mapping[str, Any]) -> Optional[CallSyneRoomMessageV1]:
+    """None for a row that says nothing in a thread, and for one that cannot be read: it must not stop all the others."""
+    if row.get("direction") not in ("inbound", "outbound") or (row["direction"] == "outbound" and not row.get("delivery_ok")):
+        return None
+    try:
+        return CallSyneRoomMessageV1(
+            platform=row["platform"], room_id=row["room_id"], thread_id=row.get("thread_id") or None,
+            message_id=str(row["transport_message_id"]), sender_id=row["sender_id"], sender_name=row.get("sender_name"),
+            sender_kind=row.get("sender_kind") or "peer_ai", text=row["text"],
+            created_at=str(row.get("transport_ts") or row.get("created_at") or ""),
+            reply_to_message_id=row.get("reply_to_message_id"))
+    except (KeyError, ValueError) as exc:
+        logger.error("room_row_unreadable message_id=%s error=%s", row.get("transport_message_id"), type(exc).__name__)
+        return None
 
 
 def _epoch(value: Any, otherwise: float) -> float:

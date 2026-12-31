@@ -41,6 +41,7 @@ DEEP_REST_SEC = 300.0
 POST_WAITS_SEC: Tuple[float, ...] = (5.0, 20.0)     # between the three tries of one post
 ROW_WAITS_SEC: Tuple[float, ...] = (1.0, 4.0)
 ROW_RETRY_SEC = 30.0
+MAX_WAITING_ROWS = 5000
 STOP_WAIT_SEC = 40.0                                # compose gives the container 45 s to stop
 OPEN_THREADS_SHOWN = 8
 OPEN_THREAD_TEXT = 160
@@ -50,6 +51,11 @@ def _name(message: CallSyneRoomMessageV1) -> str:
     return str(message.sender_name or message.sender_id or "someone")
 
 
+def _line(who: str, text: str) -> str:
+    """``who: text``. A later line of the text is set in, so that it cannot pass for another person's line or for Orion's."""
+    return f"{' '.join(who.split())}: " + "\n    ".join(text.splitlines())
+
+
 def build_messages(taken: Taken) -> List[Dict[str, Any]]:
     """The thread so far, then what is owed. Hub reads the last one as what was said now."""
     out: List[Dict[str, Any]] = []
@@ -57,9 +63,9 @@ def build_messages(taken: Taken) -> List[Dict[str, Any]]:
         if line.by_orion:
             out.append({"role": "assistant", "content": line.text, "ts": line.at})
         else:
-            out.append({"role": "user", "content": f"{line.who or 'someone'}: {line.text}", "ts": line.at})
+            out.append({"role": "user", "content": _line(line.who or "someone", line.text), "ts": line.at})
     owed = [o.message for o in taken.owed]
-    now = owed[0].text if len(owed) == 1 else "\n".join(f"{_name(m)}: {m.text}" for m in owed)
+    now = owed[0].text if len(owed) == 1 else "\n".join(_line(_name(m), m.text) for m in owed)
     return [*out, {"role": "user", "content": now, "ts": owed[-1].created_at}]
 
 
@@ -99,6 +105,7 @@ class Answerer:
         self._chat_busy = False
         self._stopping = False
         self._unwritten: Deque[Tuple[str, str, Any]] = deque()
+        self._writing = asyncio.Lock()
         self.ready = False
         self.post_waits: Tuple[float, ...] = POST_WAITS_SEC
         self.row_waits: Tuple[float, ...] = ROW_WAITS_SEC
@@ -126,7 +133,7 @@ class Answerer:
                 logger.error("room_answers_cut_off count=%s", len(late))
         await self.write_waiting_rows()
         for _, kind, event in self._unwritten:
-            logger.error("room_row_lost kind=%s message_id=%s", kind, event.transport_message_id)
+            self._lost(kind, event, "the bridge stopped")
 
     async def _run(self) -> None:
         while not await self.restore():
@@ -311,32 +318,54 @@ class Answerer:
     async def write_row(self, channel: str, kind: str, event: Any, *, waits: Sequence[float] = ()) -> None:
         """A row that is lost makes a restart answer again, or forget what was asked. So a publish that failed, or that
         no database writer heard, is tried again: after ``waits``, then from the waiting rows until it is heard."""
+        if await self.write_waiting_rows():
+            self._keep(channel, kind, event)        # behind the older ones: a rebuild reads the rows in the order they were stored
+            return
         for wait in (*waits, None):
             try:
                 await self._service.publish_heard(channel, kind, event)
                 return
+            except (ValueError, TypeError) as exc:
+                self._lost(kind, event, exc)
+                return
             except Exception as exc:  # noqa: BLE001
                 if wait is None:
                     logger.error("room_row_waiting kind=%s message_id=%s error=%s", kind, event.transport_message_id, exc)
-                    self._unwritten.append((channel, kind, event))
+                    self._keep(channel, kind, event)
                     return
                 await asyncio.sleep(wait)
+
+    def _keep(self, channel: str, kind: str, event: Any) -> None:
+        self._unwritten.append((channel, kind, event))
+        if len(self._unwritten) > MAX_WAITING_ROWS:
+            _, old_kind, old = self._unwritten.popleft()
+            self._lost(old_kind, old, "too many rows wait")
+
+    @staticmethod
+    def _lost(kind: str, event: Any, why: Any) -> None:
+        logger.error("room_row_lost kind=%s message_id=%s error=%s", kind, event.transport_message_id, why)
 
     async def _row(self, channel: str, kind: str, event: Any) -> None:
         await self.write_row(channel, kind, event, waits=self.row_waits)
 
     async def write_waiting_rows(self) -> int:
-        """Oldest first, and it stops at the first that fails. Returns how many still wait."""
-        while self._unwritten:
-            channel, kind, event = self._unwritten[0]
-            try:
-                await self._service.publish_heard(channel, kind, event)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("room_rows_still_waiting count=%s error=%s", len(self._unwritten), exc)
-                break
-            self._unwritten.popleft()
-            logger.info("room_row_written_late kind=%s message_id=%s", kind, event.transport_message_id)
-        return len(self._unwritten)
+        """Oldest first, and it stops when nobody hears them. A row that can never be written is dropped with an error, so it
+        does not hold up the rest. Returns how many still wait."""
+        async with self._writing:
+            while self._unwritten:
+                row = self._unwritten[0]
+                channel, kind, event = row
+                try:
+                    await self._service.publish_heard(channel, kind, event)
+                    logger.info("room_row_written_late kind=%s message_id=%s", kind, event.transport_message_id)
+                except (ValueError, TypeError) as exc:
+                    self._lost(kind, event, exc)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("room_rows_still_waiting count=%s error=%s", len(self._unwritten), exc)
+                    break
+                if self._unwritten and self._unwritten[0] is row:
+                    self._unwritten.popleft()
+            return len(self._unwritten)
 
     async def _row_worker(self) -> None:
         while True:

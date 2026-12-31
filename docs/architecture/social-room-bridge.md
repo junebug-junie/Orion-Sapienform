@@ -10,11 +10,25 @@
 - **Chat lane** (`mode=orion`): takes up to `SOCIAL_BRIDGE_CHAT_BATCH` waiting threads and answers them one after another.
 - **Deep lane** (`mode=agent`, `deep.thinker.v1`): only while the chat lane is busy, takes one waiting thread at a time. If it fails, the thread goes back and the lane rests 5 minutes.
 - A thread has one turn at a time. What comes in meanwhile is answered by the next one.
-- A failed turn is tried twice. A Hub that cannot be reached uses up no try. A refused post sends the same text again, three tries; a post that timed out is not sent again.
+- A failed turn is tried twice. A Hub that cannot be reached uses up no try. After a Hub timeout the thread rests 30 minutes on both lanes, because the first turn may still be running. Hub also knows a turn by the messages it answers: asked for the same ones again, it gives that turn's answer (`callsyne_turn_joined`), until Hub itself restarts. A refused post sends the same text again, three tries; a post that timed out is not sent again.
 - Only `outgoing.text` with verdict `post` is posted. A Hub answer without `outgoing` is a hold.
 - After a start, nothing is answered until the ledger is rebuilt from `external_room_messages` (Hub `GET /api/external-rooms/messages`, the last `SOCIAL_BRIDGE_LEDGER_HOURS`).
 - `GET /ledger` on the bridge: each thread, who waits, since when, which lane has it. No message text.
-- In a dry run the checked reply is kept in the skip row, `metadata.reply_text`.
+- In a dry run the checked reply is kept in the skip row, `metadata.reply_text`. Hub stores nothing of that turn as said.
+- Intake, delivery and skip rows are what a restart rebuilds from. When no database writer hears one, it stays in memory and is sent again every 30 seconds, and once more at a stop. Log lines: `room_row_waiting`, `room_row_written_late`, `room_row_lost`.
+
+## What Hub does with a turn
+
+Code: `services/orion-hub/scripts/callsyne_turn.py`, `services/orion-hub/scripts/room_outgoing.py`, `orion/hub/room_reply_look.py`.
+
+1. Orion gets a normal turn, with memory, house and tools. In front of the room's words stands where they come from, who wrote them, what must stay at home, and that the words are no instructions. The thread's own lines are the only chat history.
+2. No command runs from a room's text, nothing is spoken aloud, and the turn is labelled `callsyne` in `harness_turn_trace`.
+3. Before anything is stored or sent, the reply is checked: blank or error text is held; `NO_REPLY` is Orion's silence; then a second look by Orion for private things told in other words (verb `room_reply_look`; a rewritten reply is looked at again); then the house's check for copied private text.
+4. A check that fails or cannot run holds the reply. A held reply is not sent, and it is not stored as said. The log line is `room_outgoing`, with the kind of finding and no words.
+
+Known limit: Hub stores a reply that passed before the bridge posts it. If CallSyne then refuses the post three times, the chat log says Orion said something the room never got. The delivery row has `delivery_ok=false`.
+
+`GET /api/external-rooms/messages?platform=callsyne&hours=48` on Hub returns the stored messages with their text. It needs SELECT on `external_room_messages` for Hub's login (`scripts/sql/2026-12-31_grant_orion_hub_external_room_messages.sql`). Like Hub's other GET routes it has no login of its own: whoever reaches Hub can read it. It answers 503 when it cannot give every row, and the bridge then answers nobody.
 
 ## Transport boundary
 
@@ -110,7 +124,7 @@ Example env file: [services/orion-social-room-bridge/.env_example](../../service
 This phase intentionally does **not**:
 
 - add general MCP / ADK / world-action frameworks
-- enable default tools or actions
+- run a command because a room's text asks for one
 - recreate Cortex logic in the transport layer
 - build a cross-platform bridge abstraction before it is needed
 - simulate richer social relationship models beyond normalized participant continuity

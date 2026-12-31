@@ -452,6 +452,10 @@ class Settings(BaseSettings):
     # came from. It asks ORION_PHYSIOLOGY_PREDICTION_URL. false + restart: no guess is made, no miss is asked about or starts a run,
     # and Prime's agenda gets no thread from it. The stored rows stay.
     understanding_expecting_enabled: bool = Field(True, alias="UNDERSTANDING_EXPECTING_ENABLED")
+    # The way round, part 6c (docs/superpowers/plans/2026-12-31-way-round-build.md; app/mind_answers.py): a picture run also asks about wrong
+    # guesses of claims that have left, takes "not sure" as an answer, and opens the pursuit Orion asks for. It serves Prime's question
+    # "was it worth doing" too. The same key is in orion-hub and orion-mind. false: the same prompts as before, and no row of mind_answer.
+    way_round_answers_enabled: bool = Field(False, alias="WAY_ROUND_ANSWERS_ENABLED")
     # Living memory, build 1 (app/living_memory_loop.py): each finished chat reply is read once for which of its offered
     # memories it used. false + restart: no more readings; the stored rows stay. Lookback: how old a reply may be to be read.
     living_memory_readings_enabled: bool = Field(True, alias="LIVING_MEMORY_READINGS_ENABLED")

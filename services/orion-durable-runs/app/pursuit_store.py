@@ -57,6 +57,9 @@ ACT_REPAIR_AFTER, ACT_REPAIR_UNTIL = timedelta(minutes=3), timedelta(days=2)
 # Things only Orion's sandbox can show. dig looks there and says which it saw; this service cannot.
 SANDBOX_KINDS = frozenset({"file", "commit", "page"})
 CHAT_KINDS = ("chat", "chat_turn", "turn")
+# Records of Orion's own mind that are no node of the experience graph: kind -> (table, its id). A pursuit can be about one.
+OWN_RECORDS = {"step": ("orion_pursuit_step", "step_id"), "pursuit": ("orion_pursuit", "pursuit_id"),
+               "understanding_claim": ("understanding_claim", "claim_id"), "mind_expectation": ("mind_expectation", "expectation_id")}
 
 LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtext('orion_pursuit'))"
 WANT_EVENTS_SQL = "SELECT * FROM orion_want_event WHERE want_id = %(want_id)s"
@@ -642,9 +645,11 @@ class Pursuits:
     async def _look(self, conn: Any, ref: str, *, pursuit_id: Optional[str] = None) -> tuple[str, str]:
         """(there | gone | could_not_check, what was looked for), by exact id. A kind nobody knows is gone: there is no such record."""
         kind, _, ident = ref.partition(":")
-        if kind in ("step", "pursuit"):
-            table, column = ("orion_pursuit_step", "step_id") if kind == "step" else ("orion_pursuit", "pursuit_id")
-            rows = await _rows(conn, f"SELECT * FROM {table} WHERE {column} = %(i)s", i=ident)
+        if kind in OWN_RECORDS:
+            table, column = OWN_RECORDS[kind]
+            rows = await self._rows_or_none(conn, f"SELECT * FROM {table} WHERE {column} = %(i)s", i=ident)
+            if rows is None:
+                return "could_not_check", ref
             ok = bool(rows) and (kind != "step" or pursuit_id is None or rows[0]["pursuit_id"] == pursuit_id)
             return ("there" if ok else "gone"), ref
         parsed = parse_ref(ref)

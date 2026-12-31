@@ -705,7 +705,9 @@ class AdmissionRuntime:
                 self.pool, lambda key: runner._bus.redis.get(key), brief, run_id, now=self.now(), expecting=on,
                 reads_self=bool(getattr(self.settings, "understanding_reads_self_enabled", False)),
                 feeling=bool(getattr(self.settings, "arousal_spell_understanding_enabled", False)),
-                feeling_transitions=bool(getattr(self.settings, "feeling_understanding_enabled", False)), **extra),
+                feeling_transitions=bool(getattr(self.settings, "feeling_understanding_enabled", False)),
+                asks_back=bool(getattr(self.settings, "way_round_answers_enabled", False)), **extra),
+            answer_back=self._picture_answers(runner) if on and getattr(self.settings, "way_round_answers_enabled", False) else None,
             ask=lambda *args, **kwargs: runner._call_verb_reply(*args, **kwargs),
             read_events=read_events, read_self=lambda shown, **how: store.read_self_again(self.pool, shown, **how),
             persist=lambda run_id, record, answers: store.persist(self.pool, run_id, record, answers),
@@ -716,6 +718,12 @@ class AdmissionRuntime:
                 place=lambda rows: self.expecting_client.place(rows)) if on else None,
             wake_grader=lambda: getattr(self, "understanding_wake", lambda: None)(),
             note_use=note_use if reaches_prime(self.settings) else None)
+
+    def _picture_answers(self, runner):
+        from app.mind_answers import PictureAnswers, send_through_cortex
+        from app.pursuit_store import Pursuits
+
+        return PictureAnswers(self.pool, send_through_cortex(lambda: runner._bus, lambda: runner._source()), Pursuits(self.pool, None).turn_ended, now=self.now)
 
     def _dream_day_deps(self, runner) -> DreamDayDeps:
         """The day dream's reads and its write (app/dream_day_store.py). Late-bound on the runner, like the

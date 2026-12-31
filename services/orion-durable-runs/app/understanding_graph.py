@@ -1,6 +1,6 @@
 """``mind.understanding``: one run of Orion's standing picture, and what they expect because of it. Who reads it: app/understanding_picture.py.
 
-gather -> resource_request -> resource_wait -> synthesize -> verify_and_persist -> schedule_grade -> expect_menu
+gather -> resource_request -> resource_wait -> synthesize -> verify_and_persist -> answer_back -> schedule_grade -> expect_menu
        -> resource_request -> resource_wait -> expect -> place_guesses -> finish
 
 * ``gather`` needs no GPU: new events, Prime's concerns, the last picture. All of it is checkpointed, so the reply is always
@@ -9,6 +9,8 @@ gather -> resource_request -> resource_wait -> synthesize -> verify_and_persist 
   claim whose time is up and no guess that went wrong: the model is not asked, and the earlier claims are only checked again.
 * ``verify_and_persist`` lets the hold go, reads every cited event again, and stores one version or one miss. A kill before
   or inside it stores exactly one (app/understanding_store.py ``persist``). The answers to misses are stored with it.
+* ``answer_back`` (WAY_ROUND_ANSWERS_ENABLED, off by default) stores what Orion said about each thing that came back to them, and opens the
+  pursuits they asked for there (app/mind_answers.py). It never fails the run. Off: it does nothing.
 * The steps from ``expect_menu`` on are app/expecting_step.py. They can end without a guess, and never fail the run.
 * A model that keeps failing, or a reply nobody can read, ends as a ``model_error`` miss. The run then completes.
 """
@@ -31,6 +33,7 @@ from orion.feeling.shift import with_words
 from orion.schemas.expecting import UnderstandingMissAnswerV1
 from orion.schemas.gpu_pool import GpuLeaseRefV1
 from orion.schemas.understanding import UnderstandingClaimV1, UnderstandingRunBriefV1
+from orion.understanding.back import LeftMiss, back_rows
 from orion.understanding.prompt import PromptInputs
 from orion.understanding.self_context import SelfContext, with_own_words
 from orion.understanding.record import (
@@ -54,6 +57,8 @@ class UnderstandingDeps:
     read_self: Callable[..., Awaitable[SelfContext]] | None = None  # Orion's own words, by the ids the gather chose
     # (run id, the ids of the events it was shown, what it built). None: Step 1b is off, and nothing is counted as used.
     note_use: Callable[[str, list[str], UnderstandingRecord], Awaitable[Any]] | None = None
+    # (run id, one plain mind_answer row for each question that was asked). None: WAY_ROUND_ANSWERS_ENABLED is off.
+    answer_back: Callable[[str, list[dict[str, Any]]], Awaitable[dict[str, int]]] | None = None
 
 
 class UnderstandingState(TypedDict, total=False):
@@ -75,6 +80,7 @@ class UnderstandingState(TypedDict, total=False):
     gathered: dict[str, Any]
     reply: dict[str, Any] | None    # {"asked", "text", "model", "elapsed_ms", "role", "error"}
     result: dict[str, Any] | None   # what was stored
+    back: list[dict[str, Any]]      # what was said about what came back, for answer_back. Only with WAY_ROUND_ANSWERS_ENABLED
     expect: dict[str, Any] | None   # app/expecting_step.py: the menu while guessing, then how it ended
 
 
@@ -111,6 +117,7 @@ def finish_detail(state: dict[str, Any]) -> dict[str, Any]:
             "wake_line": gathered.get("wake_line"), "misses_shown": len(misses), "miss_answers": result.get("miss_answers") or {},
             **self_detail(gathered.get("self") or {}, reply),
             **({"feeling_transitions": result["feeling_transitions"]} if result.get("feeling_transitions") else {}),
+            **({"answers_back": result["answers_back"]} if result.get("answers_back") else {}),
             "expecting": expecting_detail(state)}
 
 
@@ -181,8 +188,10 @@ def build_understanding_graph(deps: UnderstandingDeps, admission: AdmissionDeps,
                              previous={h: by_id[i] for h, i in got["shown"]["previous"].items()}, as_of=as_of,
                              # .get: a run checkpointed before 2026-12-25 has none of these
                              due=frozenset(got["shown"].get("due") or ()),
-                             misses={h: Miss.read(m) for h, m in (got["shown"].get("misses") or {}).items()})
-        unread, answers = 0, []
+                             misses={h: Miss.read(m) for h, m in (got["shown"].get("misses") or {}).items()},
+                             left={h: LeftMiss.read(m) for h, m in (got["shown"].get("left") or {}).items()},
+                             asks_back=bool(got["shown"].get("asks_back")))
+        unread, answers, back = 0, [], []
         try:
             if reply.get("error"):
                 raise UnderstandingReplyError(reply["error"])
@@ -211,6 +220,8 @@ def build_understanding_graph(deps: UnderstandingDeps, admission: AdmissionDeps,
                 elapsed_ms=reply["elapsed_ms"], counts=got["counts"], time_up=got.get("time_up") or (), lost_texts=lost,
                 misses=list(shown.misses.values()), wake_line=got.get("wake_line"),
                 self_texts=me.texts() if me else ())
+            if shown.asks_back and reply["asked"]:  # not asked: the questions were in no prompt
+                back = back_rows(state["run_id"], misses=shown.misses, left=shown.left, said=parsed.back, native=answers, at=as_of)
         stored = await deps.persist(state["run_id"], record, answers)
         if deps.note_use is not None and stored.get("version_id"):
             await deps.note_use(state["run_id"], [str(e) for e in shown.events.values()], record)
@@ -224,10 +235,20 @@ def build_understanding_graph(deps: UnderstandingDeps, admission: AdmissionDeps,
         if transitions is not None:
             logger.info("understanding_feeling_transitions run=%s arm=%s in_window=%d seated=%d", state["run_id"],
                         transitions["arm"], transitions["in_window"], transitions["seated"])
-        return {**released, "status": "running", "result": {
+        return {**released, "status": "running", **({"back": back} if back else {}), "result": {
             **stored, "unread_names": unread, "miss_answers": dict(Counter(a.answer for a in answers)),
             **({"feeling": felt} if felt is not None else {}),
             **({"feeling_transitions": transitions} if transitions is not None else {})}}
+
+    async def answer_back(state: UnderstandingState) -> dict:
+        if deps.answer_back is None or not state.get("back"):
+            return {"status": "running"}
+        try:
+            done = await deps.answer_back(state["run_id"], state["back"])
+        except Exception as exc:  # noqa: BLE001 -- the picture is stored, and goes on
+            logger.warning("understanding_answer_back_failed run=%s err=%s", state["run_id"], type(exc).__name__)
+            done = {"failed": len(state["back"])}
+        return {"status": "running", "result": {**(state.get("result") or {}), "answers_back": done}}
 
     async def schedule_grade(state: UnderstandingState) -> dict:
         """Wakes the grader's own loop. A lost wake only costs one of its rounds: it looks for ungraded versions itself."""
@@ -255,7 +276,7 @@ def build_understanding_graph(deps: UnderstandingDeps, admission: AdmissionDeps,
 
     g = StateGraph(UnderstandingState)
     for name, node in {"gather": gather, "resource_request": resource_request, "resource_wait": resource_wait,
-                       "synthesize": synthesize, "verify_and_persist": verify_and_persist, "schedule_grade": schedule_grade,
+                       "synthesize": synthesize, "verify_and_persist": verify_and_persist, "answer_back": answer_back, "schedule_grade": schedule_grade,
                        "expect_menu": expect_menu, "expect": expect, "place_guesses": place_guesses, "finish": finish, "failed": failed}.items():
         g.add_node(name, node)
     g.add_edge(START, "gather")
@@ -266,7 +287,8 @@ def build_understanding_graph(deps: UnderstandingDeps, admission: AdmissionDeps,
     g.add_conditional_edges("resource_wait", after_expect_wait, {
         "granted": "synthesize", "expect": "expect", "over": "finish", "request": "resource_request", "failed": "failed"})
     g.add_conditional_edges("synthesize", after_synthesize, ["resource_request", "failed", "verify_and_persist"])
-    g.add_edge("verify_and_persist", "schedule_grade")
+    g.add_edge("verify_and_persist", "answer_back")
+    g.add_edge("answer_back", "schedule_grade")
     g.add_edge("schedule_grade", "expect_menu")
     g.add_conditional_edges("expect_menu", lambda s: "resource_request" if expecting_now(s) else "finish", ["resource_request", "finish"])
     g.add_conditional_edges("expect", after_expect, ["resource_request", "place_guesses"])

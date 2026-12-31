@@ -241,6 +241,22 @@ pipeline are checked separately, because a compressor exits 0 after faithfully
 compressing a *truncated* stream; trusting only the tail of the pipe would
 store a partial dump as a healthy snapshot.
 
+**Postgres dump size:** both exit codes being 0 says the dump ran, not that the
+cluster held anything. A store that has lost its tables dumps fast, exits 0 twice,
+and would be kept as the night's good copy — `latest` moves onto it and retention
+ages out the older copies that still held the data. So `capture_postgres` also
+weighs the finished dump against the largest of the last three copies carrying the
+same artifact name and **refuses** the night below one quarter of it
+(`POSTGRES_DUMP_COLLAPSE_RATIO`). Refused rather than warned, because a failed
+night stores nothing, leaves `latest` alone and prunes nothing while the disk has
+room, while a stored collapse costs the restore points that cannot be rebuilt. With
+no same-named earlier copy to weigh it against — a new node, or the first dump after
+a format change — the size is logged and the night goes ahead: a size cannot be
+judged against nothing. After a real, intended purge, set
+`ORION_BACKUP_ALLOW_DUMP_COLLAPSE=1` for one run to take the copy anyway; that run
+logs a warning naming both sizes. Every dump logs `dump size: N compressed bytes
+against M ...`, so a refused night and a passed night carry the same numbers.
+
 **Postgres orphan cleanup:** before every dump attempt, and again if the dump
 times out, the script runs `SELECT pg_terminate_backend(pid) FROM
 pg_stat_activity WHERE application_name IN ('pg_dump', 'pg_dumpall') ...`

@@ -13,6 +13,8 @@ import pytest
 
 from scripts.backup.orion_backup_databases import (
     DEFAULT_SUBPROCESS_TIMEOUT_SEC,
+    POSTGRES_DUMP_COLLAPSE_OK_ENV,
+    POSTGRES_DUMP_NAME,
     POSTGRES_DUMP_TIMEOUT_SEC,
     RunOutcome,
     Target,
@@ -87,20 +89,29 @@ class _FakeProc:
 
 
 def _patch_dump_pipeline(
-    monkeypatch, *, dump_rc=0, comp_rc=0, dump_err=b"", comp_err=b"", comp_timeout=False, zstd_check_rc=0
+    monkeypatch, *, dump_rc=0, comp_rc=0, dump_err=b"", comp_err=b"", comp_timeout=False, zstd_check_rc=0,
+    payload: bytes | None = None,
 ):
     """Patch subprocess.Popen so the dump pipeline is simulated, and record
     every command both Popen and run were asked to execute.
 
     The compressor runs inside the container (docker exec ... zstd), so both
     pipeline halves start with `docker` -- they are told apart by whether the
-    command names pg_dumpall or zstd."""
+    command names pg_dumpall or zstd.
+
+    ``payload`` is what the compressor writes to its stdout, which production code hands
+    as the destination file: the size checks in _dump_collapse_error judge that file, so a
+    test about dump size has to say how big the dump came out. Left as None the fake writes
+    nothing, which is what every test written before the size check expects."""
     calls: list[list[str]] = []
     procs: dict[str, _FakeProc] = {}
 
     def _fake_popen(cmd, **kwargs):
         calls.append(cmd)
         if cmd and "zstd" in cmd:
+            out = kwargs.get("stdout")
+            if payload is not None and hasattr(out, "write"):
+                out.write(payload)
             proc = _FakeProc(cmd, returncode=comp_rc, err=comp_err, timeout=comp_timeout)
             procs["comp"] = proc
         else:
@@ -335,6 +346,112 @@ def test_terminate_stale_pg_dump_backends_swallows_its_own_timeout(
     log: list[str] = []
     _terminate_stale_pg_dump_backends(container="c", pg_user="postgres", log=log)  # must not raise
     assert any("timed out" in line for line in log)
+
+
+def _prior_dump(snapshots: Path, when: str, size: int) -> Path:
+    """One earlier copy of the cluster dump, so the size check has something to weigh against."""
+    folder = snapshots / when
+    folder.mkdir(parents=True)
+    (folder / POSTGRES_DUMP_NAME).write_bytes(b"z" * size)
+    return folder
+
+
+def test_capture_postgres_refuses_a_dump_far_below_its_earlier_copies(tmp_path: Path, monkeypatch) -> None:
+    # Both pipeline halves exit 0 in this test: the dump ran. It wrote a fortieth of the
+    # earlier copy, which is what a store that lost its tables looks like, and there is no
+    # exit code that can catch it. Refusing keeps the night's failure loud instead of
+    # filing the near-empty copy as the newest good one.
+    snaps = tmp_path / "snapshots"
+    _prior_dump(snaps, "2026-12-28T03-45-01Z-1234", 4000)
+    _patch_dump_pipeline(monkeypatch, payload=b"x" * 100)
+    dest = snaps / ".incomplete-2026-12-31T03-45-01Z-9999"
+    log: list[str] = []
+
+    with pytest.raises(RuntimeError, match="lost its contents") as exc:
+        capture_postgres(dest, container="orion-athena-sql-db", pg_user="postgres", log=log)
+
+    # Both sizes are in the words, so the next run does not have to re-derive what shrank.
+    assert "100 compressed bytes" in str(exc.value) and "4000 bytes" in str(exc.value)
+    assert not (dest / POSTGRES_DUMP_NAME).exists()
+
+
+def test_capture_postgres_keeps_a_dump_that_shrank_but_still_looks_like_a_cluster(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # A cleanup job that deletes a lot is allowed to shrink the dump; a third of the
+    # largest recent copy is still a cluster, not an emptied store. The floor is one quarter.
+    snaps = tmp_path / "snapshots"
+    _prior_dump(snaps, "2026-12-28T03-45-01Z-1234", 4000)
+    _patch_dump_pipeline(monkeypatch, payload=b"x" * 1500)
+    dest = snaps / ".incomplete-2026-12-31T03-45-01Z-9999"
+
+    capture_postgres(dest, container="orion-athena-sql-db", pg_user="postgres", log=[])
+
+    assert (dest / POSTGRES_DUMP_NAME).stat().st_size == 1500
+
+
+def test_capture_postgres_cannot_judge_a_dump_with_no_earlier_copy(tmp_path: Path, monkeypatch) -> None:
+    # The first night on a new node, or the first dump under a new artifact name, has
+    # nothing to compare with. Saying so beats failing a copy that may be perfectly good.
+    _patch_dump_pipeline(monkeypatch, payload=b"x" * 10)
+    dest = tmp_path / "snapshots" / ".incomplete-2026-12-31T03-45-01Z-9999"
+    log: list[str] = []
+
+    capture_postgres(dest, container="orion-athena-sql-db", pg_user="postgres", log=log)
+
+    assert (dest / POSTGRES_DUMP_NAME).stat().st_size == 10
+    assert any("not compared" in line for line in log)
+
+
+def test_collapse_refusal_can_be_cleared_for_one_run_and_leaves_a_mark(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # The escape hatch exists so a real, intended purge does not strand the backup job on a
+    # baseline it can no longer meet. Taking the copy anyway has to leave a WARNING in the
+    # run log, which run_target_backup carries into the notification as a warning.
+    snaps = tmp_path / "snapshots"
+    _prior_dump(snaps, "2026-12-28T03-45-01Z-1234", 4000)
+    _patch_dump_pipeline(monkeypatch, payload=b"x" * 100)
+    monkeypatch.setenv(POSTGRES_DUMP_COLLAPSE_OK_ENV, "1")
+    dest = snaps / ".incomplete-2026-12-31T03-45-01Z-9999"
+    log: list[str] = []
+
+    capture_postgres(dest, container="orion-athena-sql-db", pg_user="postgres", log=log)
+
+    assert (dest / POSTGRES_DUMP_NAME).stat().st_size == 100
+    assert any(line.startswith("WARNING") and POSTGRES_DUMP_COLLAPSE_OK_ENV in line for line in log)
+
+
+def test_a_collapsed_dump_does_not_become_the_newest_good_copy(tmp_path: Path, monkeypatch) -> None:
+    # The harm is what a SUCCESS does next: `latest` moves onto the new copy and retention
+    # ages the older ones out, so an emptied store would quietly replace the last real copy.
+    # A refusal does neither -- the night writes nothing and the older copy stays put.
+    from scripts.backup import orion_backup_databases as mod
+
+    monkeypatch.setattr(mod, "_disk_is_tight", lambda _path: False)
+    root = tmp_path / "storage-warm" / "backups" / "node-a" / "db" / "postgres"
+    snaps = root / "snapshots"
+    older = _prior_dump(snaps, "2026-12-28T03-45-01Z-1234", 4000)
+    latest = root / "latest"
+    latest.symlink_to(f"snapshots/{older.name}")
+    _patch_dump_pipeline(monkeypatch, payload=b"x" * 100)
+
+    outcome, _ = run_target_backup(
+        Target("postgres", lambda dest, log: capture_postgres(dest, container="orion-athena-sql-db",
+                                                              pg_user="postgres", log=log),
+               keep_successful=1),
+        storage_warm=tmp_path / "storage-warm",
+        node_name="node-a",
+        run_id="2026-12-31T03-45-01Z-9999",
+    )
+
+    assert outcome.status == "failure"
+    assert "lost its contents" in outcome.error_summary
+    # keep_successful=1 would have pruned the older copy on a success; a failure prunes nothing.
+    assert outcome.retention_actions == []
+    assert older.exists() and (older / POSTGRES_DUMP_NAME).stat().st_size == 4000
+    assert latest.resolve() == older.resolve()
+    assert list(snaps.iterdir()) == [older]
 
 
 def test_run_target_backup_success_updates_latest_and_prunes(tmp_path: Path) -> None:

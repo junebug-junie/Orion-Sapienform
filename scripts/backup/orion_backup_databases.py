@@ -71,6 +71,22 @@ DEFAULT_SUBPROCESS_TIMEOUT_SEC = 300
 # to 4h in the same change -- same coupling as 2026-08-18.
 POSTGRES_DUMP_TIMEOUT_SEC = 7200
 
+# The dump's own name, and the line below which a completed dump is refused as a copy of
+# the cluster. Name it once: the artifact has already been pg_dumpall.sql, then
+# pg_dumpall.sql.gz, then zstd, and the collapse check compares sizes only between copies
+# that carry this same name (see _dump_collapse_error).
+POSTGRES_DUMP_NAME = "pg_dumpall.sql.zst"
+# A dump under this share of the largest recent copy fails the target instead of being
+# kept. Both pipeline exit codes can be 0 while the cluster holds nothing: a store that
+# lost its tables dumps fast, exits 0 twice, and -- if kept -- moves `latest` onto the
+# near-empty copy while retention ages out the older copies that still held the data.
+# Those cannot be restored, which is why this one check refuses rather than warns: a
+# refused night writes nothing, keeps every older copy, and asks for an ack. Set
+# POSTGRES_DUMP_COLLAPSE_OK_ENV for one run to take the copy anyway, after checking that
+# the cluster is the one you mean.
+POSTGRES_DUMP_COLLAPSE_RATIO = 0.25
+POSTGRES_DUMP_COLLAPSE_OK_ENV = "ORION_BACKUP_ALLOW_DUMP_COLLAPSE"
+
 ORION_FILES_ROOT = Path("/mnt/orion-fcc")
 # Folders on Orion's own disk that hold the only copy of something Orion made
 # (issue #4475). Every folder that exists today is required: if one vanished and
@@ -242,6 +258,57 @@ def _require_container_zstd(*, container: str, log: list[str]) -> None:
         )
 
 
+def _dump_collapse_error(dest_file: Path, *, snapshots_dir: Path, log: list[str]) -> str | None:
+    """Why this dump is too small to keep as a copy of the cluster, or None if it looks real.
+
+    Checking both exit codes says the dump ran to its end. It does not say the cluster had
+    anything in it: a store that lost its tables dumps fast, exits 0 twice, and reads as a
+    healthy snapshot. The failure mode is the retention that follows a success -- `latest`
+    moves onto the near-empty copy and the older copies that still held the data age out --
+    so this one fails the target rather than warning about it. A failed night stores
+    nothing, leaves `latest` alone, and prunes nothing while the disk has room
+    (run_target_backup), which keeps every restore point that still holds the record.
+
+    The comparison is the emptied-folder check's rule in capture_orion_files: against the
+    largest of the last BASELINE_COPIES copies, so one loss stays visible for that many
+    nights instead of only the first. Only copies carrying POSTGRES_DUMP_NAME count -- the
+    artifact was uncompressed, then gzip, then zstd, and a size compared across a format
+    switch would read a compressor change as data loss. With no same-named copy to compare
+    against, nothing here fails: a size cannot be judged against nothing, and the check must
+    not be the reason a new node or a new artifact name never gets its first copy.
+    """
+    size = dest_file.stat().st_size if dest_file.exists() else 0
+    sizes: list[int] = []
+    for prior in sorted(snapshots_dir.glob(f"[0-9]*/{POSTGRES_DUMP_NAME}"))[-BASELINE_COPIES:]:
+        try:
+            sizes.append(prior.stat().st_size)
+        except OSError as exc:
+            log.append(f"WARNING: could not read the size of the copy in {prior.parent.name}: {exc}")
+    if not sizes:
+        log.append(
+            f"dump size not compared: no earlier {POSTGRES_DUMP_NAME} beside this one to weigh it against"
+        )
+        return None
+    biggest = max(sizes)
+    log.append(
+        f"dump size: {size} compressed bytes against {biggest} in the largest of {len(sizes)} earlier copies"
+    )
+    if size >= biggest * POSTGRES_DUMP_COLLAPSE_RATIO:
+        return None
+    reason = (
+        f"postgres dump wrote {size} compressed bytes, below {POSTGRES_DUMP_COLLAPSE_RATIO:.0%} of the "
+        f"{biggest} bytes in the largest of {len(sizes)} earlier copies. This reads as a store that lost its "
+        "contents rather than a cluster that shrank: the copy is refused, so `latest` stays on the newest copy "
+        "that still holds the data and retention keeps the older ones. Before running again, check that this "
+        "run names the container holding the databases and that those databases are still there; if the cluster "
+        f"really did lose that much, set {POSTGRES_DUMP_COLLAPSE_OK_ENV}=1 for one run to take the copy anyway"
+    )
+    if os.environ.get(POSTGRES_DUMP_COLLAPSE_OK_ENV, "").strip().lower() in {"1", "true", "yes"}:
+        log.append(f"WARNING: {POSTGRES_DUMP_COLLAPSE_OK_ENV} is set, so the collapsed dump is kept anyway: {reason}")
+        return None
+    return reason
+
+
 def capture_postgres(dest_dir: Path, *, container: str, pg_user: str, log: list[str]) -> None:
     """pg_dumpall inside the running container -- logical dump, always
     consistent regardless of concurrent writes, unlike a raw data-dir copy.
@@ -256,7 +323,7 @@ def capture_postgres(dest_dir: Path, *, container: str, pg_user: str, log: list[
     _require_container_zstd(container=container, log=log)
     _terminate_stale_pg_dump_backends(container=container, pg_user=pg_user, log=log)
     dest_dir.mkdir(parents=True)
-    dest_file = dest_dir / "pg_dumpall.sql.zst"
+    dest_file = dest_dir / POSTGRES_DUMP_NAME
     cmd = [*_postgres_exec(container, pg_user), "pg_dumpall", "-U", pg_user]
     # -i is load-bearing, not decoration: without it Docker never forwards
     # stdin to the in-container zstd, which then reads an empty stream, writes
@@ -344,6 +411,13 @@ def capture_postgres(dest_dir: Path, *, container: str, pg_user: str, log: list[
         _terminate_stale_pg_dump_backends(container=container, pg_user=pg_user, log=log)
         dest_file.unlink(missing_ok=True)
         raise RuntimeError("; ".join(failures))
+    # Exit codes 0 twice is not evidence the cluster still holds anything -- see
+    # _dump_collapse_error. Checked last, so a dump that genuinely failed keeps its own
+    # reason instead of being blamed on its size.
+    collapse = _dump_collapse_error(dest_file, snapshots_dir=dest_dir.parent, log=log)
+    if collapse:
+        dest_file.unlink(missing_ok=True)
+        raise RuntimeError(collapse)
 
 
 def capture_falkordb(

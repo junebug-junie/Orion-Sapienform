@@ -41,7 +41,11 @@ time, so a take-on's rank is the age of the promise (Juniper 2026-11-18), low fo
 
 **value_rank** is the market's one common unit: this want's ``intensity x outcome_value`` as a
 percentile (mid-rank) of the SAME family's last 30 days of acts, each act's intensity
-reconstructed from its own gap since the previous close. Families are never compared on their
+reconstructed from its own gap since the previous close. Fewer than ``ACT_HISTORY_MIN`` such acts: too few to
+rank among, so the rank is the intensity itself (basis ``short_history``; none at all: ``no_history``). A new family leaves
+this rule after ten acts. One that acts less than about twice a week stays on it, so after a long wait it ranks near 1. A percentile
+among one to nine values is mostly noise: anything under the lowest scores exactly 0. Live 2026-12-25 one letter chore
+bid nine times at rank 0 (held eight) while its intensity rose from 0.34 to 0.45, against one past value. Families are never compared on their
 raw outcome units (nats, P(upheld), ...).
 
 **graded**: a family with at least 30 graded closes in 30 days. A graded close has an outcome
@@ -74,6 +78,7 @@ TAU_FLOOR_SEC = 60.0
 GRADED_SOURCES = frozenset({"producer", "resolver"})
 COST_QUANTILE = 0.9
 EVENT_HISTORY_MIN = 10
+ACT_HISTORY_MIN = 10    # past acts a percentile needs; the same number as EVENT_HISTORY_MIN
 SCALAR_COST_FIELDS = ("seconds", "gpu_seconds", "tokens", "watts", "juniper_msgs", "claude_limit_events")
 OUTPUT_USED_SIGNAL = "output_used"  # orion/grammar/output_used.py; not imported: this module stays light
 
@@ -379,7 +384,7 @@ def want_intensity(hunger_intensity: float, salience: Optional[float]) -> tuple[
 def rank_value(app: FamilyAppetite, want_intensity: float, outcome_value: Optional[float], *,
                event: bool = False, care: float = 0.0) -> tuple[float, str, float]:
     """(value_rank, value_basis, outcome used). Graded: rank of intensity x expected outcome (the
-    producer's, else the family mean). Ungraded: outcome 1. No history: rank = intensity.
+    producer's, else the family mean). Ungraded: outcome 1. Under ACT_HISTORY_MIN past acts: rank = intensity.
     ``event``: the want carries an event, so it ranks against the family's past event wants
     (basis ``event:<graded|ungraded>``); under EVENT_HISTORY_MIN of them, as before (``event_cold:<basis>``).
     ``care`` (personality rev 4, Move 2; ``orion.physiology.personality_values``): this want's value is
@@ -418,8 +423,10 @@ def rank_value(app: FamilyAppetite, want_intensity: float, outcome_value: Option
         # every promise back to ~0, the bug this fixes). ``out`` is returned for the trace only. (An event want of
         # such a family with EVENT_HISTORY_MIN past events took the event branch above.)
         return min(1.0, max(0.0, want_intensity * mult)), f"{cold}want_opened:{basis}", out
-    if not app.values:
-        return min(1.0, max(0.0, want_intensity * mult)), f"{cold}no_history", out
+    if len(app.values) < ACT_HISTORY_MIN:
+        # Too few past acts for a percentile to mean anything (module docstring). The outcome does not scale it, as for a
+        # want with no history. That holds for a graded family too, which gets here only if nearly all its acts overlapped.
+        return min(1.0, max(0.0, want_intensity * mult)), f"{cold}{'short' if app.values else 'no'}_history", out
     return mid_rank(x, app.values), f"{cold}{basis}", out
 
 
@@ -506,6 +513,7 @@ def estimate_cost(want_cost: Optional[Mapping[str, Any]], cfg: FamilyConfig, app
 
 
 __all__ = [
+    "ACT_HISTORY_MIN",
     "ActRecord",
     "CostEstimate",
     "act_wh",

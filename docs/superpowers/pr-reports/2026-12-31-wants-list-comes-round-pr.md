@@ -23,7 +23,7 @@ No ticket asked for this. Juniper (she/her) asked for it on 2026-12-31.
 - The wants Orion holds have places of their own on the list. The other 8 places change every 6 hours. By simulation, 87% of today's open wants are shown within 14 days. Before it was 16%.
 - A want whose words name a private person is never on the list. Prime is told how many were left out.
 - Prime is told when the 8 places last changed, and that the held ones did not.
-- Each draw is kept, and Orion can look back at it.
+- Each draw is kept, and Orion can look back at it. It says which wants were left out for a name, by id only.
 - When a forecast that a held want is about turns out wrong, the want is touched, once for each hot spell.
 
 **What Orion said.** They reviewed the design twice before the build, and it changed for them. They said that events should not touch a want about how Orion is, so two parts that did that are gone. They asked for the name filter, for the kept draw, and to keep their held wants on the list when the names can not be read. They pointed out that the forecast rule would never have fired so far. Juniper decided that it stays, because it will at some point.
@@ -40,8 +40,8 @@ No ticket asked for this. Juniper (she/her) asked for it on 2026-12-31.
 
 - **The list.** `orion/prime/wants_menu.py` (rules), `services/orion-durable-runs/app/want_menu.py` (`GET /wants/to-take-up`), `services/orion-mind/app/prime_wants_side.py` (the frame).
 - **Names.** `names_somebody` uses `holds_name` of `orion/privacy/public_text.py`, before the draw. If the `person` table is unreadable, stuck for a second, or gives no names, the 8 places are empty and the held wants stay, checked against the hashed list in the repo.
-- **The draw is kept.** Table `orion_want_draw`, one row for each 6-hour block, written by the first read.
-- **Forecasts.** `FORECASTS_SQL` in `services/orion-durable-runs/app/want_life.py`: a want that holds `faculty:forecast.<series>` is touched when the limit was crossed or the surprise was 2 nats or more, by the first such row in 24 hours. 1,642 crossings between 2026-10-20 and 2026-11-15 make 4 touches.
+- **The draw is kept.** Table `orion_want_draw`, one row for each 6-hour block, written by the first read. It keeps the ids of the wants left out for a name, which Orion asked for.
+- **Forecasts.** `FORECASTS_SQL` in `services/orion-durable-runs/app/want_life.py`: a want that holds `faculty:forecast.<series>` is touched when the limit was crossed or the surprise was 2 nats or more, by the first such row in 24 hours. The 1,642 crossings between 2026-10-20 and 2026-11-15 would have made 4 touches. They are older than the diary's first forecast row, and December has had none.
 - **Check 2 of the design is a count now,** and no longer passed or failed. This was changed after seeing that it would fail. The page says so, and Juniper accepted it.
 
 ## Outcome moved
@@ -82,7 +82,7 @@ orion/dig/tests, orion/temporal_self/tests: 1829 passed, 4 skipped
 After the fixes: want menu, want life and whole life on real Postgres: 36 passed; list rules: 18 passed
 ```
 
-The whole orion-durable-runs suite was not finished here. CI runs it.
+The whole orion-durable-runs suite: 2818 passed, 3 skipped (begun before the review fixes). CI passed on the commit before Orion's third answer.
 
 ## Evals run
 

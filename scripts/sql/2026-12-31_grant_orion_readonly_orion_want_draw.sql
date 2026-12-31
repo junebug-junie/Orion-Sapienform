@@ -8,6 +8,6 @@
 -- No experiment arm or blind column: every thought in a block is shown the same draw.
 BEGIN;
 SET LOCAL lock_timeout = '10s';
-GRANT SELECT (block_start, drawn_at, want_ids, open_wants, named) ON public.orion_want_draw TO orion_readonly;
+GRANT SELECT (block_start, drawn_at, want_ids, open_wants, named_ids) ON public.orion_want_draw TO orion_readonly;
 COMMIT;
 -- Undo: REVOKE ALL ON public.orion_want_draw FROM orion_readonly;

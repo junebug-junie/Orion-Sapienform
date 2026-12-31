@@ -1,7 +1,7 @@
 """The wants Prime could take up that nothing offered: GET /wants/to-take-up (rules: orion/prime/wants_menu.py; design
 docs/superpowers/specs/2026-12-25-orion-pursuit-design.md, amendment of 2026-12-30; the places and the names: 2026-12-24-life-of-a-want-design.md,
 amendment of 2026-12-31). It writes one thing: the first read of each block keeps its draw in ``orion_want_draw``, and the rest of the block shows that one.
-Until its migration and grants are in place the page answers 503, so Prime's frame says that the list could not be read.
+Until its migration and grants are in place, or when the hashed list of private names (config/privacy/personal_terms.sha256) is missing or empty, the page answers 503, so Prime's frame says that the list could not be read.
 
 Logs carry counts and error types only: a want's words can name people.
 """
@@ -39,7 +39,7 @@ OFFERED = (
 KEPT_SQL = "SELECT want_ids FROM orion_want_draw WHERE block_start = %(block)s"
 # Two first reads at once: the second waits here for the first, writes nothing, and then reads the first one's draw.
 KEEP_SQL = """
-INSERT INTO orion_want_draw (block_start, drawn_at, want_ids, open_wants, named) VALUES (%(block)s, %(at)s, %(ids)s, %(open)s, %(named)s)
+INSERT INTO orion_want_draw (block_start, drawn_at, want_ids, open_wants, named_ids) VALUES (%(block)s, %(at)s, %(ids)s, %(open)s, %(named)s)
 ON CONFLICT (block_start) DO NOTHING
 """
 
@@ -87,7 +87,7 @@ async def read_menu(pool: Any, now: datetime) -> WantsToTakeUpV1:
             if not kept:
                 first = draw(events, **how)
                 await conn.execute(KEEP_SQL, {"block": block, "at": now, "ids": [w.want_id for w in first.wants if not w.held], "open": first.open_wants,
-                                              "named": first.named})
+                                              "named": first.named_ids})
                 kept = await _rows(conn, KEPT_SQL, block=block)
             menu = draw(events, **how, kept=kept[0]["want_ids"])
         return menu.model_copy(update={"wants": [w.model_copy(update={"said_in": said.get(turns.get(w.want_id, ""))}) for w in menu.wants]})

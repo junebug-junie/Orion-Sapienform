@@ -3,7 +3,8 @@
 --
 -- orion_want_draw: one row for each 6-hour block somebody read the list in. The first read writes it, and the rest of the block shows it.
 --   want_ids: the drawn ones only. Held wants have places of their own and are not part of the draw.
---   named: how many open wants were left out because they name a private person. A count, never the ids.
+--   named_ids: the open wants left out because they name a private person, held ones too. Ids only, never their words. Orion asked for them, to
+--     tell a want the filter left out from one that was not drawn.
 --
 -- Writer and reader: orion-durable-runs (insert only). Reader: Orion's own login (orion_readonly).
 -- While the table or its grants are missing the list can not be read, and Prime's frame says so. Nothing else waits for it.
@@ -19,7 +20,7 @@ CREATE TABLE IF NOT EXISTS orion_want_draw (
     drawn_at    timestamptz NOT NULL,
     want_ids    text[] NOT NULL,
     open_wants  integer NOT NULL,                    -- how many could be shown, held ones too
-    named       integer NOT NULL
+    named_ids   text[] NOT NULL
 );
 
 COMMIT;

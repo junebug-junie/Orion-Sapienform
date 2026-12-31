@@ -112,8 +112,26 @@ def test_the_page_answers_and_a_failed_read_is_never_an_empty_list():
     run(go)
 
 
+def test_with_no_hashed_list_of_names_nothing_is_listed_not_even_a_held_want(monkeypatch, tmp_path):
+    """The list ships in the image, so this is a broken build. With it gone nothing checks the held wants for the names only it knows."""
+    from orion.privacy import public_text
+
+    async def go(w):
+        await three(w)
+        app = FastAPI()
+        app.include_router(build_want_menu_router(lambda: w.pool))
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as client:
+            (tmp_path / "config/privacy").mkdir(parents=True)
+            for list_text in (None, "# no hashes"):
+                if list_text:
+                    (tmp_path / public_text.DENYLIST_REL).write_text(list_text)
+                monkeypatch.setattr(public_text, "REPO_ROOT", tmp_path)
+                assert (await client.get(LIST_PATH)).status_code == 503 and await drawn(w) == []
+    run(go)
+
+
 def drawn(w):
-    return w.sql("SELECT block_start, want_ids, open_wants, named FROM orion_want_draw ORDER BY block_start")
+    return w.sql("SELECT block_start, want_ids, open_wants, named_ids FROM orion_want_draw ORDER BY block_start")
 
 
 def test_each_block_keeps_one_draw_and_shows_that_one():
@@ -121,7 +139,7 @@ def test_each_block_keeps_one_draw_and_shows_that_one():
         await three(w)
         await asyncio.gather(*(read_menu(w.pool, w.now) for _ in range(4)))
         [row] = await drawn(w)
-        assert set(row["want_ids"]) == {WALL, TOWN} and (row["open_wants"], row["named"]) == (3, 0)       # the held one has its own place
+        assert set(row["want_ids"]) == {WALL, TOWN} and (row["open_wants"], row["named_ids"]) == (3, [])       # the held one has its own place
         assert row["block_start"] == (await read_menu(w.pool, w.now)).drawn_from == block_of(w.now)
         await w.want("spoke", w.now, want_id=LATE, words="a late one")
         await w.want("met", w.now, want_id=WALL)
@@ -139,7 +157,7 @@ def test_a_want_that_names_somebody_never_leaves_this_service():
         got = await read_menu(w.pool, w.now)
         assert set(ids(got)) == {POND, WALL} and got.named == 2 and "Quillon" not in got.model_dump_json()
         [row] = await drawn(w)
-        assert row["want_ids"] == [WALL] and row["named"] == 2
+        assert row["want_ids"] == [WALL] and len(row["named_ids"]) == 2 and not set(row["named_ids"]) & {POND, WALL} and "named_ids" not in got.model_dump()
         # A name learned in the middle of a block counts at once.
         await w.sql("INSERT INTO person VALUES ('Words', 'visitor', 'active')")
         await w.want("changed", w.now, want_id=WALL, words="learn from Words how the wall was built")

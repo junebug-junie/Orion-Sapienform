@@ -69,13 +69,15 @@ class WantToTakeUpV1(BaseModel):
 
 class WantsToTakeUpV1(BaseModel):
     """GET /wants/to-take-up. ``open_wants``: how many there are to show or draw from, so a short list never looks like all of them.
-    ``named``: how many open ones are left out because they name somebody. ``names_read``: false leaves the drawn places empty."""
+    ``named``: how many open ones are left out because they name somebody; ``named_ids`` says which, for ``orion_want_draw`` only, and never leaves
+    the service. ``names_read``: false leaves the drawn places empty."""
 
     model_config = ConfigDict(extra="forbid")
     wants: list[WantToTakeUpV1] = Field(default_factory=list)
     open_wants: int = Field(ge=0)
     drawn_from: Optional[AwareDatetime] = None    # when the block of this draw began. None: an orion-durable-runs from before 2026-12-31
     named: int = Field(default=0, ge=0)
+    named_ids: list[str] = Field(default_factory=list, exclude=True)
     names_read: bool = True
 
 
@@ -121,7 +123,7 @@ def draw(events: Iterable[Mapping[str, Any]], *, busy: Collection[str], block: d
     events = [dict(e) for e in events]
     held = {w.want_id: w for w in held_wants(events, offers)}
     open_: list[WantToTakeUpV1] = []
-    left_out = 0
+    left_out: list[str] = []
     wants = fold_wants(events)
     nth = {str(w["want_id"]): n for n, w in enumerate(sorted(wants, key=lambda w: (as_time(w["origin"].get("at")) or _LONG_AGO, str(w["want_id"]))))}
     for w in wants:
@@ -132,12 +134,12 @@ def draw(events: Iterable[Mapping[str, Any]], *, busy: Collection[str], block: d
         if mine.wait_for if mine is not None else want_id in graded:
             continue
         if want_id in named:
-            left_out += 1
+            left_out.append(want_id)
             continue
         open_.append(WantToTakeUpV1(want_id=want_id, words=words, held=mine is not None, said_at=as_time(w["origin"].get("at"))))
     held_first = sorted((w for w in open_ if w.held), key=lambda w: (held[w.want_id].held_at or _LONG_AGO, w.want_id))
     drawn = sorted((w for w in open_ if not w.held and (kept is None or w.want_id in kept)), key=lambda w: _place(nth[w.want_id], block))[:limit]
-    return WantsToTakeUpV1(wants=[*held_first, *drawn], open_wants=len(open_), drawn_from=block, named=left_out)
+    return WantsToTakeUpV1(wants=[*held_first, *drawn], open_wants=len(open_), drawn_from=block, named=len(left_out), named_ids=sorted(left_out))
 
 
 def offer_ref(want_id: str, thought_id: str) -> str:

@@ -451,7 +451,7 @@ WHERE source_kind = 'feeling_noticed' AND source_table = 'feeling'
     SourceQuery("mind_change", """
 SELECT change_id, node_key, kind, made_by, run_id, between_from, between_to, event_ids, created_at
 FROM mind_change
-WHERE kind IN ('words', 'closed', 'reopened') AND created_at >= %(lo)s AND created_at < %(hi)s
+WHERE kind IN ('words', 'closed', 'reopened', 'gone', 'returned') AND created_at >= %(lo)s AND created_at < %(hi)s
 """, optional_table="mind_change"),
     # Orion plays Zelda (section F): one finished Retro session per row (orion-hub writes it at
     # session end). Available when WRITTEN (the later of ended_at and created_at;

@@ -114,3 +114,22 @@ def test_a_change_in_words():
         'Closed a belief as proved wrong. It says: "Tea cools fast" Why: I timed it')
     unknown = change_text(row(made_by="unknown", node_key="finding:f"), who="You")
     assert unknown.startswith("A finding changed, by an unknown hand, between 2027-01-05 05:00 and 2027-01-05 05:30.") and "You" not in unknown
+
+
+def test_a_label_near_the_limit_warns_and_a_node_without_an_id_is_counted(monkeypatch, caplog):
+    caplog.set_level("INFO")
+    monkeypatch.setattr(L, "READ_LIMIT", 10)
+    nodes = L.read_nodes(Reader(Prior=[{"prior_id": f"p{i}", "claim": "x"} for i in range(8)], Finding=[{"text": "no id"}], Concept=[]))
+    assert len(nodes) == 8 and "last_words_read_near_limit label=Prior rows=8" in caplog.text and "last_words_without_id label=Finding nodes=1" in caplog.text
+
+
+@pytest.mark.parametrize("kind, who, said", [("gone", "run", "Took a finding out of the graph. It said:"), ("gone", "unknown", "A finding left the graph, by an unknown hand, between"),
+                                             ("returned", "run", "Put a finding back. It says:"), ("returned", "unknown", "A finding came back, by an unknown hand")])
+def test_leaving_and_coming_back_are_told_in_words(kind, who, said):
+    from datetime import datetime, timezone
+
+    from orion.curiosity.mind_change import change_text
+
+    at = datetime(2027, 1, 5, tzinfo=timezone.utc)
+    assert said in change_text({"kind": kind, "node_key": "finding:f", "made_by": who, "new_status": None, "between_from": at, "between_to": at,
+                                "old_words": "Nine", "new_words": None if kind == "gone" else "Nine", "reason": None})

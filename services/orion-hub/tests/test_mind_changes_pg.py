@@ -138,6 +138,8 @@ def test_a_failed_cut_or_empty_read_changes_nothing(monkeypatch):
         monkeypatch.setattr(L, "READ_LIMIT", 10_000)
         kept, w.graph.rows = w.graph.rows, {}
         assert await w.desk.compare("test") is None
+        w.graph.rows = {**kept, "Concept": []}
+        assert await w.desk.compare("test") is None, "one label that is empty is a graph being rebuilt"
         assert await w.rows("SELECT * FROM worldview_last_words ORDER BY 1") == before and await w.rows() == []
         w.graph.rows = kept
         assert list(await w.later()) == ["prior:tea"]
@@ -146,15 +148,25 @@ def test_a_failed_cut_or_empty_read_changes_nothing(monkeypatch):
 
 
 @needs_pg
-def test_a_node_that_is_gone_says_nothing_and_is_compared_when_it_comes_back():
+def test_a_node_that_leaves_and_one_that_comes_back_are_a_row_each_with_the_last_words():
     async def play(w):
+        other = {"finding_id": "f2", "text": "Another"}
+        w.graph.rows["Finding"].append(other)
         await w.desk.compare("test")
-        (gone,) = w.graph.rows["Finding"]
-        w.graph.rows["Finding"] = []
-        assert await w.later() == {}
+        gone = w.graph.rows["Finding"][0]
+        w.graph.rows["Finding"] = [other]
+        assert list(await w.later()) == ["finding:f1"] and await w.later() == {}, "said once"
         assert (await w.rows("SELECT gone_at FROM worldview_last_words WHERE node_key = 'finding:f1'"))[0]["gone_at"] is not None
-        w.graph.rows["Finding"] = [{**gone, "text": "Ten minutes"}]
-        assert list(await w.later()) == ["finding:f1"]
+        w.graph.rows["Finding"] = [other, dict(gone)]
+        assert list(await w.later()) == ["finding:f1"] and await w.later() == {}, "the same words, and still a change"
+        w.graph.rows["Finding"] = [other]
+        await w.later()
+        got = await w.rows("SELECT * FROM mind_change ORDER BY between_to")
+        assert [(r["kind"], r["old_words"], r["new_words"], r["made_by"]) for r in got] == [
+            ("gone", "Nine minutes", None, "unknown"), ("returned", "Nine minutes", "Nine minutes", "unknown"), ("gone", "Nine minutes", None, "unknown")]
+        assert got[1]["between_from"] == got[0]["between_to"]
+        w.graph.rows["Finding"] = [other, dict(gone)]
+        await w.later()
         assert (await w.rows("SELECT gone_at FROM worldview_last_words WHERE node_key = 'finding:f1'"))[0]["gone_at"] is None
     with_world(play)
 

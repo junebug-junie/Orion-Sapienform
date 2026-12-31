@@ -45,6 +45,7 @@ from orion.schemas.orion_pursuit import (
 )
 from orion.schemas.orion_want import WAIT_NEXT_TOUCH
 from orion.schemas.said import speaker_is_juniper_sql
+from orion.schemas.understanding import UNDERSTANDING_RUN_PREFIX
 from orion.wants.story import answered_since, held_wants
 
 logger = logging.getLogger("orion-durable-runs.pursuit")
@@ -60,6 +61,9 @@ CHAT_KINDS = ("chat", "chat_turn", "turn")
 # Records of Orion's own mind that are no node of the experience graph: kind -> (table, its id). A pursuit can be about one.
 OWN_RECORDS = {"step": ("orion_pursuit_step", "step_id"), "pursuit": ("orion_pursuit", "pursuit_id"),
                "understanding_claim": ("understanding_claim", "claim_id"), "mind_expectation": ("mind_expectation", "expectation_id")}
+
+# The word of the caller is not enough: a picture run is a run of this service, and its own row says that it is going on now.
+PICTURE_RUN_SQL = "SELECT 1 AS y FROM durable_admission_runs WHERE run_id = %(r)s AND terminal IS NULL"
 
 LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtext('orion_pursuit'))"
 WANT_EVENTS_SQL = "SELECT * FROM orion_want_event WHERE want_id = %(want_id)s"
@@ -214,6 +218,8 @@ class Pursuits:
         if same:
             p = OrionPursuitV1.model_validate(same[0])
             return self._stored(p, f"This turn already opened it: {p.pursuit_id}.", act_id=p.opening_act_id)
+        if turn.startswith(UNDERSTANDING_RUN_PREFIX) and not await self._rows_or_none(conn, PICTURE_RUN_SQL, r=turn):
+            raise Refused(f"no picture run {turn} is going on")
         await self._refuse_from_a_marked_trail(conn, turn)
         await self._refuse_when_full(conn)
         if req.about_ref:

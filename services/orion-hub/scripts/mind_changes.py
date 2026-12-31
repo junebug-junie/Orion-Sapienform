@@ -140,8 +140,8 @@ class MindChangeDesk:
             turns = self.turns.all()
             async with pool.acquire() as conn, conn.transaction():
                 stored = {r["node_key"]: dict(r) for r in await conn.fetch(READ_LAST_SQL)}
-                if stored and not nodes:
-                    logger.warning("mind_change_not_compared why=%s reason=empty_graph", why)
+                if empty := L.emptied(stored.values(), nodes):
+                    logger.warning("mind_change_not_compared why=%s reason=empty_label labels=%s", why, ",".join(empty))
                     return None
                 changes: dict[str, dict[str, Any]] = {}
                 keep: list[tuple] = []
@@ -155,11 +155,14 @@ class MindChangeDesk:
                     change = L.change_between(old, row) if old else None
                     if change is not None:
                         changes[key] = self._row(node, old, row, change, turns, read_until, command)
+                gone = [k for k, r in stored.items() if r["gone_at"] is None and k not in nodes and k not in held]
+                for key in gone:
+                    node, row, change = L.gone_from(stored[key])
+                    changes[key] = self._row(node, stored[key], row, change, turns, read_until, command)
                 if keep:
                     await conn.executemany(KEEP_LAST_SQL, keep)
                 if changes:
                     await conn.executemany(KEEP_CHANGE_SQL, [tuple(c[k] for k in CHANGE_COLUMNS) for c in changes.values()])
-                gone = [k for k, r in stored.items() if r["gone_at"] is None and k not in nodes and k not in held]
                 if gone:
                     await conn.execute(GONE_SQL, read_until, gone)
                 await conn.execute(SEEN_SQL, seen_at, sorted(held))
@@ -169,18 +172,19 @@ class MindChangeDesk:
 
     def _row(self, node: L.NodeNow, old: dict[str, Any], row: dict[str, Any], change: L.Change, turns: list[L.Turn], read_until: datetime,
              command: Optional[ByCommand]) -> dict[str, Any]:
+        since = old["gone_at"] or old["seen_at"]
         if command and command.node_key == node.key:
             run_id, made_by, reason = self.turns.run_of(command.turn_id), "orion_dig", command.reason
             event_ids = [f"correlation:{command.turn_id}"]
         else:
-            run_id = L.run_behind(node, old, turns, between_from=old["seen_at"], between_to=read_until, watching_since=self.turns.since)
+            run_id = L.run_behind(node, old, turns, between_from=since, between_to=read_until, watching_since=self.turns.since)
             made_by, reason, event_ids = ("run" if run_id else "unknown"), None, []
         if run_id:
             event_ids.append(f"curiosity_run:{run_id}")
         return {
             "change_id": L.change_id(node.key, old, row), "node_key": node.key, "kind": change.kind, "old_words": change.old_words,
             "new_words": change.new_words, "old_status": change.old_status, "new_status": change.new_status, "times_tested": node.times_tested,
-            "reason": reason, "made_by": made_by, "run_id": run_id, "between_from": old["seen_at"], "between_to": read_until,
+            "reason": reason, "made_by": made_by, "run_id": run_id, "between_from": since, "between_to": read_until,
             "event_ids": event_ids,
         }
 

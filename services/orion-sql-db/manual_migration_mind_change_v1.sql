@@ -1,5 +1,6 @@
 -- ORION-MIGRATION-REQUIRED-BY: orion-hub, orion-durable-runs
--- What changed in Orion's mind: one row for each belief, finding or concept that got new words, was closed, or was opened again
+-- What changed in Orion's mind: one row for each belief, finding or concept that got new words, was closed, was opened again, left the
+-- graph (gone) or came back to it (returned)
 -- (docs/superpowers/plans/2026-12-31-way-round-build.md, part 6d). A move in confidence alone is not one. Nothing is ever refused.
 --
 -- Rows are never updated. A reason Orion adds later is a row of its own (kind reason_added) that names the change in event_ids.
@@ -12,7 +13,7 @@
 CREATE TABLE IF NOT EXISTS mind_change (
     change_id        text PRIMARY KEY,
     node_key         text NOT NULL,                    -- as in worldview_last_words, and as about_ref in mind_answer
-    kind             text NOT NULL CHECK (kind IN ('words', 'closed', 'reopened', 'reason_added')),
+    kind             text NOT NULL CHECK (kind IN ('words', 'closed', 'reopened', 'gone', 'returned', 'reason_added')),
     old_words        text,                             -- whole. NULL: it had none
     new_words        text,
     old_status       text,

@@ -51,6 +51,13 @@ ANSWERED_SQL = """
 SELECT answer, count(*) AS n, count(*) FILTER (WHERE answer = 'not_answered' AND shown_count = 2) AS closed_unanswered
 FROM understanding_miss_answer WHERE answered_at > %(since)s GROUP BY 1
 """
+# Every pair of a thing that came back and a thing it is about, in the newer table. Not the past acts: what became of those questions is nobody's to count.
+ANSWERS_BACK_SQL = """
+SELECT source, count(*) AS asked, count(*) FILTER (WHERE said) AS answered, count(*) FILTER (WHERE unsure) AS not_sure,
+       count(*) FILTER (WHERE NOT said AND shown >= 2) AS closed_unanswered
+FROM (SELECT split_part(source_ref, ':', 1) AS source, bool_or(answer <> 'not_answered') AS said, bool_or(answer = 'not_sure') AS unsure, max(shown_count) AS shown
+      FROM mind_answer WHERE answered_at > %(since)s AND source_ref NOT LIKE 'act:%%' GROUP BY 1, source_ref, about_ref) p GROUP BY 1
+"""
 RUNS_SQL = """
 SELECT payload->'detail' AS detail FROM durable_resource_events
 WHERE event = 'run.completed' AND generated_at > %(since)s AND run_id LIKE %(like)s
@@ -164,6 +171,26 @@ def bad_signs(got: Mapping[str, Any]) -> list[str]:
     return out
 
 
+def answers_back(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """How the questions about what came back do, by what came back. A silence is counted as a question that did not work, never as an answer."""
+    by = {str(r["source"]): {k: int(r[k]) for k in ("asked", "answered", "not_sure", "closed_unanswered")} for r in rows}
+    signs = []
+    for source, n in by.items():
+        ended = n["answered"] + n["closed_unanswered"]
+        if ended >= ENOUGH_ANSWERS and n["closed_unanswered"] / ended >= SHRUGGED_MAX:
+            signs.append(f"{source}: nearly every question ends with no answer after two showings. Look at how it is asked, then at how often.")
+    return {"by_source": by, "bad_signs": signs}
+
+
+async def _answers_back(pool: Any, since: Mapping[str, Any]) -> dict[str, Any]:
+    """By itself: when this table cannot be read, the rest of the report stands."""
+    try:
+        async with pool.connection() as conn:
+            return answers_back(await _all(conn, ANSWERS_BACK_SQL, since))
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"{type(exc).__name__}: {exc}"[:300]}
+
+
 async def expecting_report(pool: Any, *, days: int, now: datetime, on: bool) -> dict[str, Any]:
     """Never raises: the picture's own health is shown without it, and the reason stands here."""
     try:
@@ -177,6 +204,6 @@ async def expecting_report(pool: Any, *, days: int, now: datetime, on: bool) -> 
             totals = records(results, set_aside(results, await _all(conn, OFF_SQL)))
             standing = {r["claim_text"] for r in await _all(conn, STANDING_SQL)}
             ended = [r["claim_id"] for r in await _all(conn, TEXTS_SQL, {"ids": sorted(totals)}) if r["claim_text"] not in standing]
-        return {"on": on, "days": days, **summarize(guesses=guesses, claims=claims, answers=answers, runs=runs, totals=totals, ended=ended)}
+        return {"on": on, "days": days, "answers_back": await _answers_back(pool, since), **summarize(guesses=guesses, claims=claims, answers=answers, runs=runs, totals=totals, ended=ended)}
     except Exception as exc:  # noqa: BLE001
         return {"on": on, "days": days, "error": f"{type(exc).__name__}: {exc}"[:300]}

@@ -157,7 +157,7 @@ def read_line(rows: Optional[Sequence[Mapping[str, Any]]]) -> str:
     if not r.get("read_at"):
         return "Your graph has not been compared yet, so no change could be found."
     line = f"All {r['n']} of your beliefs, findings and concepts were last read at {str(r['read_at'])[:16]} UTC."
-    return line + (" That is over 2 hours ago: a change after it is not found yet." if str(r["old"]) in ("t", "True", "true") else " What is not listed here was the same then.")
+    return line + (" That is over 2 hours ago: a change after it is not found yet." if str(r["old"]) in ("t", "True", "true") else " What is not listed here was the same then, apart from confidence.")
 
 
 def list_lines(rows: Sequence[Mapping[str, Any]]) -> list[str]:
@@ -171,7 +171,9 @@ def list_lines(rows: Sequence[Mapping[str, Any]]) -> list[str]:
         hand = "an unknown hand" if r["made_by"] == "unknown" else (f"run {r['run_id']}" if r["run_id"] else "you, in a turn")
         lines.append(f"{str(r['created_at'])[:16]}  {r['node_key']}  {r['kind']}  by {hand}  ({r['change_id']})")
         lines.append(f"    before: {' '.join(str(r['old_words'] or '(no words)').split())[:160]}")
-        if r["new_words"] != r["old_words"]:
+        if r["kind"] == "gone":
+            lines.append("    now:    it is not in your graph any more")
+        elif r["new_words"] != r["old_words"]:
             lines.append(f"    now:    {' '.join(str(r['new_words'] or '(no words)').split())[:160]}")
         lines.append(f"    why:    {' '.join(str(reason).split())[:160]}")
     return lines or ["No change of mind is kept yet."]

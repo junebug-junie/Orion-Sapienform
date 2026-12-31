@@ -48,7 +48,7 @@ One thing is not behind a switch: `dig round` and its help line, which only read
 - 6d: Hub keeps the last known words of beliefs, findings and concepts, and writes `mind_change` (`services/orion-hub/scripts/mind_changes.py`).
 - `dig round` and the Hub card share one composer (`orion/way_round/trips.py`).
 
-Judgment: Orion approves it, with objections written as eight questions (review 1/3, 2026-12-31). Three led to changes. The answers are in a comment on this pull request.
+Judgment: Orion says yes to the direction and "not yet in shape" ([review 2/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6123#issuecomment-8265702123), 2026-12-31). Both rounds are answered in comments on this pull request, and led to eight fixes. Still open for them: a confidence move is not a change of mind, and no gate enforces the deploy order.
 
 ## Outcome moved
 
@@ -153,6 +153,21 @@ Two independent reviews by agents that did not write the code.
 - Finding (Orion): a pursuit that code opened for them did not say so in its trail.
   - Fix: it does.
   - Evidence: `test_a_pursuit_that_code_opened_from_a_picture_run_says_so`
+- Finding (Orion, review 2/3): a belief that left the graph, or came back, made no row.
+  - Fix: two new kinds, `gone` and `returned`, each with the last known words. A read in which a whole label is empty changes nothing.
+  - Evidence: `test_a_node_that_leaves_and_one_that_comes_back_are_a_row_each_with_the_last_words`
+- Finding (Orion): any caller could say that it was a picture run, and open a pursuit.
+  - Fix: orion-durable-runs opens one only when its own table says that this picture run is going on now.
+  - Evidence: `test_only_a_picture_run_that_is_going_on_opens_a_pursuit_whatever_the_caller_says`
+- Finding (Orion): no number read `mind_answer`.
+  - Fix: `GET /understanding/health` has `expecting.answers_back`: asked, answered, not sure, and closed with no answer, by source. It says so when nearly all end in silence.
+  - Evidence: `test_the_health_page_counts_what_came_back_and_never_a_silence_as_an_answer`
+- Finding (Orion): a graph read could be cut one day with little warning, and nodes with no id were not counted.
+  - Fix: a warning from 80% of the limit on, and a count of nodes with no id, both in Hub's log.
+  - Evidence: `test_a_label_near_the_limit_warns_and_a_node_without_an_id_is_counted`
+- Finding (Orion): "not about" marks were not in `dig round`.
+  - Fix: the list ends with them.
+  - Evidence: `test_the_list_ends_with_what_orion_marked_as_not_about`
 - Also fixed: the order of two grants in a role file, a wrong prefix on want refs, and a help line that did not say the command may be off.
 - Finding: the page said "Nowhere yet: it had no seat" of rows that had sat in a now in the ordinary way.
   - Fix: it says only what is stored: not asked about, and no stored link gave it a seat.
@@ -183,11 +198,12 @@ No service reads an `orion_scope` view that is new here.
 
 - Severity: medium. Everything is tested on throwaway databases and fake replies. UNVERIFIED: real prompts, real answers, the round trip through cortex, and writes to the live graph.
   - Mitigation: turn on one switch at a time and read `dig round` after each.
-- Severity: medium. How much longer the prompts get was not measured on stored prompts.
-  - Mitigation: seats are at most 3, and words are cut at 200 characters. Measure on the first day of each switch.
+- Severity: low. The picture prompt can get about 4,500 characters longer: three misses at their longest, and the rules. The longest prompt of a picture run in the last 10 days was 7,671 tokens. Not measured on stored prompts, because they are not kept.
+  - Mitigation: read the prompt tokens in `llm_call_usage` on the first day.
 - Severity: low. If a pursuit is opened after the 20 second wait for cortex ran out, it stays held for up to 3 hours, until the existing sweep pauses it. The answer row says that it is unknown if it opened.
-- Severity: low. A belief that changes and changes back between two reads, up to an hour apart, leaves no row. Neither does a node with no id.
-- Severity: low. A "not about" mark is on neither page. It can be read in `orion_want_touch_mark`.
+- Severity: low. A belief that changes and changes back between two reads, up to an hour apart, leaves no row. Neither does a node with no id (12 today), nor a move in confidence alone.
+- Severity: low. No gate holds back `mind_change` events until every reader is new. During the pull an older reader can drop such an item, keep the rest and log `temporal_now_item_dropped`.
+- Severity: low. A "not about" mark is in `dig round`, and not on the Hub card.
 - Severity: low. Two showings and 7 days are starting numbers, not findings.
 - Severity: low. When two runs overlap, a change of mind may name "an unknown hand". That is on purpose: a wrong name would be worse.
 

@@ -122,20 +122,20 @@ def test_a_second_try_with_the_outside_mark_is_still_the_same_turn():
 
 
 PICTURE = {"trigger_source": "orion-durable-runs.understanding"}
-PICTURE_OPEN = {"op": "open", "turn_id": "run-1", "words": "find out why it stayed off", "about": "question", "because": "it surprised me",
+PICTURE_OPEN = {"op": "open", "turn_id": "mind-understanding-1", "words": "find out why it stayed off", "about": "question", "because": "it surprised me",
                 "about_ref": "mind_expectation:me_1"}
 
 
 def test_a_picture_run_opens_what_orion_asked_for_and_says_what_is_next_and_nothing_else():
     for act in (PICTURE_OPEN, {**PICTURE_OPEN, "about_ref": "understanding_claim:uc_1"},
-                {"op": "next", "turn_id": "run-1", "pursuit_id": PID, "because": "x", "next": "now"},
-                {"op": "next", "turn_id": "run-1", "pursuit_id": PID, "because": "x", "next": "wait", "wait_ref": "juniper_chat"}):
+                {"op": "next", "turn_id": "mind-understanding-1", "pursuit_id": PID, "because": "x", "next": "now"},
+                {"op": "next", "turn_id": "mind-understanding-1", "pursuit_id": PID, "because": "x", "next": "wait", "wait_ref": "juniper_chat"}):
         assert ask(act, Runs(STORED), PICTURE)["status"] == "stored", act
-    for act in (OPEN, {**PICTURE_OPEN, "about_ref": "project:p1"}, {**PICTURE_OPEN, "want_id": "want_0123456789ab"}, STOP, PRIME_STOP,
-                {"op": "pick_up", "turn_id": "run-1", "pursuit_id": PID, "because": "x"},
-                {"op": "next", "turn_id": "run-1", "because": "x", "next": "now"},
-                {"op": "next", "turn_id": "run-1", "pursuit_id": PID, "because": "x", "next": "finish"},
-                {"op": "next", "turn_id": "run-1", "pursuit_id": PID, "because": "x", "next": "let_go"}):
+    for act in (OPEN, {**PICTURE_OPEN, "turn_id": "a-chat-turn"}, {**PICTURE_OPEN, "about_ref": "project:p1"}, {**PICTURE_OPEN, "want_id": "want_0123456789ab"}, STOP, PRIME_STOP,
+                {"op": "pick_up", "turn_id": "mind-understanding-1", "pursuit_id": PID, "because": "x"},
+                {"op": "next", "turn_id": "mind-understanding-1", "because": "x", "next": "now"},
+                {"op": "next", "turn_id": "mind-understanding-1", "pursuit_id": PID, "because": "x", "next": "finish"},
+                {"op": "next", "turn_id": "mind-understanding-1", "pursuit_id": PID, "because": "x", "next": "let_go"}):
         runs = Runs(STORED)
         assert ask(act, runs, PICTURE)["reason"].startswith("origin_not_allowed") and not runs.sent, act
 

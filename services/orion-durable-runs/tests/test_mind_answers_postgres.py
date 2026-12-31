@@ -220,3 +220,39 @@ def test_both_halves_of_a_comparison_get_the_same_questions(monkeypatch, switch,
         assert got["shown"] == got["held_back"] and list(got["shown"]) == ["L1"]
         await rt.close()
     go(scenario)
+
+
+def test_only_a_picture_run_that_is_going_on_opens_a_pursuit_whatever_the_caller_says():
+    async def scenario(pool, saver, store, gpu, first, t):
+        from orion.schemas.orion_pursuit import PursuitActRequestV1
+
+        rt, _, old = await world(pool, saver, store, gpu, first, t, **ON)
+        for run_id in ("mind-understanding-1", "mind-understanding-never"):   # one that is over, one that never was
+            got = await Pursuits(pool, None).act(PursuitActRequestV1(op="open", turn_id=run_id, words="look into it", about="question",
+                                                                     about_ref=f"understanding_claim:{old}", because="x"))
+            assert got.status == "refused" and "no picture run" in got.reason
+        assert await rows(pool, "SELECT 1 FROM orion_pursuit") == []
+        await rt.close()
+    go(scenario)
+
+
+def test_the_health_page_counts_what_came_back_and_never_a_silence_as_an_answer():
+    async def scenario(pool, saver, store, gpu, first, t):
+        from app.expecting_health import answers_back, expecting_report
+
+        rt, _, _ = await world(pool, saver, store, gpu, first, t, *[{"nothing_changed": True}] * 2, **ON)
+        for n in (3, 4):
+            await again(rt, store, pool, n)
+        async with pool.connection() as conn:
+            await conn.execute("INSERT INTO mind_answer (answer_id, source_ref, about_ref, run_id, shown_count, answer, answered_at) VALUES "
+                               "('ma_b', 'curiosity_finding_bet:x', 'prior:p', 'r', 1, 'not_sure', now()), ('ma_a', 'act:x', 'act:x', 'r', 1, 'keep', now())")
+        got = (await expecting_report(pool, days=14, now=now_utc(), on=True))["answers_back"]
+        assert got == {"bad_signs": [], "by_source": {"mind_expectation": {"asked": 1, "answered": 0, "not_sure": 0, "closed_unanswered": 1},
+                                                      "curiosity_finding_bet": {"asked": 1, "answered": 1, "not_sure": 1, "closed_unanswered": 0}}}
+        assert answers_back([{"source": "x", "asked": 12, "answered": 1, "not_sure": 0, "closed_unanswered": 11}])["bad_signs"]
+        async with pool.connection() as conn:
+            await conn.execute("DROP TABLE mind_answer")
+        lost = await expecting_report(pool, days=14, now=now_utc(), on=True)
+        assert "mind_answer" in lost["answers_back"]["error"] and "score" in lost, "the rest of the report stands"
+        await rt.close()
+    go(scenario)

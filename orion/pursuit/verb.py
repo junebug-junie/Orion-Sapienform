@@ -19,6 +19,7 @@ from pydantic import ValidationError
 
 from orion.exploration.commission_look import PRIME_TRIGGER, origin_refusal as not_primes_thought
 from orion.schemas.orion_pursuit import PURSUIT_SKILL, PursuitActRequestV1, PursuitAnswerV1
+from orion.schemas.understanding import UNDERSTANDING_RUN_PREFIX
 
 ACTS_PATH = "/pursuits/acts"
 JUNIPER, ORION, PRIME = "juniper", "orion", "prime"
@@ -63,6 +64,8 @@ def _picture_refusal(origin: Mapping[str, Any], req: Optional[PursuitActRequestV
         return "it says that both a picture run and a turn started it"
     if req is None:
         return None
+    if not (req.turn_id or "").startswith(UNDERSTANDING_RUN_PREFIX):
+        return "it names no picture run"
     if req.op == "open":
         if not (req.about_ref or "").startswith(PICTURE_ABOUT) or req.want_id is not None:
             return "a picture run opens a pursuit about one of its own claims or guesses, and about nothing else"

@@ -59,6 +59,14 @@ def test_nothing_yet_and_unread_are_two_things(world):  # noqa: F811
         dig.cmd_round([], dig.Out("t"), runner=Psql(down=("mind_expectation", "curiosity_finding_bet", "orion_scope.reading_comparison", "mind_answer")))
 
 
+def test_the_list_ends_with_what_orion_marked_as_not_about(world):  # noqa: F811
+    marks = [{"record_ref": f"curiosity_run:r{i}", "about_ref": "prior:tea", "about_this": False, "at": "2027-01-05T12:00:00+00:00"} for i in range(7)]
+    text = dig.cmd_round([], dig.Out("t"), runner=Psql(orion_want_touch_mark=marks))
+    assert "You marked curiosity_run:r0 as not about prior:tea, 2027-01-05 05:00 in Denver." in text and "And 2 older marks." in text
+    away = dig.cmd_round([], dig.Out("t"), runner=Psql(down=("orion_want_touch_mark",)))
+    assert away.startswith("Nothing has come back") and "What you marked as not about something could not be read" in away
+
+
 @pytest.mark.parametrize("args", [["0"], ["two"], ["1", "2"], ["-1"]])
 def test_only_a_number_of_the_list(world, args):  # noqa: F811
     with pytest.raises(dig.DigError, match="usage: round"):

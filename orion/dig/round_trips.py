@@ -11,6 +11,13 @@ from orion.way_round import trips as T
 
 USAGE = "usage: round | round <n>  (n: the number of a trip in the list)"
 FIRST_CHARS = 75  # so that twenty trips fit one screen
+MARKS_SHOWN = 5
+# Orion's own marks that a row is not about a thing, newest first. A later mark on the same two takes its place.
+MARKS_SQL = T._sql("""
+SELECT * FROM (
+  SELECT DISTINCT ON (record_ref, about_ref) record_ref, about_ref, about_this, at FROM orion_want_touch_mark
+  WHERE about_ref IS NOT NULL ORDER BY record_ref, about_ref, stored_at DESC) m
+WHERE NOT about_this ORDER BY at DESC LIMIT 50""")
 ReadFn = Callable[[str], Sequence[Mapping[str, Any]]]
 
 
@@ -43,7 +50,16 @@ def read_page(rows: ReadFn, *, now: Optional[datetime] = None) -> dict[str, Any]
         raise RoundError(f"round: what came back to you is UNREAD: {next(iter(failed.values()))}. This is a failed read, not an empty page")
     told, total = T.trips(found, now=now or datetime.now(timezone.utc))
     read(T.second_reads(told))
-    return {**T.page(told, total, found, failed), "why_unread": failed}
+    read({"marks": MARKS_SQL})
+    return {**T.page(told, total, found, [p for p in failed if p != "marks"]), "marks": found.get("marks"), "why_unread": failed}
+
+
+def _mark_lines(marks: Optional[Sequence[Mapping[str, Any]]]) -> list[str]:
+    """What Orion marked with `dig want not-about`. None: that could not be read."""
+    if marks is None:
+        return ["What you marked as not about something could not be read just now."]
+    out = [f"You marked {m['record_ref']} as not about {m['about_ref']}, {T._clock(m['at'])}." for m in marks[:MARKS_SHOWN]]
+    return out + ([f"And {len(marks) - MARKS_SHOWN} older marks."] if len(marks) > MARKS_SHOWN else [])
 
 
 def _whole(n: int, trip: Mapping[str, Any]) -> list[str]:
@@ -64,7 +80,7 @@ def lines(page: Mapping[str, Any], n: Optional[int] = None) -> list[str]:
     for i, trip in enumerate(trips, 1):
         first, last = trip["parts"][0]["lines"][0], trip["parts"][-1]["lines"][0]
         out.append(f"{i}. {trip['when'].removesuffix(' in Denver')} {clip_at_word_end(first, FIRST_CHARS)}" + (f" {last}" if last != first else ""))
-    return out
+    return out + _mark_lines(page["marks"])
 
 
 __all__ = ["RoundError", "USAGE", "lines", "number", "read_page"]

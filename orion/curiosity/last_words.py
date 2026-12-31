@@ -3,7 +3,7 @@
 Contract: docs/superpowers/plans/2026-12-31-way-round-build.md, part 6d. Everything here is a read or a comparison. Hub does the writing
 (services/orion-hub/scripts/mind_changes.py).
 
-- A change is new words, or closed, or opened again. A move in confidence alone is not one.
+- A change is new words, closed, opened again, gone from the graph, or back in it. A move in confidence alone is not one.
 - A node read for the first time gives no change. A node with no id is not read at all.
 - A read that failed, or that filled the row limit, is no read (``None``): it has no order, so what is missing from it says nothing.
 """
@@ -37,6 +37,8 @@ LABELS: dict[str, tuple[str, tuple[str, ...]]] = {
 }
 #: FalkorDB cuts every answer at RESULTSET_SIZE (10000) rows without saying so.
 READ_LIMIT = 10_000
+NEAR_LIMIT = 0.8  # of READ_LIMIT: from here each read warns, long before one is cut
+GONE = "gone"
 
 
 def node_key(label: str, node_id: str) -> str:
@@ -116,16 +118,22 @@ def read_nodes(reader: WorldviewReader) -> Optional[dict[str, NodeNow]]:
         if len(rows) >= READ_LIMIT:
             logger.warning("last_words_read_cut label=%s rows=%s: nothing is compared until this read is split", label, len(rows))
             return None
+        if len(rows) >= NEAR_LIMIT * READ_LIMIT:
+            logger.warning("last_words_read_near_limit label=%s rows=%s limit=%s: split this read before it is cut", label, len(rows), READ_LIMIT)
+        without_id = 0
         for row in rows:
             node = _node(label, row)
+            without_id += node is None
             if node is not None and (node.key not in found or node.rank > found[node.key].rank):
                 found[node.key] = node
+        if without_id:
+            logger.info("last_words_without_id label=%s nodes=%s: a change in these is not seen", label, without_id)
     return found
 
 
 @dataclass(frozen=True)
 class Change:
-    kind: str  # words, closed or reopened
+    kind: str  # words, closed, reopened, gone or returned
     old_words: Optional[str]
     new_words: Optional[str]
     old_status: Optional[str]
@@ -145,6 +153,8 @@ def last_row(node: NodeNow, stored: Optional[Mapping[str, Any]]) -> dict[str, An
 
 
 def change_between(stored: Mapping[str, Any], row: Mapping[str, Any]) -> Optional[Change]:
+    if stored.get("gone_at") is not None:
+        return Change("returned", stored["words"], row["words"], stored["status"], row["status"])
     was, now = is_closed(stored["status"]), is_closed(row["status"])
     if was != now:
         kind = "closed" if now else "reopened"
@@ -157,8 +167,20 @@ def change_between(stored: Mapping[str, Any], row: Mapping[str, Any]) -> Optiona
 
 def change_id(key: str, stored: Mapping[str, Any], row: Mapping[str, Any]) -> str:
     """The same change found twice is one row."""
-    parts = (key, stored["words_sha"], row["words_sha"], stored["status"], row["status"], stored["seen_at"].isoformat())
+    was = GONE if stored.get("gone_at") is not None else stored["status"]
+    parts = (key, stored["words_sha"], row["words_sha"], was, row["status"], stored["seen_at"].isoformat())
     return "mc_" + hashlib.sha256("|".join(str(p or "") for p in parts).encode()).hexdigest()[:24]
+
+
+def gone_from(stored: Mapping[str, Any]) -> tuple[NodeNow, dict[str, Any], Change]:
+    """A node that was there at the last read and is not now. Its last words stay in the row."""
+    node = NodeNow(label=stored["label"], node_id=stored["node_id"], sentences={}, times_tested=stored["times_tested"])
+    return node, {"words_sha": None, "status": GONE}, Change(GONE, stored["words"], None, stored["status"], None)
+
+
+def emptied(stored: Iterable[Mapping[str, Any]], nodes: Mapping[str, NodeNow]) -> list[str]:
+    """Labels that held something at the last read and hold nothing now: a graph that is being rebuilt, not a mind that let go of all of it."""
+    return sorted({r["label"] for r in stored if r["gone_at"] is None} - {n.label for n in nodes.values()})
 
 
 @dataclass(frozen=True)

@@ -38,7 +38,7 @@ When Orion marked the question as Juniper's, the turn is told so. It is told tha
 
 ## Orion's word on the wording
 
-Orion approved the first words (review 1/3: https://github.com/junebug-junie/Orion-Sapienform/pull/6099#issuecomment-8244669380). Those words have changed since. In review 2/3 Orion asked that the prompt say when the question is not in Juniper's own words; it now does. Orion has not yet judged the new words.
+Orion approves the change and has no more questions (https://github.com/junebug-junie/Orion-Sapienform/pull/6099#issuecomment-8246396199). They withdrew their one objection, that the live check would read nothing. Their approval was written before the last rewording (153166eb21), which was sent to them after it; that one narrows the claim further. Orion will take the saved row, which still says unasked, to Juniper themselves.
 
 ## Outcome moved
 

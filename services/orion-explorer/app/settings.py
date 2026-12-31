@@ -43,7 +43,7 @@ class Settings(BaseSettings):
 
     pass_sec: float = Field(15.0, gt=0, alias="EXPLORER_PASS_SEC")
     workers: int = Field(1, ge=1, le=4, alias="EXPLORER_WORKERS")
-    db_seconds_per_day: float = Field(600.0, gt=0, alias="EXPLORER_DB_SECONDS_PER_DAY")
+    db_seconds_per_day: float = Field(1200.0, gt=0, alias="EXPLORER_DB_SECONDS_PER_DAY")
     look_steps: int = Field(6, ge=1, le=6, alias="EXPLORER_LOOK_STEPS")
     look_db_seconds: float = Field(30.0, gt=0, le=30, alias="EXPLORER_LOOK_DB_SECONDS")
     look_wall_seconds: float = Field(300.0, gt=0, le=300, alias="EXPLORER_LOOK_WALL_SECONDS")

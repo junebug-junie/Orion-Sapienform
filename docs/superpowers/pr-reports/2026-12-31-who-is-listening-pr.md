@@ -107,7 +107,21 @@ One path built every turn, and assumed that Juniper hears the answer. The car sp
 
 ## Tests run
 
-@@TESTS@@
+```text
+After merging main at dd170c1fc3. "Same on main" was checked by running it there.
+  orion/common_ground, harness, thought, hub, schemas, regulation, cognition   1988 passed
+  orion-thought               802 passed, 1 failed (test_reverie_question_cite_replay; same on main)
+  orion-harness-governor      251 passed
+  orion-hub                   7905 passed, 2 failed, 1048 skipped (same 2 on main: test_check_async_routes_not_blocking, test_energy_bill_routes)
+  orion-cortex-exec           ; the same tests as on main fail: the folder can not be run whole on this host
+  embodiment panel page       36 passed, with a page (jsdom)
+  repo gates                  every step of orion-static-gates.yml was run here. All pass but two:
+                              "No personal terms" fails on main too, over a design page that is not touched here;
+                              the Hub page tests could not install their packages on this host
+Breaking the code on purpose: 60 changes, one at a time. The tests caught all of them in the end. Four got through at first.
+Each of the four has a test now, or the line was not needed and is gone.
+For Juniper's turns, the four changed templates render the same text as on main, in 92 renders with values present and missing.
+```
 
 ## Evals run
 

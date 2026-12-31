@@ -23,7 +23,6 @@ ANY_SPEAKER = {
     "orion/understanding/sql.py": "asks the timeline's own speaker, which orion/temporal_self/sources.py sets by the rule",
     "services/orion-durable-runs/app/experience_graph.py": "the turn Orion is in now, whoever speaks",
     "services/orion-graphiti-adapter/scripts/graphiti_trial2_inputs.py": "one-off trial input, over old rows",
-    "services/orion-thought/app/reverie_dice.py": "a moment to daydream about, with no name on it",
 }
 
 

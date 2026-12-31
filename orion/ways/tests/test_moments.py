@@ -93,6 +93,20 @@ def test_a_missing_title_says_why_and_a_moment_waits_only_for_an_answer_that_may
     assert event.payload["title"] is None and event.payload["title_withheld"] == why
 
 
+@pytest.mark.parametrize(("turn_marked", "clears", "said"), [
+    (True, None, True),          # no path set: orion-durable-runs today
+    (True, "gone/c.jsonl", True),  # set, but the folder is not mounted
+    (True, "c.jsonl", False),    # read, and she cleared nothing
+    (False, None, False),        # nothing withheld
+])
+def test_a_withheld_title_says_when_her_clears_could_not_be_read(tmp_path, turn_marked, clears, said):
+    _version(tmp_path / "wiki", 1, "t1", "A title")
+    environ = {**ON, **({"ORION_WIKI_CLEARS_FILE": str(tmp_path / clears)} if clears else {})}
+    [row] = read_way_moments(tmp_path / "wiki", LO, HI, marks=lambda _t: {"t1": turn_marked}, environ=environ)
+    [event] = adapt("way_moment", [row])
+    assert event.payload.get("clears_unread", False) is said
+
+
 def test_a_personal_word_in_a_title_withholds_it_also_from_a_clean_turn(tmp_path, monkeypatch):
     _version(tmp_path, 1, "t1", "A title")
     monkeypatch.setattr(wiki, "_hit_lines", lambda _text, _hashes: [1])

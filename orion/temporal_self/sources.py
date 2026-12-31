@@ -2888,7 +2888,9 @@ def way_moment(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | Non
         subject_ref=f"way:{slug}", correlation_id=turn, related_refs=refs, label=label, verdict=verdict,
         payload={"slug": slug, "verdict": verdict, "version": version, "title": clip(title) if title else None, "topic": row.get("topic"),
                  # Why a title is missing (orion/ways/moments.py WITHHELD_WORDS). Absent when nothing was withheld.
-                 **({"title_withheld": row["title_withheld"]} if row.get("title_withheld") else {})},
+                 **({"title_withheld": row["title_withheld"]} if row.get("title_withheld") else {}),
+                 # Juniper's clears could not be read when this was stored, so she may have cleared this version.
+                 **({"clears_unread": True} if row.get("clears_unread") else {})},
     )
 
 

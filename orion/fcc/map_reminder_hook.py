@@ -20,6 +20,7 @@ if _REPO_ROOT not in sys.path:
 
 from orion.ways.record import (
     append_way_event,
+    checkout_relative,
     map_reminder_enabled,
 )
 from orion.ways.spot import (
@@ -41,15 +42,9 @@ def extract_refs_from_tool_call(tool_name: str, tool_input: Mapping[str, Any]) -
         fp = str(tool_input.get("file_path") or tool_input.get("path") or "").strip()
         if fp:
             refs.append(f"file:{fp}")
-            # Also match repo-relative form when inside Orion-Sapienform checkout.
-            marker = "Orion-Sapienform"
-            idx = fp.find(marker)
-            if idx != -1:
-                slash = fp.find("/", idx)
-                if slash != -1 and slash + 1 < len(fp):
-                    rel = f"file:{fp[slash + 1:]}"
-                    if rel not in refs:
-                        refs.append(rel)
+            rel = checkout_relative(fp)
+            if rel:
+                refs.append(f"file:{rel}")
         return refs
 
     if tool_name == "Bash":

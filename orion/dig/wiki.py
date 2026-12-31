@@ -2535,6 +2535,7 @@ def _run_way(args: list[str], environ: dict | None = None, *, http_call: Optiona
         is_refused_outcome_ref,
         open_uses_for_way,
         place_way_bet,
+        same_file_ref,
         settle_way_bet,
         ways_enabled,
     )
@@ -2580,7 +2581,7 @@ def _run_way(args: list[str], environ: dict | None = None, *, http_call: Optiona
         from orion.ways.record import way_events
         turn_offers = [e for e in way_events(root, slug) if e.get("event") == "offered" and e.get("turn_id") == tid]
         if "--spot" in flags:
-            spot = flags["--spot"][-1].strip()
+            spot = same_file_ref(flags["--spot"][-1].strip())
         else:
             spot_offers = [e for e in turn_offers if e.get("spot")]
             spot = str(spot_offers[-1]["spot"]) if spot_offers else "general"
@@ -2619,7 +2620,7 @@ def _run_way(args: list[str], environ: dict | None = None, *, http_call: Optiona
             raise WikiError("--because must not be empty")
         _check_no_personal_terms(because, environ, "way skip --because")
         if "--spot" in flags:
-            spot = flags["--spot"][-1].strip()
+            spot = same_file_ref(flags["--spot"][-1].strip())
         else:
             from orion.ways.record import way_events
             turn_offers = [e for e in way_events(root, slug) if e.get("event") == "offered" and e.get("turn_id") == tid and e.get("spot")]
@@ -2653,7 +2654,7 @@ def _run_way(args: list[str], environ: dict | None = None, *, http_call: Optiona
         settled_by = "orion"
         marked = _turn_is_currently_marked(tid, environ)
         bet_id = flags["--bet"][-1].strip() if "--bet" in flags else None
-        spot = flags["--spot"][-1].strip() if "--spot" in flags else None
+        spot = same_file_ref(flags["--spot"][-1].strip()) if "--spot" in flags else None
         settled_bet = None
         if not after_skip:
             opens = open_uses_for_way(root, slug, turn_id=tid)
@@ -2696,7 +2697,7 @@ def _run_way(args: list[str], environ: dict | None = None, *, http_call: Optiona
     because = (flags.get("--because") or [""])[-1].strip()
     topic = (flags.get("--topic") or [""])[-1].strip()
     unless = (flags.get("--unless") or [""])[-1].strip()
-    ats = [a.strip() for a in flags.get("--at", []) if a.strip()]
+    ats = [same_file_ref(a.strip()) for a in flags.get("--at", []) if a.strip()]
     raw_shapes = [s.strip() for s in flags.get("--shape", []) if s.strip()]
     from_who = (flags.get("--from") or ["orion"])[-1].strip()
 

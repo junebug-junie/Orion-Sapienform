@@ -29,6 +29,10 @@ WITHHELD_WORDS: dict[str, str] = {
     "terms_unread": "the personal-terms list could not be read",
 }
 
+# The reasons that a clear by Juniper would have lifted. When her clears could not be read, the row says ``clears_unread``: she may
+# have cleared that version, and nobody here could know. Without it, such a row looks like one that is rightly withheld.
+CLEARABLE = frozenset({"marked", "not_judged", "marks_unread"})
+
 _HEADER_RE = re.compile(
     r"^wiki:(?P<slug>[a-z0-9][a-z0-9/-]{0,127})\s+v(?P<ver>\d+)\s+turn:(?P<turn>\S+)\s+written:(?P<at>\S+)"
 )
@@ -152,6 +156,7 @@ def read_way_moments(
     if found:
         hashes = wiki._denylist(environ)
         clears = cleared_versions(wiki_root, environ)
+        clears_state = clears_status(wiki_root, environ)[0]
         verdicts = wiki._verdicts({r["turn_id"] for r in found}, "", marks or wiki.turn_marks)
         for r in found:
             why, may_change = _why_withheld(
@@ -159,7 +164,8 @@ def read_way_moments(
             if hold_unjudged and may_change and now - r["at"] < HOLD_FOR:
                 held[r["moment_id"]] = r["at"]
                 continue
-            rows.append({**r, "title": None if why else r["title"], "title_withheld": why})
+            rows.append({**r, "title": None if why else r["title"], "title_withheld": why,
+                         "clears_unread": why in CLEARABLE and clears_state != "ok"})
 
     # 2. .ways.jsonl rested / unrested events
     for ev in way_events(wiki_root):

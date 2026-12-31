@@ -177,8 +177,30 @@ def record_clear(root: Path, slug: str, version: int, *, cleared_by: str = "juni
 
 # --- .about.jsonl (page -> external ref ties) ---------------------------------------------------
 
+# A file that every checkout of this repo has and no other repo does (Orion's own projects are git checkouts too).
+_REPO_MARK = Path("orion") / "schemas" / "registry.py"
+
+
+def checkout_relative(path: str) -> str | None:
+    """``orion/x.py`` for a file in any checkout of this repo, whatever its folder is called. None outside one.
+    Orion works in many checkouts (``repo``, ``repo-*``, ``wt/*``), and a tie to a file means the file, not one copy of it."""
+    if not path.startswith("/"):
+        return None
+    p = Path(os.path.normpath(path))
+    for folder in p.parents:
+        if (folder / ".git").exists():  # a folder in a clone, a file in a worktree
+            return p.relative_to(folder).as_posix() if (folder / _REPO_MARK).is_file() else None
+    return None
+
+
+def same_file_ref(ref: str) -> str:
+    """A ``file:`` ref in the form that every checkout shares; any other ref as it is."""
+    rel = checkout_relative(ref[len("file:"):]) if ref.startswith("file:") else None
+    return f"file:{rel}" if rel else ref
+
+
 def check_about_ref(ref: str) -> str:
-    clean = (ref or "").strip()
+    clean = same_file_ref((ref or "").strip())
     if not clean or not _REF_RE.fullmatch(clean):
         raise WaysError(f"bad ref {ref!r}: use exact ref form like pr:123, pursuit:pursuit_..., file:path, table:name")
     if names_a_person(clean) or clean.lower().startswith("person:"):

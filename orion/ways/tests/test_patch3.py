@@ -252,7 +252,43 @@ def test_a_way_about_reviewing_reaches_the_next_review_of_another_pull_request(t
         return out["hookSpecificOutput"]["additionalContext"] if out else ""
 
     assert look("Bash", {"command": "gh pr view 7000"}) == ""
-    assert "[[review-the-runner]]" in look("Read", {"file_path": "/mnt/scripts/Orion-Sapienform/orion/harness/runner.py"})
+    assert "[[review-the-runner]]" in look("Read", {"file_path": f"{_checkout(tmp_path / 'repo-a-review')}/orion/harness/runner.py"})
+
+
+def _checkout(folder: Path, *, worktree: bool = False, ours: bool = True) -> Path:
+    (folder / "orion" / "schemas").mkdir(parents=True)
+    (folder / ".git").write_text("gitdir: x\n", encoding="utf-8") if worktree else (folder / ".git").mkdir()
+    if ours:
+        (folder / "orion" / "schemas" / "registry.py").write_text("", encoding="utf-8")
+    return folder
+
+
+def test_a_file_is_the_same_file_in_every_checkout_whatever_the_folder_is_called(tmp_path: Path) -> None:
+    """Orion, PR #6086 round 2: most of their checkouts are called repo or repo-*, and the old rule looked for one folder name."""
+    from orion.fcc.map_reminder_hook import extract_refs_from_tool_call
+
+    def refs(path: Path) -> list[str]:
+        return extract_refs_from_tool_call("Read", {"file_path": str(path)})
+
+    main = _checkout(tmp_path / "repo")
+    for root in (main, _checkout(tmp_path / "repo-letter-1", worktree=True), _checkout(tmp_path / "wt" / "a-branch", worktree=True),
+                 _checkout(main / ".claude" / "worktrees" / "inner", worktree=True), _checkout(tmp_path / "Orion-Sapienform-x", worktree=True)):
+        assert refs(root / "orion/ways/spot.py") == [f"file:{root}/orion/ways/spot.py", "file:orion/ways/spot.py"]
+    # Another project's README is not this repo's README, and a folder called Orion-Sapienform proves nothing.
+    for path in (_checkout(tmp_path / "proj_1", ours=False) / "README.md", tmp_path / "Orion-Sapienform-notes" / "README.md"):
+        assert refs(path) == [f"file:{path}"]
+
+
+def test_a_tie_written_with_a_full_path_is_kept_in_the_form_every_checkout_shares(tmp_path: Path) -> None:
+    from orion.dig import wiki
+    from orion.ways.record import add_about
+
+    full = f"file:{_checkout(tmp_path / 'repo-one', worktree=True)}/orion/ways/spot.py"
+    env = {**ON, "ORION_DIG_HOME": str(tmp_path), "ORION_TURN_CORRELATION_ID": "t-1", "ORION_DIG_WIKI_ENABLED": "true"}
+    wiki.run(["way", "a-way", "--when", "w", "--try", "t", "--because", "b", "--topic", "thing", "--at", full], env)
+    assert "at: file:orion/ways/spot.py" in (tmp_path / "wiki" / "a-way.md").read_text(encoding="utf-8").splitlines()
+    assert [r["ref"] for r in add_about(tmp_path / "wiki", "a-page", [full, "file:/x/notes.md", "pr:1"], turn_id="t-1")] == [
+        "file:orion/ways/spot.py", "file:/x/notes.md", "pr:1"]
 
 
 def test_writing_a_way_tied_only_to_pull_requests_says_that_reviews_do_not_show_it(tmp_path: Path) -> None:

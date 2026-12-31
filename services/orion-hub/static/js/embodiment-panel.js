@@ -16,6 +16,10 @@
   const NAV_MS = 1000;
   const PILL_MS = 30000;
   const CHAT_SYNC_MS = 2000;
+  const DOOR_MS = 3000;
+  const CAR_MIC_END = ' Whether it also plays on the car speaker is the car\'s call: its answer says what it did.';
+  const CAR_MIC_HERS = 'The car records for a few seconds and sends what it heard as your chat message. Orion\'s answer shows here and in the Hub chat.' + CAR_MIC_END;
+  const CAR_MIC_AT_DOOR = 'The car records for a few seconds and sends what it heard as the words of whoever is set below. They and Orion\'s answer show under "At the car, this drive", not in the Hub chat.' + CAR_MIC_END;
   // A read that has not answered by now is given up, so reads never pile up on the browser's few
   // connections to the Hub and hold back a STOP. Her button presses have no such limit.
   const READ_TIMEOUT_MS = 8000;
@@ -225,6 +229,21 @@
   // The ready-made list: forward at rising speeds, to find the first one that moves the car.
   function stallList() {
     return STALL_SPEEDS.map((speed) => ({kind: 'forward', speed, duration_ms: STALL_MS}));
+  }
+
+  // Who is at the car on this drive, in words (car_door.py).
+  function doorWords(door) {
+    if (!door.live) return 'No drive is running. You can choose after you open a window.';
+    let text;
+    if (door.who === 'just_me') text = 'Orion answers as they do when you two are alone.';
+    else if (door.who === 'unknown') text = 'Orion does not know who is there. They answer with nothing that is private to you.';
+    else if (door.name === 'Juniper') text = 'Somebody said out loud that they are Juniper. Choose Just me if you are there alone.';
+    else text = (door.said_out_loud ? 'Somebody said out loud that they are ' + door.name + '.' : 'You said ' + door.name + ' is there.') + ' Orion answers with nothing that is private to you.';
+    return text + (door.keep ? '' : ' What is said is not stored.');
+  }
+  function doorWho(line) {
+    if (line.role === 'assistant') return 'Orion';
+    return line.name || (line.who === 'juniper' ? 'You' : 'Somebody');
   }
 
   // What the car answered, in words. No answer is not a failure.
@@ -660,13 +679,35 @@
     const chatNote = h('div', {class: 'emb-muted', role: 'status', data: {emb: 'chat-note'}});
     const micButton = h('button', {type: 'button', class: 'emb-btn', text: 'Hold to talk', title: 'Hold, speak, let go. Uses this device\'s mic.', data: {emb: 'mic'}});
     const speakBox = h('input', {type: 'checkbox', data: {emb: 'speak'}});
-    const carMicNote = h('div', {class: 'emb-muted', text: 'The car records for ' + TALK_SECONDS + ' s and sends what it heard as your chat message. Orion\'s answer shows here and in the Hub chat. Whether it also plays on the car speaker is the car\'s call: its answer says what it did.'});
+    const carMicNote = h('div', {class: 'emb-muted', text: CAR_MIC_HERS});
     // ---- the house map (embodiment-map.js)
     const houseMap = root.OrionHouseMap ? root.OrionHouseMap.create(doc, ageWords) : null;
     const mapCard = card('House map', 'map-card', [houseMap ? houseMap.node : h('div', {class: 'emb-muted', text: 'The map did not load. Reload the page.'})]);
 
+    // who is at the car (car_door.py). Hidden while the switch is off.
+    const doorBits = {};
+    const doorRadio = (value, text) => {
+      doorBits[value] = h('input', {type: 'radio', name: 'emb-door', value, data: {emb: 'door-' + value}});
+      return h('label', {class: 'emb-row'}, [doorBits[value], h('span', {text})]);
+    };
+    const doorName = h('input', {type: 'text', class: 'emb-in', style: 'flex:1 1 8em', maxlength: '80', placeholder: 'Their name', 'aria-label': 'Name of the person at the car', data: {emb: 'door-name'}});
+    const doorKeep = h('input', {type: 'checkbox', data: {emb: 'door-dont-keep'}});
+    const doorNote = h('div', {class: 'emb-muted', role: 'status', data: {emb: 'door-note'}});
+    const doorLines = h('div', {class: 'emb-chat', data: {emb: 'door-lines'}});
+    const doorBox = h('div', {hidden: true, data: {emb: 'door'}}, [
+      h('div', {text: 'Who is at the car?'}),
+      h('div', {class: 'emb-row', role: 'radiogroup', 'aria-label': 'Who is at the car'}, [
+        doorRadio('just_me', 'Just me'), doorRadio('name', 'Someone else:'), doorName,
+        button('Set the name', () => chooseDoor({who: 'name', name: doorName.value.trim()}), '', 'door-set'),
+        doorRadio('unknown', "I don't know"),
+      ]),
+      h('label', {class: 'emb-row'}, [doorKeep, h('span', {text: "Don't keep what is said"})]),
+      doorNote,
+      h('div', {class: 'emb-muted', text: 'At the car, this drive'}), doorLines,
+    ]);
+
     const talkCard = card('Talk', 'talk', [
-      chatBox,
+      chatBox, doorBox,
       h('div', {class: 'emb-row'}, [chatInput, button('Send', () => sendChat(), 'go', 'send')]),
       h('div', {class: 'emb-row'}, [micButton, h('label', {class: 'emb-row'}, [speakBox, h('span', {text: 'Speak replies aloud'})])]),
       h('div', {class: 'emb-row'}, [button('Talk through the car mic (' + TALK_SECONDS + ' s)', () => operator({op: 'talk', talk_seconds: TALK_SECONDS}, 'Car mic'), '', 'car-mic')]),
@@ -1234,6 +1275,55 @@
       chatBox.dataset.seen = '1';
     }
 
+    // ---- who is at the car
+    let doorBusy = false;
+    let doorTurn = 0; // a read that started before her press does not draw over it
+    function drawDoor(door) {
+      doorBox.hidden = !door.on;
+      carMicNote.textContent = door.on ? CAR_MIC_AT_DOOR : CAR_MIC_HERS;
+      if (!door.on) return;
+      ['just_me', 'name', 'unknown'].forEach((value) => { doorBits[value].checked = door.live && door.who === value; doorBits[value].disabled = !door.live; });
+      doorKeep.disabled = !door.live;
+      doorKeep.checked = door.live && !door.keep;
+      if (doc.activeElement !== doorName) doorName.value = door.who === 'name' ? door.name || '' : '';
+      doorNote.textContent = doorWords(door);
+      clear(doorLines);
+      (door.lines || []).forEach((line) => doorLines.append(h('p', {}, [h('b', {text: doorWho(line) + ': '}), h('span', {text: line.content})])));
+      doorLines.hidden = !(door.lines || []).length;
+    }
+
+    async function doorTick() {
+      if (doorBusy || !state.open || doc.hidden) return;
+      doorBusy = true;
+      const turn = doorTurn;
+      try {
+        const door = await call(API + '/car-door', {cache: 'no-store'}, READ_TIMEOUT_MS);
+        if (turn === doorTurn) drawDoor(door);
+      } catch (err) {
+        if (turn === doorTurn) doorNote.textContent = 'Not known who is set for the car: the Hub did not answer (' + err.message + ').';
+      } finally {
+        doorBusy = false;
+      }
+    }
+
+    async function chooseDoor(body) {
+      const turn = (doorTurn += 1);
+      try {
+        const door = await post('/car-door', body);
+        if (turn !== doorTurn) return;
+        drawDoor(door);
+        if (door.saved === false) doorNote.textContent += ' It holds until the Hub restarts.';
+      } catch (err) {
+        if (turn !== doorTurn) return;
+        await doorTick();
+        doorNote.textContent = err.message;
+      }
+    }
+    doorBits.just_me.addEventListener('change', () => chooseDoor({who: 'just_me'}));
+    doorBits.unknown.addEventListener('change', () => chooseDoor({who: 'unknown'}));
+    doorBits.name.addEventListener('change', () => { doorNote.textContent = 'Type the name, then press Set the name.'; doorName.focus(); });
+    doorKeep.addEventListener('change', () => chooseDoor({keep: !doorKeep.checked}));
+
     async function sendChat() {
       const text = chatInput.value.trim();
       if (!text) return;
@@ -1319,11 +1409,13 @@
         every(CAMERA_MS, cameraTick);
         every(NAV_MS, navTick);
         every(CHAT_SYNC_MS, syncChat);
+        every(DOOR_MS, doorTick);
         every(1000, () => { if (!doc.hidden) drawTop(Date.now()); });
       }
       drawPlan();
       syncChat();
       syncSpeak();
+      doorTick();
       stripScroll.scrollLeft = stripScroll.scrollWidth;
       cameraTick();
       return Promise.all([refresh(), loadHistory(), loadMap()]);
@@ -1366,7 +1458,7 @@
   }
   const api = {
     ageWords, spanWords, linkWords, ownerWords, leafWords, leaseWords, roamWords, roamRunning, pillText, freeBars,
-    leanPct, leanWords, wheelBar, jogWheels, jogBody, jogWords, stallList, resultWords, runSequence, labelBody,
+    leanPct, leanWords, wheelBar, jogWheels, jogBody, jogWords, stallList, resultWords, runSequence, labelBody, doorWords, doorWho,
     filterMoves, sawWords, stopHoldWords, speedWords, chooserWords, timelineMarks, timelineItems, mirrorRows, roomRows, roomState,
     decisionWords, optionWords, confirmStartText, mount, CHAT_EVENT, STALL_SPEEDS,
   };

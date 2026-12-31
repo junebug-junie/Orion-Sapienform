@@ -2015,7 +2015,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 durable_frames: Optional[List[Dict[str, Any]]] = None
                 mutters = _muttering(trace_id, transcript, spoken=not is_text_input and not disable_tts, session_id=session_id,
                                      save=not no_write) \
-                    if _is_orion_chat(data) and not fenced else contextlib.nullcontext()
+                    if _is_orion_chat(data) and not fenced and not (message.door and no_write) else contextlib.nullcontext()
                 mutters.__enter__()
                 try:
                     brief = None

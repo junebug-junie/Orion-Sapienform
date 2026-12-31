@@ -484,7 +484,7 @@ async def _maybe_build_mind_coloring(
     bus: OrionBusAsync | None,
 ) -> dict[str, Any] | None:
     """Run Mind and select advisory coloring. Fail-open: any error/None short-circuits."""
-    if not settings.mind_enrichment_enabled:
+    if not settings.mind_enrichment_enabled or request.keep_nothing:    # the Mind service keeps its own records of a run
         return None
     try:
         mind_req = build_light_mind_request(

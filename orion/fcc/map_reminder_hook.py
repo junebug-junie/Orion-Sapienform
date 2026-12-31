@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
@@ -20,10 +21,12 @@ if _REPO_ROOT not in sys.path:
 from orion.ways.record import (
     append_way_event,
     map_reminder_enabled,
+    same_file_ref,
 )
 from orion.ways.spot import (
     format_reminder_lines,
     is_hook_turn_allowed,
+    is_review_turn,
     select_reminders,
 )
 
@@ -38,16 +41,7 @@ def extract_refs_from_tool_call(tool_name: str, tool_input: Mapping[str, Any]) -
     if tool_name == "Read":
         fp = str(tool_input.get("file_path") or tool_input.get("path") or "").strip()
         if fp:
-            refs.append(f"file:{fp}")
-            # Also match repo-relative form when inside Orion-Sapienform checkout.
-            marker = "Orion-Sapienform"
-            idx = fp.find(marker)
-            if idx != -1:
-                slash = fp.find("/", idx)
-                if slash != -1 and slash + 1 < len(fp):
-                    rel = f"file:{fp[slash + 1:]}"
-                    if rel not in refs:
-                        refs.append(rel)
+            refs.append(same_file_ref(f"file:{fp}"))  # one ref, in the form a tie is stored in
         return refs
 
     if tool_name == "Bash":
@@ -109,6 +103,7 @@ def reminders_for_tool_call(
         refs=refs,
         shapes=shape_list,
         shown_this_turn=shown_this_turn,
+        review_turn=is_review_turn(workflow),
     )
     if not ways and not pages:
         return []
@@ -128,13 +123,15 @@ def reminders_for_tool_call(
                 turn_id=turn_id,
                 spot=w.get("matched_spot"),
                 seat=w.get("seat"),
-                can_answer=True,
+                by="code",
+                review=is_review_turn(workflow) or None,
             )
 
     return format_reminder_lines(ways, pages)
 
 
 DEFAULT_STATE_DIR = Path("/tmp/orion-map-reminders")
+STATE_MAX_AGE_SEC = 24 * 3600.0  # longer than any turn
 
 
 def hook_entry(python_bin: str = "python3") -> dict[str, Any]:
@@ -204,6 +201,49 @@ def save_shown_this_turn(turn_id: str, shown: set[str], *, state_dir: Path | Non
     _save_shown(_state_file(turn_id, state_dir), shown)
 
 
+def _checks_file(turn_id: str, state_dir: Path | None = None) -> Path:
+    return _state_file(turn_id, state_dir).with_suffix(".checks")
+
+
+def _count_check(turn_id: str, state_dir: Path | None = None) -> None:
+    """One byte per run. Hooks of parallel tool calls run at the same time, and an append never loses one."""
+    try:
+        path = _checks_file(turn_id, state_dir)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("ab") as fh:
+            fh.write(b".")
+    except OSError:
+        pass
+
+
+def _sweep_old_state(state_dir: Path | None = None) -> None:
+    """A turn whose process was killed never reaches its own clean-up, so each turn end removes what is older than STATE_MAX_AGE_SEC."""
+    try:
+        for path in (state_dir or DEFAULT_STATE_DIR).iterdir():
+            if path.suffix in (".json", ".checks") and time.time() - path.stat().st_mtime > STATE_MAX_AGE_SEC:
+                path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def take_turn_checks(turn_id: str, *, state_dir: Path | None = None) -> int:
+    """How many tool calls this hook looked at in the turn. Deletes the turn's state files, so call it once, at the turn's end."""
+    _sweep_old_state(state_dir)
+    if not turn_id:
+        return 0
+    checks = _checks_file(turn_id, state_dir)
+    try:
+        n = checks.stat().st_size
+    except OSError:
+        n = 0
+    for path in (checks, _state_file(turn_id, state_dir)):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return n
+
+
 def is_helper_context(payload: Mapping[str, Any] | None = None, env: Mapping[str, str] | None = None) -> bool:
     """True when running inside a helper/subagent (never show reminders to a helper)."""
     e = os.environ if env is None else env
@@ -233,6 +273,7 @@ def handle_post_tool_use(
     workflow = str(env.get("ORION_TURN_WORKFLOW") or "").strip()
     if not turn_id or not is_hook_turn_allowed(workflow):
         return None
+    _count_check(turn_id, state_dir)
 
     tool_name = str(payload.get("tool_name") or "")
     tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), Mapping) else {}

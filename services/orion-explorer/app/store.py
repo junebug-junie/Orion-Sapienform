@@ -283,10 +283,11 @@ class Store:
         return (WorkChainV1.model_validate(rows[0]), await self.chain_work(chain_id),
                 [ExplorationFindingV1.model_validate(r) for r in found])
 
-    async def spent(self, since: datetime) -> list[tuple[datetime, float]]:
-        rows = await self._do("SELECT coalesce(started_at, requested_at) AS at, db_seconds + pick_seconds AS sec FROM exploration_work "
+    async def spent(self, since: datetime) -> list[tuple[datetime, float, float]]:
+        """When each look started, what it read, and what choosing it cost."""
+        rows = await self._do("SELECT coalesce(started_at, requested_at) AS at, db_seconds, pick_seconds FROM exploration_work "
                               "WHERE requested_at > %(lo)s AND state <> 'refused'", {"lo": since})
-        return [(r["at"], r["sec"]) for r in rows]
+        return [(r["at"], r["db_seconds"], r["pick_seconds"]) for r in rows]
 
     async def recent_starts(self, since: datetime, *, asked_for: bool = False) -> list[tuple[str, str, datetime]]:
         """``asked_for``: only the looks Prime or Juniper asked for."""

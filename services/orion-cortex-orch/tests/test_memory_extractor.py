@@ -661,3 +661,30 @@ def test_annotate_via_llm_proceeds_with_no_hint_when_topic_foundry_unavailable(m
     insert_mock.assert_awaited_once()
     sent_prompt = fake_bus.last_env.payload["messages"][0]["content"]
     assert "Known categories" not in sent_prompt
+
+
+@pytest.mark.parametrize("said, cards", [
+    ({"speaker": "juniper", "speaker_basis": "assumed", "door": "hub"}, 1),
+    ({"speaker": "unknown", "speaker_basis": "none", "door": "game"}, 0),
+    ({"speaker": "juniper", "speaker_basis": "assumed", "door": "car"}, 0),
+    ({"speaker": "orion", "speaker_basis": "none", "door": "car"}, 0)])
+def test_only_junipers_words_become_a_card(monkeypatch, said, cards) -> None:
+    import app.memory_extractor as mod
+
+    class S:
+        orion_auto_extractor_enabled = True
+        orion_auto_extractor_stage2_enabled = False
+
+    async def fake_pool():
+        return object()
+
+    insert = AsyncMock()
+    monkeypatch.setattr(mod, "get_settings", lambda: S())
+    monkeypatch.setattr(mod, "_get_memory_pool", fake_pool)
+    monkeypatch.setattr(mod, "_annotate_via_llm", AsyncMock(return_value=None))
+    monkeypatch.setattr(mod.mc_dal, "insert_card", insert)
+    monkeypatch.setattr(mod.mc_dal, "fetch_card_id_by_fingerprint", AsyncMock(return_value=None))
+    env = _turn_env(prompt="I live in Millbrook, UT")
+    env.payload.update(said)
+    asyncio.run(mod.handle_memory_history_turn(env))
+    assert insert.await_count == cards

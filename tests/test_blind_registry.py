@@ -237,7 +237,7 @@ def test_the_share_of_turns_is_still_all_of_them():
 
 def test_an_arm_orion_can_know_is_named():
     known = reg.known_arms()
-    assert set(known) == {"arousal_spell_understanding", "cooling_act", "feeling_transition_understanding", "personality_holdback", "prime_holdback"} and all(len(how) > 40 for how in known.values())
+    assert set(known) == {"arousal_spell_understanding", "cooling_act", "feeling_transition_understanding", "orion_self_test", "personality_holdback", "prime_holdback"} and all(len(how) > 40 for how in known.values())
 
 
 def test_the_cooling_arm_can_still_be_worked_out_from_a_want_id():
@@ -352,6 +352,8 @@ def test_the_windows_of_the_live_check_are_in_the_list():
         assert closed[table][column] is False
     for table, _, column, _ in gate.MODE_WINDOWS:
         assert closed[table.split(".")[1]][column.split("->")[0]] is False
+    for table, columns, _ in gate.SELF_TEST_DRAWS:
+        assert closed[table.split(".")[1]] == {column: False for column in columns}
 
 
 def test_the_registry_loads_without_the_repo_on_the_path():

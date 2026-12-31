@@ -21,6 +21,7 @@ from typing import Any, Collection, Iterable, Optional, Sequence
 from orion.living_memory import steering
 from orion.living_memory.evals.run_memory_use_trial import interval
 from orion.living_memory.reading import PROMPT_VERSION
+from orion.schemas.said import words_are_junipers_sql
 
 OLD_DAYS = 7.0        # what the design counted: 535 of 709 offers in 28 days were of memories older than this
 OLDER_DAYS = 30.0     # printed beside it
@@ -42,10 +43,10 @@ SELECT u.output_ref, u.output_at, u.status, u.offered, u.decoys, u.decoys_claime
 FROM memory_use_reading u WHERE u.output_at > %(since)s AND u.prompt_version = %(version)s ORDER BY u.output_at
 """
 # Every reply that should have a reading: the same turns TURNS_SQL picks, without their words.
-TURNS_OFFERED_SQL = """
+TURNS_OFFERED_SQL = f"""
 SELECT DISTINCT ON (c.correlation_id) 'chat_history_log:' || c.id AS output_ref, c.created_at AT TIME ZONE 'UTC' AS replied_at
 FROM chat_history_log c
-WHERE c.source = 'hub_orion' AND length(coalesce(c.response, '')) > 0 AND length(coalesce(c.prompt, '')) > 0
+WHERE c.source = 'hub_orion' AND length(coalesce(c.response, '')) > 0 AND length(coalesce(c.prompt, '')) > 0 AND {words_are_junipers_sql("c")}
   AND c.created_at > (%(since)s::timestamptz AT TIME ZONE 'UTC') AND c.created_at <= (%(until)s::timestamptz AT TIME ZONE 'UTC')
   AND EXISTS (SELECT 1 FROM recall_telemetry r WHERE r.corr_id = c.correlation_id
               AND jsonb_array_length(coalesce(r.lived_trace->'injected_ids', '[]'::jsonb)) > 0)

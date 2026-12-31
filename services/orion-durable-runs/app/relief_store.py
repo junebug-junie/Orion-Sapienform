@@ -29,6 +29,7 @@ from orion.physiology.body import EnergyHour, EnergyPrice
 from orion.physiology.need_history import Tick, bind_lookup, build_series
 from orion.physiology.relief import ActClose, ReliefEstimate, estimate_relief, untested_rows
 from orion.prime.hunger import HUNGER_COUNTS_SQL_RELIEF, HUNGER_USED_SQL, OUTCOME_SURPRISAL_KINDS, SURPRISE_BAR_FLOOR
+from orion.schemas.said import speaker_is_juniper_sql
 
 logger = logging.getLogger("orion-durable-runs.relief_store")
 
@@ -56,10 +57,10 @@ ENERGY_HOURS_SQL = (
     "SELECT hour_start, SUM(kwh) AS kwh FROM orion_energy_hourly "
     "WHERE hour_start >= %(since)s AND hour_start <= %(hi)s GROUP BY hour_start ORDER BY hour_start"
 )
-JUNIPER_SQL = """
+JUNIPER_SQL = f"""
 SELECT created_at AT TIME ZONE 'UTC' AS at
   FROM chat_history_log
- WHERE source = 'hub_orion' AND btrim(coalesce(prompt, '')) <> ''
+ WHERE source = 'hub_orion' AND btrim(coalesce(prompt, '')) <> '' AND {speaker_is_juniper_sql()}
    AND created_at >= (%(lo)s::timestamptz AT TIME ZONE 'UTC') AND created_at <= (%(hi)s::timestamptz AT TIME ZONE 'UTC')
  ORDER BY created_at
 """

@@ -53,6 +53,13 @@ def infer_external_subject(env: BaseEnvelope, intake_channel: str) -> str:
     return WORLD_FALLBACK_SUBJECT
 
 
+def stored_speaker(payload: dict[str, Any]) -> Any:
+    """``speaker`` of an event that is about that speaker. On a chat turn (prompt and response) it only says who typed
+    the prompt (orion/schemas/said.py); the turn is still about the relationship."""
+    is_turn = isinstance(payload.get("prompt"), str) and isinstance(payload.get("response"), str)
+    return None if is_turn else payload.get("speaker")
+
+
 def resolve_subject_identity(env: BaseEnvelope, intake_channel: str) -> str:
     payload = _payload_dict(env.payload)
     explicit = payload.get("subject") or payload.get("entity_id")
@@ -69,13 +76,13 @@ def resolve_subject_identity(env: BaseEnvelope, intake_channel: str) -> str:
         if norm in {"infra", "telemetry"}:
             return norm
 
-    user = payload.get("user") or payload.get("speaker")
+    ch = (intake_channel or "").lower()
+    user = payload.get("user") or stored_speaker(payload)
     role = payload.get("role")
     if isinstance(user, str) and user.lower().startswith("juniper"):
         return USER_SUBJECT
     # Dyadic chat turns (Hub WS/HTTP, GPT log, etc.) are relationship-scoped: drives/tensions must
     # land on `relationship` so Graph autonomy + Hub cards match what chat_stance queries.
-    ch = (intake_channel or "").lower()
     if any(tok in ch for tok in ("chat:history", "chat:gpt", "chat:social")):
         if isinstance(payload.get("prompt"), str) and isinstance(payload.get("response"), str):
             return RELATIONSHIP_SUBJECT

@@ -37,7 +37,14 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
+from orion.schemas.said import SPEAKER_ORION, speaker_is_juniper_sql
+
 logger = logging.getLogger("orion-hub.history_rehydrate")
+
+# Rows that belong in a thread of Juniper's: hers, Orion's own (a car clock line), and old rows that name nobody.
+_HER_THREAD_SQL = f"({speaker_is_juniper_sql()} OR speaker = '{SPEAKER_ORION}')"
+# The game page gives a player who has not said they are Juniper a session of their own (static/js/retro-panel.js).
+_GUEST_SESSION_PREFIX = "retro-guest-"
 
 # How much of her message a late reply quotes to say which one it answers.
 ANSWERS_MAX_CHARS = 100
@@ -199,6 +206,9 @@ def fetch_recent_rows(
     replies come back labeled plain "assistant" and get fed into Orion's own
     continuity context as if Orion had said them. Bounded by age so a session
     id reused after a long gap does not resurrect a stale conversation.
+
+    Another speaker's rows never come back into a thread of Juniper's. A game guest's
+    session is the guest's own thread, so there they do.
     """
     uri = os.getenv("POSTGRES_URI", "").strip()
     if not uri or not str(session_id or "").strip():
@@ -215,20 +225,22 @@ def fetch_recent_rows(
         "lim": row_limit,
         "exclude_corr": str(exclude_correlation_id or ""),
     }
+    whose = "true" if str(session_id).startswith(_GUEST_SESSION_PREFIX) else _HER_THREAD_SQL
     # turn_origin lets a clock line's instruction stay out of the user half.
     # Before the migration the column is absent: retry without it, and every
     # prompt is still a user line (no clock rows exist yet).
-    sql_with_origin = """
+    sql_with_origin = f"""
                         SELECT prompt, response, created_at, turn_origin, correlation_id FROM chat_history_log
                         WHERE session_id = :sid
                           AND created_at >= now() - make_interval(secs => :max_age_secs)
                           AND coalesce(client_meta->>'unsolicited', '') <> 'true'
                           AND coalesce(client_meta->>'room_claude', '') = ''
+                          AND {whose}
                           AND (:exclude_corr = '' OR coalesce(correlation_id, '') <> :exclude_corr)
                         ORDER BY created_at DESC
                         LIMIT :lim
                         """
-    sql_without_origin = """
+    sql_without_origin = f"""
                         SELECT prompt, response, created_at, correlation_id FROM chat_history_log
                         WHERE session_id = :sid
                           -- secs, not hours: make_interval's hours arg is int,
@@ -237,6 +249,7 @@ def fetch_recent_rows(
                           AND created_at >= now() - make_interval(secs => :max_age_secs)
                           AND coalesce(client_meta->>'unsolicited', '') <> 'true'
                           AND coalesce(client_meta->>'room_claude', '') = ''
+                          AND {whose}
                           AND (:exclude_corr = '' OR coalesce(correlation_id, '') <> :exclude_corr)
                         ORDER BY created_at DESC
                         LIMIT :lim
@@ -476,7 +489,7 @@ def fetch_other_chat_rows(
     session except this tab's own, inside ``max_age_hours``, newest
     ``row_limit`` rows across all of them -- not per session. Same row
     exclusions as ``fetch_recent_rows``: no unsolicited rows, no room_claude
-    rows. No source filter: in the last 30 days 394 rows have a null source,
+    rows, and nobody's lines but hers and Orion's. No source filter: in the last 30 days 394 rows have a null source,
     301 of them inside uuid sessions (of 537 uuid rows total), so requiring a
     source would hide most of her other browser's lines. A statement timeout bounds the query; on
     timeout (or any failure) this raises and the caller treats the blend as
@@ -504,7 +517,7 @@ def fetch_other_chat_rows(
         rows = (
             conn.execute(
                 text(
-                    """
+                    f"""
                     SELECT prompt, response, created_at, session_id FROM chat_history_log
                     WHERE session_id <> :sid
                       -- uuid shape only: her other browsers. Named sessions
@@ -516,6 +529,7 @@ def fetch_other_chat_rows(
                       AND created_at >= now() - make_interval(secs => :max_age_secs)
                       AND coalesce(client_meta->>'unsolicited', '') <> 'true'
                       AND coalesce(client_meta->>'room_claude', '') = ''
+                      AND {_HER_THREAD_SQL}
                     ORDER BY created_at DESC
                     LIMIT :lim
                     """

@@ -114,7 +114,7 @@ def test_load_turns_sql_reads_full_text_in_time_order():
         long_prompt = "y" * 500 + " end"
         async with pool.connection() as conn:
             await conn.execute("CREATE TABLE chat_history_log (correlation_id varchar, prompt text, response text, "
-                               "created_at timestamp)")
+                               "created_at timestamp, speaker text, speaker_basis text, door text)")
             await conn.execute("INSERT INTO chat_history_log VALUES ('b', 'second', 'Workflow: X', '2026-09-28 09:44'),"
                                " ('a', %s, 'ok', '2026-09-28 09:06'), ('z', 'other', 'no', '2026-09-28 09:00')",
                                (long_prompt,))

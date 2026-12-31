@@ -1,15 +1,17 @@
 """Reads behind the after-reply reading. Placeholders are psycopg's (``%(name)s``)."""
 from __future__ import annotations
 
+from orion.schemas.said import words_are_junipers_sql
+
 # One row per answered chat turn with Juniper that was offered at least one stored memory. A turn can hold more than one
 # recall (the pre-turn search, ``dig know``), so a memory shown by ANY of them is offered, and never a decoy.
 # ``skip``: output refs not to return. Oldest first.
-TURNS_SQL = """
+TURNS_SQL = f"""
 WITH turn AS (
   SELECT DISTINCT ON (c.correlation_id) c.correlation_id, c.id AS chat_id, c.session_id, c.prompt, c.response,
          c.created_at AT TIME ZONE 'UTC' AS replied_at
   FROM chat_history_log c
-  WHERE c.source = 'hub_orion' AND length(coalesce(c.response, '')) > 0 AND length(coalesce(c.prompt, '')) > 0
+  WHERE c.source = 'hub_orion' AND length(coalesce(c.response, '')) > 0 AND length(coalesce(c.prompt, '')) > 0 AND {words_are_junipers_sql("c")}
     AND NOT ('chat_history_log:' || c.id = ANY(%(skip)s))
     AND c.created_at > (%(since)s::timestamptz AT TIME ZONE 'UTC') AND c.created_at <= (%(until)s::timestamptz AT TIME ZONE 'UTC')
   ORDER BY c.correlation_id, c.created_at DESC
@@ -36,7 +38,7 @@ SELECT t.*,
             AND e.created_at <= (t.replied_at AT TIME ZONE 'UTC')) AS seen,
        (SELECT coalesce(jsonb_agg(jsonb_build_array(e.prompt, e.response) ORDER BY e.created_at), '[]'::jsonb) FROM (
           SELECT p.prompt, p.response, p.created_at FROM chat_history_log p
-          WHERE p.session_id = t.session_id AND p.source = 'hub_orion' AND p.correlation_id <> t.correlation_id
+          WHERE p.session_id = t.session_id AND p.source = 'hub_orion' AND {words_are_junipers_sql("p")} AND p.correlation_id <> t.correlation_id
             AND p.created_at < (t.replied_at AT TIME ZONE 'UTC')
           ORDER BY p.created_at DESC LIMIT 3) e) AS earlier
 FROM picked t ORDER BY t.replied_at

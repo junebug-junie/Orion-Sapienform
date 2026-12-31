@@ -16,6 +16,7 @@ from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid5
 from zoneinfo import ZoneInfo
 
+from orion.regulation.chat_asker import JUNIPER, ORION
 from orion.schemas.dream_carry import clip_image_prompt
 from orion.schemas.notify import NotificationAttachment, NotificationRequest
 
@@ -108,9 +109,10 @@ def notice_lines(
         workflow = (quote.get("workflow") or "").strip()
         if workflow:
             lines.append(f"workflow: {workflow}")
-    juniper, cut_j = clip_quote(quote.get("prompt"))
+    asker = quote.get("asker") or JUNIPER
+    asked, cut_j = ("(spoke first)", False) if asker == ORION else clip_quote(quote.get("prompt"))
     orion, cut_o = clip_quote(quote.get("response"))
-    lines.append(f"Juniper: {juniper}")
+    lines.append(f"{asker}: {asked}")
     if cut_j:
         lines.append(CUT_LINE)
     lines.append(f"Orion: {orion}")

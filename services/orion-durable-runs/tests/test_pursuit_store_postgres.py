@@ -23,7 +23,7 @@ T = datetime(2026, 12, 26, 12, 0, tzinfo=timezone.utc)
 WANT = "want_aaaaaaaaaaaa"
 TABLES = """
 DROP TABLE IF EXISTS chat_history_log;
-CREATE TABLE chat_history_log (id text, correlation_id text, source text, prompt text, created_at timestamp, reply_turn_id text);
+CREATE TABLE chat_history_log (id text, correlation_id text, source text, prompt text, created_at timestamp, reply_turn_id text, speaker text);
 DROP TABLE IF EXISTS chat_turn_path;
 CREATE TABLE chat_turn_path (chat_correlation_id text PRIMARY KEY, claimed_at timestamptz);
 DROP TABLE IF EXISTS cockpit_turn_sighting;

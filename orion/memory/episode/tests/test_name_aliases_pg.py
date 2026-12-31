@@ -37,7 +37,7 @@ SIDE_TABLES = """
 CREATE TABLE person (person_id TEXT PRIMARY KEY, display_name TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'other',
                      status TEXT NOT NULL DEFAULT 'active', merged_into TEXT);
 CREATE TABLE chat_history_log (id VARCHAR PRIMARY KEY, correlation_id VARCHAR, source VARCHAR, prompt TEXT,
-                               response TEXT, client_meta JSONB, created_at TIMESTAMP);
+                               response TEXT, client_meta JSONB, created_at TIMESTAMP, speaker text, speaker_basis text, door text);
 """
 
 
@@ -78,13 +78,13 @@ def _rename(c, *, old, new, prompt_version="memory_episode_distill.v6", voice="j
     return _row(c, new, supersedes=old_id, prompt_version=prompt_version, voice=voice)
 
 
-def _cite(c, memory_id, prompt, quote, *, verified=True, source="hub_orion", client_meta=None):
+def _cite(c, memory_id, prompt, quote, *, verified=True, source="hub_orion", client_meta=None, said=(None, None, None)):
     import json
 
     turn = f"turn-{uuid.uuid4().hex[:8]}"
-    c.execute("INSERT INTO chat_history_log (id, correlation_id, source, prompt, client_meta, created_at) "
-              "VALUES (%s, %s, %s, %s, %s, %s)",
-              (turn, turn, source, prompt, json.dumps(client_meta) if client_meta else None, T0.replace(tzinfo=None)))
+    c.execute("INSERT INTO chat_history_log (id, correlation_id, source, prompt, client_meta, created_at, "
+              "speaker, speaker_basis, door) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+              (turn, turn, source, prompt, json.dumps(client_meta) if client_meta else None, T0.replace(tzinfo=None), *said))
     c.execute("INSERT INTO episode_memory_evidence (memory_id, source_kind, source_id, quote, quote_sha256, verified) "
               "VALUES (%s, 'chat_prompt', %s, %s, %s, %s)",
               (memory_id, turn, quote, hashlib.sha256(quote.encode()).hexdigest(), verified))
@@ -105,6 +105,16 @@ def test_a_rename_juniper_states_in_chat_mints_with_its_turn_and_retiring_the_su
                                    "successor_id": new_id, "turn_id": turn, "refused": None}]
     conn.execute("UPDATE episode_memory SET status = 'retired' WHERE memory_id = %s", (new_id,))
     assert _pairs(conn) == []
+
+
+@pytest.mark.parametrize("said,mints", [
+    ((None, None, None), True), (("juniper", "assumed", "hub"), True),
+    (("unknown", "none", "game"), False), (("juniper", "assumed", "car"), False), (("orion", "none", "car"), False),
+])
+def test_only_junipers_own_words_can_rename(conn, said, mints):
+    new_id = _rename(conn, old="Juniper said Pip chewed a shoe.", new="Juniper said Biscuit (formerly Pip) chewed a shoe.")
+    _cite(conn, new_id, "Pip chewed a shoe. We renamed Pip, he is Biscuit now.", "Pip chewed a shoe.", said=said)
+    assert aliases_from_rows(_pairs(conn)) == ([NameAlias("Biscuit", "Pip")] if mints else [])
 
 
 def test_an_orion_only_formerly_and_a_message_lacking_the_former_name_mint_nothing(conn):

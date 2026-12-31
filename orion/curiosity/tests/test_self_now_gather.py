@@ -297,3 +297,21 @@ def test_newest_material_is_letters_wants_and_chats_only() -> None:
         return [{"ts": at(3, 1) if "letter" in sql else None}]
 
     assert asyncio.run(g.newest_material_at(fetch)) == at(3, 1)
+
+
+def test_a_talk_at_the_car_is_not_told_as_juniper():
+    row = {"id": "c1", "created_at": datetime(2026, 12, 20, 18, 0), "prompt": "Who is there?", "response": "Me.", "unsolicited": False}
+    hers = (("Juniper said", "Who is there?"), ("You answered", "Me."))
+    assert g._chat(row).share == hers
+    assert g._chat({**row, "speaker": "juniper", "speaker_basis": "assumed", "door": "hub"}).share == hers
+    car = {**row, "speaker": "unknown", "speaker_basis": "none", "door": "car"}
+    assert g._chat(car).share == (("Someone at the car said", "Who is there?"), ("You answered", "Me."))
+    assert g._chat({**car, "speaker": "orion"}).share == (("You spoke first", "Me."),)
+
+
+def test_a_day_with_only_a_talk_at_the_car_says_no_talk_with_juniper(charter):
+    row = Life().rows[g.JUNIPER_CHAT_SQL][0]
+    car = {**row, "speaker": "unknown", "speaker_basis": "none", "door": "car"}
+    line = "No talk between you and Juniper was recorded in these days."
+    assert line not in _tell(charter, rows={g.JUNIPER_CHAT_SQL: [row]})[0].text
+    assert line in _tell(charter, rows={g.JUNIPER_CHAT_SQL: [car]})[0].text

@@ -32,16 +32,20 @@ Rows that change after insert (stated, so a live/replay difference is never a su
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import functools
+import os
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Iterable, Optional
 
 from orion.gpu_pool.priority_ceiling import not_a_hold_child_sql, not_a_shadow_run_sql
 from orion.prime.hunger import SURPRISE_BAR_FLOOR
 from orion.schemas.integration_measure import IntegrationMeasureV1
+from orion.schemas.said import speaker_is_juniper_sql, words_are_junipers_sql
 from orion.schemas.temporal_self import TemporalSelfEventV1
 from orion.temporal_self.arcs import event_available_at
 from orion.temporal_self.broadcast import BroadcastTickView, tick_from_log_row
@@ -172,7 +176,7 @@ def complete_census_rows(rows: list[dict], need: int, warned: set) -> list[dict]
 QUERIES: tuple[SourceQuery, ...] = (
     SourceQuery("chat_turn", """
 SELECT id, correlation_id, session_id, source, created_at,
-  btrim(coalesce(prompt, '')) <> '' AS has_prompt,
+  btrim(coalesce(prompt, '')) <> '' AS has_prompt, speaker,
   coalesce((client_meta->>'unsolicited')::boolean, false) AS unsolicited,
   client_meta->'attach' AS attach,
   client_meta->'attachments' AS attachments
@@ -272,11 +276,12 @@ FROM memory_consolidation_windows WHERE closed_at >= %(lo)s AND closed_at < %(hi
 SELECT entry_id, generated_at, process, correlation_id, attention_reason
 FROM substrate_attention_schema WHERE generated_at >= %(lo)s AND generated_at < %(hi)s
 """),
-    SourceQuery("attention_loop_raised", """
+    SourceQuery("attention_loop_raised", f"""
 SELECT trace_id, loop_id, scope, correlation_id, created_at, description, target_type,
-  EXISTS (SELECT 1 FROM chat_history_log c WHERE (c.correlation_id = t.correlation_id OR c.reply_turn_id = t.correlation_id)) AS chat_turn,
   EXISTS (SELECT 1 FROM chat_history_log c WHERE (c.correlation_id = t.correlation_id OR c.reply_turn_id = t.correlation_id)
-          AND position(lower(t.description) in lower(c.prompt)) > 0) AS words_in_prompt
+          AND (btrim(coalesce(c.prompt, '')) = '' OR {speaker_is_juniper_sql("c")})) AS chat_turn,
+  EXISTS (SELECT 1 FROM chat_history_log c WHERE (c.correlation_id = t.correlation_id OR c.reply_turn_id = t.correlation_id)
+          AND position(lower(t.description) in lower(c.prompt)) > 0 AND {words_are_junipers_sql("c")}) AS words_in_prompt
 FROM attention_salience_trace t
 WHERE scope = 'chat' AND created_at >= %(lo)s AND created_at < %(hi)s
 """),
@@ -1034,6 +1039,29 @@ class SourceReader:
         self._warned_grant: set[str] = set()
         self._said_reading: set[str] = set()
         self._warned_arm_guard: set[str] = set()
+        # What the last read of Orion's ways found, for /health (Chronicler.health): "nothing there" is not "never ran".
+        self.ways_receipt: dict[str, Any] = {"status": "never_read"}
+        self._ways_held: dict[str, datetime] = {}
+
+    async def _way_rows(self, lo: datetime, hi: datetime) -> list[dict]:
+        """Way moments from the wiki folder, off the event loop: the marks behind a title are a psql call of up to 15 s."""
+        from orion.ways.moments import read_way_moments
+
+        wiki_dir = Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "wiki"
+        note: dict[str, Any] = {}
+        try:
+            rows = await asyncio.to_thread(read_way_moments, wiki_dir, lo, hi, hold_unjudged=True, receipt=note)
+        except Exception as exc:  # noqa: BLE001 -- the other sources go on; the receipt and the log say this one failed
+            logger.warning("temporal_self_way_moment_read_failed", exc_info=True)
+            note, rows = {"status": "failed", "error": type(exc).__name__}, []
+        else:
+            # One step reads several windows; each answers only for its own span.
+            self._ways_held = {k: t for k, t in self._ways_held.items() if not lo <= t < hi}
+            self._ways_held.update(note.pop("held", {}))
+        if note["status"] != self.ways_receipt["status"]:
+            logger.info("temporal_self_ways_read status=%s", note["status"])
+        self.ways_receipt = {**note, "held": len(self._ways_held), "at": datetime.now(timezone.utc).isoformat()}
+        return rows
 
     def _log_arm_guard_drops(self, rows: list[dict]) -> None:
         """One log line per replica act the drift guard drops (orion/temporal_self/sources.py replica_note_names_arm),
@@ -1166,17 +1194,7 @@ class SourceReader:
             if name_told_read and ticks:      # the main read only: its windows do not overlap
                 await self._log_named_briefs(conn, lo, hi)
         if (want is None or "way_moment" in want) and "way_moment" not in self._exclude:
-            try:
-                import os
-                from pathlib import Path
-                from orion.ways.moments import read_way_moments
-                wiki_dir = Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "wiki"
-                for row in read_way_moments(wiki_dir, lo, hi):
-                    ev = ADAPTERS["way_moment"](row, self._tz)
-                    if ev is not None:
-                        events.append(ev)
-            except Exception:  # noqa: BLE001 -- fail open if wiki mount absent or unreadable
-                logger.warning("temporal_self_way_moment_read_failed", exc_info=True)
+            events.extend(ADAPTERS["way_moment"](row, self._tz) for row in await self._way_rows(lo, hi))
         kept = [e for e in events if e is not None and lo <= available_at(e) < hi]
         return out_ticks, kept
 

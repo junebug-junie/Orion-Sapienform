@@ -27,6 +27,7 @@ from typing import Any, Iterable, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
 from orion.memory import lived_memory
+from orion.memory.episode.validate import SOMEONE_VOICE
 from orion.memory.pages import fold as _fold
 from orion.memory.pages.fold import (
     CORRECTION_RE, EPISODE_MEMORY_KIND, MAX_WIKI_LINKS, SELF_CONCEPT_KIND, STANCE_KIND, CurrentPage, FoldSpec,
@@ -225,6 +226,8 @@ def sources_from_rows(stance_rows: Iterable[Mapping[str, Any]],
             continue
         purpose = str(row.get("purpose") or "")
         confirmed = ", Juniper confirmed it" if row.get("confirmed") else ""
+        if row.get("voice") == SOMEONE_VOICE:
+            confirmed = f", {lived_memory.SOMEONE_SAID_LABEL}"
         out.append(PageSource(
             ref=f"{EPISODE_MEMORY_KIND}:{row['record_id']}", kind=EPISODE_MEMORY_KIND,
             text=str(row["text"]).strip(), label=f"my memory ({purpose}{confirmed})",

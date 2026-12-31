@@ -32,6 +32,8 @@ spec.loader.exec_module(episode_report)
 LEGACY_TABLES = """
 CREATE TABLE memory_crystallizations (crystallization_id uuid PRIMARY KEY, kind text, status text, summary text);
 CREATE TABLE memory_crystallization_sources (crystallization_id uuid, source_kind text, source_id text);
+CREATE TABLE chat_history_log (correlation_id text, speaker text, speaker_basis text, door text);
+INSERT INTO chat_history_log (correlation_id) VALUES ('c-1'), ('c-2');
 """
 
 # 2026-09-28 06:26-09:54 MDT
@@ -154,5 +156,22 @@ async def test_report_is_rewritten_until_every_episode_is_distilled(tmp_path):
         path = await episode_report.write_due_report(pool, settings, now=early)
         assert "Provisional" not in path.read_text()
         assert await episode_report.write_due_report(pool, settings, now=early) is None       # now final
+    finally:
+        await _drop(name, pool)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("said,hers", [((None, None, None), True), (("juniper", "assumed", "hub"), True),
+                                       (("unknown", "none", "game"), False), (("juniper", "assumed", "car"), False)])
+async def test_a_quote_from_somebody_elses_message_is_not_her_quote(said, hers):
+    from orion.memory.episode.report import NEW_ROWS_SQL
+
+    name, pool = await _db()
+    try:
+        await _seed(pool)
+        await pool.execute("UPDATE chat_history_log SET speaker = $1, speaker_basis = $2, door = $3", *said)
+        rows = {r["statement"]: r["has_verified_juniper_quote"] for r in await pool.fetch(NEW_ROWS_SQL, "ep-1")}
+        assert rows["Juniper went to Dayton for her choir festival."] is hers
+        assert rows["Juniper prefers the window seat on flights."] is False
     finally:
         await _drop(name, pool)

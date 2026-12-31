@@ -631,9 +631,10 @@ def test_outreach_sql_counts_messages_sent_with_no_browser_open():
     # psycopg's %% is a plain wildcard here too; Postgres's default LIKE escape has to be spelled out
     lite = lambda sql: sql.replace("%%'", "%%' ESCAPE '\\'")  # noqa: E731
     db = sqlite3.connect(":memory:")
-    db.execute("CREATE TABLE chat_message (id text, role text, session_id text, metadata text)")
+    db.execute("CREATE TABLE chat_message (id text, role text, session_id text, metadata text, correlation_id text)")
+    db.execute("CREATE TABLE chat_history_log (correlation_id text, speaker text)")
     poke, plain = '{"client_meta": {"unsolicited": "true"}}', '{"client_meta": {}}'
-    db.executemany("INSERT INTO chat_message VALUES (?, ?, ?, ?)", [
+    db.executemany("INSERT INTO chat_message (id, role, session_id, metadata) VALUES (?, ?, ?, ?)", [
         ("browser", "assistant", "abc", poke), ("no_browser", "assistant", "orion_outreach", poke),
         ("no_session", "assistant", None, poke), ("reply", "assistant", "abc", plain),
         ("hers", "user", "abc", plain), ("not_hers", "user", "orion_journal", plain)])

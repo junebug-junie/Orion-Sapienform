@@ -30,6 +30,7 @@ from typing import Any, Iterable, Mapping
 
 from dataclasses import replace
 
+from orion.memory.episode.validate import quote_is_junipers_sql
 from orion.memory.pages.fold import (
     EPISODE_MEMORY_KIND, PERSON_FACT_KIND, PRODUCED_BY, STANCE_KIND, PageSource, juniper_words,
 )
@@ -109,7 +110,8 @@ ON CONFLICT (concept_id, version) DO UPDATE SET
 # (the same evidence the supersede path calls juniper_quoted). Only a quote one of these holds is pinned.
 PROMPT_QUOTES_SQL = (
     "SELECT memory_id::text AS memory_id, quote FROM episode_memory_evidence "
-    "WHERE memory_id = ANY(%(ids)s::uuid[]) AND source_kind IN ('chat_prompt', 'orion_ask') AND verified"      # orion_ask: her card answer (card_answer.py)
+    "WHERE memory_id = ANY(%(ids)s::uuid[]) AND source_kind IN ('chat_prompt', 'orion_ask') AND verified "      # orion_ask: her card answer (card_answer.py)
+    f"AND {quote_is_junipers_sql('episode_memory_evidence')}"
 )
 
 

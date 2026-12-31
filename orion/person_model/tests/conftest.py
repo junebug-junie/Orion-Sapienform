@@ -15,7 +15,7 @@ ANCHOR = Anchor("referent-b96f", "juniper", ("juniper",), "memory.referents", ("
 NODES = {
     "sub-concept-seed-juniper": ("Juniper", CON, "seed_concepts_loader", "same_as", "auto_merge"),
     "tf-ent-ca5c": ("juniper", ENT, TF, "same_as", "auto_merge"),
-    "tf-ent-e500": ("juniper feld", ENT, TF, "same_as", "needs_your_call"),
+    "tf-ent-e500": ("juniper quill", ENT, TF, "same_as", "needs_your_call"),
     "tf-ent-6d08": ("juniper's taste", ENT, TF, "facet_of", "auto_merge"),
     "tf-ent-1026": ("juniper affect", ENT, TF, "facet_of", "auto_merge"),
     "sub-concept-seed-orion_juniper_relationship": ("Orion-Juniper relationship", CON, "seed_concepts_loader", "no_match", "auto_reject"),
@@ -25,9 +25,9 @@ NODES = {
     "tf-con-9": ("mind / hey / juniper", CON, TF, "no_match", "auto_reject"),
 }
 
-PERSON_NAMES = {"Juniper": True, "juniper": True, "juniper feld": True, "Orion-Juniper relationship": False,
+PERSON_NAMES = {"Juniper": True, "juniper": True, "juniper quill": True, "Orion-Juniper relationship": False,
                 "juniper affect": False, "juniper's taste": False}
-EMB = {"juniper": 1.0, "juniper feld": 0.62, "orion juniper relationship": 0.41}
+EMB = {"juniper": 1.0, "juniper quill": 0.62, "orion juniper relationship": 0.41}
 
 
 @pytest.fixture

@@ -65,11 +65,14 @@ def brief_request_payload(request: Any) -> dict[str, Any]:
     """The durable request as JSON. ``material.corrections`` (added 2026-10-11) is left out when
     empty: orion-durable-runs validates the brief with extra=forbid, so an older durable-runs
     would reject even ``"corrections": []`` and lose the day's letter. Only a day that really
-    has corrections needs the newer durable-runs (deploy it before or with Hub)."""
+    has corrections needs the newer durable-runs (deploy it before or with Hub).
+    ``material.ways`` (added 2026-12-30) the same way: only a day with a change on Orion's map carries it."""
     payload = request.model_dump(mode="json")
     material = (payload.get("brief") or {}).get("material") or {}
     if not material.get("corrections"):
         material.pop("corrections", None)
+    if material.get("ways") is None:
+        material.pop("ways", None)
     return payload
 
 

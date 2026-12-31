@@ -25,6 +25,13 @@ on:
       - "config/curiosity/shown_settings.yaml"
       - "services/orion-hub/scripts/shown_desk.py"
       - "services/orion-hub/tests/test_shown_desk_pg.py"
+      - "orion/self_tests/**"
+      - "orion/dig/self_test.py"
+      - "services/orion-hub/scripts/self_test_desk.py"
+      - "services/orion-hub/scripts/curiosity_event_wants.py"
+      - "services/orion-hub/tests/test_self_test_desk_pg.py"
+      - "services/orion-sql-db/manual_migration_orion_self_test_v1.sql"
+      - "scripts/sql/2026-12-30_orion_scope_self_test.sql"
       - "services/orion-sql-db/manual_migration_orion_shown_choice_v1.sql"
       - "services/orion-sql-db/manual_migration_curiosity_spend_v1.sql"
       - "services/orion-sql-db/manual_migration_curiosity_replica_plan_v1.sql"
@@ -52,6 +59,13 @@ on:
       - "config/curiosity/shown_settings.yaml"
       - "services/orion-hub/scripts/shown_desk.py"
       - "services/orion-hub/tests/test_shown_desk_pg.py"
+      - "orion/self_tests/**"
+      - "orion/dig/self_test.py"
+      - "services/orion-hub/scripts/self_test_desk.py"
+      - "services/orion-hub/scripts/curiosity_event_wants.py"
+      - "services/orion-hub/tests/test_self_test_desk_pg.py"
+      - "services/orion-sql-db/manual_migration_orion_self_test_v1.sql"
+      - "scripts/sql/2026-12-30_orion_scope_self_test.sql"
       - "services/orion-sql-db/manual_migration_orion_shown_choice_v1.sql"
       - "services/orion-sql-db/manual_migration_curiosity_spend_v1.sql"
       - "services/orion-sql-db/manual_migration_curiosity_replica_plan_v1.sql"
@@ -130,6 +144,14 @@ jobs:
           python -m pytest -q -rs -p no:cacheprovider --timeout=180 orion/curiosity/tests/test_shown.py | tee /tmp/shown.out
           (cd services/orion-hub && python -m pytest -q -rs -p no:cacheprovider --timeout=180 tests/test_shown_desk_pg.py) | tee -a /tmp/shown.out
           if grep -q "SKIPPED" /tmp/shown.out; then echo "shown choice tests skipped" >&2; exit 1; fi
+      - name: Orion's tests on their own mind, from Juniper's yes to Orion's stop and to an answer (must not skip)
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/conjourney
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/services/orion-hub
+        run: |
+          set -o pipefail
+          (cd services/orion-hub && python -m pytest -q -rs -p no:cacheprovider --timeout=180 tests/test_self_test_desk_pg.py) | tee /tmp/self_tests.out
+          if grep -q "SKIPPED" /tmp/self_tests.out; then echo "self test desk skipped" >&2; exit 1; fi
       - name: Run the lived block definition count against Postgres (must not skip)
         env:
           ORION_TEST_PG_URI: postgresql+psycopg2://postgres:postgres@localhost:5432/conjourney

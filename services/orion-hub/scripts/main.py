@@ -40,6 +40,8 @@ from scripts.wiki_routes import router as wiki_router
 from scripts.wants_routes import router as wants_router
 from scripts.shown_desk import ShownDesk
 from scripts.shown_routes import router as shown_router
+from scripts.self_test_desk import SelfTestDesk
+from scripts.self_test_routes import router as self_test_router
 from scripts.wonder_routes import router as wonder_router
 from scripts.chore_routes import router as chore_router
 from scripts.projects_routes import router as projects_router
@@ -741,8 +743,13 @@ async def startup_event():
             if settings.HUB_CURIOSITY_SHOWN_CHOICE_ENABLED:
                 app.state.shown_desk = shown_desk
                 await app.state.shown_desk.start()
+            # Orion's tests on their own mind (`dig self-test`). Off: no desk, and no run is in a test.
+            if settings.HUB_SELF_TESTS_ENABLED:
+                app.state.self_test_desk = SelfTestDesk(pool_provider=lambda: getattr(app.state, "memory_pg_pool", None))
+                await app.state.self_test_desk.start()
             curiosity_investigation = CuriosityInvestigation(
                 shown_desk=shown_desk,
+                self_test_desk=getattr(app.state, "self_test_desk", None),
                 enabled=settings.HUB_CURIOSITY_INVESTIGATION_ENABLED,
                 tick_interval_sec=settings.HUB_CURIOSITY_INVESTIGATION_TICK_SEC,
                 min_cooldown_sec=settings.HUB_CURIOSITY_INVESTIGATION_MIN_COOLDOWN_SEC,
@@ -2361,6 +2368,9 @@ async def shutdown_event() -> None:
     if getattr(app.state, "shown_desk", None) is not None:
         await app.state.shown_desk.stop()
         app.state.shown_desk = None
+    if getattr(app.state, "self_test_desk", None) is not None:
+        await app.state.self_test_desk.stop()
+        app.state.self_test_desk = None
     if reading_listener is not None:
         await reading_listener.stop()
         reading_listener = None
@@ -2642,6 +2652,7 @@ app.include_router(memory_page_router)
 app.include_router(wiki_router)
 app.include_router(wants_router)
 app.include_router(shown_router)
+app.include_router(self_test_router)
 app.include_router(wonder_router)
 app.include_router(chore_router)
 app.include_router(projects_router)

@@ -30,6 +30,22 @@ def test_denylist_holds_hashes_only():
     assert len(hashes) >= 10
 
 
+def test_a_word_listed_for_files_is_found_outside_its_allowed_places(tmp_path, monkeypatch):
+    more = tmp_path / "files.sha256"
+    h = cpt.term_hash("zorblax")
+    more.write_text(f"{h}\nallow {h} town/*\n", encoding="utf-8")
+    monkeypatch.setattr(cpt, "FILES_LIST", more)
+    (tmp_path / "town").mkdir()
+    (tmp_path / "town" / "cast.py").write_text("ZORBLAX = 1\n", encoding="utf-8")
+    (tmp_path / "other.py").write_text("who = 'zorblax'\n", encoding="utf-8")
+    assert cpt.scan(tmp_path, ["town/cast.py", "other.py"]) == [("other.py", 1, h)]
+
+
+def test_the_list_for_files_holds_hashes_only():
+    hashes, allow = cpt.load_denylist(cpt.FILES_LIST)   # a line of another form raises
+    assert hashes and {h for h, _ in allow} <= hashes
+
+
 def test_line_hits_matches_words_and_emails_case_insensitively():
     hashes = {cpt.term_hash("zorblax"), cpt.term_hash("pat@example.org")}
     assert cpt.line_hits("Dinner with ZORBLAX tonight", hashes) == {cpt.term_hash("zorblax")}

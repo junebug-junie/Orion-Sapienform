@@ -17,6 +17,7 @@ from app import mind_expectations as mx
 from app.reachable import SETTLE_GRACE
 from orion.expecting import menu as menus
 from orion.expecting.ids import expectation_id
+from orion.expecting.past import read_past
 from orion.expecting.score import stated_chance
 from orion.schemas.expecting import ExpectationMenuItemV1, MindExpectationResultV1, MindExpectationV1
 
@@ -32,6 +33,7 @@ D = timedelta(days=1)
 
 READ_TABLES = """
 CREATE TABLE chat_message (id text, session_id text, correlation_id text, role text, timestamp timestamptz);
+CREATE TABLE chat_history_log (correlation_id text, speaker text);
 CREATE TABLE temporal_self_event (event_id text, source_kind text, occurred_at timestamptz, ingested_at timestamptz, correlation_id text);
 CREATE TABLE episode_memory (memory_id uuid, occurred_at timestamptz, created_at timestamptz);
 CREATE TABLE episode_memory_referent (memory_id uuid, referent_key text);
@@ -522,3 +524,15 @@ def test_a_missing_table_is_named():
         q("DROP TABLE mind_expectation_result")
         with pytest.raises(Exception, match="mind_expectation_result"):
             m.store.check_schema(mx.TABLES)
+
+
+@postgres
+def test_only_a_message_that_may_be_hers_counts_as_juniper():
+    with world() as (minds, _clock, q):
+        for i, corr in enumerate(["none", "juniper", "unknown", "not answered yet"]):
+            q("INSERT INTO chat_message VALUES (%s, 's', %s, 'user', %s)", corr, corr, NOW - (4 - i) * H)
+        q("INSERT INTO chat_history_log VALUES ('none', NULL), ('juniper', 'juniper'), ('unknown', 'unknown')")
+        assert minds.store.juniper_messages(NOW - D, NOW) == [NOW - 4 * H, NOW - 3 * H, NOW - H]
+        with minds.store.pool.connection() as conn:   # the menu's base rate counts the messages that can settle the guess
+            past = read_past(lambda sql, params: conn.execute(sql, params).fetchall(), {}, since=NOW - D)
+        assert past.messages == [NOW - 4 * H, NOW - 3 * H, NOW - H]

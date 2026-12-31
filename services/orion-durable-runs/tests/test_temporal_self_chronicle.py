@@ -571,3 +571,75 @@ def test_the_chronicle_selects_experiment_results_by_the_shared_list():
             "'house_map_result')") in q.sql
     assert "house_map_asked" not in q.sql  # that Juniper was asked is not an experience
     assert "%(lo)s" in q.sql and "%(hi)s" in q.sql
+
+
+def test_a_way_waits_for_its_turns_judgment_and_is_then_stored_once_with_its_title(tmp_path, monkeypatch):
+    """A turn is judged when it ends, long after the chronicle read the moment it wrote the way (Risk 18 of PR #6040)."""
+    from app.temporal_self_chronicle import LATE_PROBE_OVERRIDES
+    from app.temporal_self_sources import SourceReader, available_at
+    from orion.dig import wiki
+    from orion.ways import moments
+
+    assert LATE_PROBE_OVERRIDES["way_moment"] > moments.HOLD_FOR.total_seconds()
+    wrote = T0 + timedelta(minutes=10)
+    (tmp_path / "wiki").mkdir()
+    page = f"wiki:a-way v1 turn:t1 written:{wrote:%Y-%m-%dT%H:%M:%SZ} kind:way topic:thing\nLook first\nbody\n"
+    for name in ("a-way.md", "a-way.v1.md"):
+        (tmp_path / "wiki" / name).write_text(page, encoding="utf-8")
+    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
+    monkeypatch.setenv("ORION_DIG_NOW_ROOT", str(REPO_ROOT))
+    monkeypatch.setenv("ORION_WAYS_ENABLED", "true")
+
+    w, store = scenario(), FakeStore()
+    judged = T0 + timedelta(hours=2)
+    monkeypatch.setattr(wiki, "turn_marks", lambda ts: {t: False for t in ts} if w.now >= judged else {})
+    real = moments.read_way_moments
+    monkeypatch.setattr(moments, "read_way_moments", lambda *a, **kw: real(*a, now=w.now, **kw))
+    files = SourceReader(None, TZ)
+
+    class Reader(FakeReader):
+        ways_receipt = property(lambda self: files.ways_receipt)
+
+        async def read(self, lo, hi, **kw):
+            ticks, events = await super().read(lo, hi, **kw)
+            if kw.get("kinds") is None or "way_moment" in kw["kinds"]:
+                found = [ADAPTERS["way_moment"](r, TZ) for r in await files._way_rows(lo, hi)]
+                events = [*events, *(e for e in found if lo <= available_at(e) < hi)]
+            return ticks, events
+
+    ch = Chronicler(store=store, reader=Reader(w), cfg=cfg(), now=lambda: w.now)
+    ways = lambda: [e for e, _late in store.events.values() if e.source_kind == "way_moment"]  # noqa: E731
+
+    run(ch, w, T0 + timedelta(hours=1))
+    assert ch.last_error is None and ways() == []
+    assert ch.health()["ways"]["status"] == "read" and ch.health()["ways"]["held"] == 1
+
+    run(ch, w, judged + timedelta(minutes=30))
+    [stored] = ways()
+    assert stored.payload["title"] == "Look first" and "title_withheld" not in stored.payload
+    assert ch.health()["ways"]["held"] == 0
+
+
+@pytest.mark.parametrize(("home", "ways", "status"), [("nowhere", "true", "missing"), ("", "false", "off")])
+def test_health_tells_a_missing_wiki_from_a_switched_off_one(tmp_path, monkeypatch, home, ways, status):
+    from app.temporal_self_sources import SourceReader
+
+    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path / home))
+    monkeypatch.setenv("ORION_WAYS_ENABLED", ways)
+    reader = SourceReader(None, TZ)
+    assert reader.ways_receipt["status"] == "never_read"
+    assert asyncio.run(reader._way_rows(T0, T0 + STEP)) == []
+    assert reader.ways_receipt["status"] == status
+
+
+def test_a_failed_read_of_the_ways_costs_no_other_source_and_is_said(tmp_path, monkeypatch):
+    from app.temporal_self_sources import SourceReader
+    from orion.ways import moments
+
+    def broken(*_a, **_kw):
+        raise OSError("synthetic")
+
+    monkeypatch.setattr(moments, "read_way_moments", broken)
+    reader = SourceReader(None, TZ)
+    assert asyncio.run(reader._way_rows(T0, T0 + STEP)) == []
+    assert (reader.ways_receipt["status"], reader.ways_receipt["error"]) == ("failed", "OSError")

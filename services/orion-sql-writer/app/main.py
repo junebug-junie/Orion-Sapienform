@@ -124,6 +124,35 @@ def _ensure_base_schema(bind) -> None:
         logger.warning("Schema init warning: %s", e)
 
 
+def check_chat_columns(db_engine) -> None:
+    """Tell the worker which boot-checked columns each chat table has: turn_origin
+    (manual_migration_explore_talk_v1.sql) and speaker, speaker_basis, door
+    (manual_migration_chat_history_speaker_v1.sql). Until a column is there, chat turns still write and
+    its stamp is omitted: a missing column must not fail the whole insert. A failed check omits them all."""
+    from app import worker as _worker
+
+    present: dict[str, set[str]] = {"chat_history_log": set(), "aitown_chat_history_log": set()}
+    try:
+        with db_engine.connect() as conn:
+            for table, column in conn.exec_driver_sql(
+                "SELECT table_name, column_name FROM information_schema.columns "
+                "WHERE table_name IN ('chat_history_log', 'aitown_chat_history_log')"
+            ).fetchall():
+                present[table].add(column)
+    except Exception as e:
+        logger.error("chat column check failed, stamps are omitted: %s", e)
+        _worker.set_chat_columns_ready(chat=(), town=())
+        return
+    _worker.set_chat_columns_ready(chat=present["chat_history_log"], town=present["aitown_chat_history_log"])
+    missing = [c for c in _worker.BOOT_CHECKED_CHAT_COLUMNS if c not in present["chat_history_log"]]
+    if missing:
+        logger.error(
+            "chat_history_log columns MISSING: %s -- turns still write, the stamps are omitted; apply "
+            "manual_migration_explore_talk_v1.sql and manual_migration_chat_history_speaker_v1.sql "
+            "in services/orion-sql-db", ", ".join(missing)
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Ensure schema exists
@@ -950,35 +979,7 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error("vision_events.stream_id check failed: %s", e)
 
-    # Explore-talk turn_origin. Hand-applied (manual_migration_explore_talk_v1.sql).
-    # Until the column is there, chat turns still write and the stamp is omitted.
-    # A missing column must not fail the whole insert.
-    try:
-        from app import worker as _worker
-
-        with engine.connect() as conn:
-            chat_ready = conn.exec_driver_sql(
-                "SELECT 1 FROM information_schema.columns "
-                "WHERE table_name = 'chat_history_log' AND column_name = 'turn_origin'"
-            ).first() is not None
-            town_ready = conn.exec_driver_sql(
-                "SELECT 1 FROM information_schema.columns "
-                "WHERE table_name = 'aitown_chat_history_log' AND column_name = 'turn_origin'"
-            ).first() is not None
-        _worker.set_chat_turn_origin_ready(chat=chat_ready, town=town_ready)
-        if not chat_ready:
-            logger.error(
-                "chat_history_log.turn_origin MISSING -- turns still write, the stamp is omitted; "
-                "apply services/orion-sql-db/manual_migration_explore_talk_v1.sql"
-            )
-    except Exception as e:
-        logger.error("chat turn_origin check failed: %s", e)
-        try:
-            from app import worker as _worker
-
-            _worker.set_chat_turn_origin_ready(chat=False, town=False)
-        except Exception:
-            logger.error("chat turn_origin fail-closed set failed", exc_info=True)
+    check_chat_columns(engine)
 
     # Deliberately NOT inside the long bootstrap transaction above, and
     # verified rather than assumed. Backs

@@ -38,7 +38,8 @@ CREATE TABLE journal_entries (entry_id varchar, created_at timestamptz, title va
 CREATE TABLE curiosity_focus_request (focus_id uuid, question text, why text, created_at timestamptz, offered_at timestamptz, offered_run_id text);
 CREATE TABLE curiosity_run_outcomes (run_id text, completed_at timestamptz, realized_nats double precision, per_prior jsonb);
 CREATE TABLE experience_use (use_id text, event_id text, citing_organ text, cited_at timestamptz);
-CREATE TABLE chat_history_log (correlation_id varchar, prompt text, response text, created_at timestamp, session_id varchar, client_meta jsonb, source varchar);
+CREATE TABLE chat_history_log (correlation_id varchar, prompt text, response text, created_at timestamp, session_id varchar, client_meta jsonb, source varchar,
+    speaker text, speaker_basis text, door text);
 CREATE TABLE temporal_self_event (event_id text, source_kind text, source_ref text, correlation_id text, occurred_at timestamptz, payload_json jsonb);
 CREATE TABLE reverie_visual_chain (chain_id text, created_at timestamptz, chain_json jsonb);
 CREATE TABLE personality_choice (lane text, occurred_at timestamptz, alternatives jsonb, chosen jsonb);
@@ -122,6 +123,12 @@ def fill(conn):
     put("temporal_self_event", event_id="e1", source_kind="visual_run", source_ref="v1", correlation_id="corr-a_painting")
     put("reverie_visual_chain", chain_id="v1", created_at=AT, chain_json=Jsonb({"prompt": "a lit window", "description": "A house at night.", "artifact_sha256": "f00d"}))
     put("chat_history_log", correlation_id="c3", source="hub_orion", prompt="I liked v1", response="Me too.", created_at=naive + timedelta(hours=1))
+    # Somebody else, and a voice at the car that is only taken for hers. Each one is the next message everywhere, names the picture, and was shown it.
+    for i, who in enumerate((("unknown", "none", "game"), ("juniper", "assumed", "car"))):
+        for j, at in enumerate((naive, later.replace(tzinfo=None))):
+            put("chat_history_log", correlation_id=f"else{i}{j}", source="hub_orion", prompt="A stranger's words on v1.", response="It is v1.", session_id="t1",
+                created_at=at + timedelta(seconds=3 + i), client_meta=Jsonb({"attachments": [{"sha256": "f00d"}]}),
+                speaker=who[0], speaker_basis=who[1], door=who[2])
 
 
 def test_every_statement_runs_and_each_family_makes_its_sheet():
@@ -155,6 +162,7 @@ def test_every_statement_runs_and_each_family_makes_its_sheet():
     assert "How does moss drink?" in sheets["a_run"].meant and "100% of the moss book" in sheets["a_run"].came
     assert sorted(refs["a_run"]) == ["act", "curiosity_focus", "curiosity_run", "experience_use", "journal"]
     assert "button" not in str(sheets) and not [r.ref for s in sheets.values() for r in s.after if r.ref.startswith("chat_turn:rest")]
+    assert "stranger" not in str(sheets) and "chat_turn:else" not in str(sheets)
     assert [r.ref for r in sheets["a_message"].after] == ["chat_turn:c2", "chat_turn:c3", "chat_turn:c8"]
     assert "a lit window" in sheets["a_painting"].meant and sorted(refs["a_painting"]) == ["chat_turn", "chat_turn", "chat_turn", "picture", "reverie_question"]
     worked = sheets["a_worked"]

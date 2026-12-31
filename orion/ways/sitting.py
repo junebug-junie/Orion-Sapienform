@@ -1,4 +1,4 @@
-"""Weekly map sitting: one offer per week with a two-decline brake (Patch 3).
+"""The map sitting Orion runs with `wiki map sitting` (Patch 3). Nothing offers it yet: the weekly due check comes back with its caller.
 
 Spec: docs/superpowers/specs/2026-12-28-orion-map-and-ways-design.md (section 8, "Once a week").
 Rules:
@@ -11,14 +11,13 @@ Rules:
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
 from orion.ways.record import ways_enabled
 
 SITTING_FILE = ".map_sitting.json"
-SITTING_INTERVAL = timedelta(days=7)
 DECLINE_BRAKE = 2
 
 
@@ -26,19 +25,6 @@ def _utc_now(now: datetime | None = None) -> datetime:
     if now is None:
         return datetime.now(timezone.utc)
     return now.astimezone(timezone.utc) if now.tzinfo else now.replace(tzinfo=timezone.utc)
-
-
-def _parse_ts(raw: str | None) -> datetime | None:
-    text = str(raw or "").strip()
-    if not text:
-        return None
-    if text.endswith("Z"):
-        text = text[:-1] + "+00:00"
-    try:
-        dt = datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    return dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
 def load_sitting_state(root: Path) -> dict[str, Any]:
@@ -61,24 +47,6 @@ def load_sitting_state(root: Path) -> dict[str, Any]:
 def save_sitting_state(root: Path, state: Mapping[str, Any]) -> None:
     root.mkdir(parents=True, exist_ok=True)
     (root / SITTING_FILE).write_text(json.dumps(dict(state), indent=2, sort_keys=True) + "\n", encoding="utf-8")
-
-
-def sitting_due(
-    root: Path,
-    *,
-    now: datetime | None = None,
-    environ: dict[str, str] | None = None,
-) -> bool:
-    """True when a weekly map sitting may be offered."""
-    if not ways_enabled(environ):
-        return False
-    state = load_sitting_state(root)
-    if state["paused_until_asked"] or state["consecutive_declines"] >= DECLINE_BRAKE:
-        return False
-    last = _parse_ts(state.get("last_offered_at"))
-    if last is None:
-        return True
-    return (_utc_now(now) - last) >= SITTING_INTERVAL
 
 
 def build_weekly_sitting(

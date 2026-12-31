@@ -71,6 +71,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterable, Iterator, List, Optional, Sequence
 
+from orion.schemas.said import words_are_junipers_sql
+
 logger = logging.getLogger(__name__)
 
 MIN_WORDS = 6
@@ -136,7 +138,8 @@ PERSON_NAMES_SQL = ("SELECT display_name AS text FROM person WHERE role IS DISTI
 # Juniper's own chat (2026-12-24): read by the GitHub writers only (``public_hits``), never by email or the consult.
 # A "review PR ..." she types in Hub starts no chat turn, so her words are only in the thread's note.
 # A rest note is Hub's own fixed text, sent when she presses a button. Rows without a source stay in: some are hers.
-CHAT_MESSAGES_SQL = ("SELECT prompt AS text FROM chat_history_log WHERE prompt IS NOT NULL "
+# Somebody else's messages are as private as hers: they stay in too, under their own label.
+CHAT_MESSAGES_SQL = (f"SELECT prompt AS text, {words_are_junipers_sql()} AS hers FROM chat_history_log WHERE prompt IS NOT NULL "
                      "AND source IS DISTINCT FROM 'hub_rest_note'")
 REVIEW_ASKS_SQL = ("SELECT substring(body from 'Her words: \"(.*)\"') AS text FROM orion_session_turn "
                    "WHERE strpos(body, 'Juniper asked in Hub chat at ') = 1 AND strpos(body, 'Her words: \"') > 0")
@@ -155,7 +158,7 @@ TOPIC_WORDS = 3
 # A message this long is mostly a pasted document. It is guarded like the rest; a refusal says so, since the words may not be hers.
 PASTE_CHARS = 3000
 CHAT_SOURCES = {"chat_message": "one of Juniper's chat messages", "chat_paste": "a long text pasted into chat",
-                "chat_topic": "a topic read out of Juniper's chat"}
+                "chat_topic": "a topic read out of Juniper's chat", "chat_someone": "a chat message that is not Juniper's"}
 WRITES_FILE = "public_writes.jsonl"
 
 # DSN env keys tried in order. All already exist in the services that write at the mesh edge
@@ -595,10 +598,11 @@ def guard_texts_from_rows(page_rows: Iterable[Any], lived_records: Iterable[Any]
     return items
 
 
-def chat_guard(messages: Iterable[str], topics: Iterable[str]) -> MeshEdgeGuard:
-    """Juniper's messages by whole sentence or run of words, like a memory, and each topic whole."""
-    guard = MeshEdgeGuard.from_texts((("chat_paste" if len(m) > PASTE_CHARS else "chat_message", m) for m in messages),
-                                     min_words=SHINGLE_WORDS)
+def chat_guard(messages: Iterable[str], topics: Iterable[str], others: Iterable[str] = ()) -> MeshEdgeGuard:
+    """Juniper's messages, and the ones ``others`` wrote, by whole sentence or run of words, like a memory, and each
+    topic whole."""
+    guard = MeshEdgeGuard.from_texts([*(("chat_paste" if len(m) > PASTE_CHARS else "chat_message", m) for m in messages),
+                                      *(("chat_someone", m) for m in others)], min_words=SHINGLE_WORDS)
     for topic in topics:
         words = fold_words(normalize(topic))
         if len(words) >= TOPIC_WORDS:
@@ -609,13 +613,15 @@ def chat_guard(messages: Iterable[str], topics: Iterable[str]) -> MeshEdgeGuard:
 def _load_chat(cur: Any) -> MeshEdgeGuard:
     # The email and the consult wait for this too, and do not need it. The time limits are set in _load_sync.
     cur.execute(CHAT_MESSAGES_SQL)
-    messages = [str(r["text"] or "") for r in cur.fetchall()]
-    if not messages:   # a view or a grant that hides rows, as for the names below
+    rows = cur.fetchall()
+    messages = [str(r["text"] or "") for r in rows if r["hers"]]
+    others = [str(r["text"] or "") for r in rows if not r["hers"]]
+    if not rows:   # a view or a grant that hides rows, as for the names below
         raise MeshEdgeUnavailable("the chat log gave no messages")
     cur.execute(REVIEW_ASKS_SQL)
     messages += [str(r["text"] or "") for r in cur.fetchall()]
     cur.execute(CHAT_TOPICS_SQL)
-    return chat_guard(messages, [str(r["text"] or "") for r in cur.fetchall()])
+    return chat_guard(messages, [str(r["text"] or "") for r in cur.fetchall()], others)
 
 
 @contextmanager

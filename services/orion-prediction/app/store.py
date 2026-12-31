@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Sequence
 
 from orion.grammar.promise_acts import SHADOW_ACT_SIGNALS_SQL
+from orion.regulation.juniper_turns import JUNIPER_MESSAGE_SQL
 
 from app.series import CLOSET_ENV_KEYS, OFFICE_ENV_KEYS, SeriesSpec
 
@@ -70,9 +71,6 @@ TURN_SELF_BET_COLS = ("bet_id", "correlation_id", "faculty", "claim_kind", "call
                       "hit")
 
 
-# Juniper's own messages to Orion: user turns outside Orion's own sessions (orion_journal, ...).
-# Checked 2026-11-10: chat_history_log's non-empty prompts agree with this to within 1 of 121 rows.
-JUNIPER_MESSAGE_SQL = "role = 'user' AND coalesce(session_id, '') NOT LIKE 'orion\\_%%'"
 # Orion's unsolicited messages to Juniper (endogenous outreach, curiosity, retro commentary): the hub stamps
 # client_meta.unsolicited = true (jsonb boolean; orion-hub outreach_provenance._meta_unsolicited).
 # No session filter: with no browser attached, outreach is stored under orion_outreach (orion_journal before

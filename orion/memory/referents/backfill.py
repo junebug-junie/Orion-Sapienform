@@ -22,7 +22,7 @@ from datetime import datetime
 from typing import Any, Callable, Optional
 
 from orion.memory.episode.distill import parse_distillation
-from orion.memory.episode.validate import memory_id_for, normalize_referent_key, normalize_ws
+from orion.memory.episode.validate import memory_id_for, normalize_referent_key, normalize_ws, quote_is_junipers_sql
 
 from .resolve import ReferentPolicy
 from .store import MemoryReferents, persist_referents
@@ -44,9 +44,10 @@ _REFERENTS = """
 SELECT memory_id::text AS memory_id, referent_key, role FROM episode_memory_referent
 WHERE memory_id = ANY(%s::uuid[]) ORDER BY memory_id, referent_key, role
 """
-_EVIDENCE = """
+_EVIDENCE = f"""
 SELECT memory_id::text AS memory_id, source_id, quote FROM episode_memory_evidence
-WHERE memory_id = ANY(%s::uuid[]) AND verified AND source_kind = 'chat_prompt' ORDER BY memory_id, source_id, quote
+WHERE memory_id = ANY(%s::uuid[]) AND verified AND source_kind = 'chat_prompt'
+  AND {quote_is_junipers_sql('episode_memory_evidence')} ORDER BY memory_id, source_id, quote
 """
 
 

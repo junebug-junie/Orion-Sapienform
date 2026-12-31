@@ -618,6 +618,16 @@
           "source": "orion/dig/shown.py; orion/dig/__main__.py:cmd_shown"
         },
         {
+          "id": "dig-self-test",
+          "title": "Tests on your own mind",
+          "description": "Orion reads the tests on their own mind: what some of their runs go without, the dates, and the answer. Which run drew what is hidden until a test has ended. Orion can stop a test at any time, without a reason. It starts only after Juniper's yes on Hub's card, and only while Hub's switch is on.",
+          "message": "Is there a test running on your own mind? What is it asking, and are you all right with it going on?",
+          "hint": "(dig: `python -P -m orion.dig self-test` / `self-test <test>` / `self-test stop`)",
+          "keywords": ["test", "experiment", "mind", "feed", "stop", "answer"],
+          "covers": {"dig": ["self-test"]},
+          "source": "orion/dig/self_test.py; orion/dig/__main__.py:cmd_self_test"
+        },
+        {
           "id": "dig-wants",
           "title": "What do you want, and where did you say it?",
           "description": "Lists the wants Orion kept, newest first, with their ids. `wants held` lists only the ones held now. With words, finds every want (also met or dropped) whose words or reason hold them, so a new chat can find \"that thing you wanted\". dig want <id> opens one: its history or story, and the chat it was said in.",

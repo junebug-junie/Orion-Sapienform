@@ -59,6 +59,7 @@ PRESENCE_OFF, DATABASE_TIME, A_WORKER, AGENDA_UNREAD = "presence_off", "database
 # this answer opened got there; "met:another_look": some other look had it first, which proves nothing about this path), or why it was not.
 LOOK_OUT, MET, OWN_LOOK, ANOTHER_LOOK = "look:", "met:", "met:own_look", "met:another_look"
 GRAPH_THINGS = ("referent", "graph_node")
+SLOW_PASSES = 8                     # out of database time, and while Prime is OFF, a pass comes this many times less often. Under 10: a pass ages the line by 10 passes at most
 PICK_WALL_SEC = 150.0               # a look with less wall time left than one model pick may take does not ask for one
 START_WORDLESS = "start_wordless: the start has no words"     # true for the whole look, so the look does not read words again
 LOOK_TIME_SPENT = "look_time_spent: this look had"            # its own database time, not a slow database. Says how much was left
@@ -221,7 +222,8 @@ class Coordinator:
         """Database time that may be used now, less what the running looks may still take."""
         spent = await self.store.spent(now - timedelta(days=3))
         held = sum(max(0.0, self.s.look_db_seconds - w.db_seconds) for w, _ in self._running.values())
-        return rules.db_time_left(spent, now, per_day=self.s.db_seconds_per_day, first=self.s.look_db_seconds) - held
+        return rules.db_time_left(spent, now, per_day=self.s.db_seconds_per_day, first=self.s.look_db_seconds * self.s.workers,
+                                  unbilled=self.store.seconds + self.readers.seconds) - held
 
     async def _start(self, work: ExplorationWorkV1, now: datetime) -> None:
         # The bill for choosing goes on the look that was chosen.
@@ -522,7 +524,11 @@ class Coordinator:
             look, off = rules.debt_plan(rows, now, ruled_out=ruled_out)
             if self._named_lost:    # ruled out only because a read failed: enough to leave a start alone, not to end its debt
                 off = [(d, why) for d, why in off if d.ref not in ruled_out]
-            if look or off:    # the list is up to an hour old: another rule may have looked there since
+            look_due = self._debt_look_at is None or now - self._debt_look_at >= rules.DEBT_SPACING
+            off_due = self._debt_off_at is None or now - self._debt_off_at >= rules.DEBT_SPACING
+            # Read only when one of them may go now: between two of them every pass came by here, and paid for both reads. The list is up to an
+            # hour old, and another rule may have looked there since. Until then ``free_now`` counts such a start too.
+            if (look and look_due) or (off and off_due):
                 busy = {ref for ref, kind, _ in await self.store.recent_starts(now - rules.REPEAT_WINDOW) if kind == "explorer"}
                 busy |= await self.store.starts_in_line()
                 look, off = [d for d in look if d.ref not in busy], [(d, why) for d, why in off if d.ref not in busy]
@@ -534,12 +540,12 @@ class Coordinator:
             return None
         self.graph_debt_error = None
         self.graph_debt = {"owing": len(rows), "free_now": len(look), "ruled_out": len(ruled_out), "to_write_off": len(off), **self._debt_share}
-        if off and (self._debt_off_at is None or now - self._debt_off_at >= rules.DEBT_SPACING):     # it starts nothing, so the pass goes on
+        if off and off_due:     # it starts nothing, so the pass goes on
             d, why_not = off[0]
             self._debt_off_at = now
             self._debt = [x for x in self._debt if x.ref != d.ref]
             await self._debt_chain(d, now, why_not)
-        if not look or (self._debt_look_at is not None and now - self._debt_look_at < rules.DEBT_SPACING):
+        if not look or not look_due:
             return None
         d = look[0]
         self._debt = [replace(x, last_ask_at=now) if x.ref == d.ref else x for x in self._debt]
@@ -980,6 +986,14 @@ class Coordinator:
 
     # --- the loop, and what it says about itself -------------------------------------------------------------------------------------
 
+    def pause_sec(self) -> float:
+        """Until the next pass. A pass costs about 0.1 s of database time, billed to the next look. Every 15 s that is about what 600 s a day releases,
+        so a coordinator that had run out stayed out. While Prime is OFF nothing can start either, and that waiting is billed too. A nudge
+        still wakes it at once: the normal end of a look is one, and so is Prime coming back. A presence or an agenda that could not be read, and a pass
+        that failed, are tried again as soon as ever: these are usually short, and what a failed pass says about time is from the pass before."""
+        slow = self.last.get("idle") == DATABASE_TIME or (self.last.get("presence") == "off" and not str(self.last.get("why")).startswith("unread"))
+        return self.s.pass_sec * (SLOW_PASSES if slow and not self.last_error else 1)
+
     async def run_forever(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
             self._nudge.clear()
@@ -993,7 +1007,7 @@ class Coordinator:
                 self.last_error = why
             waits = [asyncio.ensure_future(stop.wait()), asyncio.ensure_future(self._nudge.wait())]
             try:
-                await asyncio.wait(waits, timeout=self.s.pass_sec, return_when=asyncio.FIRST_COMPLETED)
+                await asyncio.wait(waits, timeout=self.pause_sec(), return_when=asyncio.FIRST_COMPLETED)
             finally:
                 for w in waits:
                     w.cancel()

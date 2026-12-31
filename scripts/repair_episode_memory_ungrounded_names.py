@@ -44,22 +44,23 @@ from orion.memory.episode.validate import (  # noqa: E402
     UNGROUNDED_NAME_STAKES_LABEL,
     ungrounded_names,
 )
+from orion.schemas.said import words_are_junipers_sql  # noqa: E402
 
 OUT = Path(os.getenv("EPISODE_NAME_REPAIR_OUT", "/tmp/episode-ungrounded-name-repair"))
 ACTOR = "repair:ungrounded_name"
 SNAPSHOT_ROW_LIMIT = 100_000
 
-CANDIDATES_SQL = """
+CANDIDATES_SQL = f"""
 SELECT m.memory_id::text AS memory_id, m.episode_id, m.statement, m.stakes, m.stakes_reason,
        m.confirmation_state, m.status,
        m.voice,
        COALESCE((SELECT array_agg(e.quote) FROM episode_memory_evidence e
-                 WHERE e.memory_id = m.memory_id AND e.verified AND e.source_kind = 'chat_response'), '{}')
+                 WHERE e.memory_id = m.memory_id AND e.verified AND e.source_kind = 'chat_response'), '{{}}')
          AS reply_quotes,
        COALESCE((SELECT array_agg(h.prompt)
                  FROM memory_episode_shadow s, jsonb_array_elements(s.turns) t
                  JOIN chat_history_log h ON h.correlation_id::text = t->>'correlation_id'
-                 WHERE s.episode_id = m.episode_id AND NOT COALESCE((t->>'is_command')::boolean, false)), '{}')
+                 WHERE s.episode_id = m.episode_id AND NOT COALESCE((t->>'is_command')::boolean, false) AND {words_are_junipers_sql('h')}), '{{}}')
          AS juniper_prompts
 FROM episode_memory m
 WHERE m.status = 'active' AND m.stakes = 'low' AND m.confirmation_state = 'auto'

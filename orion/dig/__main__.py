@@ -104,6 +104,7 @@ path of a file with the full result; read only what you need from that file.
                          in this chat and by email, with this turn's id. `paint last`: copy the newest one here.
   watch [off|on] --why "..."  watch a person's game or decline.
   shown [<setting>|set <setting> more|short|off --why "..." [--until DAY]|undo <setting>]  what your own runs start with.
+  self-test [<test>|size [<n>]|stop]  tests on your own mind.
   arc|act <id>           open a cited arc/act.  consult [<id>]: a Claude consult by its Hub ref.
   sky <ref>              open a "> sky:" line.
   record [--day D] [--turn CORR] [--refused] [--steps]   the Docker door's record of your docker
@@ -2656,6 +2657,28 @@ def cmd_shown(args: list[str], out: Out, runner=None, publish=None) -> str:
     return capped(lines, tail=f"full result: {path}")
 
 
+def cmd_self_test(args: list[str], out: Out, runner=None, publish=None) -> str:
+    """`self-test`: the tests on Orion's own mind, their answers, Orion's number for how large a change counts, and Orion's stop."""
+    from orion.body_atlas.sources import psql_rows
+    from orion.dig import self_test as st
+    from orion.evals.model_replay.sandbox import ReadOnlyPsql
+
+    runner = runner or ReadOnlyPsql(timeout_sec=30.0)
+    try:
+        req = st.parse(args)
+        rows = lambda sql: psql_rows(runner, sql)  # noqa: E731
+        if req["action"] == "size":
+            lines, payload = st.size(req["test_id"], req["size"], rows=rows, publish=publish)
+        elif req["action"] == "stop":
+            lines, payload = st.stop(req["test_id"], rows=rows, publish=publish)
+        else:
+            lines, payload = st.status(req["test_id"], rows=rows)
+    except (st.SelfTestError, ValueError, RuntimeError) as exc:
+        raise DigError(f"self-test: {exc}") from exc
+    path = out.write(f"self-test-{req['action']}", payload)
+    return capped(lines, tail=f"full result: {path}")
+
+
 def cmd_look(word: str | None, out: Out) -> str:
     """`look`: each camera's newest frame age; `look <camera>`: copy its newest frame for Read."""
     from orion.dig import look as lk
@@ -3570,6 +3593,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_watch(a, out)
         elif ns.command == "shown":
             text = cmd_shown(a, out)
+        elif ns.command == "self-test":
+            text = cmd_self_test(a, out)
         elif ns.command == "consult" and len(a) <= 1:
             text = cmd_consult(a[0] if a else None, out)
         elif ns.command == "gpt":

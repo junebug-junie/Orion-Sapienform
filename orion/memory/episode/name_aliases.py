@@ -42,6 +42,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
+from orion.schemas.said import words_are_junipers_sql
+
 logger = logging.getLogger(__name__)
 
 # Who may mint a pair (issue #4705, Juniper delegated the choice; PR #4671 Orion r1 q2 before it). Two ways:
@@ -78,7 +80,8 @@ _CITED_JUNIPER_TURNS = (
     "FROM episode_memory_evidence e JOIN chat_history_log c ON c.correlation_id = e.source_id "
     "WHERE e.memory_id = n.memory_id AND e.source_kind = 'chat_prompt' AND e.verified "
     f"AND c.source IN ({', '.join(repr(s) for s in JUNIPER_CHAT_SOURCES)}) "
-    "AND coalesce(c.client_meta->>'room_claude', '') = ''"
+    "AND coalesce(c.client_meta->>'room_claude', '') = '' "
+    f"AND {words_are_junipers_sql('c')}"
 )
 _JUNIPER_TURNS_SQL = (
     "(SELECT coalesce(json_agg(json_build_object('turn_id', c.correlation_id, 'text', c.prompt) "

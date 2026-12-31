@@ -805,7 +805,7 @@ GENERIC_OK: dict[str, str] = {
     "look_back_day": "the row itself (temporal_self_event) holds the day and the act ids; what Orion said is in dig look-back alone",
     "wonder_sitting": "the row itself (temporal_self_event) holds the sitting outcome; turns, stands, and meetings stay closed to orion_readonly until test 2 is read",
     "understanding_version": "source row is understanding_version by version_id; its claims are in understanding_claim, each with the events it cites",
-    "way_moment": "file-backed wiki_ways snapshot; the row itself holds the slug, version, verdict, and clean title (redacted when marked)",
+    "way_moment": "file-backed wiki_ways snapshot; the row itself holds the slug, version, verdict, and clean title, or why the title is withheld",
     "reverie_chain": "retired kind (history rows only); generic hop",
     "expectation_verdict": "retired kind (history rows only); generic hop",
 }

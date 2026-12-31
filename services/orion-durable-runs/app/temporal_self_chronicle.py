@@ -68,6 +68,8 @@ LATE_PROBE_OVERRIDES = {
     "pursuit_moment": 26 * 3600.0,
     # After an outage Hub closes a turn's lines late, and dates them by the saved reply or the turn's own row, not by the clock.
     "autopilot_turn": 26 * 3600.0,
+    # A way whose turn is not judged yet is held for up to 24 h (orion/ways/moments.py HOLD_FOR), then read here.
+    "way_moment": 26 * 3600.0,
     # Juniper told Orion who somebody was. No later row says it again, so an outage or a missing right must not cost the moment.
     "who_told": 14 * 86400.0,
 }
@@ -445,4 +447,5 @@ class Chronicler:
                     late_total=self.late_total, moved_total=self.moved_total, events_refused=dict(list(self._store.refused.items())[-5:]),
                     events_refused_total=len(self._store.refused),
                     revision_candidates_total=self.revision_candidates_total, days_closed=self.days_closed[-7:], reset_reason=self.reset_reason,
-                    origin=self._origin.isoformat() if self._origin else None, last_retention=self.last_retention)
+                    origin=self._origin.isoformat() if self._origin else None, last_retention=self.last_retention,
+                    ways=getattr(self._reader, "ways_receipt", None))

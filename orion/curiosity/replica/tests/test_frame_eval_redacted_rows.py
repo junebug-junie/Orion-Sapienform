@@ -48,7 +48,7 @@ CAPTURED = {
     "marked_rows_without_text": "9c7dd47bb9e8a67e4b3ed5c11a70e9df76ad67ca02a6dba42af228a64a108009",
 }
 # This one is of the new file: the bracketed wording itself, which is not as captured.
-MARKED_TEXT = "c420cec223c9b92d9a651bfbaa38980e460b0943fd52dc58ce31d4fa4352e436"
+MARKED_TEXT = "3e9e7ea2b369dd83c61549685cf1b018edd3640894b458b7406e19a3748a7742"
 TEXT_FIELDS = {"prior_id", "claim", "formed_from", "redacted"}  # the only fields in which a marked row may differ
 
 

@@ -213,8 +213,8 @@ def test_opener_never_selects_orion_thought():
     import inspect
 
     src = inspect.getsource(c.open_cards)
-    assert "AND voice <> 'orion_thought'" in src
-    assert "AND m.voice <> 'orion_thought'" in c._SKIP_REJECTED_SQL
+    assert "AND voice NOT IN ('orion_thought', 'someone_said')" in src
+    assert "AND m.voice NOT IN ('orion_thought', 'someone_said')" in c._SKIP_REJECTED_SQL
 
 
 def test_tick_settles_own_thoughts_after_answers_and_before_the_opener():

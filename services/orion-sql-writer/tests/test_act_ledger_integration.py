@@ -51,7 +51,8 @@ CREATE TABLE substrate_action_effect_posterior (
     PRIMARY KEY (dispatch_kind, target_id, signal_id, baseline_bin));
 CREATE TABLE chat_history_log (
     id VARCHAR PRIMARY KEY, correlation_id VARCHAR, source VARCHAR, prompt TEXT, response TEXT,
-    client_meta JSONB, created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now(), reply_turn_id TEXT);
+    client_meta JSONB, created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now(), reply_turn_id TEXT,
+    speaker TEXT, speaker_basis TEXT, door TEXT);
 """
 
 
@@ -254,6 +255,19 @@ def test_resolver_closes_say_from_chat_history(session):
     assert abs((row["closed_at"] - (t0 + timedelta(seconds=300))).total_seconds()) < 0.01
     mean, n = _posterior(session, "act:say", "hub.chat_reply", "juniper_replied")
     assert n == 3
+
+
+@pytest.mark.parametrize("speaker, replied", [(None, 1.0), ("juniper", 1.0), ("unknown", 0.0)])
+def test_only_junipers_message_counts_as_her_reply(session, speaker, replied):
+    now = datetime.now(timezone.utc)
+    t0 = now - timedelta(minutes=10)
+    act = _say_act("c-asked", horizon=300.0)
+    apply_grammar_trace_batch(session, [act_opened_event(
+        act, source_service="orion-hub", source_component="t", correlation_id="c-asked", at=t0)])
+    _chat(session, at=t0 + timedelta(seconds=60), corr="c-next")
+    session.execute(text("UPDATE chat_history_log SET speaker = :s"), {"s": speaker})
+    resolve_due_acts(session, now=now)
+    assert _row(session, act.act_id)["outcome_value"] == replied
 
 
 def test_resolver_expires_producer_signal_only_after_grace(session):

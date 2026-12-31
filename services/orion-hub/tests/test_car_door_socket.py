@@ -221,6 +221,21 @@ def test_words_join_a_running_turn_only_from_the_same_person(talk, door, small, 
     talk.run(scenario)
 
 
+def test_a_clip_nobody_answered_is_not_put_on_her_page(talk, door, monkeypatch):  # noqa: F811
+    kept = []
+    monkeypatch.setattr(wh, "_keep_unanswered_voice", lambda message, **_kw: kept.append(message.client_turn_id))
+
+    async def scenario(page, model):
+        page.send(CAR_CLIP)
+        await _until(lambda: model.started)
+        page.send({**CAR_CLIP, "audio": "again", "client_turn_id": "car-2"})
+        await _until(lambda: len(talk.voice.asked) == 2)
+        page.leave()
+        await _quiet()
+        assert kept == []
+    talk.run(scenario)
+
+
 # ---- what the car needed her thread for -----------------------------------------------------------------------------------
 
 def test_her_open_page_still_shows_the_mark_and_not_the_words(talk, door):  # noqa: F811

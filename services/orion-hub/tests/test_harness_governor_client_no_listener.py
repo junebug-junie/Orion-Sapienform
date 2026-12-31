@@ -97,3 +97,30 @@ async def test_a_turn_stopped_while_it_waits_for_a_governor_is_not_sent_again():
     sent = bus.sent
     await asyncio.sleep(0.05)
     assert bus.sent == sent
+
+
+@pytest.mark.asyncio
+async def test_a_fenced_run_goes_where_an_older_governor_does_not_listen(monkeypatch):
+    """A governor from before the fence would run it with everything of Juniper's. It is not on this channel: nobody hears it, and the
+    turn ends."""
+    from types import SimpleNamespace
+
+    from orion.common_ground.fence import FENCED_RUN_REQUEST_CHANNEL
+    from orion.schemas.harness_finalize import HarnessRunRequestV1
+    from orion.schemas.listener import ListenerV1
+    from test_turn_orchestrator_ws_frames import _thought
+
+    fields = {name: HarnessRunRequestV1.model_fields[name].annotation() for name in ("permissions", "answer_contract")}
+    sent = []
+
+    async def nobody(self, envelope, *, request_channel, **_kw):
+        sent.append(request_channel)
+        raise asyncio.TimeoutError
+    monkeypatch.setattr(client_mod.HarnessGovernorClient, "_run_via_worker", nobody)
+    bus = _CountingBus([])
+    bus._rpc_worker_task = SimpleNamespace(done=lambda: False)
+    for listener in (ListenerV1(kind="unknown"), None):
+        with pytest.raises(asyncio.TimeoutError):
+            await client_mod.HarnessGovernorClient(bus).run(HarnessRunRequestV1(
+                correlation_id=CORR5, listener=listener, user_message="hi", thought_event=_thought(), **fields))
+    assert sent == [FENCED_RUN_REQUEST_CHANNEL, client_mod.settings.CHANNEL_HARNESS_RUN_REQUEST]

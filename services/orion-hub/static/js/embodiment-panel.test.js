@@ -713,3 +713,68 @@ test('the house map is read when the panel opens, and a Hub that does not answer
   await page.tick(); await page.tick();
   assert.match(page.q('map-card').textContent, /did not answer \(HTTP 500\)/);
 });
+
+// ---------------------------------------------------------------- who is at the car
+
+function atTheDoor(over) { return {on: true, live: true, who: 'unknown', name: null, said_out_loud: false, keep: true, lines: [], ...over}; }
+
+test('who is at the car is said in plain words, and a spoken Juniper is not taken for her', () => {
+  assert.match(P.doorWords(atTheDoor({live: false})), /No drive is running/);
+  assert.match(P.doorWords(atTheDoor()), /does not know who is there.*nothing that is private to you/);
+  assert.match(P.doorWords(atTheDoor({who: 'just_me'})), /when you two are alone/);
+  assert.equal(P.doorWords(atTheDoor({who: 'name', name: 'Sam'})), 'You said Sam is there. Orion answers with nothing that is private to you.');
+  assert.match(P.doorWords(atTheDoor({who: 'name', name: 'Sam', said_out_loud: true})), /^Somebody said out loud that they are Sam\./);
+  assert.match(P.doorWords(atTheDoor({who: 'name', name: 'Juniper', said_out_loud: true})), /Choose Just me if you are there alone/);
+  assert.match(P.doorWords(atTheDoor({keep: false})), /not stored\.$/);
+  assert.equal(P.doorWho({role: 'assistant', who: 'orion'}), 'Orion');
+  assert.equal(P.doorWho({role: 'user', who: 'car:sam', name: 'Sam'}), 'Sam');
+});
+
+test('the Talk panel says who is at the car, and shows what was said there', {skip}, async (t) => {
+  const page = harness(t);
+  let door = atTheDoor({lines: [{role: 'user', who: 'unknown', name: null, content: 'hello <b>', ts: ''}, {role: 'assistant', who: 'orion', name: null, content: 'Hi.', ts: ''}]});
+  const pressed = [];
+  page.replies['/api/embodiment/car-door'] = (body) => {
+    if (!body) return door;
+    pressed.push(body);
+    door = {...door, ...(body.who ? {who: body.who, name: body.name || null} : {}), ...('keep' in body ? {keep: body.keep} : {})};
+    return {...door, saved: true};
+  };
+  await P.mount().open();
+  await page.tick();
+  assert.equal(page.q('door').hidden, false);
+  assert.equal(page.q('door-unknown').checked, true);
+  assert.match(page.q('door-lines').textContent, /hello <b>.*Orion: Hi\./, 'words are text, never markup');
+  const change = (name) => { page.q(name).checked = true; page.q(name).dispatchEvent(new page.dom.window.Event('change')); };
+  change('door-just_me');
+  await page.tick();
+  change('door-name');
+  await page.tick();
+  assert.deepEqual(pressed, [{who: 'just_me'}], 'a name is sent when it is typed and set, not before');
+  page.q('door-name-text').value = ' Sam ';
+  page.q('door-set').click();
+  await page.tick();
+  change('door-dont-keep');
+  await page.tick();
+  assert.deepEqual(pressed.slice(1), [{who: 'name', name: 'Sam'}, {keep: false}]);
+  assert.match(page.q('door-note').textContent, /You said Sam is there.*not stored/);
+  assert.equal(page.calls.find((c) => c.body && c.path === '/api/embodiment/car-door').headers['X-Requested-With'], 'orion-hub');
+});
+
+test('a press Hub refused says so and shows what still holds; the box is not there while the switch is off', {skip}, async (t) => {
+  const page = harness(t);
+  page.replies['/api/embodiment/car-door'] = (body) => (body
+    ? {__status: 409, detail: {code: 'no_drive', message: 'Nothing was changed: no drive is running.'}} : atTheDoor());
+  await P.mount().open();
+  await page.tick();
+  page.q('door-just_me').checked = true;
+  page.q('door-just_me').dispatchEvent(new page.dom.window.Event('change'));
+  await page.tick();
+  await page.tick();
+  assert.match(page.q('door-note').textContent, /Nothing was changed/);
+  assert.equal(page.q('door-just_me').checked, false);
+  page.replies['/api/embodiment/car-door'] = () => ({on: false});
+  page.intervals.forEach((i) => i.fn());
+  await page.tick();
+  assert.equal(page.q('door').hidden, true);
+});

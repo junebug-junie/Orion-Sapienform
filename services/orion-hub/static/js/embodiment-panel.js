@@ -690,7 +690,7 @@
       doorBits[value] = h('input', {type: 'radio', name: 'emb-door', value, data: {emb: 'door-' + value}});
       return h('label', {class: 'emb-row'}, [doorBits[value], h('span', {text})]);
     };
-    const doorName = h('input', {type: 'text', class: 'emb-in', style: 'flex:1 1 8em', maxlength: '80', placeholder: 'Their name', 'aria-label': 'Name of the person at the car', data: {emb: 'door-name'}});
+    const doorName = h('input', {type: 'text', class: 'emb-in', style: 'flex:1 1 8em', maxlength: '80', placeholder: 'Their name', 'aria-label': 'Name of the person at the car', data: {emb: 'door-name-text'}});
     const doorKeep = h('input', {type: 'checkbox', data: {emb: 'door-dont-keep'}});
     const doorNote = h('div', {class: 'emb-muted', role: 'status', data: {emb: 'door-note'}});
     const doorLines = h('div', {class: 'emb-chat', data: {emb: 'door-lines'}});

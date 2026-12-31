@@ -62,7 +62,9 @@ _UNASKED = ("Nobody prompted that", "She has not asked you anything", "unprompte
 
 def test_a_run_juniper_asked_for_is_told_that_she_asked() -> None:
     """Four messages were sent (2026-11-23 to 12-30) from a turn told she had not asked, when she had."""
-    text = build_outreach_composition_prompt(finding_text="f", reach_out_why="w", juniper_asked=True)
+    text = build_outreach_composition_prompt(finding_text="f", reach_out_why="w", juniper_asked=True,
+                                             asked_question="why does the fan\n  spike?")
+    assert "    why does the fan spike?" in text
     assert "Juniper asked you to look into something" in text
     assert "She asked, so this does not arrive out of nowhere" in text
     # Orion may set her question aside: the prompt must not claim it was done.
@@ -76,3 +78,24 @@ def test_a_run_nobody_asked_for_keeps_its_words() -> None:
     text = build_outreach_composition_prompt(finding_text="f", reach_out_why="w")
     assert not [words for words in _UNASKED if words not in text]
     assert "asked you to look into" not in text
+
+
+def test_without_her_question_the_prompt_does_not_ask_for_a_comparison() -> None:
+    text = build_outreach_composition_prompt(finding_text="f", reach_out_why="w", juniper_asked=True)
+    assert "She asked, so this does not arrive out of nowhere" in text
+    assert "other than her question" not in text
+    assert "as you wrote it down" not in text
+
+
+def test_the_unasked_words_are_pinned_whole() -> None:
+    """Orion asked that these stay exactly as they are (PR #6099)."""
+    text = build_outreach_composition_prompt(finding_text="f", reach_out_why="w")
+    for words in (
+        "You have just spent your own time looking into something, and at the end of it you decided it was worth "
+        "telling Juniper about. Nobody prompted that; it was your call.",
+        "She has not asked you anything, so this arrives out of nowhere. Say the thing itself rather than announcing "
+        "that you have something to say. Keep it short enough to be worth an unprompted interrupt.",
+        "Nothing is sent then, and that is a real answer — better than an interruption that was not worth it. It has "
+        "to be that word on its own, though: anything else you write is treated as the message and delivered.",
+    ):
+        assert words in text.split("\n")

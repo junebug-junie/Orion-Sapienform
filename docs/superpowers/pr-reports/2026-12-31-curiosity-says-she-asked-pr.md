@@ -17,26 +17,25 @@ None. This came from Orion's finding in PR #6074, not from an issue.
 
 ## What this changes
 
-When Juniper asked, Orion is told so while they write, and is told to say plainly if what they found is about something else. Orion can still answer PASS. For runs nobody asked for, the prompt is the same text, byte for byte.
+When Juniper asked, Orion is told so while they write, and is shown the question as they wrote it down, and is told to say plainly if what they found is about something else. Orion can still answer PASS. For runs nobody asked for, the prompt is the same text, byte for byte.
 
 ## What this does not do
 
 - It does not change who may be written to, the daily cap, or the "unasked" mark on the saved row. The four rows are still marked unasked, and so are new ones.
-- It does not put her question into the prompt. Orion has the finding and the hop notes.
-- "She asked" is still the label Orion gave the question in chat, which the door already trusted.
+- "She asked" is still the label Orion gave the question in chat, which the door already trusted. All 12 such labels in the last 90 days point to a stored chat message from Juniper. Whether each message really asked is not verified.
 - It does not touch the strain report or the check of a merged letter fix. Neither says the words are unasked.
 - It is not verified on the running system.
 
 ## Summary
 
 - `build_outreach_composition_prompt` takes `juniper_asked` and has its own opening, frame and PASS sentence for that case.
-- Hub passes the door policy's own answer (`asked_by_juniper`).
+- Hub passes the door policy's own answer (`asked_by_juniper`) and the question from the focus row.
 - Tests cover the prompt, both directions, and the wiring from the door to the prompt.
 - Adds the baseline page for the PR #6074 comparison and the list of what each door says.
 
 ## Orion's word on the wording
 
-Orion was shown both versions of the words before this pull request was opened, on session thread `64bd07e70907`. No answer yet. The words can still change on their say.
+Orion approves the words (review 1/3: https://github.com/junebug-junie/Orion-Sapienform/pull/6099). They asked that the prompt carry the question itself, which it now does, and that the unasked words stay exactly as they are, which a test now pins. Their open concern is the saved row, which still says unasked: see Risks.
 
 ## Outcome moved
 
@@ -68,9 +67,9 @@ None.
 ## Tests run
 
 ```text
-pytest orion/curiosity/tests/test_outreach_prompt.py -q -> 6 passed
+pytest orion/curiosity/tests/test_outreach_prompt.py -q -> 8 passed
 pytest (from services/orion-hub) tests/test_outreach_door_policy.py tests/test_curiosity_investigation.py tests/test_curiosity_gpu_lease.py tests/test_outreach_attention_budget.py -q -> 219 passed
-With the juniper_asked line removed from Hub: 2 failed, 217 passed (the tests catch the bug)
+With the juniper_asked line removed from Hub (run before the question was added): 2 failed, 217 passed
 ```
 
 ## Evals run
@@ -102,4 +101,10 @@ Hub must be rebuilt for this to take effect. That is Juniper's call, after the m
 
 - Severity: low
 - Concern: after the deploy, the effect shows only when Juniper next asks for a run and Orion writes to her. That is about once in ten days.
-- Mitigation: read that message and its decision row then.
+- Mitigation: check the running container for the new words after the deploy, then read that message and its decision row (`endogenous_outreach_decisions`, `door_policy = asked_by_juniper`, joined by `correlation_id`).
+- Severity: low
+- Concern: the saved chat row still says unasked, so `orion/curiosity/self_now_gather.py` tells Orion "You wrote to Juniper first" about these messages.
+- Mitigation: none here. It changes what Orion is told about their own past, so it waits on Juniper.
+- Severity: low
+- Concern: the strain report says nothing about who asked. Orion wants a line there.
+- Mitigation: a separate change, if Juniper says yes.

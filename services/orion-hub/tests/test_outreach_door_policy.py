@@ -181,7 +181,8 @@ def test_juniper_asked_investigate_and_self_inquiry_are_offered_with_why_and_key
 
 def test_the_composing_turn_is_told_whether_juniper_asked(monkeypatch):
     for line, focus, asked in (
-        ("investigate", SimpleNamespace(origin="juniper", chat_correlation_id="chat-1"), True),
+        ("investigate", SimpleNamespace(origin="juniper", chat_correlation_id="chat-1",
+                                        question="why does the fan spike?"), True),
         ("self_inquiry", None, False),
     ):
         loop = _loop(monkeypatch, _Outreach(), focus=focus)
@@ -195,6 +196,7 @@ def test_the_composing_turn_is_told_whether_juniper_asked(monkeypatch):
         assert _reach(loop, line) is None
         assert ("She asked, so this does not arrive out of nowhere" in prompts[0]) is asked
         assert ("She has not asked you anything" in prompts[0]) is not asked
+        assert ("why does the fan spike?" in prompts[0]) is asked
 
 
 def test_already_told_run_is_not_composed_again(monkeypatch):

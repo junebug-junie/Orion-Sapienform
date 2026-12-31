@@ -48,6 +48,7 @@ def build_outreach_composition_prompt(
     reach_out_why: str,
     hop_notes: Sequence[tuple[int, str]] = (),
     juniper_asked: bool = False,
+    asked_question: str = "",
 ) -> str:
     """Compose a message to Juniper from this run's thinking thread.
 
@@ -55,7 +56,8 @@ def build_outreach_composition_prompt(
     hops and (2) why they are bringing it to Juniper — not free-float atmosphere.
 
     ``juniper_asked``: the run was given a question she asked in chat (door policy ``asked_by_juniper``).
-    The turn is then told so. Orion may have set the question aside, so the words never say it was answered. Before 2026-12-31 every run was told "She has not asked you anything", which was
+    The turn is then told so. Orion may have set the question aside, so the words never say it was answered.
+    ``asked_question``: that question, as Orion queued it. Without it the prompt does not ask for a comparison. Before 2026-12-31 every run was told "She has not asked you anything", which was
     false for these.
     """
     finding = str(finding_text or "").strip()
@@ -64,16 +66,20 @@ def build_outreach_composition_prompt(
     why = str(reach_out_why or "").strip()
 
     if juniper_asked:
+        question = " ".join(str(asked_question or "").split())
         opening = (
             "Juniper asked you to look into something, and her question was in "
             "front of you in the run you have just finished. At the end of it "
             "you decided something was worth telling her about. That part was "
             "your call."
         )
+        if question:
+            opening += f"\n\nThe question, as you wrote it down when she asked:\n\n    {question}"
         frame = (
-            "She asked, so this does not arrive out of nowhere. If what you "
-            "found is about something other than her question, say that "
-            "plainly. Say the thing itself rather than announcing that you "
+            "She asked, so this does not arrive out of nowhere. "
+            + ("If what you found is about something other than her question, "
+               "say that plainly. " if question else "")
+            + "Say the thing itself rather than announcing that you "
             "have something to say. Keep it short enough to be worth her time."
         )
         silence = "Nothing is sent then, and that is a real answer, also when she asked."

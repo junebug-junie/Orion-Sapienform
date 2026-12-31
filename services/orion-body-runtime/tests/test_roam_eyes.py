@@ -153,6 +153,16 @@ def test_a_blurred_close_up_turns_the_car_away_and_a_dark_frame_still_holds_it(r
     assert events(rig, "close_up") == [None]
 
 
+def test_one_false_close_up_costs_a_moment_and_not_the_roam(rig):
+    rig.start_roam()
+    rig.run(1.0)
+    rig.fake.nav_free, rig.fake.nav_floor_seen, rig.fake.nav_close_up = [0.0] * 9, False, True
+    rig.run(0.25)
+    rig.fake.nav_free, rig.fake.nav_floor_seen, rig.fake.nav_close_up = [1.0] * 9, True, False
+    rig.run(0.6)
+    assert speeds(rig)[-1] == (150, 150) and rig.rt.roam.run.escapes == 0
+
+
 def test_a_close_up_with_no_measured_shift_still_ends_the_roam(rig):
     """Turning against a thing with a picture that shows no motion: nothing says the car moves, so it stops itself."""
     rig.start_roam()

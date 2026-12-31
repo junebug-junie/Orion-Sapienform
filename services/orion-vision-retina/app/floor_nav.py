@@ -79,6 +79,9 @@ UNIFORM_STD = 0.03
 # at 0.038 and 0.040, and every other view at 0.052 or more. Chosen on those same looks, so UNVERIFIED on other
 # roams. A smooth steel door is not caught (0.14: its reflections are sharp). The car's distance sensor is for that.
 CLOSE_UP_SHARPEST = 0.036
+# ... and softer than this share of the mean brightness. Less light makes every step smaller, so the line above alone
+# would call a dim room blurred. On the same looks: close-ups 0.111 or less.
+CLOSE_UP_SHARE = 0.12
 MODELS_KEPT = 6                 # recent floor models ...
 MODEL_EVERY_S = 0.5             # ... one kept every half second: about 3 s of memory
 ROW_FLOOR_SHARE = 0.6           # a sector row is free when this share of its pixels is floor
@@ -239,7 +242,7 @@ class FloorNav:
                           and float(gray.std()) >= UNIFORM_STD)
         # Lit, not flat, and no sharp edge anywhere: a blurred surface at the nose. Not floor, and not blind either.
         edge = sharpest(gray)
-        close_up = floor_seen and edge < CLOSE_UP_SHARPEST
+        close_up = floor_seen and edge < CLOSE_UP_SHARPEST and edge < CLOSE_UP_SHARE * float(gray.mean())
         floor_seen = floor_seen and not close_up
         if floor_seen:
             now_model = model_from_strip(hue, sat, val)

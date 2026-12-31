@@ -325,6 +325,17 @@ def test_a_bare_room_is_not_a_close_up(wall):
     assert out["close_up"] is False and out["floor_seen"] is True
 
 
+def test_a_dim_room_is_not_a_close_up(monkeypatch):
+    """Every brightness step shrinks with the light, but so does the room: judged by its light it is still sharp."""
+    room = scene(200, wall=(190, 170, 150), noise=2).astype(np.float64)
+    room[:200] += np.linspace(65, 0, 200)[:, None, None]       # a lamp lights the top of the wall
+    dim = (room * 0.3).astype(np.uint8)
+    out = nav_of(dim)
+    assert out["sharpest"] < fn.CLOSE_UP_SHARPEST and out["close_up"] is False and out["floor_seen"] is True
+    monkeypatch.setattr(fn, "CLOSE_UP_SHARE", 99.0)
+    assert nav_of(dim)["close_up"] is True, "without the second line this room read as a thing at the nose"
+
+
 def test_a_dark_or_flat_frame_is_blind_and_not_a_close_up():
     for img in (np.zeros((H, W, 3), dtype=np.uint8), np.full((H, W, 3), 140, dtype=np.uint8)):
         out = nav_of(img)

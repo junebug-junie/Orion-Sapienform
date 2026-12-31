@@ -50,7 +50,7 @@ No read was missed. So it is right to within 2 cm up to a metre, and it sees a t
 
 - `reflex()` caps the three middle floor sectors with the sensor's distance. The sensor can close a way and can never open one the camera calls blocked.
 - The nearest reading of the last 0.5 s counts, so one missed ping does not open the way. A near reading while driving forward is acted on at the next loop, not up to 0.25 s later.
-- Retina's `/nav` has a new `close_up` flag: the sharpest 1% of the brightness steps in the frame are under 0.036.
+- Retina's `/nav` has a new `close_up` flag: the sharpest 1% of the brightness steps in the frame are under 0.036, and under 0.12 of the picture's mean brightness.
 - New event words in a roam's record: `near`, `close_up`, `eyes`.
 - The planner is told "the way is shut" for a close-up, not "free floor not known".
 - A speed raise learned while something holds the car is no longer stored for later roams.
@@ -76,6 +76,7 @@ The Pi decides two motor speeds about four times a second from the camera's nine
 - `services/orion-body-roam/evals/close_up_replay.py`: checks the blur line on stored pictures; prints numbers only
 - `orion/schemas/physical_body_roam.py`: three event words
 - `docs/hardware/orion-body-wiring.md`: the calibration, the new sensor, the two look-alike sockets
+- `services/orion-body-roam/evals/stopping_distance.py`: reads the real roll-on from a stored roam
 - READMEs and tests
 
 ## Schema / bus / API changes
@@ -93,9 +94,9 @@ None.
 ## Tests run
 
 ```text
-orion-body-runtime: 519 passed, 1 warning in 31.61s
-orion-body-roam: 180 passed, 6 skipped, 19 warnings in 6.07s
-orion-vision-retina: 5 failed, 292 passed, 13 skipped in 21.60s
+orion-body-runtime: 520 passed
+orion-body-roam: 182 passed, 6 skipped, 19 warnings in 6.07s
+orion-vision-retina: 5 failed, 293 passed, 13 skipped in 21.60s
 roam contract + pace policy: 125 passed in 5.86s
 ```
 
@@ -115,6 +116,8 @@ rolls on 0.1 s: 20 cm/s 27 | 40 cm/s 24 | 60 cm/s 21 | 80 cm/s 18 | 100 cm/s 15
 rolls on 0.3 s: 20 cm/s 23 | 40 cm/s 16 | 60 cm/s  9 | 80 cm/s  2 | 100 cm/s -5
 ```
 
+The same pictures, darkened in software (rooms wrongly called close-ups, of 112): full light 0, x0.75 2, x0.5 2, x0.35 2, x0.25 1. Smeared sideways as if turning: 0 at 20 px, 2 at 40 and 80 px, 9 at 160 px. Close-ups still caught, of 7: 6 at x0.75, 4 at x0.5, 1 at x0.35 (the others read too dark, so the car holds). Real dim roams: none stored, unverified.
+
 The blur line was chosen on these same pictures, so it is unverified on other roams. The two nearest room views (0.038, 0.040) are close to it. The car's real speed and roll-on are not known; the simulation only says what they may be.
 
 ## Docker/build/smoke checks
@@ -133,6 +136,9 @@ Not run. No dependency, port or compose change. The images build on the car at d
   - Fix: both go left.
   - Evidence: `test_slowing_down_and_turning_in_place_go_to_the_same_side`
 - Finding: two stale descriptions of `/nav`. Fixed.
+- Finding (Orion, first round): the blur line had little margin and one lighting.
+  - Fix: a second line, relative to the picture's brightness. At half light it cuts wrongly blocked rooms from 6 to 2 of 112.
+  - Evidence: `test_a_dim_room_is_not_a_close_up`
 - Not taken: "back out when a close-up lasts and no motion can be measured". That is the blind back-out Orion declined on PR #5998.
 
 ## Question for Orion
@@ -161,6 +167,12 @@ No firmware flash. Then a first roam with someone at the remote, and its sensor 
 - Severity: medium
 - Concern: the real stopping distance is unknown, so the car could still touch a wall at full pace.
 - Mitigation: attended first roam; the sensor rows show the distance at the stop and after it.
+- Severity: low
+- Concern: on this car the slow pace for lost eyes changes nothing today, because slow and normal are both 150.
+- Mitigation: none in this PR. The `eyes` event shows it. A stricter answer (end the roam) is Juniper's and Orion's call.
+- Severity: low
+- Concern: a look taken at a close-up can still make or join a place in the house map.
+- Mitigation: Orion can forget a place. Not making one from a close-up is a change to the map, so it is only proposed here.
 - Severity: low
 - Concern: motion blur in a dim room might look like a close-up and turn the car for no reason.
 - Mitigation: `close_up` events are stored, and `close_up_replay.py` checks new roams while their pictures last (about 50 hours).

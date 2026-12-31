@@ -92,6 +92,7 @@ def _lines(quote=None, **over):
 def test_the_notice_is_orions_words_and_one_line_about_the_chat():
     assert _lines(_quote(prompt="good morning!")) == [
         "a blue stair",
+        "Seen in the finished picture: blue glass",
         f'Orion asked for this painting during your "good morning!" chat, Dec 31, 1:29 AM. Turn {TURN}',
     ]
 
@@ -106,13 +107,16 @@ def test_nothing_is_cut_and_the_reply_is_not_repeated():
     assert "during your chat, Dec 31" in text
 
 
-def test_a_failure_names_the_whole_reason_and_a_missing_file_is_said():
-    failed = _lines(caption=None, failure_reason="r" * 900)
-    assert failed[0] == "The painting failed: " + "r" * 900 and failed[1] == "a blue stair"
+def test_a_failure_gives_its_name_and_never_the_raw_error():
+    raw = "generation_failed:cannot open /mnt/x on http://10.0.0.1:8014"
+    failed = _lines(caption=None, failure_reason=raw)
+    assert failed[0] == "The painting failed: generation_failed (the error text is kept with the picture run)"
+    assert failed[1] == "a blue stair" and "Seen in" not in "\n".join(failed)
+    assert _lines(caption=None, failure_reason="retry_window_expired")[0] == "The painting failed: retry_window_expired"
+    assert "/mnt" not in _lines(caption=None, failure_reason="/mnt/x is gone")[0]
     assert _lines(caption=None)[0] == "The painting failed: no picture"
     assert _lines(file_found=False)[0] == "The painting was made, but its file is missing."
-    whole = observe_terminal({"status": "failed", "error": "e" * 900}, NOW)
-    assert whole["failure_reason"] == "e" * 900
+    assert observe_terminal({"status": "failed", "error": raw}, NOW)["failure_reason"] == raw
 
 
 def test_a_turn_with_no_chat_and_an_unfinished_turn_are_said():
@@ -453,7 +457,7 @@ def test_a_finished_picture_is_one_chat_and_one_email_with_the_same_words():
     note = notify.sent[0]
     assert note.title == f"Orion painted {TURN[:8]}"
     assert note.correlation_id == TURN
-    assert note.body_text.startswith("a blue stair\n\nOrion asked for this painting during your \"paint the stair\" chat")
+    assert note.body_text.startswith("a blue stair\n\nSeen in the finished picture: blue glass\n\nOrion asked for this painting during your \"paint the stair\" chat")
     assert "Turn " + TURN in note.body_text and "I queued a blue stair" not in note.body_text
     assert chats[0]["text"].endswith(note.body_text)
     assert note.attachments and note.attachments[0].mime_type == "image/jpeg"

@@ -256,7 +256,7 @@ def build_reverie_visual_graph(run_step: RunStep, admission: AdmissionDeps, chec
         except RunControlPending:
             raise
         except Exception as exc:  # noqa: BLE001 -- transport/identity: a deferral, not a failure
-            return retry(state, "prepare", f"transport:{type(exc).__name__}: {exc}", **started, **calls)
+            return retry(state, "prepare", f"transport:{type(exc).__name__}: {exc}"[:500], **started, **calls)
         if result.status == "retry":
             return retry(state, "prepare", result.reason or "retry", result.retry_after_sec, **started, **calls)
         if result.status == "terminal":
@@ -294,7 +294,7 @@ def build_reverie_visual_graph(run_step: RunStep, admission: AdmissionDeps, chec
             if str(exc).startswith("run_control:"):
                 raise RunControlPending(str(exc)) from exc
             released = await admission.release(state, "step_retry")
-            return retry(state, "resource_request", f"transport:{type(exc).__name__}: {exc}",
+            return retry(state, "resource_request", f"transport:{type(exc).__name__}: {exc}"[:500],
                          **released, **calls)
         # Caption (and anything after) never carries the diffusion hold.
         if result.status == "done":
@@ -325,7 +325,7 @@ def build_reverie_visual_graph(run_step: RunStep, admission: AdmissionDeps, chec
         except RunControlPending:
             raise
         except Exception as exc:  # noqa: BLE001
-            return retry(state, "caption", f"transport:{type(exc).__name__}: {exc}", **calls)
+            return retry(state, "caption", f"transport:{type(exc).__name__}: {exc}"[:500], **calls)
         if result.status == "retry":
             if result.reason == NEEDS_GENERATE:
                 # The recorded image is gone from disk: back through the hold to regenerate, after

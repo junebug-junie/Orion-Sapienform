@@ -87,6 +87,19 @@ def _literal(text: str) -> str:
     return re.sub(r"^(\s*\d+)([.)])", r"\1\\\2", text, flags=re.M)
 
 
+def _failure_words(reason: str | None) -> str:
+    """The failure's short name, whole. Raw error text after it is left out: it can hold paths and hosts.
+
+    Orion, PR #6126 review: their failures must not become exception dumps in an email. The table keeps the text."""
+    raw = (reason or "").strip()
+    name = raw.partition(":")[0].strip()
+    if not name:
+        return "no picture"
+    if not re.fullmatch(r"[A-Za-z0-9_ ]{1,60}", name):
+        return "an error (its text is kept with the picture run)"
+    return name + (" (the error text is kept with the picture run)" if name != raw else "")
+
+
 def _where_asked(quote: dict[str, Any]) -> str:
     """The conversation, in a few words. Her words are quoted whole or not at all, never shortened."""
     if not quote.get("has_chat_row"):
@@ -114,17 +127,19 @@ def notice_lines(
     file_found: bool,
     asked_at: datetime,
 ) -> list[str]:
-    """The words chat and email share: Orion's own words for the picture, then one line on where it came from.
+    """The words chat and email share: Orion's own words for the picture, what was seen in it, and where it came from.
 
     Nothing here is shortened. The turn's reply is not repeated: it is already in the chat.
     A failure does not present a picture. These are plain words: ``chat_body`` makes them safe for markdown.
     """
     lines = []
     if not (caption or "").strip():
-        lines.append(f"The painting failed: {(failure_reason or '').strip() or 'no picture'}")
+        lines.append(f"The painting failed: {_failure_words(failure_reason)}")
     elif not file_found:
         lines.append("The painting was made, but its file is missing.")
     lines.append(prompt)
+    if (caption or "").strip():
+        lines.append(f"Seen in the finished picture: {caption.strip()}")
     when = asked_at if asked_at.tzinfo else asked_at.replace(tzinfo=timezone.utc)
     clock = when.astimezone(DENVER).strftime("%b %-d, %-I:%M %p")
     unfinished = " That turn had not finished." if decision == "unfinished" else ""

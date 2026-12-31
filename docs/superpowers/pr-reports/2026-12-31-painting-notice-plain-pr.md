@@ -18,7 +18,7 @@ No ticket covers this: Juniper reported it in a session. It does not touch the o
 
 ## What this changes
 
-Juniper sees the picture first, then Orion's whole words for it, then one line that names the chat, the time and the turn id. Chat and email carry the same words. Orion's request reaches the painter whole. A request over 700 characters is refused with the count, so Orion can shorten it, and it does not use one of the six paintings for the day. A failed painting gives its whole error text.
+Juniper sees the picture first, then Orion's whole words for it, what was seen in it, and one line that names the chat, the time and the turn id. Chat and email carry the same words. Orion's request reaches the painter whole. A request over 700 characters is refused with the count, so Orion can shorten it, and it does not use one of the six paintings for the day. A failed painting gives the failure's short name. The raw error text is left out and stays with the picture run.
 
 ## What this does not do
 
@@ -27,11 +27,11 @@ It does not rewrite messages already sent. It does not change paintings made ins
 ## Summary
 
 - `notice_lines` no longer quotes the turn, prints the file path or cuts anything.
-- The picture leads in chat and email. The automatic caption is its alt text.
+- The picture leads in chat and email. The automatic caption is a line of its own and the picture's alt text.
 - A message of Juniper's names the chat only when it is 80 characters or shorter. A longer one is left out, not shortened.
 - The 45-word cut on asked pictures is gone. Over 700 characters is refused in the dig and in Hub.
 - Orion's words are escaped for chat markdown, so `<word>` or `*word*` is shown as written.
-- Error text for a painting is no longer cut in thought, durable-runs or Hub.
+- A failure is named, and its raw error text is not mailed.
 
 ## Outcome moved
 
@@ -43,14 +43,13 @@ A painting message with no cut text, and painting requests that arrive whole.
 
 ## Architecture touched
 
-The dig command, Hub's paint notice, thought's error text and durable-runs' error text. No new channel, table or service.
+The dig command and Hub's paint notice. No new channel, table or service.
 
 ## Files changed
 
 - `services/orion-hub/scripts/paint_notice.py`, `paint_routes.py`: the message and the refusal.
 - `orion/dig/paint.py`: refuses overlong words before the request.
 - `orion/schemas/reverie_visual_run.py`: `PAINT_PROMPT_MAX_CHARS`.
-- `services/orion-thought/app/visual_steps.py`, `services/orion-durable-runs/app/reverie_visual_graph.py`: error text is not cut.
 - `services/orion-hub/evals/consult_fold_browser.py`: its sample messages use the new order.
 - Tests, `orion/dig/README.md` and the design page.
 
@@ -71,8 +70,6 @@ None.
 ```text
 Hub: test_paint_notice, test_chat_attachments, test_daydream_pictures*   106 passed, 10 skipped, 17 warnings in 8.57s
 Dig: test_paint, test_dig                                                54 passed
-durable-runs: test_reverie_visual*                                       41 passed, 4 skipped
-thought: test_visual_steps, test_visual_chain                            127 passed
 ```
 
 The skipped tests need a Postgres test database.
@@ -80,7 +77,7 @@ The skipped tests need a Postgres test database.
 ## Evals run
 
 ```text
-Not run: consult_fold_browser.py needs a browser. Its sample messages were updated.
+consult_fold_browser.py runs in CI on the real page, in Chromium, Firefox and WebKit. Not run by hand.
 ```
 
 ## Docker/build/smoke checks
@@ -100,16 +97,21 @@ Not run. The chat text was rendered through Hub's own markdown library in a test
 - Finding: some of Orion's words could vanish as markdown or HTML.
   - Fix: they are escaped for chat only. Email already escaped them.
   - Evidence: the same test.
-- Finding: error text was still cut before it reached Hub.
-  - Fix: the cuts in thought and durable-runs are removed.
-  - Evidence: read in the code. No test covers these two removals.
+- Finding (Orion): uncapped error text would go into an email, on no evidence that a cut had ever happened.
+  - Fix: the thought and durable-runs changes are withdrawn. The notice names the failure and leaves the raw text out.
+  - Evidence: `test_a_failure_gives_its_name_and_never_the_raw_error`.
+- Finding (Orion): what was seen in the picture had become alt text only.
+  - Fix: it is a line in the message again.
+  - Evidence: `test_the_notice_is_orions_words_and_one_line_about_the_chat`.
 
 ## Restart required
 
-Hub, orion-thought and orion-durable-runs. Juniper's `git pull` after the merge does it. No separate command.
+Hub. Juniper's `git pull` after the merge does it. The pull may also rebuild services that share `orion/schemas`.
 
 ## Risks / concerns
 
+- Orion's judgment: yes to the whole words and the picture, no to mailing raw error text. That part is withdrawn.
+- Orion's database login cannot read `orion_paint_notice`. They read the same words through `paint last` and the pictures tool. Opening the table is Juniper's call.
 - Severity: low.
 - Concern: a prompt in a script other than English could still overflow the painter.
 - Mitigation: the diffusion host logs it. An exact token count in the painter would close it.

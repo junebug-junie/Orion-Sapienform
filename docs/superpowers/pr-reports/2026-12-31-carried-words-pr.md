@@ -31,8 +31,29 @@ No issue asks for this, and it closes none. I searched the issue list and the de
 - **It does not catch a plain paste.** A thread pasted into the message box itself is still stored as hers. She has to use the button.
 - It does not split a thread into people. She makes one box per person.
 - Recall and the day letter do not show the parts. They show her line, correctly as hers. Recall's parsers split a stored pair by position, so a block put into that text would have become hers. The letter's input is a strict schema shared by two services.
-- **It does not catch every claim.** Two things still get through, both inside a sentence that is at least a third her own words: a paraphrase of the thread, and a single borrowed word in a sentence of five or more content words. Example: she planted two pear trees, and the memory adds "and that they will rot". Orion's own paraphrase in a reply can also support "worked out together" when her line shares a word with the memory.
-- **It costs some true memories.** On 876 real memories, with an unrelated thread added, about 6 in 100 true "Juniper told me" memories would be refused, and 8 in 100 "worked out together". That happens only in conversations where she brought words. The refusal is stored with its reason. A thread on her own subject was not measured, and may cost more.
+- **It does not catch every claim.** These slips stay, and I do not plan more wording rules. Orion and Juniper should decide with them in view:
+  - A paraphrase of the thread inside a sentence that is at least a third her own words. Example: "Juniper told me the two pear trees she planted last week go bad at the core."
+  - One borrowed word in a sentence of five or more content words. Example: "she planted two pear trees last week and that they will rot".
+  - Orion's own paraphrase in a reply can support "worked out together" when her line shares a word with the memory.
+  - A thought or a question that says what she believes, in other words than the thread's. "She told me ..." is checked. "I think Juniper believes ..." is refused only when it shares two words with the thread.
+  - A memory kept as somebody else's that names both people in the wrong order: "Juniper told me, as reddit:name did, that ...".
+  - In a thought, a form of saying that the rule does not list. "According to Juniper ..." is refused only when it shares two words with the thread, and "She wrote that ..." is not checked. In her own voice every form is checked.
+  - Questions that are already stored are not read by the live check. They are checked only when they are made.
+- **It costs some true memories, and most of all when the thread is about her own subject.** Only in conversations where she brought words. The refusal is stored with its reason, and the memory is lost.
+  - Orion's rewording of her own line can be refused: she writes "I put in two pears", the thread talks of planting trees, and "Juniper told me she planted two pear trees" uses the thread's words, not hers.
+  - Measured on 1,249 real memories in her voices, read only, counts only:
+
+    | The thread | "Juniper told me" refused | "worked out together" refused |
+    |---|---|---|
+    | up to three unrelated messages | 2 in 100 | 6 in 100 |
+    | messages of about twelve other conversations | 6 in 100 | 18 in 100 |
+    | on her own subject (Orion's replies stood in for it) | 7 in 100 | 23 in 100 |
+
+  - The last row is a stand-in: no real thread exists yet. A memory "worked out together" is partly made of Orion's reply, so 23 is probably too high.
+  - Thoughts of Orion's that name her: 1, 12 and 20 in 100. The last is too high for the same reason.
+  - Of false ones, made from the memory's own source, more than 99 in 100 were caught in her voices. Of thoughts only 12 in 100 were, because most do not say that she said anything.
+  - Asking the question whichever message is cited raised the cost for memories citing another message, with a small unrelated thread, from under 1 in 100 to 2 ("told me") and 6 ("worked out").
+  - An earlier version of this report gave 6 and 8 in 100 on 876 memories. I no longer have that selection, so I measured the old and the new rule again on this larger set.
 - It does not link a handle to a person record. The stored id stays `reddit:name`, and the "someone Orion opens" branch resolves it.
 - Old rows are not rewritten. Parts cannot go to Claude or into the game page.
 - When Orion quotes a brought part word for word in a GitHub post, the post is held, also when the words are public on Reddit. Orion can say it in other words, or link the post.
@@ -116,6 +137,21 @@ page logic (node + jsdom)                      8 passed
 
 The first run of the Hub Postgres files also gave 59 errors. They came back only when two runs shared one database, so that is probably the cause.
 
+After the fourth round, the suites it touches:
+
+```text
+orion/{memory,schemas,memory_graph,discussion_window,hub,harness,orion_day,curiosity}, orion/substrate/appraisal, with Postgres
+                                                      6915 passed, 11 skipped
+Hub, whole suite                                      7815 passed, 1050 skipped, 2 failed: the same two as above
+Hub, other chats and carried words, with Postgres     28 passed
+durable-runs: episode, dream, core page, who spoke    274 passed, with Postgres
+memory-consolidation                                  656 passed, 35 skipped (without Postgres this time)
+who-spoke tests in tests/, and the async route check from the repo root   29 passed
+Python 3.10: the six files of the CI job 240 passed; the carried-words tests 83 passed
+```
+
+Fourteen fixes were undone one at a time in this round. Every one makes a test fail. The rest of durable-runs, the governor, recall and the browser eval were not run again.
+
 After the second and third round, all suites again:
 
 ```text
@@ -154,6 +190,29 @@ The memory prompt's evals on a real model were not run. They need GPU time on th
 No image was built and nothing was restarted. A read-only look at the live database: `client_meta` is `jsonb`, every login that can read `chat_history_log` can read it, and no row has parts yet.
 
 ## Review findings fixed
+
+### Fourth round: a second independent review
+
+Commit 41a4416d8c. With its fix undone, each named test fails.
+
+- **High: a paraphrase of the thread was kept as hers when it cited another message of hers.** The one-third question is now asked whichever message is cited (`brought.py`).
+  - Evidence: `test_a_paraphrase_is_refused_whichever_message_of_hers_it_cites`
+- **Medium: the day letter and "who am I now" never showed the "theirs, not hers" note.** Their database rows are not a `Mapping`. Fixed in `carried_of`, so for every reader.
+  - Evidence: `test_the_day_letter_and_who_am_i_now_say_whose_words_a_reply_repeats`, read through asyncpg
+- **Medium: a correction Juniper makes herself turned the live check red for good.** What she confirmed or wrote is left out.
+  - Evidence: `test_what_juniper_confirmed_or_wrote_herself_never_fails_the_check`
+- **Medium: a long episode could be cut between a message and its parts.** It is cut only before an ordinary turn, and every piece gets the episode's rules. A single message with its parts that is too long fails as one turn does today.
+  - Evidence: `test_a_long_episode_is_never_cut_between_her_message_and_what_it_brought`, `test_a_message_and_what_it_brought_stay_in_one_piece_and_every_piece_has_the_rules`
+- **Medium: the rule read only ASCII letters.** It reads every script now. Scripts without spaces are compared by pairs of characters. A statement in her voice with no word to judge is refused.
+  - Evidence: `test_the_rule_reads_every_script`, `test_a_statement_in_her_voice_without_a_word_to_judge_is_refused`
+- **Medium: thoughts, memories of somebody else and questions could still say "Juniper told me".** The same rule runs on them.
+  - Evidence: `test_what_any_other_memory_says_she_said_is_asked_the_same`, `test_a_question_does_not_say_she_said_it_either`
+- **Medium: true memories refused.** A known cost, given above. A thought now needs two shared words, not one.
+- **Low: the "lately" page rewrote [S25 Ultra] and links, and missed "[S2 [a]]".** Only record numbers are rewritten.
+  - Evidence: `test_only_a_record_number_in_brackets_is_rewritten`
+- **The window had no total limit.** See Risks.
+  - Evidence: `test_all_earlier_threads_together_have_a_limit_and_the_newest_is_shown_most_fully`
+- **CI: `fold.py` did not load on Python 3.10, which the Hub image uses.** Fixed. All 70 changed Python files compile on 3.10, and the six files of that CI job pass there: 240 passed.
 
 ### Third round: Orion's first review
 
@@ -220,7 +279,7 @@ The normal pull rebuilds Hub, orion-harness-governor, orion-durable-runs, orion-
 
 ## Risks / concerns
 
-- Severity: low. An earlier brought message can put up to 6,000 characters in the motor's prompt, and up to six of them can be in view.
+- Severity: low. Earlier brought words make the motor's prompt longer. An earlier version of this report said that at most six messages with parts can be in view. That was wrong: it is twelve, and they came to about 75,000 characters. Now all of them together get about 18,000 characters, the newest up to 6,000, and the text says what is not shown. With a new thread of 20,000 characters that is about 38,000 characters. At a guess of two to four characters a token it is 10,000 to 19,000 tokens, in a window of 262,144 tokens on the chat lane.
 - Severity: medium. A stranger's text reaches Orion's motor, as it does today with a paste. It is now labelled as not hers and stays out of the system prompt.
 - Severity: low. PR #6102 also edits `turn_orchestrator.py`. PR #6036 and PR #6037 read the chat prompt for conversation threads, so they will see her line without the parts.
 - After the deploy: bring one real thread, wait for its episode to be distilled, then run `scripts/check_who_said_memories.py`.

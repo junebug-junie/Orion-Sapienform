@@ -18,12 +18,12 @@ A promise Orion had just made was starting at value 0 and waiting behind all oth
 
 ## What this changes
 
-A pursuit or a letter chore with little history now competes by how long it has really waited, so it is no longer held at zero. By replay, the median wait of a pursuit turn would fall from 210 to 82 minutes (7 turns, 28 days).
+A pursuit or a letter chore with little history now competes by how long it has really waited, so it is no longer held at zero. By replay of the GPU queue, the median wait of a pursuit turn would fall from 210 to 82 minutes (7 turns, 28 days). The script and its output are below.
 
 ## What this does not do
 
 - It does not put pursuits first. Their net would be about 0.72, and other work on those lanes often bids higher.
-- It does not change any family with 10 or more past acts, promises, or wants ranked among past events.
+- It does not change any family with 10 or more acts to rank among in 30 days, promises, or wants ranked among past events. An act counts when the family had closed one before it. The replay counts this for every family: the next smallest is reminiscence with 26, and the smallest graded one has 30.
 - It is not verified on the running system. The numbers come from replays of stored decisions.
 
 ## Summary
@@ -60,6 +60,7 @@ The market's ranking rule, which runs in `orion-durable-runs`.
 - `orion/physiology/tests/test_appetite.py`, `orion/physiology/tests/test_prime_charge.py`: five new tests; one existing test got a longer history.
 - `services/orion-dream/tests/test_physiology_bind.py`: its made-up dream history had 9 usable gaps and now has 11, like a real family. The live dream family has 81 acts in 30 days, so the rule does not touch it.
 - `services/orion-durable-runs/evals/short_history_rank_replay.py`: the replay.
+- `scripts/analysis/replay_aim_floor_queue.py`: the queue replay behind the waiting times.
 - `orion/schemas/physiology_want.py`, `orion/inner_state_registry.py`, `services/orion-durable-runs/README.md`: the words that describe the rank.
 
 ## Schema / bus / API changes
@@ -85,7 +86,14 @@ With the old rule put back: the 5 new tests fail
 
 ```text
 services/orion-durable-runs/evals/short_history_rank_replay.py --days 28
-self-check: the old rule on the rebuilt history gives the stored rank on 55 of 57 decisions of the changed families
+self-check: the old rule on the rebuilt history gives the stored rank on 56 of 58 decisions of the changed families
+(both misses are co-play on 2026-12-13: the market's history was minutes old and lacked the newest act)
+
+scripts/analysis/replay_aim_floor_queue.py (the GPU queue, 28 days, 7 pursuit turns; same file as in PR #6100)
+all turns changed at once, every job holding its seat for its real length:
+  check: today's rule in the model starts jobs within 0 min of the truth at the median and at p90
+  pursuit waits, min: 27 61 113 210 236 285 423 -> 27 31 61 82 152 184 192
+  other jobs: 123 of 832 later (median 7 min, p90 19, worst 44), none sooner, +1.3 min on average over all
 Seven older fixture evals, run by the reviewer on main and on this branch: identical output
 ```
 
@@ -119,7 +127,8 @@ A rebuild of `orion-durable-runs`, after the merge and with Juniper's yes.
 ## Risks / concerns
 
 - Severity: medium. Concern: a rarely used family that has waited a long time ranks near 1. That was already so for a family with no history. Mitigation: prices, lanes and heat still apply.
-- Severity: low. Concern: other work waits a little longer. In the queue replay about 124 waits grew, by 2 minutes at the median and 44 at worst. That is an underestimate, because a pursuit holds its seat longer than most jobs. Mitigation: re-read it after two weeks live.
+- Severity: low. Concern: other work waits a little longer. With real seat lengths, 123 of 832 jobs start later, by 7 minutes at the median and 44 at worst. Mitigation: 14 days after the deploy a coding session runs `short_history_rank_replay.py --deployed <time>`. It says harm when these families hold over 10% of the seat time (about 3% in the 14 days to 2026-12-31) and other work's p90 wait grew by over 30 minutes. Both are needed, because the wait alone swings from day to day for other reasons. On harm, the rank of a rare family gets a ceiling.
+- Severity: low now. Concern: co-play and Orion's PR fixes rank 1.00 each time, for as long as they stay rare. Nothing obeys those two bids today; a PR fix's value does order the GPU queue, and it was already 1.00 under the old rule. Mitigation: before either bid is made to bind, its ceiling is decided first.
 - Severity: low. Concern: seven pursuit turns is a small sample. The cause is clear; the size of the gain may move.
 
 ## PR link

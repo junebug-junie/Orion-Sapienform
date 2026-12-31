@@ -10,15 +10,23 @@ decisions the new rule changes, by family, with the net before and after. Nets a
 replaced: the GPU queue is not replayed here. A held want bids again and again, so one want is many decisions. Under the
 new rule most of the later bids would never happen. The last column counts wants, which is the fairer number.
 
-    PYTHONPATH=. .venv/bin/python services/orion-durable-runs/evals/short_history_rank_replay.py [--days 28]
+The smallest history of every family, graded ones too, is counted and printed. The GPU queue has its own replay:
+scripts/analysis/replay_aim_floor_queue.py.
+
+After the deploy, ``--deployed <time>`` reads what really happened: the 14 days before it against the days since. It
+calls it harm when both lines are crossed: the short-history families hold over HARM_SHARE of the seat time, and the
+other work's p90 wait for a seat grew by over HARM_P90_MIN minutes.
+
+    PYTHONPATH=. .venv/bin/python services/orion-durable-runs/evals/short_history_rank_replay.py [--days 28] [--deployed 2027-01-02T18:00Z]
 """
 from __future__ import annotations
 
 import argparse
 import os
 import sys
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from statistics import median
 
@@ -51,6 +59,59 @@ def care_of(warnings) -> float:
     return 0.0 if held else care
 
 
+HARM_SHARE, HARM_P90_MIN = 0.10, 30.0
+SQL_SHORT = """
+SELECT DISTINCT family FROM want_ledger
+ WHERE decided_at > now() - interval '14 days' AND decision->>'value_basis' LIKE '%%short_history'"""
+SQL_SEATS = """
+SELECT split_part(coalesce(l.want_family, ''), '(', 1) = ANY(%(short)s) AS short, count(*) AS n,
+       percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM g.at - l.created_at) / 60) AS p50,
+       percentile_cont(0.9) WITHIN GROUP (ORDER BY extract(epoch FROM g.at - l.created_at) / 60) AS p90,
+       sum(extract(epoch FROM l.updated_at - g.at)) / 3600 AS hours
+  FROM gpu_pool_leases l
+  JOIN LATERAL (SELECT min(e.generated_at) AS at FROM gpu_pool_events e WHERE e.lease_id = l.lease_id AND e.event = 'granted') g ON g.at IS NOT NULL
+ WHERE l.kind = 'hold' AND l.priority = 'background' AND l.work_class = 'agent' AND l.status NOT IN ('queued', 'granted', 'recalling')
+   AND l.created_at >= %(a)s AND l.created_at < %(b)s
+ GROUP BY 1"""
+
+
+def smallest_histories(bids, acts) -> dict[str, int]:
+    """family -> the fewest past acts it had to rank among at any decision. An act counts when a close came before it."""
+    fewest: dict[str, int] = {}
+    for fam in sorted({b["family"] for b in bids}):
+        mine = [a for a in acts[fam] if a.opened_at or a.closed_at]
+        first = min((a.done_at for a in mine if a.done_at), default=None)
+        opened = {False: sorted(a.opened_at or a.closed_at for a in mine),
+                  True: sorted(a.opened_at or a.closed_at for a in mine if a.production_grade is not None)}
+        for b in bids:
+            if b["family"] == fam and first is not None:
+                since = max(b["decided_at"] - timedelta(days=30), first)
+                at = opened[not b["basis"].endswith("ungraded")]
+                n = bisect_right(at, b["decided_at"]) - bisect_left(at, since)
+                fewest[fam] = min(n, fewest.get(fam, n))
+    return fewest
+
+
+def after_deploy(c, deployed: datetime) -> int:
+    now = datetime.now(timezone.utc)
+    short = [r["family"] for r in c.execute(SQL_SHORT).fetchall()]
+    print(f"families on the rule: {short}")
+    got = {}
+    for name, a, b in (("before", deployed - timedelta(days=14), deployed), ("after", deployed, now)):
+        rows = {r["short"]: r for r in c.execute(SQL_SEATS, {"short": short, "a": a, "b": b}).fetchall()}
+        rest, few = rows.get(False), rows.get(True)
+        if rest is None:
+            print(f"UNVERIFIED: no other work in the {name} window")
+            return 1
+        share = (few["hours"] if few else 0) / (rest["hours"] + (few["hours"] if few else 0))
+        got[name] = (float(share), float(rest["p90"]))
+        print(f"{name}: other work n={rest['n']} wait p50 {rest['p50']:.0f} p90 {rest['p90']:.0f} min; short-history families "
+              f"n={few['n'] if few else 0}, {share:.1%} of seat time")
+    harm = got["after"][0] > HARM_SHARE and got["after"][1] - got["before"][1] > HARM_P90_MIN
+    print(f"harm: {'YES' if harm else 'no'} (lines: over {HARM_SHARE:.0%} of seat time, and p90 up by over {HARM_P90_MIN:.0f} min)")
+    return 0
+
+
 def stuck(rs) -> str:
     """Per want: how long it kept bidding at net 0 or less under the old rule."""
     spans = defaultdict(list)
@@ -64,7 +125,10 @@ def stuck(rs) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--days", type=int, default=28)
+    ap.add_argument("--deployed", type=lambda s: datetime.fromisoformat(s.replace("Z", "+00:00")))
     args = ap.parse_args()
+    if args.deployed and args.deployed.tzinfo is None:
+        ap.error("--deployed needs a time zone, such as Z")
     import psycopg
     from psycopg.rows import dict_row
 
@@ -73,10 +137,12 @@ def main() -> int:
         print(f"UNVERIFIED: {err}")
         return 1
     with psycopg.connect(URI, row_factory=dict_row, options="-c default_transaction_read_only=on") as c:
+        if args.deployed:
+            return after_deploy(c, args.deployed)
         bids = c.execute(SQL_BIDS, {"days": args.days, "bases": list(BASES)}).fetchall()
-        # Graded families are counted, not rebuilt: each has 30 graded acts, and a short history only if those acts overlapped.
+        # Every family's history is counted (smallest_histories). The full rebuild below is for the ungraded ones.
         ungraded = [b for b in bids if b["basis"].endswith("ungraded")]
-        rows = c.execute(SQL_ACTS, {"families": sorted({b["family"] for b in ungraded})}).fetchall()
+        rows = c.execute(SQL_ACTS, {"families": sorted({b["family"] for b in bids})}).fetchall()
     acts = defaultdict(list)
     for r in rows:
         acts[r["actor"]].append(ActRecord(act_id=r["act_id"], family=r["actor"], opened_at=r["opened_at"], closed_at=r["closed_at"],
@@ -84,6 +150,9 @@ def main() -> int:
                                           signal_id=r["signal_id"], cost=r["cost_json"] or {}))
     print(f"{args.days} days: {len(bids)} decisions ranked against past acts; {len(bids) - len(ungraded)} graded, "
           f"{len(ungraded)} ungraded")
+    few = smallest_histories(bids, acts)
+    print(f"fewest past acts at any decision, families that never went under {ACT_HISTORY_MIN}: "
+          f"{ {f: n for f, n in sorted(few.items(), key=lambda kv: kv[1]) if n >= ACT_HISTORY_MIN} }")
     same: dict[str, list[int]] = defaultdict(lambda: [0, 0])      # family -> [stored rank rebuilt, checked]
     changed, untouched = defaultdict(list), defaultdict(int)
     for b in ungraded:
@@ -105,7 +174,8 @@ def main() -> int:
     short = [v for f, v in same.items() if f in changed]
     print(f"self-check, changed families: the old rule on the rebuilt history gives the stored rank on "
           f"{sum(v[0] for v in short)} of {sum(v[1] for v in short)}")
-    # A busy family can miss: the market reads a snapshot up to minutes old, and this reads the exact moment.
+    # A miss is snapshot lag: the market reads a history up to minutes old, and this reads the exact moment. Both misses of
+    # the changed families (co-play, 2026-12-13) go away when the newest act is left out.
     print(f"self-check, the others: { {f: f'{v[0]} of {v[1]}' for f, v in same.items() if f not in changed} }")
     print(f"unchanged ungraded families (history {ACT_HISTORY_MIN} or more): {dict(untouched)}")
     print("\nfamily | decisions | wants | history | median rank old -> new | rank 0 old -> new | median net old -> new | net <= 0 old -> new | wants that bid at net <= 0, and hours from the first such bid to the last")

@@ -1,4 +1,4 @@
-"""What a run said about what came back to a belief, Hub side (scripts/curiosity_answers.py). One test runs on real Postgres (TEST_POSTGRES_DSN)."""
+"""What a run said about what came back to a belief, Hub side (scripts/curiosity_answers.py). One test runs on real Postgres (ORION_TEST_PG_URI)."""
 from __future__ import annotations
 
 import asyncio
@@ -17,6 +17,7 @@ from scripts.curiosity_investigation import INVESTIGATION_TAG, CuriosityInvestig
 
 ROOT = Path(__file__).resolve().parents[3]
 MIGRATION = ROOT / "services/orion-sql-db/manual_migration_mind_answer_v1.sql"
+DSN = os.environ.get("ORION_TEST_PG_URI", "")
 RUN, TURN = "ab12cd34", "turn-1"
 VIEW = WorldviewSnapshot(live_priors=[Prior("p.bet", "a claim", 0.5, "open", 1, lost_bet_note="missed", lost_bet_run_id="run-b")], stale_priors=[], live_total=1)
 PROMPT = "\n".join(p.preview() for p in ab.with_questions(VIEW).live_priors)
@@ -116,13 +117,13 @@ def test_every_place_where_a_turn_ends_keeps_the_answers():
         assert "view = await self._ask_back(view)" in before[before.rindex("await self._read_worldview("):]
 
 
-@pytest.mark.skipif(not os.environ.get("TEST_POSTGRES_DSN"), reason="TEST_POSTGRES_DSN (a disposable database) required")
+@pytest.mark.skipif(not DSN, reason="ORION_TEST_PG_URI (a disposable database) required")
 def test_on_real_postgres_two_silent_runs_and_then_it_is_closed():
     import asyncpg
 
     async def go():
         schema = f"t_{uuid.uuid4().hex[:8]}"
-        pool = await asyncpg.create_pool(os.environ["TEST_POSTGRES_DSN"], min_size=1, max_size=2, server_settings={"search_path": schema})
+        pool = await asyncpg.create_pool(DSN, min_size=1, max_size=2, server_settings={"search_path": schema})
         try:
             async with pool.acquire() as conn:
                 await conn.execute(f"CREATE SCHEMA {schema}")

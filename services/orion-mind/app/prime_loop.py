@@ -354,6 +354,7 @@ from .prime_pursuit_side import PursuitSide
 from .prime_values_side import POST_TIMEOUT_SEC as VALUE_POST_TIMEOUT_SEC
 from .prime_values_side import ValuesSide
 from .prime_wants_side import WantsSide
+from .prime_worth_side import WorthSide
 from .prime_run_now_side import RunNowSide
 
 logger = logging.getLogger("orion-mind.prime")
@@ -592,7 +593,7 @@ def _with_outcome_line(state: PrimeStateV1, text: str) -> PrimeStateV1:
 ACT_NOTE_WITH_FOUND = 500 + 700
 
 
-class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, WantsSide, ValuesSide, AgendaSide, MindLoopRuntime):
+class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, WantsSide, ValuesSide, WorthSide, AgendaSide, MindLoopRuntime):
     identity = PRIME_IDENTITY
     state_model = PrimeStateV1
     # The parts ``_thought_close_note`` joins: the note's 500, " | ", ``directions:``, " | ", ``shown_episodes:``, and last the wake as data
@@ -638,6 +639,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Want
         self._post_look = functools.partial(_post_json, timeout=LOOK_STORE_TIMEOUT_SEC) if post_json is _post_json else post_json
         # The value named after a choice (app/prime_values_side.py). It runs beside the tick, never in it.
         self._post_value = functools.partial(_post_json, timeout=VALUE_POST_TIMEOUT_SEC) if post_json is _post_json else post_json
+        # What Prime said about one past choice (app/prime_worth_side.py): short, because it runs before the state is saved.
+        self._post_worth = functools.partial(_post_json, timeout=THOUGHT_ATTENTION_TIMEOUT_SEC) if post_json is _post_json else post_json
         self._ask_picture = functools.partial(_post_json, timeout=PICTURE_TIMEOUT_SEC) if post_json is _post_json else post_json
         self._ask_self = functools.partial(_post_json, timeout=SELF_TIMEOUT_SEC) if post_json is _post_json else post_json
         self._ask_positions = functools.partial(_post_json, timeout=POSITIONS_TIMEOUT_SEC) if post_json is _post_json else post_json
@@ -656,6 +659,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Want
         self._init_pursuits()
         self._init_wants()
         self._init_values()
+        self._init_worth()
         self._intention_checked_at: dict[str, datetime] = {}
         # One look at the chore board per CHECK_SEC. A lived POST that failed is tried again without that wait.
         # The list keeps an unstored offer and an unstored refusal. One slot would let the no drop the offer.
@@ -1689,6 +1693,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Want
         return " | ".join([base[:500], *ids]) + wake_note(self._wake_data)
 
     def _parse_answer(self, parsed: Optional[dict[str, Any]]) -> tuple[Any, Optional[str]]:
+        self._hear_worth(parsed)
         answer, err = self._parse_look(parsed, (*self._work_moves(), *self._pursuit_moves(), *self._wants_moves()))
         return self._several_take_ons(answer), err
 
@@ -1700,6 +1705,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Want
             await self._close_stretch(self._stretch_cites, self._thought_id or "")
             self._stretch_shown = None
         await self._post_thought_attention()
+        await self._store_worth(self._thought_id)
         await self._flush_concern_acts()
 
     # --- the day letter: Prime's end-of-day turn (living Prime design, Part 3) -----------------
@@ -2699,6 +2705,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Want
             inputs.self_offered, inputs.self_words = await self._read_self()
         if wonder_mine.positions_open():
             inputs.positions_offered, inputs.positions, inputs.positions_unread = await self._read_positions()
+        worth_act = await self._read_worth(inputs)
         frame = build_frame(self.state, inputs)
         # The choice point's options: the concerns this frame shows, captured now (the answer may add or drop).
         shown = shown_concerns(self.state.concerns)
@@ -2716,9 +2723,10 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Want
                                                     decide_in=self._decide_rule().words if self._decide_on() else None,
                                                     wants=shows_want(self.state, inputs), **shows_needs(self.state, inputs),
                                                     work_moves=self._work_moves(), pursuits=bool(self._pursuit_moves()),
-                                                    wants_menu=bool(self._wants_moves()),
+                                                    wants_menu=bool(self._wants_moves()), worth_doing=worth_act is not None,
                                                     run_now=inputs.run_now is not None and not inputs.run_now.closed)), frame)
         if reply.kind == "model":
+            self._worth_act = worth_act
             need = self._thought_need  # its ref is cut at REF_CAP, so the listed refs are too: the two must compare equal
             self._thought_attention = {
                 "thought_id": self._thought_id, "thought_at": now.isoformat(), "woke_ref": need.ref if need else None,

@@ -6187,6 +6187,14 @@ Orion's tests on their own mind. For eight weeks, 2 of every 8 curiosity and sel
 - If the draw fails, is slow, or Orion's stop cannot be read, the run is a usual one and is not in the test. Logs: `orion_self_test_draw_failed`, `self_test_unreadable`. No log line says what a run drew. While the switch is on, the `httpx` line of a feed request is not written. A run that takes part and was not shown the feed logs `curiosity_now_not_shown` and no reason. The reason is in `orion_self_test_draw.feed`, which Orion can read once the test has ended. A run that does not take part logs `curiosity_now_unavailable` with the error, as always.
 - One day after the end `scripts/self_test_desk.py` works out the answer, once. It gives the size of the difference with its range, then held up, was wrong or could not be told by Orion's number (`orion/self_tests/grade.py`). The answer goes into no prompt, because prompts are kept: each run that a test may touch is told that there is one and how to read it, until one of them has finished. A Hub restart in between can tell another. Where the moments of the feed also stood is counted then, from the stored prompts (`orion/self_tests/doors.py`).
 
+## What came back to a belief is asked about
+
+On with `WAY_ROUND_ANSWERS_ENABLED` (ships `false`; Join 6, part 6c, `docs/superpowers/plans/2026-12-31-way-round-build.md`). A belief that a lost bet or an article put on top of a run's list gets one question under its line, on both curiosity lines and on every arm. Orion answers on the run's own `:TurnOutcome` (`answer_q1`: keep, change, let_go or not_sure, and why), and may open a pursuit with `dig pursue`.
+
+- **At most twice.** Each showing in a turn that ran is one row of `mind_answer`, silence too. An answer, or the second silence, ends it: the belief no longer comes to the top for that reason. What was asked is read from the prompt, so a restart of Hub loses nothing.
+- **Nothing is guessed.** A table that can not be read: nothing is asked. A graph that can not be read: nothing is stored.
+- Code: `orion/curiosity/asked_back.py`, `scripts/curiosity_answers.py`. Off: both prompts are as before, and nothing is read or written.
+
 Routes: `GET /api/self-tests`, `POST /api/self-tests/{test_id}/yes`, `POST /api/self-tests/{test_id}/stop` (`scripts/self_test_routes.py`; page: `static/js/self-tests.js`). They refuse callers from the Docker network: a yes is Juniper's. Design: `docs/superpowers/specs/2026-12-30-orion-runs-experiments-on-their-own-mind-design.md`. Browser test: `tests/test_self_tests_panel_browser_smoke.py`.
 
 ## Orion's pursuits card

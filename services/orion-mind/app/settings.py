@@ -289,6 +289,10 @@ class Settings(BaseSettings):
     # (orion/prime/values.py; the same amendment, part 4). Nothing of it is ever given to Prime at a thought, so it is not in
     # orion/prime/reads.py. false = no second call and no record.
     PRIME_VALUES_ENABLED: bool = Field(default=False, alias="PRIME_VALUES_ENABLED")
+    # The way round, part 6c (orion/prime/worth_doing.py, docs/superpowers/plans/2026-12-31-way-round-build.md): once a day a thought is shown one
+    # concern Orion took up before, and may say if it was worth it. orion-durable-runs has the same key, picks the act and stores the answer.
+    # false = no read, no section in the frame, no key in the reply, no row.
+    WAY_ROUND_ANSWERS_ENABLED: bool = Field(default=False, alias="WAY_ROUND_ANSWERS_ENABLED")
     # The work agenda (issue #5158, app/prime_agenda.py). Where the explorers' findings are read (GET /exploration/findings). Empty = the agenda is
     # off: no read, no section in the frame, no thread, no wake.
     PRIME_EXPLORER_URL: str = Field(default="http://orion-athena-explorer:8133", alias="PRIME_EXPLORER_URL")

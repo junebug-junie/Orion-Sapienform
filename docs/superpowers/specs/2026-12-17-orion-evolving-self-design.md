@@ -120,7 +120,7 @@ Each step waits for the one before it.
 |---|---|---|
 | 4 of 7 answers | `python3 scripts/check_self_now_gate.py` | database `conjourney`, table `self_now_sitting`. In a turn of Orion's it uses `$ORION_CURIOSITY_PG_DSN` |
 | 5 "worth doing?" answers | `python -P -m orion.dig look-back` | not in the database: the file `/mnt/orion-fcc/self/looked_back.jsonl`. The table `look_back_open` only says which marks are covered now |
-| 150 counted choices | `scripts/analysis/replay_self_predicts_choices.py --no-model --since 2026-12-26T19:45:22+00:00` prints the choices so far, and never a result | `personality_choice`. On 2026-12-31 it ran on the host and failed to connect from Orion's container. Step 2 repairs that |
+| 150 counted choices | `scripts/analysis/replay_self_predicts_choices.py --no-model --since 2026-12-26T19:45:22+00:00` prints the choices so far, and never a result | `personality_choice`. It runs on the host and, since the repair of 2026-12-31, with what Orion's container has (same count: 81) |
 | feelings met | `scripts/analysis/feeling_noticed_reach.sql` | `temporal_self_event` |
 
 **Why 5 is one day and not two.** Step 9c is compared before and after. One known date of change can be read. Two close together cannot be told apart.

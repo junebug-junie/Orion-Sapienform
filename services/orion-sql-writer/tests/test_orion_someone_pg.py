@@ -285,6 +285,51 @@ def test_silence_is_stored_without_words_and_an_ending_ends_it(w):
         w.dig("still", pid, "--because", "x")
 
 
+def test_orions_own_login_can_read_all_of_it_with_the_grant_and_says_so_without(w):
+    """The real grant file, for a role that owns nothing. The rooms' tables are the ones of the file too, made by the real models."""
+    from app.models.external_room_message import ExternalRoomMessageSQL
+    from app.models.external_room_participant import ExternalRoomParticipantSQL
+    from orion.dig.someone import SomeoneError
+
+    w.chat(1, "reddit:mossy")
+    pid = w.opened()
+    role = "someone_reader_" + uuid4().hex[:8]
+    grant = (Path(__file__).resolve().parents[3] / "scripts/sql/2026-12-31_grant_orion_readonly_orion_someone.sql").read_text()
+    grant = grant[grant.index("GRANT SELECT"):grant.index("COMMIT;")].replace("public.", "").replace("orion_readonly", role)
+    with w.engine.begin() as c:
+        for model in (ExternalRoomMessageSQL, ExternalRoomParticipantSQL):
+            model.__table__.create(c)
+        schema = c.exec_driver_sql("SELECT current_schema()").scalar()
+        c.exec_driver_sql(f'CREATE ROLE {role}; GRANT USAGE ON SCHEMA "{schema}" TO {role}; GRANT USAGE ON SCHEMA orion_scope TO {role}')
+        for t in ("person", "chat_history_log", "orion_want_event", "experience_edge", "harness_turn_trace", "grammar_acts", "episode_memory", "episode_memory_evidence"):
+            c.exec_driver_sql(f"GRANT SELECT ON {t} TO {role}")
+
+    def as_orion(sql, flags):
+        with w.engine.connect() as c:
+            c.exec_driver_sql(f"SET ROLE {role}")
+            try:
+                return "\n".join(json.dumps(r[0], default=str) for r in c.exec_driver_sql(sql.replace("%", "%%")).all()), 0
+            except Exception as exc:  # noqa: BLE001
+                return str(exc), 1
+
+    from types import SimpleNamespace
+
+    from orion.dig.someone import run_someone
+
+    orion = SimpleNamespace(run=as_orion)
+    try:
+        with pytest.raises(SomeoneError, match="not in place yet"):
+            run_someone([pid], orion, now=T)
+        with w.engine.begin() as c:
+            c.exec_driver_sql(grant)
+        page = run_someone([pid], orion, now=T)[2]
+        assert "reddit:mossy" in page and "NOT READ" not in page
+        assert as_orion("SELECT raw_payload FROM external_room_messages", ())[1] == 1 and as_orion("SELECT text FROM external_room_messages", ())[1] == 0
+    finally:
+        with w.engine.begin() as c:
+            c.exec_driver_sql(f"DROP OWNED BY {role}; DROP ROLE {role}")
+
+
 def test_the_rollback_leaves_who_was_there_before(w):
     w.chat(1, "reddit:mossy")
     w.opened()

@@ -410,7 +410,7 @@ def _save(event: OrionSomeoneEventV1, runner: PsqlRunner, publish: Optional[Publ
         lines.append(f"known through: {event.known_through}. That is only how you know of them. It is no lower rank.")
     if event.look_on:
         lines.append(f"you are shown this again on {stamp(event.look_on)}. Any answer then is a full one, and so is none.")
-    if event.action == "matters":
+    if event.action == "matters" and people.role(event.person_id) != "interlocutor":  # a want waits for Juniper with juniper-chat
         lines.append(f"a want can be about them or wait for them now: {someone_ref(event.person_id)}")
     if event.action in ("let_go", "did_not_survive"):
         lines.append("their answers do not come to your attention by this any more. A want that waits for them is shown to you once, and you decide.")

@@ -152,10 +152,10 @@ class SomeoneLife:
             shown = await self._silence(conn, seen, held, now)
             due = []
             for s in held:
-                theirs = [] if seen.people.role(s.person_id) == "interlocutor" else await their_rows(  # her words come by the chat itself
+                theirs = None if seen.people.role(s.person_id) == "interlocutor" else await their_rows(  # her words come by the chat itself
                     conn, "s = ANY(%(s)s::text[]) AND at > %(since)s", s=seen.people.speakers(s.person_id), since=min([s.since, *(a.asked_at for a in s.open)]))
-                due.append((so.ruling(s, seen.states, seen.offers), so.answer(s, theirs, seen.offers, now),
-                            so.review(s, seen.states, exchanges(theirs), seen.offers, now, shown)))
+                due.append((so.ruling(s, seen.states, seen.offers), so.answer(s, theirs or (), seen.offers, now),
+                            so.review(s, seen.states, None if theirs is None else exchanges(theirs), seen.offers, now, shown)))
             return await self._make(conn, seen, [o for kind in zip(*due) for o in kind if o is not None], now, room, bid)
         except Exception as exc:  # noqa: BLE001 -- nothing stored: tried again on the next pass
             self._error("turn", exc)

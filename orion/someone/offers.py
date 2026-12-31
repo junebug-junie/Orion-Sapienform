@@ -130,9 +130,9 @@ def _day_ref(s: Someone) -> str:
     return f"orion_someone_event:{s.look_event}@{look_day(s):%Y-%m-%d}"
 
 
-def review(s: Someone, states: Mapping[str, Sighting], said: Sequence[Exchange], offers: Iterable[Mapping[str, Any]], now: datetime,
+def review(s: Someone, states: Mapping[str, Sighting], said: Optional[Sequence[Exchange]], offers: Iterable[Mapping[str, Any]], now: datetime,
            shown: Collection[str] = ()) -> Optional[SomeoneOffer]:
-    """``shown``: the offers Prime was really shown. One of those was answered by silence, and is not asked twice while that is being stored."""
+    """``said``: None when their exchanges were not read, and then no number is given. ``shown``: the offers Prime was really shown. One of those was answered by silence, and is not asked twice while that is being stored."""
     day = look_day(s)
     if day is None or day > now:
         return None
@@ -141,9 +141,10 @@ def review(s: Someone, states: Mapping[str, Sighting], said: Sequence[Exchange],
     if any(now - as_time(o["offered_at"]) < SILENCE_IS_AN_ANSWER or o["offer_id"] in shown for o in mine):
         return None
     cause = base if not mine else f"{base}#{len(mine) + 1}"  # Prime never saw the one before
-    since = sum(x.ended > s.since for x in said)
+    since = sum(x.ended > s.since for x in said or ())
+    met = "" if said is None else f"{since} exchange{'' if since == 1 else 's'}, "
     return _offer(s.person_id, "review", cause, f"the day to look again at {_named(s)}. You said: \"{clip(s.because, 60)}\" | cited {clip('; '.join(cite_words(c, states) for c in s.cites), 45)}"
-                                               f" | since then {since} exchange{'' if since == 1 else 's'}, {len(s.open)} open")
+                                               f" | since then {met}{len(s.open)} open")
 
 
 def looked(s: Someone, offers: Iterable[Mapping[str, Any]], shown: Collection[str], now: datetime) -> Optional[OrionSomeoneEventV1]:

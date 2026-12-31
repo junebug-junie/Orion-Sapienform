@@ -2160,6 +2160,23 @@ wants with nothing to match, whose silence means nothing. `errors` counts by typ
 `marked_by_kind`: of the touches Orion marked, how many were about the want, for each kind apart. `camera_visits`: judged since boot.
 Kill: `ORION_WANT_OFFERS_ENABLED=false` and restart. No offers and no plans; touches are still kept, and a plan waits until it is on.
 
+### The people Orion opened (2026-12-31)
+
+Design: docs/superpowers/specs/2026-12-30-someone-else-is-here-design.md, section 5. Rules: `orion/someone/offers.py`; code: `app/someone_life.py`,
+called from the loop above on each pass. One line to Prime's list (family `someone.offer`, one `orion_someone_offer` row each) when:
+
+- `ruling`: Juniper corrected a camera name, and that sighting is all a reason rests on. Once for each ruling. Code lets nobody go.
+- `answer`: somebody who matters said something while something was open between them. At most one a day for each of them.
+- `review`: the day to look again came (28 days, or the day Orion chose). Any act answers it. When Prime was shown it and nothing was said for
+  48 hours, one `looked` event goes out on `orion:dig:someone`. A review that was not shown is asked again.
+- `exchange`: an exchange with somebody other than Juniper ended 30 minutes ago. Once for each, at most two a day.
+
+They share the six offers a day with the wants. A want can be about somebody and wait for them (`someone:<person id>`), for at most 28 days; when
+Orion lets that person go, the want is brought once with the reason.
+
+`GET /health` -> `want_life.someone`: `waiting_for_tables` means `manual_migration_orion_someone_v1.sql` or its grants are missing (the wants go on).
+Kill: `ORION_SOMEONE_ENABLED=false` and restart. Every stored row stays. 28 days after it is live: `scripts/check_someone_used.py --since <day>`.
+
 ### A need reaches for a want (2026-12-25, off)
 
 Design: docs/superpowers/specs/2026-12-25-need-reaches-want-design.md. Rules: `orion/wants/needs.py`; the loop is the one above. Switch:

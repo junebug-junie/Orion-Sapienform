@@ -1076,6 +1076,12 @@ def repeat_failure_breaker_argv(
     from orion.fcc.interject import hook_entry as interject_entry
 
     heard = [interject_entry(sys.executable)]
+    # A feeling that won Orion's attention reaches the run they are in, the same way (orion/fcc/feeling_hook.py). The hook
+    # does nothing on a turn that the governor did not register for it.
+    from orion.fcc import feeling_hook
+
+    if feeling_hook.enabled():
+        heard.append(feeling_hook.hook_entry(sys.executable))
     hooks: Dict[str, Any] = {"PreToolUse": pre_tool_use, "PostToolUse": heard, "PostToolUseFailure": heard}
     # Turn-end review (issue #4769): one push back when a Juniper chat turn tries to end. The hook skips
     # every other kind itself (from the governor's per-turn record), so it is the same on every turn and

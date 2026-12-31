@@ -71,7 +71,8 @@ def test_new_kinds_never_fold_into_an_arc():
                                        "exploration_finding", "feeling_transition",
                                        "camera_switch", "integration_measure", "choice_sitting",
                                        "name_told", "name_correction", "who_told",
-                                       "camera_answer", "understanding_version", "way_moment", "wonder_sitting", "look_back_day"}
+                                       "camera_answer", "understanding_version", "way_moment", "wonder_sitting", "look_back_day",
+                                       "feeling_noticed"}
     for k in S.EXPERIENCE_ONLY_KINDS:
         assert k not in PROCESS_KINDS and k not in CONTEXT_KINDS and k not in CONSTRAINT_KINDS
 
@@ -86,6 +87,41 @@ def test_peoples_names_stay_out_of_the_game_comments_now():
 CAMERA_ANSWER = {"look_id": "look_" + "a" * 16, "camera": "office", "stream_id": "cam0", "question": "Is there a red box on the shelf?",
                  "status": "answered", "answer": "A red box stands on the shelf.", "picture_at": "2026-12-25T12:00:01Z",
                  "asked_at": "2026-12-25T12:00:00Z", "answered_at": "2026-12-25T12:00:20Z", "thought_id": "t1"}
+
+
+NOTICED = {"transition_id": "tx1", "transition_event_id": "feeling_transition:tx1", "won_at": "2026-12-30T12:00:00+00:00",
+           "at": "2026-12-30T11:58:00+00:00", "kind": "onset", "direction": "down", "causes": ["need_rising:horizon"],
+           "reached": [{"where": "run", "turn_id": "corr1", "kind": "session_roundup", "at": "2026-12-30T12:01:00+00:00"}],
+           "why_none": None, "words": None, "words_turn_id": None}
+
+
+def test_a_noticed_feeling_is_told_in_orions_words_and_without_a_number():
+    def shown(**over):
+        ev = S.ADAPTERS["feeling_noticed"]({"event_id": "feeling_noticed:tx1", "occurred_at": T, "payload_json": {**NOTICED, **over}})
+        return ev, now_label("feeling_noticed", label=ev.label, verdict=ev.verdict, payload=ev.payload)
+
+    ev, line = shown()
+    assert line == "feeling noticed: onset, going down, in a round-up"
+    assert (ev.source_table, ev.verdict, ev.correlation_id) == ("feeling", None, "corr1")
+    assert ev.related_refs == ["feeling_transition:tx1", "correlation:corr1"]
+    # A word that code may not use is Orion's to use.
+    said = "A tense, settled kind of dread about the horizon."
+    assert shown(words=said)[1].endswith(": " + said)
+    # A long text ends at a word, revised or not, and is whole in the payload.
+    long = " ".join(f"word{i}" for i in range(80))
+    for more in ({}, {"supersedes": [{"label": "x"}]}):
+        ev, _ = shown(words=long)
+        line = now_label("feeling_noticed", label=ev.label, verdict=None, payload={**ev.payload, **more})
+        assert len(line) <= 200 and ev.payload["words"] == long
+        assert line.rstrip("….").rsplit(" ", 1)[-1] in long.split()
+    both = [*NOTICED["reached"], {"where": "chat", "turn_id": "corr2", "kind": "chat", "at": None}]
+    assert "in a round-up and in chat" in shown(reached=both)[1]
+    # The run has the name the line gave it, for every kind a feeling reaches.
+    for kind, said_as in (("endogenous_outreach", "in an outreach"), ("intention_carry:a", "in a promise"),
+                          ("consult_orion_turn:t1", "in a consult"), ("pursuit-marked:a", "in a pursuit"), ("", "in a run")):
+        assert shown(reached=[{**NOTICED["reached"][0], "kind": kind}])[1].endswith(", " + said_as)
+    for bad in ({"kind": "tense"}, {"transition_id": "tx2"}):
+        assert S.ADAPTERS["feeling_noticed"]({"event_id": "feeling_noticed:tx1", "occurred_at": T, "payload_json": {**NOTICED, **bad}}) is None
 
 
 def test_a_camera_answer_is_read_back_whole_or_not_at_all():
@@ -169,6 +205,8 @@ def test_experience_only_tables_are_exactly_the_new_kinds_tables():
             return {"sitting": "outreach:w1", "lane": "outreach", "occurred_at": T, "last_row_at": T, "declined_all": True}
         if kind == "feeling_transition":
             return feeling_row
+        if kind == "feeling_noticed":
+            return {**base, "event_id": "feeling_noticed:tx1", "payload_json": NOTICED}
         if kind == "name_told":
             return {"belief_id": "b1", "visit_id": "v1", "said_label": "Zelda", "stream_id": "walkway", "top_clue": "face", "last_seen_at": T,
                     "correlation_id": "c", "seq": 2, "told_at": T, "traced_at": T}

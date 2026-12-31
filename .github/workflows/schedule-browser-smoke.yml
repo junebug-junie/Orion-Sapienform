@@ -6,6 +6,7 @@ on:
   pull_request:
     paths:
       - "services/orion-hub/**"
+      - "orion/emergence/**"
       - "orion/memory/__init__.py"
       - "orion/memory/episode/**"
       - "orion/memory/events/**"
@@ -134,6 +135,11 @@ jobs:
           set -o pipefail
           pytest -q -rs services/orion-hub/tests/test_personality_panel_browser_smoke.py | tee personality_smoke.out
           if grep -q "SKIPPED" personality_smoke.out; then echo "personality tab smoke skipped -- playwright missing" >&2; exit 1; fi
+      - name: Run Moments page browser smoke (/emergence)
+        run: |
+          set -o pipefail
+          pytest -q -rs services/orion-hub/tests/test_emergence_moments_browser_smoke.py | tee moments_smoke.out
+          if grep -q "SKIPPED" moments_smoke.out; then echo "moments page smoke skipped -- playwright missing" >&2; exit 1; fi
       - name: Run Hub home browser smoke (pop-ups, unknown counts, World Pulse ticker, tall questions, 360 px)
         run: |
           set -o pipefail

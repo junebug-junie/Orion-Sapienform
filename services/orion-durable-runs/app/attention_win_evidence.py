@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Mapping, Optional, Sequence
 
+from orion.feeling.attention import FEELING_NODE_ID
+
 LOOK_BACK = timedelta(minutes=30)
 STRAIN_LOOK_BACK = timedelta(hours=24)
 SCENE_NOW = timedelta(minutes=10)
@@ -22,8 +24,7 @@ SCORED_HORIZONS_MAX_MIN = 15
 MIN_SHARE = 0.05  # a reading with less of a joint miss than this is not worth naming
 SERIES = {"node:prediction.room": "office.temp_c", "node:prediction.body": "athena.cabinet_temp_c"}
 JOINT_FAMILY = {"node:prediction.room_joint": "family_a_room", "node:prediction.body_joint": "family_a_body"}
-LABEL_KIND = {"node:substrate.street": "street_event", "node:substrate.room_arrival": "room_arrival",
-              "node:substrate.feeling": "feeling_transition"}
+LABEL_KIND = {"node:substrate.street": "street_event", "node:substrate.room_arrival": "room_arrival"}
 UNITS = {"_c": " °C", "_pct": " %", "_ppm": " ppm", "_watts": " W", "_mm": " mm"}
 
 
@@ -67,6 +68,11 @@ SELECT payload_json->>'path' AS path, count(*) AS n, max(event_id) AS event_id, 
 LABEL_SQL = """
 SELECT event_id, occurred_at, label FROM temporal_self_event
  WHERE source_kind = %(kind)s AND occurred_at > %(since)s AND occurred_at <= %(at)s ORDER BY occurred_at DESC LIMIT 1
+"""
+# The change that won, by the id its contest row carries. The newest change can be one that was never offered.
+FEELING_SQL = """
+SELECT event_id, label FROM temporal_self_event
+ WHERE event_id = 'feeling_transition:' || %(transition_id)s AND occurred_at <= %(at)s
 """
 SCENE_SQL = """
 SELECT observed_at > %(split)s AS recent, array_agg(DISTINCT l.label) AS labels
@@ -129,12 +135,15 @@ def scene_text(scene: Sequence[Mapping[str, Any]], seen: Optional[Mapping[str, A
     return Found("the office camera's view changed; " + "; ".join(parts), ref or "vision_scene_inventory:cam0", evidence)
 
 
-KNOWN = frozenset({*SERIES, *JOINT_FAMILY, *LABEL_KIND, "node:substrate.strain", "world:hub", "node:substrate.perception",
+KNOWN = frozenset({*SERIES, *JOINT_FAMILY, *LABEL_KIND, FEELING_NODE_ID, "node:substrate.strain", "world:hub", "node:substrate.perception",
                    "node:substrate.perception_walkway"})  # the sources ``find`` can look up
 
 
-async def find(conn: Any, source: str, at: datetime) -> Optional[Found]:
-    """The row that says what happened for ``source`` at or before ``at``, or None."""
+async def find(conn: Any, source: str, at: datetime, transition_id: Optional[str] = None, *,
+               feelings_noticed: bool = True) -> Optional[Found]:
+    """The row that says what happened for ``source`` at or before ``at``, or None. ``transition_id``: the feeling change the win
+    carries. A feeling win without one finds nothing while FEELING_NOTICED_ENABLED is on. With it off no win carries one, every
+    stored change is offered, and the newest one is the one that won."""
     async def rows(sql: str, **p: Any) -> list[Mapping[str, Any]]:
         return await (await conn.execute(sql, {"since": at - LOOK_BACK, "at": at, **p})).fetchall()
 
@@ -156,6 +165,13 @@ async def find(conn: Any, source: str, at: datetime) -> Optional[Found]:
                      {"pages": {str(r["path"]): r["n"] for r in got}}) if got else None
     if source in LABEL_KIND:
         got = [r for r in await rows(LABEL_SQL, kind=LABEL_KIND[source]) if (r["label"] or "").strip()]
+        return Found(str(got[0]["label"])[:280], f"temporal_self_event:{got[0]['event_id']}") if got else None
+    if source == FEELING_NODE_ID:
+        if transition_id:
+            got = await rows(FEELING_SQL, transition_id=transition_id)
+        else:
+            got = [] if feelings_noticed else await rows(LABEL_SQL, kind="feeling_transition")
+        got = [r for r in got if (r["label"] or "").strip()]
         return Found(str(got[0]["label"])[:280], f"temporal_self_event:{got[0]['event_id']}") if got else None
     if source == "node:substrate.perception":
         scene = await rows(SCENE_SQL, split=at - SCENE_NOW, since=at - SCENE_NOW - SCENE_BEFORE)

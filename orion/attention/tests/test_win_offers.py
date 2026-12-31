@@ -46,6 +46,16 @@ def test_salience_is_the_winners_own_percentile():
     assert wo.tick_from_row(T, {"winner": None}, None).source is None and wo.tick_from_row(T, None, None).source is None
 
 
+def test_a_win_carries_the_feeling_change_of_its_rows():
+    def row(m, tid):
+        return wo.tick_from_row(T + m * M, {"winner": "f", "candidates": [], **({"feeling_transition_id": tid} if tid else {})}, "l")
+
+    # Only the row that was SELECTED has an id: the ranking's first can lose to chat.
+    assert [w.transition_id for w in wo.find_wins([row(0, "tx1"), row(4, None)])] == ["tx1"]
+    assert [w.transition_id for w in wo.find_wins([row(0, None), row(4, "tx2")])] == ["tx2"]
+    assert [w.transition_id for w in wo.find_wins([row(0, None), row(4, None)])] == [None]
+
+
 def test_spacing_caps_and_every_reason_a_win_does_not_count():
     assert why() is None
     H = timedelta(hours=1)

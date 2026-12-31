@@ -2521,6 +2521,8 @@ def _open_sighting_asks(conn, now: datetime, tz: ZoneInfo, cfg: IndividualsConfi
     # the counts, and an individual that is a fixture right now is not asked about.
     # No LIMIT: a candidate skipped below (no picture) must not use up a slot,
     # or it would block everyone behind it on every tick.
+    # Never a car: Juniper cannot tell from these pictures whose it is, and she dismissed
+    # 40 of 45 of them (2026-12-30).
     cands = conn.execute(text(f"""
         SELECT i.individual_id, i.kind, v.n, v.d, i.label FROM vision_individual i
         JOIN LATERAL (
@@ -2528,7 +2530,7 @@ def _open_sighting_asks(conn, now: datetime, tz: ZoneInfo, cfg: IndividualsConfi
             FROM vision_individual_sighting s
             WHERE s.individual_id = i.individual_id AND NOT s.stationary
         ) v ON true
-        WHERE i.label IS NULL AND NOT i.stationary AND i.sighting_count >= :n AND i.distinct_days >= :d
+        WHERE i.label IS NULL AND i.kind <> 'vehicle' AND NOT i.stationary AND i.sighting_count >= :n AND i.distinct_days >= :d
           AND v.n >= :n AND v.d >= :d AND NOT (i.stream_id = ANY(:quiet))
           AND {_NOT_ASKED_SQL.format(kind="'vision_individual'", ref="i.individual_id")}
           AND NOT EXISTS (SELECT 1 FROM orion_ask p WHERE p.source_kind='vision_person_confirm' AND p.status='open'
@@ -2543,8 +2545,7 @@ def _open_sighting_asks(conn, now: datetime, tz: ZoneInfo, cfg: IndividualsConfi
         if not should_ask(label=label, sighting_count=sc, distinct_days=dd,
                           min_sightings=cfg.ask_min_sightings, min_days=cfg.ask_min_days):
             continue
-        rule = "vehicle" if kind == "vehicle" else "sighting"     # camera_ask_acts.ask_rule for this opener
-        if in_backoff(rule, SOURCE_KIND_INDIVIDUAL, iid, now):
+        if in_backoff("sighting", SOURCE_KIND_INDIVIDUAL, iid, now):
             continue  # held by the market, next bid not due: skip the picture work (attention patch 4b)
         srows = _sighting_rows(conn, iid)
         minutes = [r[1].astimezone(tz).hour * 60 + r[1].astimezone(tz).minute for r in srows]

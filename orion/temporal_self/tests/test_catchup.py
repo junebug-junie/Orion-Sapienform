@@ -99,4 +99,27 @@ def test_review_rounds_collapse_over_read_and_unread_together():
 def test_a_reader_gets_only_the_newer_kinds_it_says_it_knows():
     assert C.ASKED_FOR_KINDS <= C.EPISODE_KINDS
     assert C.kinds_for(None) == C.kinds_for("") == C.kinds_for("nonsense") == C.EPISODE_KINDS - C.ASKED_FOR_KINDS
-    assert C.kinds_for(",".join(C.ASKED_FOR_KINDS)) == C.EPISODE_KINDS
+    knows = ",".join(C.ASKED_FOR_KINDS)
+    assert C.kinds_for(knows) == C.EPISODE_KINDS - {"feeling_noticed"}
+    assert C.kinds_for(knows, feelings_noticed=True) == C.EPISODE_KINDS - {"feeling_transition"}
+
+
+def test_one_feeling_gives_one_line_and_the_switch_says_which():
+    """Off: the change is the line, as before. On: it is counted, and only a noticed feeling that somebody met is the line."""
+    for on in (False, True):
+        episodes, counted = C.kinds_for("feeling_noticed", feelings_noticed=on), C.sensing_for(feelings_noticed=on)
+        assert not episodes & counted
+        assert ("feeling_noticed" in episodes, "feeling_transition" in episodes, "feeling_transition" in counted) == (on, not on, on)
+    # An older orion-mind loses no page over it.
+    assert "feeling_noticed" not in C.kinds_for("", feelings_noticed=True)
+    met = row("feeling_noticed:a", 1, "feeling_noticed", reached=[{"where": "run", "turn_id": "t"}])
+    missed = row("feeling_noticed:b", 2, "feeling_noticed", reached=[])
+    page = build([met, missed])
+    assert [e.episode_id for e in page.episodes] == ["feeling_noticed:a"] and page.remaining == 0
+
+
+def test_switched_off_the_changes_stored_without_a_limit_stay_out():
+    """They were stored to be counted: a month of them would fill the list. The row itself says it, so no other table can get it wrong."""
+    page = build([row("feeling_transition:on", 1, "feeling_transition", no_daily_limit=True), row("other", 2),
+                  row("feeling_transition:off", 3, "feeling_transition", no_daily_limit=False), row("feeling_transition:old", 4, "feeling_transition")])
+    assert [e.episode_id for e in page.episodes] == ["other", "feeling_transition:off", "feeling_transition:old"] and page.remaining == 0

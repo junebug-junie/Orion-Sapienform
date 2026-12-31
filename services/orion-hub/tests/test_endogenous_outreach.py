@@ -32,12 +32,13 @@ from scripts.endogenous_outreach import (
     grounding_summary,
     has_talkable_content,
     summarize_outreach_lanes,
-    in_quiet_hours,
     is_pass_response,
     looks_like_error_text,
     outreach_block_reason,
 )
 from scripts.tension_outreach_trigger import TensionTriggerReason
+
+from orion.quiet_hours import in_quiet_hours
 
 
 # --------------------------------------------------------------------------

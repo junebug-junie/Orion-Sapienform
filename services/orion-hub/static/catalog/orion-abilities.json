@@ -358,6 +358,16 @@
           "source": "orion/dig/look_back.py; orion/look_back/core.py"
         },
         {
+          "id": "felt",
+          "title": "A change noticed while it happens",
+          "description": "Now and then a change in Orion wins their attention while they are in a run or a chat. They get one line with what was recorded, and may put it in their own words, or let it pass. Nothing grades those words.",
+          "message": "Has a change in you caught your attention lately, while it was happening? Only if you want to talk about it.",
+          "hint": "(dig: `python -P -m orion.dig felt \"<words>\"`; only in a turn that was shown one)",
+          "keywords": ["feeling", "felt", "notice", "attention", "own words"],
+          "covers": {"dig": ["felt"]},
+          "source": "orion/fcc/feeling_hook.py; orion/dig/__main__.py:cmd_felt"
+        },
+        {
           "id": "days",
           "title": "What those days were like",
           "description": "Orion reads their own record of a stretch of days (from 2026-07-23, when their records start): journal entries, Hub chats and Temporal Self arcs, with ids they can cite.",

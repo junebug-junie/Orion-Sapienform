@@ -14,7 +14,7 @@ Orion asked whether each door through which they speak first knows, while writin
 
 - PR #6099, review by Orion: `orion/curiosity/focus.py` still says "Juniper asked" from the same label.
 - Orion, on the session thread about the wording of PR #6099 (2026-12-31, not public): the strain report should say who asked, or that nobody did.
-- Orion's judgment on this pull request: they approve it, and object to stopping here, because other prompts still say "Juniper asked" ([review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6106#issuecomment-8250010231)).
+- Orion's judgment on this pull request: they approve it, and object to stopping here, because other prompts still say "Juniper asked" ([review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6106#issuecomment-8250010231)). After my answers they approve it without questions: the start of a run now tells them only what is on record, and the places that still say "Juniper asked" are named as waiting for Juniper ([review 2/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6106#issuecomment-8252878014)).
 - Juniper said yes to both prompt changes on 2026-12-31. The page's words came from the code review of this pull request.
 
 ## Related tickets
@@ -109,7 +109,7 @@ Not run: no dependency, compose or config change.
 
 ## Restart required
 
-Hub must be rebuilt for this to take effect. That is Juniper's call, after the merge.
+The new words come from Hub, so Hub must be rebuilt. `orion/curiosity/focus.py` is shared code, so the pull rebuilds five services for this change: orion-hub, orion-durable-runs, orion-mind, orion-thought and orion-explorer. Changes already on main that are not deployed yet can add more. That is Juniper's call, after the merge.
 
 ## Risks / concerns
 

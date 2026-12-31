@@ -126,6 +126,7 @@ class EpisodeTurn:
     speaker: Optional[str] = None          # who spoke, as the chat row stores it. None = not recorded
     speaker_basis: Optional[str] = None
     door: Optional[str] = None
+    room_note: str = ""                    # the reply never reached its room, or nobody knows. Never part of ``response``, so never quotable
 
     @property
     def said_by(self) -> Optional[str]:

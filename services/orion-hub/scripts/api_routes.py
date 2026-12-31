@@ -3230,6 +3230,11 @@ async def handle_chat_request(
 
     corr_id = str(uuid4())
 
+    from .callsyne_turn import answer_callsyne, is_callsyne
+
+    if is_callsyne(payload):
+        return await answer_callsyne(payload, session_id, correlation_id=corr_id, no_write=no_write, user_sent_at=user_sent_at)
+
     # "agent" joined this branch 2026-09-02, same reasoning and same
     # widened condition as websocket_handler.py's "orion"/"agent" FCC
     # branch: Agent mode used to fall through to a context-exec agent lane
@@ -3249,7 +3254,7 @@ async def handle_chat_request(
             return {"type": "turn_error", "phase": "config", "correlation_id": corr_id, "error": "listener_fence_needs_the_unified_turn"}
         if _chat_mode not in ("orion", "agent"):
             _chat_mode, payload = "orion", {**payload, "mode": "orion"}
-    if _chat_mode in ("orion", "agent") and not not_hers:    # only Juniper starts a review
+    if _chat_mode in ("orion", "agent") and not not_hers:    # a stranger's words run no command
         from .pr_review_claim_chat import handle_pr_review_claim_chat
 
         claim_reply = await handle_pr_review_claim_chat(

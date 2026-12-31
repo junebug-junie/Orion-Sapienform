@@ -672,7 +672,7 @@ def test_every_end_reason_in_the_contract_is_one_the_driver_can_give():
     from orion.schemas.physical_body_roam import RoamEndReason
 
     tested = {"rc_takeover", "stopped_by_orion", "stopped_by_juniper", "window_closed", "window_expired",
-              "time_up", "stuck", "camera_blind", "bus_lost", "link_lost", "uno_session_changed", "estop",
+              "time_up", "stuck", "camera_blind", "eyes_lost", "bus_lost", "link_lost", "uno_session_changed", "estop",
               "fault", "runtime_restart"}
     assert tested == set(get_args(RoamEndReason)), "a new end reason needs a test above"
     assert set(roam_mod._LEASE_END_TO_ROAM_END.values()) <= tested
@@ -1414,6 +1414,7 @@ def test_talk_can_be_pressed_again_while_the_first_answer_is_on_its_way(rig, mon
     assert rig.operator("talk", talk_seconds=3, request_id="three") is None
     answer.set()
     first.join(5)
+    second.join(5)  # the same answer ends it too; left running, it could write into `live` after the clear below
     answer.clear()
     assert rig.operator("talk", talk_seconds=3, request_id="four")["reason"] == "talk_busy", "the first answer ended, not her clip"
     mic.set()

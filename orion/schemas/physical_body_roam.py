@@ -89,6 +89,7 @@ RoamEndReason = Literal[
     "time_up",
     "stuck",            # too many escapes in a short time
     "camera_blind",     # no fresh frame for too long
+    "eyes_lost",        # the front distance sensor answered in this roam and then went silent
     "bus_lost",         # the STOP button could not reach the car, so it stopped itself
     "link_lost",        # serial to the Uno dropped
     "uno_session_changed",

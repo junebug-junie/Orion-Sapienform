@@ -647,6 +647,21 @@ def test_closing_a_since_read_never_moves_the_cursor(routes, monkeypatch):
     assert _span(dflt) == timedelta(hours=routes[0].NOW_DEFAULT_LOOKBACK_HOURS)
 
 
+def test_a_wonder_sitting_reads_by_curiositys_rules_and_never_moves_its_place(routes, monkeypatch):
+    w, db, land, read, close = _cursor_world(routes, monkeypatch)
+    monkeypatch.setattr(routes[0]._settings, "now_shuffle_share", 1.0)
+    a = land(1, T0 + timedelta(minutes=10))
+    w.now = T0 + timedelta(hours=1)
+    mine = read(organ="wonder", run_ref="wonder_sitting:w1")
+    row = db.shown_rows[mine["shown_id"]]
+    assert [i["event_id"] for i in mine["items"]] == [a] and row["reader_organ"] == "wonder"
+    assert row.get("shuffled") is None, "nothing is chosen from this list, so it is no part of the ranking test"
+    close(mine["shown_id"])
+    w.now += timedelta(minutes=10)
+    assert read(organ="wonder")["since"] == mine["as_of"], "its own place moved"
+    assert [i["event_id"] for i in read(organ="curiosity")["items"]] == [a], "curiosity has still not read it"
+
+
 def test_an_organ_that_never_closes_sees_a_rolling_day_not_an_ever_growing_window(routes, monkeypatch):
     """The bound on re-offer: never closed -> the last NOW_DEFAULT_LOOKBACK_HOURS; stopped closing -> since its
     last close, at most NOW_MAX_LOOKBACK_DAYS."""

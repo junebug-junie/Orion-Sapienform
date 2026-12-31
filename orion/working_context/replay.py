@@ -23,7 +23,7 @@ RANKINGS = ("shown_order", "recency", "own_strength", "full")
 MIN_READS, MIN_DAYS, ALPHA = 300, 21, 0.05
 PERMUTATIONS = 20_000
 APART = frozenset({"reverie", "prime"})                       # reported, never pooled: seeded or held reads
-LEFT_OUT = NO_CHOICE_ORGANS | {"prime_catchup"}                # not a list a run chose from, or shown in time order
+LEFT_OUT = NO_CHOICE_ORGANS | {"prime_catchup", "wonder"}      # not a list a run chose from, or shown in time order
 # Link writers added after the test was fixed. Their links would change what is graded, so the replay never reads them.
 NOT_GRADED = ("sight",)
 GRADE_FROM = datetime.fromisoformat("2026-12-01T00:00:00+00:00")  # newer reads are graded once, together

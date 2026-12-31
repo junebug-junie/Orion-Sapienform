@@ -78,6 +78,7 @@ def test_every_kind_of_moment_can_be_read_with_the_services_own_grants(db):
         c.execute(text("INSERT INTO chat_history_log VALUES ('c1', 'I walked the long way home in the rain today', now(), NULL)"))
         c.execute(text("INSERT INTO chat_history_log VALUES ('c2', 'A guest typed this at the game page today', now(), NULL, '{}', 'retro_guest', 'unknown', 'none', 'game')"))
         c.execute(text("INSERT INTO chat_history_log VALUES ('c3', 'Somebody wrote this in another room today', now(), NULL, '{}', 'hub_orion', 'unknown', 'none', 'hub')"))
+        c.execute(text("INSERT INTO chat_history_log VALUES ('c4', 'I am a stranger in a room far away from here', now(), NULL, '{}', 'callsyne', 'callsyne:u1', 'login', 'other')"))
         c.execute(text("INSERT INTO journal_entries VALUES ('j1', now(), 'daily', :b, 'orion_day'), ('j2', now(), 'daily', :b, 'scheduler')"),
                   {"b": "# My day\n\nIt closed with 124 arcs: 29 attention, 2 conversation, 13 curiosity, 2 sleep [day:2026-12-09]. " + "x" * 60
                         + "\n\nA slow morning, and then the light came all the way across the floor [act:act_1]. " + "It stayed with me. " * 4})

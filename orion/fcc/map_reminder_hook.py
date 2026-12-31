@@ -2,7 +2,7 @@
 
 Spec: docs/superpowers/specs/2026-12-28-orion-map-and-ways-design.md (sections 3 & 4).
 Runs only in allowed turn kinds (chat, pursuits, session_roundup, intention_carry,
-endogenous_outreach, consult). Never prints in helpers, evals, world_pulse, field_notes,
+endogenous_outreach, consult, orion_pr_fix). Never prints in helpers, evals, world_pulse, field_notes,
 or when ORION_WAYS_ENABLED=0 / ORION_MAP_REMINDER_ENABLED=0 / `wiki map quiet`.
 """
 from __future__ import annotations

@@ -1561,6 +1561,11 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
 - **These three may support a claim of the standing picture** (Juniper's yes of 2026-12-30, `orion/understanding/evidence.py`). An answer she took back supports nothing, and a name
   Orion was told that she then called wrong is not gathered: her correction is. The event of a new version holds counts, so a claim's words reach play and curiosity's now only if Orion puts them in something of their own (a want, a concern a guess is about). The words of a claim go to Prime, the grader and
   the guessing step, and `orion_readonly` may read them (`understanding_claim.claim_text`), as it may read the answers themselves (`vision_name_correction`).
+- **What was said on autopilot** (`autopilot_turn`; table `chat_autopilot_line`, `docs/superpowers/specs/2026-12-30-quick-ack-repair-design.md`).
+  One moment per chat message of Juniper's that got a quick ack or a mutter, at the time its turn ended: how many lines, how the turn ended, and
+  if the reply left something of the quick ack unsettled or did not know of it. When nobody saw the end, it says so. Never a word of a line. A turn that died has no chat row, so this is its only moment.
+  When its reply is saved after it was marked dead, the same row says so and the old words go to `payload.supersedes`. Without the table or its
+  grant the rest goes on. Not on Prime's catch-up, and held from `organ=curiosity` while that trial runs.
 - **Salience at insert** (`SalienceBook` in the chronicle): the share of the same kind's events in the
   30 days before that were strictly smaller by the kind's declared magnitude
   (`orion.physiology.event_wants.source_salience`). NULL under 20 past events or for a kind with no

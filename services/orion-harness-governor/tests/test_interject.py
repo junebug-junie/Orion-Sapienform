@@ -70,8 +70,13 @@ async def test_what_the_turn_read_is_judged_as_her_question_and_handed_back():
         interject.take(CHAT)
         assert _put(3).accepted    # after the last step: nobody reads it
 
-    run, judged = await _turn(_request(first_reply="on it", heard_message="the first message"), during,
+    from orion.schemas.harness_finalize import HarnessEarlierLineV1
+
+    before = HarnessEarlierLineV1(line="I will remind you.", said_at="2026-01-01T09:00:00Z", turn_end="stopped")
+    run, judged = await _turn(_request(first_reply="on it", heard_message="the first message", earlier_lines=[before]), during,
                               draft_molecule=_molecule())
+    assert judged["first_reply"] == "on it\nmm, one sec", "the judge says of both quick acks if they are settled"
+    assert judged["earlier_lines"] == [before] and run.earlier_lines_told == 1
     assert judged["user_message"] == judged["heard_message"] == "the first message\n\ninvented message 1\n\ninvented message 2"
     assert [(m.id, m.ack) for m in run.interjections] == [("m1", "mm, one sec"), ("m2", None)]
     assert _put(3).reason == "not_started"    # the mailbox is gone with the turn

@@ -341,7 +341,7 @@ def _add_context(arc: TemporalSelfArcV1, event_id: str) -> None:
 AVAILABLE_AT_KINDS = frozenset({"street_event", "office_session", "memory_episode", "retro_play",
                                 "embodied_action", "embodied_body_event", "embodied_roam",
                                 "body_change_review", "exploration_finding", "integration_measure", "choice_sitting",
-                                "name_told", "name_correction", "who_told",
+                                "name_told", "name_correction", "who_told", "autopilot_turn",
                                 "understanding_version"})
 
 

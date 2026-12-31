@@ -52,12 +52,8 @@ async def test_the_main_chat_path_puts_who_spoke_on_every_line_a_person_said(mon
     async def keep_turn(_bus, envelope, **_kw):
         turns.append(envelope)
 
-    async def no_ack(_bus, _corr):
-        return {}
-
     monkeypatch.setattr(chat_history, "publish_chat_history", keep_lines)
     monkeypatch.setattr(chat_history, "publish_chat_turn", keep_turn)
-    monkeypatch.setattr("orion.hub.quick_ack.quick_ack_meta", no_ack)
     corr = str(uuid4())
     run = HarnessRunV1(run_id="r", correlation_id=corr, session_id="s", mode="orion", step_count=1, final_text="hello",
                        grounding_status="grounded", compliance_verdict="completed", finalize_ran=True,

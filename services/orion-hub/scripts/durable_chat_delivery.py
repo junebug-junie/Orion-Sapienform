@@ -33,6 +33,7 @@ from orion.hub.chat_turn_idempotency import shown_pictures_of
 from orion.hub.durable_chat_reply import attempt_run, run_with_text, saved_reply
 from orion.hub.durable_chat_submit import submit_durable_chat_turn
 from orion.schemas.chat_turn_run import CHAT_ORION_TURN_STEP_KEY, CHAT_ORION_TURN_WORKFLOW, ChatOrionTurnBriefV1, chat_turn_run_id
+from scripts.autopilot_lines import autopilot_lines
 from scripts.turn_cancel import cancel_in_flight_turn
 
 logger = logging.getLogger("orion-hub.durable_chat")
@@ -499,6 +500,8 @@ async def _end_with_run(message: ChatMessage, brief: ChatOrionTurnBriefV1, run: 
                                   bus=bus, pool=pool, reply_stamp=message.reply_stamp)
             except Exception:  # noqa: BLE001 -- she still sees it, and save_lost_reply tries again
                 logger.error("durable_chat_kept_text_not_saved corr=%s", message.chat_id, exc_info=True)
+                # She has the reply. No judge's answer reaches its quick ack now, and that is all that is known of it.
+                autopilot_lines.answered([message.chat_id], answered_in=message.chat_id, session_id=brief.session_id, seen=[message.chat_id])
         await show_saved(message, pool, bus, text, turn_id=turn_id, attempt=step.get("attempts"), cut_short=bool(step.get("cut_short")))
     else:
         await _fail(message, pool, str(run.get("error") or f"durable_run_{run.get('status')}"))

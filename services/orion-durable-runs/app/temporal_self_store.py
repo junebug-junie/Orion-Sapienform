@@ -103,6 +103,9 @@ _REVISED = ("(" + _REVISED + " OR (temporal_self_event.source_kind = 'choice_sit
 # Two more: Juniper took back a name correction, or whom she named on a card. Only that way round: a stored withdrawal never turns back.
 _REVISED = ("(" + _REVISED + " OR (temporal_self_event.source_kind IN ('name_correction', 'who_told')"
             " AND EXCLUDED.payload_json->>'withdrawn_at' IS NOT NULL AND temporal_self_event.payload_json->>'withdrawn_at' IS NULL))")
+# And a chat turn with lines on autopilot whose end was corrected: its reply was saved after it was marked as dead. Only that way round.
+_REVISED = ("(" + _REVISED + " OR (temporal_self_event.source_kind = 'autopilot_turn'"
+            " AND EXCLUDED.payload_json->>'turn_end' = 'answered' AND temporal_self_event.payload_json->>'turn_end' <> 'answered'))")
 _MOVED = ("(" + _EMBODIED + " AND temporal_self_event.payload_json->'available_at'"
           " IS DISTINCT FROM EXCLUDED.payload_json->'available_at')")
 # The words being replaced, kept in payload.supersedes (oldest first) so a cite made against them stays auditable
@@ -139,7 +142,7 @@ ON CONFLICT (event_id) DO UPDATE SET
 # A re-fold after a reset folds a row that was stored late before: it is no longer unfolded.
 # Every other conflict keeps the first row: an event is written once.
 #
-# Exceptions. choice_sitting, name_correction and who_told: see _REVISED. embodied_action (issue #4788): a drive that was already consequential (failed, timeout, ...)
+# Exceptions. choice_sitting, name_correction, who_told and autopilot_turn: see _REVISED. embodied_action (issue #4788): a drive that was already consequential (failed, timeout, ...)
 # is stored from its first row. A camera witness or a later terminal outcome lands later (sql-writer folds it in and
 # moves stored_at, so the adapter emits the same event id again). When a data field differs (_REVISED; never the label),
 # the stored label, verdict, payload and salience take the new values (salience only when the new row carries one:

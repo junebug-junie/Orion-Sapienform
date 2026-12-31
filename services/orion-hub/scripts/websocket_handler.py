@@ -73,6 +73,7 @@ from scripts.workflow_payloads import extract_workflow_payload
 from scripts.mutation_cognition_context import build_mutation_cognition_context
 from scripts.presence_session import inject_session_presence
 from scripts import chat_turn_affect
+from scripts.autopilot_lines import autopilot_lines
 from scripts import durable_chat_delivery
 from scripts import explore_talk
 from scripts import interjections
@@ -733,6 +734,16 @@ def extract_unified_turn_final_text(frames: list[dict]) -> Optional[str]:
     return refusal_words(frames[-1]) or None if frames else None
 
 
+def declined(frames: list[dict]) -> bool:
+    """Orion said no to the message, with or without words."""
+    return bool(frames) and refusal_words(frames[-1]) is not None
+
+
+def deferred(frames: list[dict]) -> bool:
+    """Orion put the message off. Not a stance that failed: that frame has no disposition."""
+    return bool(frames) and frames[-1].get("type") == "turn_deferred" and frames[-1].get("disposition") == "defer"
+
+
 def nothing_to_add(frames: list[dict]) -> bool:
     """The judge said that the quick ack was enough: the page shows a small note, and nothing is spoken."""
     return any(f.get("type") == "final" and f.get("adds_to_first_reply") is False for f in frames)
@@ -1310,7 +1321,10 @@ async def websocket_endpoint(websocket: WebSocket):
             if page.open and not nothing_to_add(frames):
                 dispatch_tts_reply(text=reply_text, disable_tts=brief.disable_tts, tts_client=tts_client, tts_q=tts_q,
                                    correlation_id=chat_id, session_id=brief.session_id, lane=brief.mode, bus=bus)
-        if not restored:
+        message.declined, message.deferred = declined(frames), deferred(frames)
+        if restored:
+            message.answered = bool(reply_text)
+        else:
             message.answered = append_live_assistant_reply(history, reply_text, answering=her_item)
             trim_history_window(history, turns)
 
@@ -1321,6 +1335,21 @@ async def websocket_endpoint(websocket: WebSocket):
             settings.ORION_UNIFIED_TURN_ENABLED and settings.ORION_HARNESS_GOVERNOR_ENABLED
             and str(data.get("mode") or "").strip().lower() in ("orion", "agent")
             and not (isinstance(surface, dict) and surface.get("surface") == "retro") and not rest_note_meta(data))
+
+    def _keeps_lines(message: LaneMessage) -> bool:
+        return not bool(message.data.get("no_write", settings.HUB_DEFAULT_NO_WRITE))
+
+    def _note_end(message: LaneMessage) -> None:
+        """A message is over, and what was said to it on autopilot says how (scripts/autopilot_lines.py). The saved reply closed the
+        lines of one that was answered. What it did not close, it did not know of: a line that came late, or an answer that no turn
+        wrote (a claimed pull request)."""
+        message_id, how = message.correlation_id or message.turn_id, message.ended_without_reply
+        if not message_id or not _keeps_lines(message) or not _is_orion_chat(message.data):
+            return
+        if how:
+            autopilot_lines.ended(message_id, how)
+        else:
+            autopilot_lines.answered([message_id], answered_in=message.answered_in or message_id, session_id=message.data.get("session_id"))
 
     def _start_beside(message: LaneMessage, words: str, *, spoken: bool) -> None:
         """What runs beside the lane from the moment her words are known: the quick ack, and the offer to a running turn."""
@@ -1353,13 +1382,20 @@ async def websocket_endpoint(websocket: WebSocket):
         """One line on autopilot, beside the turn and never in front of it (orion/hub/quick_ack.py). Never raises."""
         chat_id, data = str(message.turn_id), message.data
         try:
-            line = await quick_ack.ack_line(
+            line, why = await quick_ack.ack_line(
                 user_message=words, before=quick_ack.before_lines([m for m in history if m.get("turn_id") != chat_id]),
                 doing=get_runtime_activity().doing_now(), message_id=chat_id, bus=rpc_bus or bus, settings=settings)
-            if not line or message.closed or message.stopped or message.answered:
+            if line:
+                await quick_ack.keep_ack(bus, chat_id, line)    # before the check: the turn can end while Redis is asked
+                if message.closed or message.stopped or message.answered:
+                    line, why = None, "turn_over"
+            if _keeps_lines(message):
+                autopilot_lines.ack(chat_id, session_id=data.get("session_id"), line=line, miss_reason=why)
+                if message.closed:
+                    _note_end(message)    # its end was noted before there was a row
+            if not line:
                 return
             message.ack_line = line
-            await quick_ack.keep_ack(bus, chat_id, line)
             await TurnSocket(websocket, correlation_id=chat_id).send_json(
                 {"kind": "quick_ack", "correlation_id": chat_id, "client_turn_id": message.client_turn_id, "text": line})
             if spoken and not data.get("disable_tts", False):
@@ -1368,7 +1404,7 @@ async def websocket_endpoint(websocket: WebSocket):
         except Exception:  # noqa: BLE001
             logger.warning("quick_ack_failed corr=%s", chat_id, exc_info=True)
 
-    async def _mutter(chat_id: str, words: str, *, spoken: bool, session_id: Any) -> None:
+    async def _mutter(chat_id: str, words: str, *, spoken: bool, session_id: Any, save: bool) -> None:
         """About once a minute, one line about the step Orion is on. Only when there are new steps. Ends with its turn."""
         said: List[str] = []
         seen: Dict[str, int] = {}
@@ -1386,7 +1422,8 @@ async def websocket_endpoint(websocket: WebSocket):
                 if not line or line in said:
                     continue
                 said.append(line)
-                await quick_ack.keep_mutter(bus, chat_id, line)
+                if save:
+                    autopilot_lines.mutter(chat_id, session_id=session_id, line=line)
                 await page.send_json({"kind": "quick_mutter", "correlation_id": chat_id, "text": line})
                 speech = _SPEECH_LOCKS.get(tts_q)
                 if spoken and not (speech is not None and speech.locked()) and not (
@@ -1396,9 +1433,9 @@ async def websocket_endpoint(websocket: WebSocket):
                 logger.warning("quick_mutter_failed corr=%s", chat_id, exc_info=True)
 
     @contextlib.contextmanager
-    def _muttering(chat_id: str, words: str, *, spoken: bool, session_id: Any) -> Any:
+    def _muttering(chat_id: str, words: str, *, spoken: bool, session_id: Any, save: bool = True) -> Any:
         on = settings.HUB_QUICK_ACK_ENABLED and float(settings.HUB_QUICK_MUTTER_EVERY_SEC) > 0
-        task = asyncio.create_task(_mutter(chat_id, words, spoken=spoken, session_id=session_id)) if on else None
+        task = asyncio.create_task(_mutter(chat_id, words, spoken=spoken, session_id=session_id, save=save)) if on else None
         try:
             yield
         finally:
@@ -1766,7 +1803,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         ),
                     )
                     if text:
-                        append_live_assistant_reply(history, text, answering=her_item)
+                        message.answered = append_live_assistant_reply(history, text, answering=her_item)
                     if explore_talk.is_car_socket(connection_id):    # no screen there
                         explore_talk.note_car_turn_dispatch(connection_id, dispatch_tts_reply(
                             text=text, disable_tts=disable_tts, tts_client=tts_client, tts_q=tts_q, correlation_id=trace_id,
@@ -1918,7 +1955,8 @@ async def websocket_endpoint(websocket: WebSocket):
                 # (issue #4932: gates POST /api/body/move).
                 outside_docker = not is_docker_network_caller(getattr(websocket.client, "host", None))
                 durable_frames: Optional[List[Dict[str, Any]]] = None
-                mutters = _muttering(trace_id, transcript, spoken=not is_text_input and not disable_tts, session_id=session_id) \
+                mutters = _muttering(trace_id, transcript, spoken=not is_text_input and not disable_tts, session_id=session_id,
+                                     save=not no_write) \
                     if _is_orion_chat(data) else contextlib.nullcontext()
                 mutters.__enter__()
                 try:
@@ -2049,6 +2087,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     later = interjections.answered_with(orion_turn_frames, [*lane.waiting, *lane.gone], chat_id=trace_id)
                     if later:    # as its saved row
                         her_item["content"] = "\n\n".join([her_item["content"], *later])
+                message.declined, message.deferred = declined(orion_turn_frames), deferred(orion_turn_frames)
                 # Orion's reply joins history (see append_live_assistant_reply).
                 message.answered = append_live_assistant_reply(history, reply_text, answering=her_item)
                 trim_history_window(history, turns)
@@ -2876,6 +2915,7 @@ async def websocket_endpoint(websocket: WebSocket):
         on_crash=_report_lane_crash,
         on_idle=_note_connection_idle,
         on_drop=lambda message: _keep_unanswered_voice(message, connection_id=connection_id),
+        on_end=_note_end,
         take_back=lambda message: interjections.withdraw(message, bus=rpc_bus or bus, settings=settings),
     )
     lanes.history = history

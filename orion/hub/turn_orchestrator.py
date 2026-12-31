@@ -12,6 +12,7 @@ from orion.schemas.cognition.answer_contract import AnswerContract
 from orion.hub.association import build_hub_association_bundle
 from orion.hub.chat_route import CHAT_ROUTE_UNIFIED_TURN_HARNESS
 from orion.hub.chat_turn_path import refused_for_no_gpu
+from orion.hub.durable_chat_reply import ATTEMPT_RECORD_MISSING
 from orion.cockpit.builders import extract_mind_quality_fields
 from orion.cockpit.markers import COCKPIT_MOTOR_BOOT_MARKER, COCKPIT_WORKING_NOTES_MARKER
 from orion.hub.cockpit_emit import (
@@ -2020,9 +2021,15 @@ async def _execute_unified_turn_body(
     # What Orion said to this message on autopilot (orion/hub/quick_ack.py). Read here and not at the start: the line comes
     # some seconds after the turn began. Kept under the message's own id, so every attempt reads it.
     first_reply = None
+    earlier_lines = []
     if utterance_origin == "juniper":
         first_reply = await chat_turn_fact(
             bus, fact=FACT_FIRST_REPLY, chat_correlation_id=persist_correlation_id or correlation_id)
+        if _settles_earlier_lines(payload, turn_origin):
+            # What Orion said on autopilot before in this thread and no reply settled. This turn settles it.
+            from scripts.autopilot_lines import autopilot_lines
+
+            earlier_lines = await autopilot_lines.to_settle(session_id=session_id, message_id=persist_correlation_id or correlation_id)
     harness_req = HarnessRunRequestV1(
         gpu_lease=payload.get("gpu_lease"),
         resume_key=payload.get("resume_key"),
@@ -2061,6 +2068,7 @@ async def _execute_unified_turn_body(
         chat_correlation_id=persist_correlation_id,
         heard_message=stored_user_message,
         first_reply=first_reply,
+        earlier_lines=earlier_lines,
         situation_prompt_fragment=situation_prompt_fragment,
         prime_block=prime_block.text if prime_block is not None else None,
         **_prime_block_counts(prime_block),
@@ -2094,6 +2102,7 @@ async def _execute_unified_turn_body(
             situation_prompt_fragment=harness_req.situation_prompt_fragment,
             prime_block=harness_req.prime_block,
             first_reply=harness_req.first_reply,
+            earlier_lines=harness_req.earlier_lines,
         )
     except Exception:
         logger.warning(
@@ -2268,6 +2277,7 @@ async def _execute_unified_turn_body(
             chat_retry_remains=chat_retry_remains,
             persist_attempt=persist_attempt,
             user_sent_at=user_sent_at,
+            knew_first_reply=bool(first_reply),
         )
         degraded_frame = {
             "type": "turn_degraded",
@@ -2313,6 +2323,7 @@ async def _execute_unified_turn_body(
         chat_retry_remains=chat_retry_remains,
         persist_attempt=persist_attempt,
         user_sent_at=user_sent_at,
+        knew_first_reply=bool(first_reply),
     )
     await _finish_cockpit(run, success=True)
     return _with_withheld_mark(_with_shown_pictures(_with_staged_count(_success_frames(
@@ -2344,6 +2355,16 @@ def _durable_chat_withhold_reason(run: HarnessRunV1, text: str, *, retry_remains
     return None
 
 
+def _settles_earlier_lines(payload: Mapping[str, Any], turn_origin: str | None) -> bool:
+    """Is this turn an answer to Juniper in her chat, so that it can settle what was said on autopilot before in the thread? Not a
+    clock line, a rest note, the game panel, or a turn that is not saved."""
+    from orion.rest_mode.notes import note_meta
+
+    surface = payload.get("surface_context")
+    return not (turn_origin == "car_clock" or payload.get("no_write") or payload.get("x_no_write") or note_meta(payload)
+                or (isinstance(surface, Mapping) and surface.get("surface") == "retro"))
+
+
 async def _publish_unified_turn_chat_history(
     *,
     bus: Any,
@@ -2365,6 +2386,7 @@ async def _publish_unified_turn_chat_history(
     persist_attempt: int | None = None,
     user_sent_at: str | None = None,
     open_say_act: bool = True,
+    knew_first_reply: bool = False,
 ) -> None:
     """Orion capability: unified-turn persistence after successful handoff.
 
@@ -2439,7 +2461,6 @@ async def _publish_unified_turn_chat_history(
         claim_chat_turn_effect,
         keep_chat_turn_fact,
     )
-    from orion.hub.quick_ack import quick_ack_meta
     from scripts.chat_history import (
         build_chat_history_envelope,
         build_chat_turn_envelope,
@@ -2497,9 +2518,19 @@ async def _publish_unified_turn_chat_history(
     # What she said while the turn ran and Orion read in it: one row, her messages under each other.
     later = [] if clock_line else list(getattr(run, "interjections", None) or [])
     asked_in_all = "\n\n".join([persisted_user_message, *(m.text for m in later)])
-    client_meta = {**(client_meta or {}), **await quick_ack_meta(bus, persist_id)}
+    client_meta = dict(client_meta or {})
+    if reply_extras(run).get("adds_to_first_reply") is False:
+        client_meta["note_only"] = True    # the page showed a small note in place of this reply, and spoke nothing
     if later:
-        client_meta["interjections"] = [m.model_dump(mode="json", exclude={"text"}) for m in later]
+        # Where each of them stands in ``prompt``, counted in characters from 0. What was said to it on autopilot is in
+        # chat_autopilot_line under its id.
+        starts, at = [], len(persisted_user_message)
+        for message in later:
+            starts.append(at + 2)
+            at += 2 + len(message.text)
+        client_meta["interjections"] = [
+            {"id": m.id, "said_at": m.said_at, "prompt_start": start, "prompt_chars": len(m.text)}
+            for m, start in zip(later, starts)]
     stored_prompt = "" if clock_line else asked_in_all
     envelopes = []
     if not clock_line:
@@ -2563,12 +2594,14 @@ async def _publish_unified_turn_chat_history(
     # A durable turn (persist_correlation_id) can be sent again after Hub died or a publish failed. It is
     # marked done only AFTER both publishes, so a failed or cancelled one is written by the retry, never
     # lost. Once done, the first saved reply stays: the history row and the turn envelope never disagree.
+    saved_now = True
     if not persist_correlation_id:
         await publish_chat_history(bus, envelopes)
         await publish_chat_turn(bus, env_turn)
     elif await chat_turn_effect_done(bus, effect=EFFECT_CHAT_TURN, chat_correlation_id=persist_id):
         logger.info("unified_turn chat_history_skipped_already_done corr=%s", persist_id)
         # The saved reply is an earlier attempt's. This one is never shown, so it must not open promises.
+        saved_now = False
         _log_promise_ledger_skip(promise_view, persist_id, "reply_already_saved")
         promise_view = None
     else:
@@ -2577,6 +2610,10 @@ async def _publish_unified_turn_chat_history(
         await publish_chat_turn(bus, env_turn, raise_on_error=True)
         await keep_chat_turn_fact(bus, fact=FACT_SAVED_TURN, chat_correlation_id=persist_id, value=correlation_id)
         await claim_chat_turn_effect(bus, effect=EFFECT_CHAT_TURN, chat_correlation_id=persist_id)
+
+    # Not from this run when an earlier attempt's reply was saved: its judge spoke about another text. A quick ack that came after
+    # the motor was asked was never settled: this reply did not know of it.
+    _close_autopilot_lines(run, later, persist_id=persist_id, session_id=session_id, saved_now=saved_now, knew_first_reply=knew_first_reply)
 
     # 2026-08-14: the third, raw-dict legacy publish to `chat_history_channel`
     # was deleted here (the WS twin of the one in
@@ -2628,6 +2665,22 @@ async def _publish_unified_turn_chat_history(
         _promise_turn_mark("logged")  # the task logs this turn's one promise_ledger line
 
 
+def _close_autopilot_lines(
+    run: HarnessRunV1, later: Sequence[Any], *, persist_id: str, session_id: str | None, saved_now: bool = True, knew_first_reply: bool = False,
+) -> None:
+    """The reply is saved: say what became of the lines that its turn knew of. A repeat of the same reply changes nothing."""
+    from scripts.autopilot_lines import autopilot_lines
+
+    # Without the attempt's record nobody knows if the motor was told of the earlier lines. It counts as told and not checked.
+    told = 1 if run.grounding_status == ATTEMPT_RECORD_MISSING else run.earlier_lines_told or 0
+    autopilot_lines.answered(
+        [persist_id, *(m.id for m in later)], answered_in=persist_id, session_id=session_id,
+        seen=[*([persist_id] if knew_first_reply or not saved_now else []), *(m.id for m in later if m.ack)],
+        settled=getattr(run.reflection, "settles_first_reply", None) if saved_now else None,
+        told=told if saved_now else None,
+        told_settled=getattr(run.reflection, "settles_earlier_lines", None))
+
+
 async def settle_saved_reply(
     *,
     bus: Any,
@@ -2677,8 +2730,13 @@ async def settle_saved_reply(
             conversation_phase=await chat_turn_fact(
                 bus, fact=FACT_CONVERSATION_PHASE, chat_correlation_id=persist_correlation_id),
             turn_origin=turn_origin, persist_correlation_id=persist_correlation_id, persist_attempt=persist_attempt,
-            user_sent_at=user_sent_at, open_say_act=open_acts)
+            user_sent_at=user_sent_at, open_say_act=open_acts,
+            # If that attempt knew of the quick ack is not known here. Then "not checked" is true, and "did not know of it" may be false.
+            knew_first_reply=True)
         return
+    if run is not None:
+        # The attempt can have died between its publish and this.
+        _close_autopilot_lines(run, run.interjections or [], persist_id=persist_correlation_id, session_id=session_id, knew_first_reply=True)
     session = str(session_id or "anonymous")
     await _publish_reply_say_act(bus, correlation_id=persist_correlation_id, session_id=session,
                                  source_label=source_label, prompt=user_message, turn_origin=turn_origin,
@@ -2829,16 +2887,24 @@ async def execute_unified_turn(**kwargs: Any) -> list[dict[str, Any]]:
     at_the_car = bool(kwargs.get("turn_origin"))
     browser_turn_outside_docker = (caller_outside_docker and kwargs.get("utterance_origin") == "juniper"
                                    and is_browser_surface_turn(payload) and not retro and not at_the_car)
+    frames: list[dict[str, Any]] = []
     try:
         with live_turns.opened(kwargs.get("correlation_id"), browser_turn_outside_docker=browser_turn_outside_docker,
                                at_the_car=at_the_car, origin=kwargs.get("utterance_origin")):
-            return await _execute_unified_turn_body(**kwargs)
+            frames = await _execute_unified_turn_body(**kwargs)
+            return frames
     except BaseException:
         if state["viewed"] and not state["logged"]:
             logger.info("promise_ledger corr=%s outcome=skipped reason=interrupted", state["corr"])
         raise
     finally:
         _PROMISE_TURN.reset(token)
+        message_id = kwargs.get("persist_correlation_id") or kwargs.get("correlation_id")
+        if kwargs.get("utterance_origin") == "juniper" and message_id and not any(f.get("type") == "final" for f in frames):
+            # On every way in, also one that keeps no quick ack of its own (the page's HTTP way): the next turn is told instead.
+            from scripts.autopilot_lines import autopilot_lines
+
+            autopilot_lines.give_back(str(message_id))
 
 
 # Background promise-act publishes (held so a task is not garbage-collected mid-flight).

@@ -22,6 +22,7 @@ rules look at. The microphone itself is a tone made in the page: only Chromium h
       one that was still being decoded.
   13. A reply with nothing to add is one folded note. A click opens the words and Inspect.
   14. A message that another turn read says "answered below", also when the socket dropped before Hub could say so.
+  16. A turn that was stopped or failed says under its quick line that no real answer came, also in the panel. A lost one too.
   15. After a drop, one that the running turn may have read is not called lost. That turn's end says which it was.
 
     python services/orion-hub/evals/continuer_browser.py [chromium firefox webkit]
@@ -458,13 +459,30 @@ def run(p, engine: str) -> list:
     page.wait_for_timeout(100)
     sockets[-1].close()
     until(lambda: "connection lost" in clock("Fourth question"), 5)
+    dropped = page.locator('#conversation [data-quick-ack="corr-q4"] .om-quick-none')
+    check(dropped.count() == 1 and "connection dropped" in dropped.inner_text(), "a lost turn says so under its quick line")
     until(lambda: len(sockets) > 1, 6)
     page.wait_for_timeout(300)
     frame({"type": "final", "correlation_id": "corr-q3", "llm_response": "Both again.", "mode": "orion",
            "interjections": [{"id": "corr-q4", "text": "Fourth question"}]})
     page.wait_for_timeout(200)
     check(clock("Fourth question").endswith("· answered below"), f"also after a dropped socket ({clock('Fourth question')!r})")
+    check(dropped.count() == 0, "and then its quick line no longer says that no answer will come")
     close(third, "corr-q3")
+
+    # 16
+    halted = typed("Remind me at four")
+    line("ack", "corr-halted", "I will remind you at four.", halted)
+    frame({"kind": "turn_closed", "client_turn_id": halted["client_turn_id"], "correlation_id": None, "stopped": True,
+           "unanswered": "stopped", "message_id": "corr-halted"})
+    note = page.locator('#conversation [data-quick-ack="corr-halted"] .om-quick-none')
+    until(lambda: note.count() == 1)
+    check(note.count() == 1 and note.is_visible() and "no real answer came" in note.inner_text()
+          and page.locator("#conversation .om-quick-none").count() == 1, "a stopped turn says under its quick line that no answer came")
+    page.click("#embodimentOpenBtn")
+    last = page.locator('[data-emb="chat"] p').last.text_content()
+    check("no real answer came" in last, f"and so does the car panel {last!r}")
+    page.click("#embodimentModalClose")
 
     # 15
     fifth, sixth, seventh, eighth = (typed(f"{n} question") for n in ("Fifth", "Sixth", "Seventh", "Eighth"))

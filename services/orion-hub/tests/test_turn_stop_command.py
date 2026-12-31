@@ -76,7 +76,8 @@ async def test_stop_with_an_id_ends_that_turn_only(stop, ids) -> None:
 
     assert [m.client_turn_id for m in stopped] == ["a"]
     assert cancelled == [("corr-a", "orion", "user_stop")]
-    assert closed == [{"kind": "turn_closed", "client_turn_id": "a", "correlation_id": "corr-a", "stopped": True}]
+    assert closed == [{"kind": "turn_closed", "client_turn_id": "a", "correlation_id": "corr-a", "stopped": True,
+                       "unanswered": "stopped", "message_id": "corr-a"}]
     assert lanes.any_turn.get("correlation_id") == "corr-b"
     lanes.cancel()
 
@@ -102,7 +103,8 @@ async def test_a_message_still_waiting_is_taken_back_and_never_starts(stop) -> N
     stopped = await _stop(client_turn_id="b")
     assert [m.client_turn_id for m in stopped] == ["b"]
     assert cancelled == []
-    assert closed == [{"kind": "turn_closed", "client_turn_id": "b", "correlation_id": None, "stopped": True}]
+    assert closed == [{"kind": "turn_closed", "client_turn_id": "b", "correlation_id": None, "stopped": True,
+                       "unanswered": "stopped", "message_id": None}]
 
     await _stop(client_turn_id="a")
     await _settle()

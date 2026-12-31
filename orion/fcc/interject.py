@@ -346,7 +346,8 @@ def _said(messages: list[dict[str, Any]]) -> str:
         parts.append(f"<juniper_said>\n{str(message['text']).strip()}\n</juniper_said>")
         ack = str(message.get("ack") or "").strip()
         if ack:
-            parts.append(f'(On autopilot you already said to that: "{ack}")')
+            parts.append(f'(On autopilot you already said to that: "{ack}" If that promised something, your answer has to do it, take it on '
+                         'in your own words, or take it back. Saying nothing about it is not allowed.)')
     return "\n".join(parts)
 
 

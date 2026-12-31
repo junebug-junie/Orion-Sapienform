@@ -18,6 +18,8 @@ from orion.schemas.harness_finalize import HarnessRunV1
 
 logger = logging.getLogger("orion.hub.durable_chat_reply")
 
+ATTEMPT_RECORD_MISSING = "attempt_record_missing"
+
 _SAVED_SQL = """
 SELECT response, reply_turn_id, reply_attempt FROM chat_history_log
 WHERE id = $1::text AND reply_run_id = $2::text AND coalesce(response, '') <> ''
@@ -59,7 +61,7 @@ def run_with_text(run: Optional[HarnessRunV1], *, turn_id: str, text: str) -> Ha
     """``run`` saying ``text``: what is saved must be what she read. A bare record when the attempt left none."""
     if run is None:
         return HarnessRunV1(correlation_id=turn_id, final_text=text, finalize_ran=False, step_count=0,
-                            compliance_verdict="partial", grounding_status="attempt_record_missing")
+                            compliance_verdict="partial", grounding_status=ATTEMPT_RECORD_MISSING)
     return run.model_copy(update={"final_text": text})
 
 

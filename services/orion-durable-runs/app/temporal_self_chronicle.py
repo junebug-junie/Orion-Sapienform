@@ -51,7 +51,8 @@ LATE_PROBE_SEC = 1800.0       # rows written up to 30 min after their window was
 # whether the words changed. Every other kind keeps the moved-row guard (dropped, counted in moved_total).
 # choice_sitting (issue #5348): a pick stored after its sitting was, so the sitting is whole now.
 # name_correction, who_told: Juniper took back what she said, and the stored words must not go on saying it.
-REVISABLE_KINDS = frozenset({"embodied_action", "choice_sitting", "name_correction", "who_told"})
+# autopilot_turn: a reply that was saved after its turn was marked dead.
+REVISABLE_KINDS = frozenset({"embodied_action", "choice_sitting", "name_correction", "who_told", "autopilot_turn"})
 LATE_PROBE_OVERRIDES = {
     # episode_memory needs none: it is read by its write time and folds when it lands (#3400).
     # A visual attempt reads `active` until it finishes; `abandoned` lands a median 5,398 s
@@ -65,6 +66,8 @@ LATE_PROBE_OVERRIDES = {
     "rhythm_measure": 26 * 3600.0,
     # A lost ending would leave a pursuit's arc open for good (orion/temporal_self/arcs.py _close_late_pursuit).
     "pursuit_moment": 26 * 3600.0,
+    # After an outage Hub closes a turn's lines late, and dates them by the saved reply or the turn's own row, not by the clock.
+    "autopilot_turn": 26 * 3600.0,
     # A way whose turn is not judged yet is held for up to 24 h (orion/ways/moments.py HOLD_FOR), then read here.
     "way_moment": 26 * 3600.0,
     # Juniper told Orion who somebody was. No later row says it again, so an outage or a missing right must not cost the moment.

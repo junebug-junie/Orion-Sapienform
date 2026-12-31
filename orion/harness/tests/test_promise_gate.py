@@ -579,8 +579,9 @@ def test_open_promise_text_is_in_the_judge_prompt_but_never_the_motor_prompt() -
     motor_prompt = compile_harness_prefix(thought, repair_overlay=make_repair_overlay(), user_message=USER)
     assert quote not in motor_prompt
     assert "promise" not in motor_prompt.lower()
-    # Structural: the motor-prefix module reads no promise state at all.
-    assert "promise" not in (REPO / "orion/harness/prefix.py").read_text(encoding="utf-8").lower()
+    # Structural: the motor-prefix module reads no promise state at all. (It says the rule for a promise in Orion's own quick ack.)
+    source = (REPO / "orion/harness/prefix.py").read_text(encoding="utf-8").lower()
+    assert not [name for name in ("open_promise", "pending_offer", "promise_ledger", "promise_view") if name in source]
 
 
 @pytest.mark.parametrize("judge_copy, reply", [

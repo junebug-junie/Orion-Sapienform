@@ -2135,6 +2135,8 @@ Attention as the want competition (docs/superpowers/specs/2026-11-04-attention-a
   intensities, `want_ledger`, 30 days, first decision per want, read with the act history:
   `app/physiology_market.py` `EVENT_HISTORY_SQL`), not against the hunger-only act history. Under 10
   past events it is ranked as before (`value_basis` `event_cold:<basis>`); otherwise `event:<basis>`.
+- **Short history.** A want of a family with under 10 past acts ranks by its own intensity (`value_basis` `short_history`;
+  `no_history` with none), not by its place among them. `evals/short_history_rank_replay.py` shows what that changed.
 - **The menu.** `GET /physiology/event-wants?hours=24&limit=8` returns `FundedEventWantsV1`
   (`orion/schemas/physiology_want.py`): every event want whose LATEST decision is funded and whose event
   has not expired (window end, or an answered camera ask), highest net first, each labelled from its

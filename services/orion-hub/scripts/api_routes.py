@@ -3242,11 +3242,11 @@ async def handle_chat_request(
     # different, untested behavior change, not the FCC fix this PR claims)
     # -- caught before merge, fixed here to match.
     _chat_mode = str(payload.get("mode") or "").strip().lower()
-    from .carried_words import carried_meta
+    from . import carried_words
 
     try:
-        carried = carried_meta(
-            payload, user_prompt, enabled=settings.HUB_CARRIED_WORDS_ENABLED,
+        carried = await carried_words.bring(
+            payload, user_prompt, settings=settings,
             to_orion=_chat_mode in ("orion", "agent") and settings.ORION_UNIFIED_TURN_ENABLED and not is_third_party_room(payload))
     except ValueError as exc:
         return {"error": str(exc)}

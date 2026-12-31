@@ -3,10 +3,10 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Iterable
 
-from orion.schemas.carried import cut_history
+from orion.schemas.carried import BROUGHT_ROLE, cut_history
 from orion.schemas.pre_turn_appraisal import TurnWindowMessageV1
 
-_ALLOWED_ROLES = frozenset({"user", "assistant", "system"})
+_ALLOWED_ROLES = frozenset({"user", "assistant", "system", BROUGHT_ROLE})
 
 
 def build_turn_window(

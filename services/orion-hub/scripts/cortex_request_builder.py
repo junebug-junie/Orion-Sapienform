@@ -16,7 +16,7 @@ from orion.cognition.workflows import (
     workflow_registry_payload,
 )
 from orion.core.bus.bus_schemas import AttachmentRefV1
-from orion.schemas.carried import CARRIED_HISTORY_MAX_CHARS, CARRIED_WINDOW_MAX_CHARS, CarriedBundleV1, carried_block, carried_of, cut_history
+from orion.schemas.carried import BROUGHT_ROLE, CARRIED_HISTORY_MAX_CHARS, CARRIED_WINDOW_MAX_CHARS, CarriedBundleV1, carried_block, carried_of, cut_history, noted_reply
 from orion.schemas.cortex.contracts import CortexChatRequest
 from scripts.settings import settings
 from orion.cognition.answer_contract_normalize import build_answer_contract_draft_for_hub
@@ -277,6 +277,7 @@ def build_continuity_messages(
     max_msgs = 2 * max_turns if max_turns else 0
     normalized: List[Dict[str, str]] = []
     bundles: Dict[int, CarriedBundleV1] = {}
+    not_shown: Any = None
 
     if isinstance(history, list):
         for item in history:
@@ -296,6 +297,11 @@ def build_continuity_messages(
             content = str(item.get("content") or "").strip()
             if not content:
                 continue
+            if not keep_timestamps:
+                # These lanes take user, assistant and system lines only, so the parts stay out and the reply to them says so.
+                if role == "assistant" and not_shown:
+                    content = noted_reply({"response": content, "carried": not_shown})
+                not_shown = item.get("carried") if role == "user" else None
             entry = {"role": role, "content": content}
             ts = item.get("ts")
             if keep_timestamps and isinstance(ts, str) and ts.strip():
@@ -318,7 +324,7 @@ def build_continuity_messages(
             # Other people's words that came with her message: a line of their own, never inside hers. The unified turn only.
             brought = carried_of(item) if keep_timestamps else None
             if brought:
-                normalized.append({**{k: entry[k] for k in ("ts", "other_chat") if k in entry}, "role": "system", "content": carried_block(brought)})
+                normalized.append({**{k: entry[k] for k in ("ts", "other_chat") if k in entry}, "role": BROUGHT_ROLE, "content": carried_block(brought)})
                 bundles[id(normalized[-1])] = brought
 
     if max_msgs > 0:

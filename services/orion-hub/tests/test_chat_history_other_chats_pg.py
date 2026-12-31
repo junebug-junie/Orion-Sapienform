@@ -238,7 +238,7 @@ async def test_words_she_brought_come_back_from_the_stored_row_in_this_chat_and_
     await reh.rehydrate_history(history, session_id=LAPTOP, max_turns=10, max_age_hours=48.0, enabled=True)
     whole = reh.blend_other_chats(history, reh.fetch_other_chat_rows(LAPTOP, row_limit=24, max_age_hours=48.0), session_id=LAPTOP, max_turns=10)
     seen = build_continuity_messages(history=whole, latest_user_prompt="", keep_timestamps=True)
-    assert [m["role"] for m in seen] == ["user", "system", "assistant", "user", "assistant", "user", "system", "assistant"]
+    assert [m["role"] for m in seen] == ["user", "brought", "assistant", "user", "assistant", "user", "brought", "assistant"]
     for i in (1, 6):
         assert "[1] reddit:pear_fan (their exact words):\n> Pears rot.\n> Trust me." in seen[i]["content"]
     assert seen[0]["content"] == "What do you make of this?" and seen[6]["other_chat"] is True

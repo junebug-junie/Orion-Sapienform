@@ -90,8 +90,9 @@ def test_every_kind_of_line_break_gets_the_mark():
 
 
 def test_a_cut_keeps_parts_only_with_their_message():
-    hers, parts, reply = {"role": "user", "content": "hi"}, {"role": "system", "content": carried_block(_bring(PEAR))}, {"role": "assistant", "content": "ok"}
-    assert is_carried_line(parts) and not is_carried_line({"role": "user", "content": parts["content"]})
+    hers, parts, reply = {"role": "user", "content": "hi"}, {"role": "brought", "content": carried_block(_bring(PEAR))}, {"role": "assistant", "content": "ok"}
+    # The role says it, never the text: neither she nor the house can write a line that passes for one.
+    assert is_carried_line(parts) and not any(is_carried_line({**parts, "role": r}) for r in ("user", "system", "assistant"))
     # They take no place of their own: two messages are two messages, whatever she brought with them.
     assert cut_history([hers, parts, reply], 1) == [reply]
     assert cut_history([hers, parts, reply], 2) == [hers, parts, reply] == cut_history([hers, parts, reply], 9)
@@ -99,7 +100,7 @@ def test_a_cut_keeps_parts_only_with_their_message():
 
 
 def test_the_message_a_turn_answers_leaves_the_history_with_its_parts():
-    hers, parts, reply = {"role": "user", "content": " hi "}, {"role": "system", "content": carried_block(_bring(PEAR))}, {"role": "assistant", "content": "ok"}
+    hers, parts, reply = {"role": "user", "content": " hi "}, {"role": "brought", "content": carried_block(_bring(PEAR))}, {"role": "assistant", "content": "ok"}
     assert drop_last_message([reply, hers, parts], "hi") == [reply] == drop_last_message([reply, hers], "hi")
     assert drop_last_message([hers, parts, reply], "hi") == [hers, parts, reply] and drop_last_message([], "hi") == []
 

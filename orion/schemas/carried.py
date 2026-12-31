@@ -150,6 +150,8 @@ def quoted_lines(text: str) -> str:
 # ``episode_memory.said_by`` of a memory made from a part whose speaker may not be named. Plain "unknown" is somebody who spoke to
 # Orion directly, and that can have been Juniper.
 BROUGHT_UNKNOWN = "unknown:brought"
+# The role of the parts in a chat history: neither hers, nor Orion's, nor an instruction.
+BROUGHT_ROLE = "brought"
 
 
 def known_not_juniper(said_by: Optional[str]) -> bool:
@@ -164,8 +166,7 @@ REPLY_NOTE = ("(Juniper brought other people's words with this message. What thi
 
 def is_carried_line(message: Any) -> bool:
     """A line of a chat history that shows parts. Hub writes it right after her message (build_continuity_messages)."""
-    get = message.get if isinstance(message, Mapping) else lambda key: getattr(message, key, None)
-    return get("role") == "system" and str(get("content") or "").startswith(CARRIED_INTRO)
+    return (message.get("role") if isinstance(message, Mapping) else getattr(message, "role", None)) == BROUGHT_ROLE
 
 
 def cut_history(messages: list, limit: int) -> list:
@@ -234,6 +235,6 @@ def carried_block(bundle: Optional[CarriedBundleV1], *, max_chars: Optional[int]
     return "\n".join(lines)
 
 
-__all__ = ["BROUGHT_UNKNOWN", "CARRIED_HISTORY_MAX_CHARS", "CARRIED_INTRO", "CARRIED_KEY", "CARRIED_WINDOW_MAX_CHARS", "CarriedBundleV1", "CarriedPartV1", "MAX_HANDLE_CHARS", "MAX_PARTS",
+__all__ = ["BROUGHT_ROLE", "BROUGHT_UNKNOWN", "CARRIED_HISTORY_MAX_CHARS", "CARRIED_INTRO", "CARRIED_KEY", "CARRIED_WINDOW_MAX_CHARS", "CarriedBundleV1", "CarriedPartV1", "MAX_HANDLE_CHARS", "MAX_PARTS",
            "MAX_TEXT_CHARS", "PARTS_SQL", "REPLY_NOTE", "carried_block", "carried_from_page", "carried_of", "cut_history", "drop_last_message", "is_carried_line", "known_not_juniper", "noted_reply",
            "part_id", "part_label", "quoted_lines", "reply_note_sql"]

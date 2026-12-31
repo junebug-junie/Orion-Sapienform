@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 
 from orion.memory.episode.validate import INTERNAL_CHANNELS, SOMEONE_VOICE, _supported_voice
-from orion.schemas.carried import known_not_juniper
+from orion.schemas.carried import BROUGHT_UNKNOWN, known_not_juniper
 
 
 @dataclass(frozen=True)
@@ -104,6 +104,8 @@ def render_memory(item: VoicedMemory) -> str:
         line = f"Juniper told me ({when}): {statement}"
     elif who == "together":
         line = f"Juniper and I worked out ({when}): {statement}"
+    elif who == "someone" and item.said_by == BROUGHT_UNKNOWN:
+        return f"Somebody else said this ({when}), not Juniper. Who, or whether these are their exact words, is not certain: {statement}"
     elif who == "someone" and known_not_juniper(item.said_by):
         return f"Somebody else said this ({when}), not Juniper: {statement}"
     elif who == "someone":

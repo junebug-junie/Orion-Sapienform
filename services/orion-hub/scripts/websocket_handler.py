@@ -33,7 +33,7 @@ from scripts.chat_history import (
     publish_chat_turn,
     select_reasoning_trace_for_history,
 )
-from scripts.carried_words import carried_meta
+from scripts import carried_words
 from scripts.chat_history_rehydrate import (
     append_live_assistant_reply,
     blend_history_with_other_chats,
@@ -1188,8 +1188,8 @@ async def websocket_endpoint(websocket: WebSocket):
          "longest_turn_sec": longest_live_turn_sec(),
          # "session_hello" is answered with "turns_resumed" (_resume_messages).
          "turns_resumed_frames": True,
-         # The page shows its "Bring someone's words" button only when this process can keep them.
-         "carried_words": bool(settings.HUB_CARRIED_WORDS_ENABLED),
+         # The page shows its "Bring someone's words" button only when this process and the governor can keep them apart.
+         "carried_words": await carried_words.can_bring(settings),
          # The places a message may say it came from. A page newer than this Hub names only these: an unknown one fails
          # the turn's situation brief.
          "surfaces": list(get_args(SurfaceContextV1.model_fields["surface"].annotation))}
@@ -1655,7 +1655,7 @@ async def websocket_endpoint(websocket: WebSocket):
             if not transcript:
                 continue
             try:
-                carried = carried_meta(data, transcript, enabled=settings.HUB_CARRIED_WORDS_ENABLED, to_orion=_is_orion_chat(data))
+                carried = await carried_words.bring(data, transcript, settings=settings, to_orion=_is_orion_chat(data))
             except ValueError as exc:
                 await page.send_json(await _with_biometrics({"error": str(exc), "state": "idle"}, cache=biometrics_cache))
                 continue

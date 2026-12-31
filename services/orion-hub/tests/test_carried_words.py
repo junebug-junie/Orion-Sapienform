@@ -39,7 +39,7 @@ def test_a_thread_is_one_message_with_a_part_per_speaker_and_the_next_turn_still
         saw = model.saw["and now?"]
         at = next(i for i, m in enumerate(saw) if m["content"] == ASK)
         assert saw[at]["role"] == "user" and set(saw[at]) == {"role", "content", "ts"}
-        assert saw[at + 1]["role"] == "system" and f"> {PEAR}" in saw[at + 1]["content"] and "not hers" in saw[at + 1]["content"]
+        assert saw[at + 1]["role"] == "brought" and f"> {PEAR}" in saw[at + 1]["content"] and "not hers" in saw[at + 1]["content"]
         assert saw[at + 2] == {**saw[at + 2], "role": "assistant", "content": "I like pears."}
         assert "carried" not in model.asked["and now?"]["client_meta"]
         model.finish("and now?", "ok")
@@ -51,6 +51,47 @@ def _switched_on(monkeypatch):
     """It ships off."""
     assert type(wh.settings).model_fields["HUB_CARRIED_WORDS_ENABLED"].default is False
     monkeypatch.setattr(wh.settings, "HUB_CARRIED_WORDS_ENABLED", True, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _governor(monkeypatch):
+    """What the running governor's /health says. No test asks the real one."""
+    health = {"carried_words": True}
+
+    class _Client:
+        def __init__(self, **_kw): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_exc): return None
+        async def get(self, url):
+            assert url.endswith(":7156/health")
+            if health.get("down"):
+                raise OSError("connection refused")
+            return SimpleNamespace(status_code=health.get("status", 200), json=lambda: health)
+
+    monkeypatch.setattr(wh.carried_words, "httpx", SimpleNamespace(AsyncClient=_Client))
+    return health
+
+
+@pytest.mark.parametrize("says", [{"carried_words": None}, {"carried_words": "yes"}, {"down": True}, {"status": 503}])
+def test_no_button_and_no_message_while_the_governor_cannot_tell_her_line_apart(hub, _governor, says):  # noqa: F811
+    _governor.update(says)
+
+    async def scenario(page, model):
+        page.send(_msg(ASK, carried=PAGE))
+        await _until(lambda: page.closed() == [ASK])
+        assert page.frames[0]["carried_words"] is False
+        assert model.started == [] and [f for f in page.frames if "older than Hub" in str(f.get("error"))]
+        page.send(_msg("plain"))                           # an ordinary message does not wait for that
+        await _until(lambda: model.started == ["plain"])
+        model.finish("plain", "ok")
+    hub(scenario)
+
+
+def test_with_the_switch_off_the_governor_is_not_asked(_governor, monkeypatch):
+    monkeypatch.setattr(wh.carried_words, "governor_reads_them", AsyncMock(side_effect=AssertionError("asked")))
+    off = SimpleNamespace(HUB_CARRIED_WORDS_ENABLED=False)
+    assert asyncio.run(wh.carried_words.can_bring(off)) is False
+    assert asyncio.run(wh.carried_words.bring({}, ASK, settings=off, to_orion=True)) == {}
 
 
 @pytest.mark.parametrize("change, says", [
@@ -196,9 +237,11 @@ def test_a_saved_message_comes_back_with_its_parts_beside_it():
     assert [carried_of(m) is not None for m in history] == [True, False, False, False] and history[0]["content"] == ASK
     build = _SCRIPTS["scripts.cortex_request_builder"].build_continuity_messages
     assert [m["role"] for m in build(history=history, latest_user_prompt="", keep_timestamps=True)] == [
-        "user", "system", "assistant", "user", "assistant"]
-    # The older chat path takes role and content alone, and no system line in the middle.
-    assert [m["role"] for m in build(history=history, latest_user_prompt="")] == ["user", "assistant", "user", "assistant"]
+        "user", "brought", "assistant", "user", "assistant"]
+    # The older chat path takes role and content alone, and no other line in the middle. The reply says what is missing.
+    older = build(history=history, latest_user_prompt="")
+    assert [m["role"] for m in older] == ["user", "assistant", "user", "assistant"] and all(set(m) == {"role", "content"} for m in older)
+    assert older[1]["content"].startswith("(Juniper brought other people's words") and older[3]["content"] == "hey"
     other = _SCRIPTS["scripts.chat_history_rehydrate"].blend_other_chats(
         [], [{**rows[0], "session_id": "22222222-2222-4222-8222-222222222222"}], session_id="s", max_turns=5)
     [_hers, theirs, _reply] = build(history=other, latest_user_prompt="", keep_timestamps=True)
@@ -223,14 +266,14 @@ def test_a_later_turn_never_reads_the_parts_as_the_house_or_without_her_message(
                {"role": "assistant", "content": "I like pears.", "ts": "2026-12-31T09:01:00+00:00"}]
     build = _SCRIPTS["scripts.cortex_request_builder"].build_continuity_messages
     whole = build(history=history, latest_user_prompt="", keep_timestamps=True)
-    assert [m["role"] for m in whole] == ["user", "system", "assistant"]
+    assert [m["role"] for m in whole] == ["user", "brought", "assistant"]
     text = "\n".join(format_recent_turns([TurnWindowMessageV1(role=m["role"], content=m["content"]) for m in whole]))
     assert "Other people's words, brought by Juniper" in text and "System" not in text
     # A cut takes the parts with her message, and they do not push a message out.
     assert [m.role for m in build_turn_window(whole, max_turns=1)] == ["assistant"]
-    assert [m.role for m in build_turn_window(whole, max_turns=2)] == ["user", "system", "assistant"]
+    assert [m.role for m in build_turn_window(whole, max_turns=2)] == ["user", "brought", "assistant"]
     cut = build(history=history * 2, latest_user_prompt="", turns=1, keep_timestamps=True)
-    assert [m["role"] for m in cut] == ["user", "system", "assistant"]
+    assert [m["role"] for m in cut] == ["user", "brought", "assistant"]
 
 
 def test_the_stance_reads_enough_of_a_brought_thread_and_is_told_where_it_is_cut():
@@ -239,7 +282,7 @@ def test_the_stance_reads_enough_of_a_brought_thread_and_is_told_where_it_is_cut
     from orion.schemas.pre_turn_appraisal import TurnWindowMessageV1
 
     long = carried_block(carried_from_page({"parts": [{"platform": "reddit", "handle": "a", "words": "own", "text": "pear " * 900}]}, own_words=ASK))
-    turns = [TurnWindowMessageV1(role="system", content=long), TurnWindowMessageV1(role="assistant", content="x" * 900)]
+    turns = [TurnWindowMessageV1(role="brought", content=long), TurnWindowMessageV1(role="assistant", content="x" * 900)]
     stance = format_recent_turns(turns, max_content_chars=400)
     assert 2000 < len(stance[1]) < 2200 and f"(cut here: {len(long) - 2000} more characters" in stance[1]
     assert len(stance[2]) < 500 and long in format_recent_turns(turns)[1]
@@ -336,7 +379,7 @@ def test_all_earlier_threads_together_have_a_limit_and_the_newest_is_shown_most_
 
     build = _SCRIPTS["scripts.cortex_request_builder"].build_continuity_messages
     turns = turn_orchestrator.recent_turns_before("now", build(history=[said(i) for i in range(12)], latest_user_prompt="now", turns=12, keep_timestamps=True))
-    threads = [t.content for t in turns if t.role == "system"]
+    threads = [t.content for t in turns if t.role == "brought"]
     assert len(threads) == 12
     words = [len(t.partition("\n")[2]) for t in threads]
     assert sum(words) < CARRIED_WINDOW_MAX_CHARS + 12 * 60 and min(words[-2:]) > 5900

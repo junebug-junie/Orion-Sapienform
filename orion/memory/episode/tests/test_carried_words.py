@@ -301,6 +301,8 @@ def test_a_brought_memory_does_not_read_as_if_it_could_be_hers(who):
     texts = [lm.record_from_row(lm.KIND_EPISODE, row).text, sources_from_rows([row], [])[0].label, origin.sources_from_rows([], [row], [])[0].label,
              render_memory(VoicedMemory("someone_said", "chat", "Pears rot.", said_by=who))]
     assert all("not Juniper" in t and "know" not in t for t in texts), texts
+    # The sentence can name somebody over a summary. Every reader says that the words are not certain to be theirs.
+    assert all(("exact words, is not certain" in t) is (who == "unknown:brought") for t in texts), texts
     assert "do not know that it was Juniper" in lm.record_from_row(lm.KIND_EPISODE, {**row, "said_by": "unknown"}).text
     for sql in (lm.EPISODE_SQL, lm.EPISODE_ENDED_SQL, lm.EPISODE_VALID_AT_SQL, lm.EPISODE_VALID_DURING_SQL):
         assert "to_jsonb(m)->>'said_by' AS said_by" in sql

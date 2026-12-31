@@ -54,7 +54,7 @@ def test_recent_turns_rejects_more_than_the_cap() -> None:
 def test_words_she_brought_take_no_message_out_of_the_cap() -> None:
     from orion.schemas.carried import CARRIED_INTRO
 
-    pair = [TurnWindowMessageV1(role="user", content="look"), TurnWindowMessageV1(role="system", content=CARRIED_INTRO)]
+    pair = [TurnWindowMessageV1(role="user", content="look"), TurnWindowMessageV1(role="brought", content=CARRIED_INTRO)]
     assert len(_build_request(recent_turns=pair * HARNESS_RECENT_TURNS_MAX).recent_turns) == 24
     with pytest.raises(ValidationError):
         _build_request(recent_turns=pair * HARNESS_RECENT_TURNS_MAX + pair[:1])

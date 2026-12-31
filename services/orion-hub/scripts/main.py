@@ -945,7 +945,14 @@ async def startup_event():
             # World-pulse Stage 1 concept-read. Same lifecycle and the same
             # real unified-turn pipeline as curiosity above, isolated Wallet A
             # Redis keys. Default enabled=False — deploy is opt-in.
+            mind_list = None
+            if settings.WAY_ROUND_SEATS_ENABLED:
+                from scripts.way_round_lists import reading_list
+
+                mind_list = reading_list(lambda: getattr(app.state, "memory_pg_pool", None),
+                                         lambda: getattr(curiosity_investigation, "_reader", None))
             world_pulse_read_pipeline = WorldPulseReadPipeline(
+                mind_list=mind_list,
                 durable_url=settings.HUB_READING_DURABLE_URL,
                 enabled=settings.HUB_WORLD_PULSE_READ_ENABLED,
                 tick_interval_sec=settings.HUB_WORLD_PULSE_READ_TICK_SEC,
@@ -1090,6 +1097,7 @@ async def startup_event():
             await daydream_pictures_introspect_listener.start(bus)
 
             world_pulse_read_stage2 = WorldPulseReadStage2Pipeline(
+                mind_list=mind_list,
                 resonance={"graph_url": settings.FALKORDB_URI, "lane": settings.HUB_READING_RESONANCE_LANE,
                            "max_tokens": settings.HUB_READING_RESONANCE_MAX_TOKENS}
                     if settings.HUB_READING_RESONANCE_ENABLED else None,

@@ -982,6 +982,11 @@ class Settings(BaseSettings):
         default=True, alias="HUB_WORLD_PULSE_READ_CHOICE_ENABLED"
     )
 
+    # The way round, part 6b (docs/superpowers/plans/2026-12-31-way-round-build.md): a reading is told Orion's live beliefs and wants, and
+    # a chat turn of Juniper's the held wants that a stored link ties to its session (scripts/way_round_lists.py). false: both prompts
+    # are the ones without it, and nothing is read for it.
+    WAY_ROUND_SEATS_ENABLED: bool = Field(default=False, alias="WAY_ROUND_SEATS_ENABLED")
+
     # --- Orion's own graph ------------------------------------------------
     # `orion_worldview` is Orion's alone: it reads AND writes there, nothing in
     # it needs approval, and Hub only ever reads it back (every Hub query goes

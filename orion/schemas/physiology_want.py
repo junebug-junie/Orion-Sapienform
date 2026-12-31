@@ -200,7 +200,7 @@ class WantDecisionV1(BaseModel):
     intensity: Optional[float] = None
     value_rank: Optional[float] = None
     graded: Optional[bool] = None
-    # graded | ungraded (outcome_value 1) | no_history (rank = intensity: nothing to rank against);
+    # graded | ungraded (outcome_value 1) | no_history or short_history (rank = intensity: no past acts, or under 10, to rank against);
     # an event want: event:graded | event:ungraded (ranked against past event wants) | event_cold:<basis>
     # (fewer than 10 past event wants: ranked as above)
     value_basis: Optional[str] = None

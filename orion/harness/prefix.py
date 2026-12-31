@@ -577,7 +577,7 @@ def compile_harness_prefix(
         # plus where this turn writes its own. Omitted on non-chat turns.
         parts.append(working_notes_block)
     if map_reminder_block:
-        # Pre-resolved title-only 'On your map:' lines (<=2 lines, never bodies) from runner.py.
+        # Pre-resolved by runner.py: title-only 'On your map:' lines (<=2, never bodies), or the weekly sitting's one line of counts.
         parts.append(map_reminder_block)
 
     if user_message.strip():

@@ -54,7 +54,7 @@ def test_rivals_follow_the_sittings(monkeypatch, caplog, positions_open):
     before: dict = {}
 
     async def empty(*_a, **_k):
-        return "", []
+        return [], "", "0 of 0"
 
     async def holding(_bus):
         return ""
@@ -216,7 +216,7 @@ def test_rivals_follow_the_sittings(monkeypatch, caplog, positions_open):
                 now = datetime.now(timezone.utc)
                 for i in range(30):
                     await pool.execute("INSERT INTO episode_memory VALUES ($1, $2, $2, $3, 'active')", f"m{i}",
-                                       now - timedelta(days=3 * i), f"memory {i} of the river word{i}")
+                                       now - timedelta(days=3 * i), f"memory of the river, bend {chr(97 + i // 26)}{chr(97 + i % 26)}")
                 await pool.execute("INSERT INTO episode_memory VALUES ('hand', now(), now(), 'memory of the hand', 'retired')")
                 await pool.execute("INSERT INTO orion_day_letter VALUES ('2026-01-05', 'LETTERWORD', '{}')")
                 await pool.execute("INSERT INTO temporal_self_event VALUES ('ev1', 'arousal_transition', now(), 'up', "

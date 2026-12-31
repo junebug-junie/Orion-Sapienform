@@ -27,13 +27,13 @@ def test_webhook_rejects_invalid_hmac_when_secret_configured() -> None:
     payload = {"room_id": "orion-social", "message_id": "m-1", "sender_id": "peer-1", "text": "hello"}
     raw_payload = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     expected = {"status": "ok"}
-    original = main.service.process_callsyne_message
+    original = main.service.accept
     original_token = main.settings.callsyne_webhook_token
     original_secret = main.settings.callsyne_webhook_hmac_secret
     try:
         main.settings.callsyne_webhook_token = "token-abc"
         main.settings.callsyne_webhook_hmac_secret = "hmac-secret-xyz"
-        main.service.process_callsyne_message = _fake_process(expected)
+        main.service.accept = _fake_process(expected)
         client = TestClient(main.app)
         response = client.post(
             "/webhooks/callsyne/room-message",
@@ -47,7 +47,7 @@ def test_webhook_rejects_invalid_hmac_when_secret_configured() -> None:
         assert response.status_code == 401
         assert response.json()["detail"] == "invalid_callsyne_webhook_signature"
     finally:
-        main.service.process_callsyne_message = original
+        main.service.accept = original
         main.settings.callsyne_webhook_token = original_token
         main.settings.callsyne_webhook_hmac_secret = original_secret
 
@@ -56,13 +56,13 @@ def test_webhook_accepts_valid_hmac_when_secret_configured() -> None:
     payload = {"room_id": "orion-social", "message_id": "m-2", "sender_id": "peer-2", "text": "hello"}
     raw_payload = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     expected = {"status": "ok"}
-    original = main.service.process_callsyne_message
+    original = main.service.accept
     original_token = main.settings.callsyne_webhook_token
     original_secret = main.settings.callsyne_webhook_hmac_secret
     try:
         main.settings.callsyne_webhook_token = "token-abc"
         main.settings.callsyne_webhook_hmac_secret = "hmac-secret-xyz"
-        main.service.process_callsyne_message = _fake_process(expected)
+        main.service.accept = _fake_process(expected)
         client = TestClient(main.app)
         response = client.post(
             "/webhooks/callsyne/room-message",
@@ -79,7 +79,7 @@ def test_webhook_accepts_valid_hmac_when_secret_configured() -> None:
         assert response.status_code == 200
         assert response.json() == expected
     finally:
-        main.service.process_callsyne_message = original
+        main.service.accept = original
         main.settings.callsyne_webhook_token = original_token
         main.settings.callsyne_webhook_hmac_secret = original_secret
 

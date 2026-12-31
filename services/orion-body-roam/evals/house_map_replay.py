@@ -82,7 +82,8 @@ def left_out(roams):
     """Looks that name no place are never scored: nobody can say where they were. This counts them, so that the gate's
     population is seen to shrink. An export without the map's columns cannot say why, and that is said."""
     why = lambda d: ("reason not exported" if not {"place_refused", "embedding_model"} <= d.keys() else
-                     "refused" if d["place_refused"] else "forgotten" if d["embedding_model"] else "not read")
+                     "refused" if d["place_refused"] else "forgotten" if d["embedding_model"] else
+                     "blurred" if any("blurred" in (o.get("summary") or "") for o in d.get("options") or []) else "not read")
     return Counter(why(d) for looks in roams.values() for d in looks if not d["place_id"])
 
 

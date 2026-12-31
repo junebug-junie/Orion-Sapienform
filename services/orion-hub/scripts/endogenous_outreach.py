@@ -3089,7 +3089,7 @@ class EndogenousOutreach:
         if facts is None or episode_key(facts.episode_since) != episode:
             return held("no_grounding", episode)
         record_text = render_record(facts, now, self._strain_tz)
-        prompt = build_strain_report_prompt(facts, record_text, now, self._strain_tz)
+        prompt = build_strain_report_prompt(facts, record_text, now, self._strain_tz, by_hand=force)
         grounding = {"strain_report": facts.as_dict(), "strain_arc_status": arc_status}
         logger.info(
             "strain_report_composing episode=%s arc=%s causes_now=%s",

@@ -448,6 +448,26 @@ async def test_hub_killed_between_the_start_and_its_record_finds_the_run_again(n
     assert row["run_id"] == n.sent_runs[0] and len(n.sent_runs) == 1 and len(n.notify.got) == 1 and (row["started_at"] is not None) is known
 
 
+async def test_a_run_found_again_after_it_failed_is_one_email_also_when_the_run_is_read_slowly(n, monkeypatch):
+    async def dies(*a, **kw):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(n.gate.run_now, "_started", dies)
+    await n.wants(settle=False)
+    await asyncio.gather(*list(n.gate._background), return_exceptions=True)
+    await n.finishes(n.sent_runs[0], status="failed", error="x", listen=False)
+    read = n.durable.get_run
+
+    async def slow(run_id):
+        await asyncio.sleep(0.3)
+        return await read(run_id)
+
+    n.durable.get_run = slow
+    n.new()
+    await n.sweeps()
+    assert await n.states() == {"starting": "already_told", "did_not_work": "sent"} and _titles(n) == ["Orion (did not work)"]
+
+
 async def test_an_error_before_the_hand_over_is_a_wait_and_not_a_loss(n, monkeypatch):
     real = n.loop._run_brief
 

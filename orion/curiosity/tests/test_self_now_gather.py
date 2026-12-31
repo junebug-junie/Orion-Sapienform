@@ -290,6 +290,7 @@ def test_a_letter_correction_says_who_agreed(agreed, who) -> None:
 
 def test_newest_material_is_letters_wants_and_chats_only() -> None:
     assert [name for name, _ in g.NEWEST_MATERIAL_SQL] == ["letters", "wants", "chats"]
+    assert g.words_are_junipers_sql() in dict(g.NEWEST_MATERIAL_SQL)["chats"]     # a stranger's turn is no chat with her
 
     async def fetch(sql, *_a):
         if "orion_want_event" in sql:

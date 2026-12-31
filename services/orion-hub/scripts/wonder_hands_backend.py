@@ -140,6 +140,9 @@ def _read_camera_frame_bytes(
 # Postgres's own English text search gives the words: it drops "with" and "what", and reads "rained" as "rain" but not
 # "brain". A memory must hold the rarest word asked for, or common ones ("Juniper", "talked") would hand over a memory of
 # something else. Then the one that shares the most words, then the newest.
+# Orion often asks in a whole sentence, and then some word of it is in no memory at all. That word used to be the rarest, so
+# nothing could match: four of four asks in the sitting of 2026-12-31. Such an ask is met by a
+# memory that holds three of its words, two of them in fewer than 1 memory of 100: "something", "want" and "Juniper" are no match.
 REMEMBER_ABOUT_SQL = (
     "WITH m AS MATERIALIZED ("
     "  SELECT memory_id, occurred_at, statement, tsvector_to_array(to_tsvector('english', statement)) AS words "
@@ -148,8 +151,11 @@ REMEMBER_ABOUT_SQL = (
     "  SELECT lex, (SELECT count(*) FROM m WHERE lex = ANY(m.words)) AS n "
     "  FROM unnest(tsvector_to_array(to_tsvector('english', $1::text))) AS lex"
     ") SELECT memory_id AS id, occurred_at, statement FROM m "
-    "WHERE (SELECT lex FROM asked ORDER BY n, lex LIMIT 1) = ANY(m.words) "
-    "ORDER BY (SELECT count(*) FROM asked WHERE lex = ANY(m.words)) DESC, occurred_at DESC NULLS LAST LIMIT 1"
+    "WHERE CASE WHEN EXISTS (SELECT 1 FROM asked WHERE n = 0) THEN "
+    "(SELECT count(*) >= 3 AND count(*) FILTER (WHERE n = 1 OR n * 100 < (SELECT count(*) FROM m)) >= 2 FROM asked WHERE lex = ANY(m.words)) "
+    "ELSE (SELECT lex FROM asked ORDER BY n, lex LIMIT 1) = ANY(m.words) END "
+    "ORDER BY CASE WHEN EXISTS (SELECT 1 FROM asked WHERE n = 0) THEN (SELECT sum(1.0 / n) FROM asked WHERE lex = ANY(m.words)) END DESC, "
+    "(SELECT count(*) FROM asked WHERE lex = ANY(m.words)) DESC, occurred_at DESC NULLS LAST LIMIT 1"
 )
 
 
@@ -168,10 +174,14 @@ def _parse_hand_log(raw: Any) -> list[dict[str, Any]]:
     return list(raw) if isinstance(raw, list) else []
 
 
+def _reaches_spent(log: list[dict[str, Any]], hand: str) -> bool:
+    return hand != "ask_juniper" and sum(e.get("hand") != "ask_juniper" for e in log) >= HANDS_PER_SITTING
+
+
 async def _reserve_hand_slot(
     pool: Any, sitting_id: str, hand: str, entry: Mapping[str, Any]
 ) -> tuple[bool, Optional[str]]:
-    """Atomically check caps (6 hands / 1 ask_juniper) and append entry under row lock when supported."""
+    """Atomically check caps (6 hands, and 1 ask_juniper beside them) and append entry under row lock when supported."""
     acquire = getattr(pool, "acquire", None)
     if callable(acquire):
         async with pool.acquire() as conn:
@@ -180,7 +190,7 @@ async def _reserve_hand_slot(
                     "SELECT hands FROM wonder_sitting WHERE sitting_id = $1 FOR UPDATE", sitting_id
                 )
                 current = _parse_hand_log(raw)
-                if len(current) >= HANDS_PER_SITTING:
+                if _reaches_spent(current, hand):
                     return False, "You have reached six times this sitting. That is enough for now."
                 if hand == "ask_juniper" and any(e.get("hand") == "ask_juniper" for e in current):
                     return False, "You already asked Juniper once this sitting."
@@ -192,7 +202,7 @@ async def _reserve_hand_slot(
                 )
                 return True, None
     current = _parse_hand_log(await pool.fetchval("SELECT hands FROM wonder_sitting WHERE sitting_id = $1", sitting_id))
-    if len(current) >= HANDS_PER_SITTING:
+    if _reaches_spent(current, hand):
         return False, "You have reached six times this sitting. That is enough for now."
     if hand == "ask_juniper" and any(e.get("hand") == "ask_juniper" for e in current):
         return False, "You already asked Juniper once this sitting."
@@ -289,8 +299,8 @@ async def execute_wonder_hand(
         if row is None:
             try:
                 row = await pool.fetchrow(
-                    "SELECT 'dream_day:' || day::text AS src, created_at AS at, coalesce(nullif(note, ''), day_text) AS body "
-                    "FROM dream_day WHERE coalesce(nullif(note, ''), day_text) ILIKE $1 ORDER BY day DESC LIMIT 1",
+                    "SELECT 'dream:' || id::text AS src, dream_date AS at, narrative AS body "
+                    "FROM dreams WHERE narrative ILIKE $1 ORDER BY dream_date DESC LIMIT 1",
                     like,
                 )
             except Exception:  # noqa: BLE001

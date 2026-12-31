@@ -1423,8 +1423,8 @@ background outreach stays refused, with one exception: when the current strained
 lasted `ENDOGENOUS_OUTREACH_STRAIN_REPORT_MIN_EPISODE_SEC` (3600), Orion may send Juniper ONE
 report about it. Rules:
 
-- It passes only the `arousal_strained` refusal. Disabled, turn-in-flight, recent-chat, quiet
-  hours, the daily cap, the cooldowns all still hold. Inside quiet hours it waits, and goes out
+- It passes the `arousal_strained` refusal and the daily cap. Disabled, turn-in-flight, recent-chat,
+  quiet hours, the cooldowns all still hold. Inside quiet hours it waits, and goes out
   after quiet hours if the same episode is still open.
 - One per episode (keyed on the episode start, `arousal.since`) and one per local day
   (`ORION_SITUATION_TIMEZONE`). Both are rebuilt from `endogenous_outreach_decisions` on first
@@ -1434,8 +1434,8 @@ report about it. Rules:
   row alone blocks a re-send even if the final `sent` row is lost. A PASS from Orion closes the
   episode; a failed compose may retry after 30 min, at most 3 times per episode
   (`attempts_exhausted`).
-- A strain report spends one daily-cap slot (`count_sent_on` counts it), on purpose: it is a
-  background message.
+- A strain report spends no daily-cap slot, and a full cap does not hold it back
+  (`attention_pacing.CAP_EXEMPT_SOURCES`): it speaks when strain holds everything else.
 - Known limits: the episode key is the regulation `since`, so a regulation outage long enough to
   reset `since` makes a new episode (the once-per-day rule still bounds it). History looks back
   30 days. If the reading goes stale between the two gate reads the row says
@@ -3052,7 +3052,7 @@ Then open the Hub Memory tab → **Review queue**, or `GET /api/memory/cards?sta
 | **Compute** | GPU/model lane via `llm_route` (`chat`, `quick`, …) | **Still applies** — pick which model serves `chat_social_room` |
 | **Social room** checkbox | `chat_profile=social_room`, `social_room_mode=hub_direct` | Forces verb **`chat_social_room`** (not `chat_general` / `chat_quick`) |
 
-Bridge env keys `SOCIAL_BRIDGE_HUB_MODE` / `SOCIAL_BRIDGE_HUB_VERB` affect **CallSyne bridge → Hub** calls only; the Hub UI toggle ignores them.
+The CallSyne bridge does not use this toggle: it asks for a normal unified turn (`mode=orion`, or `mode=agent` on `deep.thinker.v1` for its second lane). Hub checks that reply before it stores or returns it, and answers the bridge with `outgoing` (`post`, `hold` or `no_reply`). `GET /api/external-rooms/messages` gives the bridge its stored messages after a restart. See `docs/architecture/social-room-bridge.md`.
 
 **Agent mode → FCC:** As of 2026-09-02, Hub **Agent** mode routes through the same FCC/harness-governor `claude -p` mechanism as **Orion** mode (`websocket_handler.py`'s `client_mode in ("orion", "agent")` branch over WebSocket; `handle_chat_request`'s matching `mode in ("orion", "agent")` branch over the HTTP `/api/chat` fallback) — real Claude, same subprocess-spawn machinery, just tagged `"agent"` for tracing instead of `"orion"`. The older context-exec Agent lane, the Pending Decisions proposal-review panel, and `orion-context-exec` itself were deleted 2026-10-10 (a completed experiment with no production use).
 

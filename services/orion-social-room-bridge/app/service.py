@@ -5,10 +5,9 @@ import time
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
-from uuid import uuid4
+from typing import Any, Dict, Mapping, Optional, get_args
+from uuid import UUID, uuid4
 
-import httpx
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.schemas.social_autonomy import SocialTurnPolicyDecisionV1
@@ -16,25 +15,30 @@ from orion.schemas.social_bridge import (
     CallSyneRoomMessageV1,
     ExternalRoomMessageV1,
     ExternalRoomParticipantV1,
-    ExternalRoomPostRequestV1,
     ExternalRoomPostResultV1,
     ExternalRoomTurnSkippedV1,
+    ParticipantKind,
 )
-from orion.schemas.social_gif import (
-    SocialGifInterpretationV1,
-    SocialGifObservedSignalV1,
-    SocialGifPolicyDecisionV1,
-    SocialGifProxyContextV1,
-    SocialGifUsageStateV1,
-)
+from orion.schemas.social_gif import SocialGifPolicyDecisionV1, SocialGifUsageStateV1
 
+from .answering import Answerer
 from .clients import CallSyneClient, HubClient, SocialMemoryClient
 from .gif_proxy import build_social_gif_proxy_context, extract_social_gif_observed_signal, interpret_social_gif_proxy
-from .gif_policy import evaluate_social_gif_policy, reconcile_gif_policy_with_reply_text, update_live_gif_usage_state
+from .gif_policy import evaluate_social_gif_policy, update_live_gif_usage_state
+from .ledger import Ledger, Taken
 from .policy import PolicyContext, SocialTurnPolicyEvaluator
 from .settings import Settings
 
 logger = logging.getLogger("orion-social-room-bridge")
+
+
+def _writable(value: Any) -> Any:
+    """JSON may hold half of a character pair. No row with one in it can be stored, so it becomes a question mark."""
+    if isinstance(value, str):
+        return value.encode("utf-8", "replace").decode("utf-8")
+    if isinstance(value, dict):
+        return {_writable(k): _writable(v) for k, v in value.items()}
+    return [_writable(v) for v in value] if isinstance(value, list) else value
 
 
 @dataclass
@@ -77,7 +81,7 @@ class SocialRoomBridgeService:
         )
         self.bus = bus
         self._clock = clock or time.time
-        self._seen: dict[str, float] = {}
+        self.ledger = Ledger(keep_sec=float(settings.social_bridge_ledger_hours) * 3600.0)
         self._room_state: dict[str, RoomState] = {}
         self._poll_task: asyncio.Task | None = None
         self._poll_last_seen_message_id: int | None = (
@@ -86,6 +90,10 @@ class SocialRoomBridgeService:
             else None
         )
         self.policy = SocialTurnPolicyEvaluator(settings=settings)
+        self.answers = Answerer(self)
+
+    def now(self) -> float:
+        return float(self._clock())
 
     def _polling_path_is_post_only(self) -> bool:
         poll_path = (self.settings.social_bridge_callsyne_poll_path or "").strip().split("?", 1)[0].rstrip("/")
@@ -106,6 +114,8 @@ class SocialRoomBridgeService:
                 enforce_catalog=self.settings.orion_bus_enforce_catalog,
             )
             await self.bus.connect()
+        if self.settings.social_bridge_enabled:
+            self.answers.start()
         if self.settings.social_bridge_callsyne_poll_enabled and self._poll_task is None:
             if self._polling_path_is_post_only():
                 self._log_polling_path_blocked()
@@ -120,11 +130,13 @@ class SocialRoomBridgeService:
             except asyncio.CancelledError:
                 pass
             self._poll_task = None
+        await self.answers.stop()
         if self.bus is not None:
             await self.bus.close()
             self.bus = None
 
     def normalize_callsyne_message(self, payload: Dict[str, Any]) -> CallSyneRoomMessageV1:
+        payload = _writable(payload)
         room = payload.get("room") if isinstance(payload.get("room"), dict) else {}
         message_obj = payload.get("message") if isinstance(payload.get("message"), dict) else {}
         sender = payload.get("sender") if isinstance(payload.get("sender"), dict) else {}
@@ -191,8 +203,11 @@ class SocialRoomBridgeService:
             or message_obj.get("sender_kind")
             or message_obj.get("senderKind")
             or message_obj.get("SenderKind")
-            or "peer_ai"
         )
+        # Not said, or a word we do not know: nobody is taken for an AI or a person on a guess.
+        sender_kind = str(sender_kind or "").strip().lower()
+        if sender_kind not in get_args(ParticipantKind):
+            sender_kind = "unknown"
         text = str(
             payload.get("text")
             or payload.get("content")
@@ -264,7 +279,7 @@ class SocialRoomBridgeService:
             message_id=message_id,
             sender_id=sender_id,
             sender_name=str(sender_name).strip() or None if sender_name is not None else None,
-            sender_kind=str(sender_kind).strip() or "peer_ai",
+            sender_kind=sender_kind,
             text=text,
             created_at=str(created_at),
             reply_to_message_id=str(reply_to_message_id).strip() or None if reply_to_message_id is not None else None,
@@ -279,8 +294,21 @@ class SocialRoomBridgeService:
         )
         return normalized
 
-    async def process_callsyne_message(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+    async def accept(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Record a message and decide whether Orion owes it an answer. Never waits for a turn (``answering.py`` does those).
+
+        A message id counts once. The second delivery writes no row: a skip row would make a restart forget the owed one."""
         message = self.normalize_callsyne_message(payload)
+        if message.message_id and not self.ledger.first_sight(message, now=self.now()):
+            logger.info("room_inbound_duplicate room_id=%s message_id=%s", message.room_id, message.message_id)
+            return {"status": "duplicate", "message_id": message.message_id}
+        try:
+            return await self._take_in(message)
+        except BaseException:
+            self.ledger.forget(message)     # not taken in: a resend must count as new
+            raise
+
+    async def _take_in(self, message: CallSyneRoomMessageV1) -> Dict[str, Any]:
         logger.info(
             "room_inbound_received platform=%s room_id=%s message_id=%s sender_id=%s sender_kind=%s",
             message.platform,
@@ -290,7 +318,7 @@ class SocialRoomBridgeService:
             message.sender_kind,
         )
         await self._publish(self.settings.room_participant_channel, "external.room.participant.v1", self._participant(message))
-        await self._publish(self.settings.room_intake_channel, "external.room.message.v1", self._intake_event(message))
+        await self.answers.write_row(self.settings.room_intake_channel, "external.room.message.v1", self._intake_event(message))
 
         social_memory = await self._load_social_memory(message)
         decision = self._policy_decision(message, social_memory=social_memory)
@@ -421,206 +449,31 @@ class SocialRoomBridgeService:
                 message.message_id,
                 skip_reason,
             )
-            await self._publish(
-                self.settings.room_skipped_channel,
-                "external.room.turn.skipped.v1",
-                self._skip_event(message, skip_reason, decision=decision),
-            )
+            await self.answers.write_row(self.settings.room_skipped_channel, "external.room.turn.skipped.v1",
+                                         self._skip_event(message, skip_reason, decision=decision))
+            if self._belongs_in_ledger(message):
+                self.ledger.add_inbound(message, now=self.now(), owed=False)
             return {"status": "skipped", "reason": skip_reason, "message_id": message.message_id}
 
-        dedupe_key = self._dedupe_key(message)
-        self._mark_seen(dedupe_key)
+        self.ledger.add_inbound(message, now=self.now(), owed=True, extras={
+            "decision": decision, "gif_policy": gif_policy, "gif_observed_signal": gif_observed_signal,
+            "gif_interpretation": gif_interpretation})
+        return {"status": "accepted", "message_id": message.message_id}
 
-        session_id = self._session_id(message)
-        hub_payload = self._hub_payload(
-            message,
-            decision=decision,
-            gif_policy=gif_policy,
-            gif_observed_signal=gif_observed_signal,
-            gif_proxy_context=gif_proxy_context,
-            gif_interpretation=gif_interpretation,
-        )
-        if social_memory:
-            hub_payload.update(
-                {
-                    "social_peer_continuity": social_memory.get("participant"),
-                    "social_room_continuity": social_memory.get("room"),
-                    "social_stance_snapshot": social_memory.get("stance"),
-                    "social_peer_style_hint": social_memory.get("peer_style"),
-                    "social_room_ritual_summary": social_memory.get("room_ritual"),
-                    "social_context_window": social_memory.get("context_window"),
-                    "social_context_selection_decision": social_memory.get("context_selection_decision"),
-                    "social_context_candidates": social_memory.get("context_candidates"),
-                    "social_thread_routing": decision.thread_routing.model_dump(mode="json") if decision.thread_routing else None,
-                    "social_handoff_signal": decision.handoff_signal.model_dump(mode="json") if decision.handoff_signal else None,
-                    "social_repair_signal": decision.repair_signal.model_dump(mode="json") if decision.repair_signal else None,
-                    "social_repair_decision": decision.repair_decision.model_dump(mode="json") if decision.repair_decision else None,
-                    "social_epistemic_signal": decision.epistemic_signal.model_dump(mode="json") if decision.epistemic_signal else None,
-                    "social_epistemic_decision": decision.epistemic_decision.model_dump(mode="json") if decision.epistemic_decision else None,
-                }
-            )
-        logger.info(
-            "room_orion_invocation_sent room_id=%s message_id=%s session_id=%s chat_profile=social_room",
-            message.room_id,
-            message.message_id,
-            session_id,
-        )
-        try:
-            hub_result = await self.hub_client.chat(payload=hub_payload, session_id=session_id)
-        except Exception as exc:
-            # Allow webhook retries to re-attempt this message when upstream chat times out/fails.
-            self._seen.pop(dedupe_key, None)
-            correlation_id = str(uuid4())
-            skip_reason = "hub_timeout" if isinstance(exc, httpx.TimeoutException) else "hub_request_failed"
-            logger.warning(
-                "room_hub_chat_failed room_id=%s message_id=%s correlation_id=%s reason=%s error=%s",
-                message.room_id,
-                message.message_id,
-                correlation_id,
-                skip_reason,
-                exc,
-            )
-            await self._publish(
-                self.settings.room_skipped_channel,
-                "external.room.turn.skipped.v1",
-                self._skip_event(message, skip_reason, correlation_id=correlation_id, decision=decision),
-            )
-            if self.settings.social_bridge_return_2xx_on_delivery_failure:
-                return {
-                    "status": "delivery_failed",
-                    "reason": skip_reason,
-                    "message_id": message.message_id,
-                    "correlation_id": correlation_id,
-                    "error": str(exc),
-                }
-            raise
-        reply_text = str(hub_result.get("text") or "").strip()
-        gif_policy = reconcile_gif_policy_with_reply_text(policy=gif_policy, reply_text=reply_text)
-        correlation_id = str(hub_result.get("correlation_id") or uuid4())
-        logger.info(
-            "room_orion_reply_received room_id=%s message_id=%s correlation_id=%s reply_len=%s",
-            message.room_id,
-            message.message_id,
-            correlation_id,
-            len(reply_text),
-        )
+    def _belongs_in_ledger(self, message: CallSyneRoomMessageV1) -> bool:
+        """Orion's own echo is in the ledger as the reply already; a room off the allowlist is none of its threads."""
+        allowed = self.settings.social_bridge_room_allowlist
+        return bool(message.message_id) and not self._is_self_message(message) and (not allowed or message.room_id in allowed)
 
-        if not reply_text:
-            skip_reason = "empty_reply"
-            await self._publish(
-                self.settings.room_skipped_channel,
-                "external.room.turn.skipped.v1",
-                self._skip_event(message, skip_reason, correlation_id=correlation_id, decision=decision),
-            )
-            return {"status": "skipped", "reason": skip_reason, "message_id": message.message_id, "correlation_id": correlation_id}
-
-        if self.settings.social_bridge_dry_run:
-            skip_reason = "dry_run"
-            await self._publish(
-                self.settings.room_skipped_channel,
-                "external.room.turn.skipped.v1",
-                self._skip_event(message, skip_reason, correlation_id=correlation_id, decision=decision),
-            )
-            self._record_outbound(message, gif_policy=gif_policy)
-            return {
-                "status": "skipped",
-                "reason": skip_reason,
-                "message_id": message.message_id,
-                "correlation_id": correlation_id,
-                "reply_text": reply_text,
-                "post_metadata": {},
-                "gif_policy": gif_policy.model_dump(mode="json"),
-                "gif_interpretation": gif_interpretation.model_dump(mode="json") if gif_interpretation else None,
-            }
-
-        post_request = ExternalRoomPostRequestV1(
-            platform=message.platform,
-            room_id=message.room_id,
-            thread_id=message.thread_id,
-            correlation_id=correlation_id,
-            reply_to_message_id=message.message_id,
-            text=reply_text,
-            metadata={
-                "source": self.settings.service_name,
-                "chat_profile": "social_room",
-                "inbound_message_id": message.message_id,
-            } | self._gif_transport_metadata(gif_policy),
-        )
-        if gif_policy.gif_allowed and not self._gif_transport_metadata(gif_policy):
-            logger.info(
-                "social_gif_transport_degraded room_id=%s message_id=%s intent=%s",
-                message.room_id,
-                message.message_id,
-                gif_policy.intent_kind or "none",
-            )
-        try:
-            delivery_raw = await self.callsyne_client.post_message(post_request)
-            posted_message_id = str(delivery_raw.get("message_id") or delivery_raw.get("id") or "").strip()
-            delivery_event = self._delivery_event(
-                message,
-                correlation_id=correlation_id,
-                reply_text=reply_text,
-                posted_message_id=posted_message_id,
-                delivery_raw=delivery_raw,
-                gif_policy=gif_policy,
-            )
-            logger.info(
-                "room_outbound_post_succeeded room_id=%s inbound_message_id=%s outbound_message_id=%s correlation_id=%s",
-                message.room_id,
-                message.message_id,
-                posted_message_id,
-                correlation_id,
-            )
-            await self._publish(
-                self.settings.room_delivery_channel,
-                "external.room.post.result.v1",
-                delivery_event,
-            )
-            self._record_outbound(message, gif_policy=gif_policy)
-            return {
-                "status": "ok",
-                "message_id": message.message_id,
-                "correlation_id": correlation_id,
-                "posted_message_id": posted_message_id,
-                "reply_text": reply_text,
-                "post_metadata": dict(post_request.metadata or {}),
-                "gif_policy": gif_policy.model_dump(mode="json"),
-                "gif_interpretation": gif_interpretation.model_dump(mode="json") if gif_interpretation else None,
-            }
-        except Exception as exc:
-            response_snippet = ""
-            if isinstance(exc, httpx.HTTPStatusError) and exc.response is not None:
-                response_snippet = exc.response.text[:240].replace("\n", " ").strip()
-            logger.warning(
-                "room_outbound_post_failed room_id=%s inbound_message_id=%s correlation_id=%s error=%s response_snippet=%s",
-                message.room_id,
-                message.message_id,
-                correlation_id,
-                exc,
-                response_snippet,
-            )
-            await self._publish(
-                self.settings.room_delivery_channel,
-                "external.room.post.result.v1",
-                self._delivery_event(
-                    message,
-                    correlation_id=correlation_id,
-                    reply_text=reply_text,
-                    posted_message_id="",
-                    delivery_raw={"error": str(exc)},
-                    delivery_ok=False,
-                    delivery_error=str(exc),
-                    gif_policy=gif_policy,
-                ),
-            )
-            if self.settings.social_bridge_return_2xx_on_delivery_failure:
-                return {
-                    "status": "delivery_failed",
-                    "message_id": message.message_id,
-                    "correlation_id": correlation_id,
-                    "error": str(exc),
-                }
-            raise
+    def belongs_in_ledger_row(self, row: Mapping[str, Any]) -> bool:
+        """The same for a stored row. Rows that say what is done with always count."""
+        if row.get("direction") != "inbound":
+            return True
+        allowed = self.settings.social_bridge_room_allowlist
+        name = str(row.get("sender_name") or "").strip().lower()
+        own = row.get("sender_id") in self.settings.social_bridge_self_participant_ids or (
+            bool(name) and name == self.settings.social_bridge_self_name.strip().lower())
+        return not own and (not allowed or row.get("room_id") in allowed)
 
     async def _poll_callsyne_loop(self) -> None:
         logger.info(
@@ -697,7 +550,7 @@ class SocialRoomBridgeService:
                 )
                 seen_max = max(seen_max or message_id_num, message_id_num)
                 continue
-            result = await self.process_callsyne_message(payload)
+            result = await self.accept(payload)
             logger.info(
                 "callsyne_poll_process_result room_id=%s message_id=%s status=%s reason=%s",
                 normalized.room_id,
@@ -778,15 +631,17 @@ class SocialRoomBridgeService:
         cooldown_active = False
         if state.last_outbound_at is not None and self.settings.social_bridge_cooldown_sec > 0:
             cooldown_active = (now - state.last_outbound_at) < float(self.settings.social_bridge_cooldown_sec)
+        # For two AIs. A person is always heard, also in a thread where an AI used the limit up.
         consecutive_limit_hit = (
-            self.settings.social_bridge_max_consecutive_orion_turns > 0
+            message.sender_kind != "human"
+            and self.settings.social_bridge_max_consecutive_orion_turns > 0
             and state.consecutive_orion_turns >= self.settings.social_bridge_max_consecutive_orion_turns
         )
         decision = self.policy.evaluate(
             message=message,
             context=PolicyContext(
                 social_memory=social_memory,
-                is_duplicate=self._is_duplicate(message),
+                is_duplicate=False,     # ``accept`` stops a second delivery before this
                 is_self_message=self._is_self_message(message),
                 addressed=addressed,
                 cooldown_active=cooldown_active,
@@ -846,87 +701,11 @@ class SocialRoomBridgeService:
             return True
         return bool(message.metadata.get("reply_target_is_orion"))
 
-    def _dedupe_key(self, message: CallSyneRoomMessageV1) -> str:
-        return f"{message.platform}:{message.room_id}:{message.message_id}"
-
-    def _prune_seen(self) -> None:
-        now = float(self._clock())
-        ttl = max(int(self.settings.social_bridge_dedupe_ttl_sec), 1)
-        expired = [key for key, expiry in self._seen.items() if expiry <= now]
-        for key in expired:
-            self._seen.pop(key, None)
-        self._seen = {key: expiry for key, expiry in self._seen.items() if expiry > (now - ttl * 2)}
-
-    def _is_duplicate(self, message: CallSyneRoomMessageV1) -> bool:
-        self._prune_seen()
-        return self._dedupe_key(message) in self._seen
-
-    def _mark_seen(self, key: str) -> None:
-        self._prune_seen()
-        self._seen[key] = float(self._clock()) + max(int(self.settings.social_bridge_dedupe_ttl_sec), 1)
-
     def _room_key(self, message: CallSyneRoomMessageV1) -> str:
         return f"{message.platform}:{message.room_id}:{message.thread_id or 'room'}"
 
     def _session_id(self, message: CallSyneRoomMessageV1) -> str:
         return f"{self.settings.social_bridge_session_namespace}:{message.platform}:{message.room_id}:{message.thread_id or 'room'}"
-
-    def _hub_payload(
-        self,
-        message: CallSyneRoomMessageV1,
-        *,
-        decision: SocialTurnPolicyDecisionV1,
-        gif_policy: SocialGifPolicyDecisionV1 | None = None,
-        gif_observed_signal: SocialGifObservedSignalV1 | None = None,
-        gif_proxy_context: SocialGifProxyContextV1 | None = None,
-        gif_interpretation: SocialGifInterpretationV1 | None = None,
-    ) -> Dict[str, Any]:
-        continuity_anchor = f"{message.platform} room {message.room_id} thread {message.thread_id or 'room'}"
-        payload = {
-            "messages": [{"role": "user", "content": message.text}],
-            "mode": self.settings.social_bridge_hub_mode,
-            "chat_profile": "social_room",
-            "user_id": message.sender_id,
-            "use_recall": self.settings.social_bridge_use_recall,
-            "options": {
-                "tool_execution_policy": "none",
-                "action_execution_policy": "none",
-            },
-            "external_room": {
-                "platform": message.platform,
-                "room_id": message.room_id,
-                "thread_id": message.thread_id,
-                "transport_message_id": message.message_id,
-                "reply_to_message_id": message.reply_to_message_id,
-                "reply_to_sender_id": message.reply_to_sender_id,
-                "target_participant_id": message.target_participant_id,
-                "target_participant_name": message.target_participant_name,
-                "mentioned_participant_ids": list(message.mentioned_participant_ids or []),
-                "mentioned_participant_names": list(message.mentioned_participant_names or []),
-            },
-            "external_participant": {
-                "participant_id": message.sender_id,
-                "participant_name": message.sender_name,
-                "participant_kind": message.sender_kind,
-            },
-            "social_turn_policy": decision.model_dump(mode="json"),
-            "social_thread_routing": decision.thread_routing.model_dump(mode="json") if decision.thread_routing else None,
-            "social_handoff_signal": decision.handoff_signal.model_dump(mode="json") if decision.handoff_signal else None,
-            "social_repair_signal": decision.repair_signal.model_dump(mode="json") if decision.repair_signal else None,
-            "social_repair_decision": decision.repair_decision.model_dump(mode="json") if decision.repair_decision else None,
-            "social_epistemic_signal": decision.epistemic_signal.model_dump(mode="json") if decision.epistemic_signal else None,
-            "social_epistemic_decision": decision.epistemic_decision.model_dump(mode="json") if decision.epistemic_decision else None,
-            "social_gif_policy": gif_policy.model_dump(mode="json") if gif_policy else None,
-            "social_gif_intent": gif_policy.selected_intent.model_dump(mode="json") if gif_policy and gif_policy.selected_intent else None,
-            "social_gif_observed_signal": gif_observed_signal.model_dump(mode="json") if gif_observed_signal else None,
-            "social_gif_proxy_context": gif_proxy_context.model_dump(mode="json") if gif_proxy_context else None,
-            "social_gif_interpretation": gif_interpretation.model_dump(mode="json") if gif_interpretation else None,
-            "continuity_anchor": continuity_anchor,
-        }
-        hub_verb = self.settings.social_bridge_hub_verb.strip()
-        if hub_verb:
-            payload["verbs"] = [hub_verb]
-        return payload
 
     def _participant(self, message: CallSyneRoomMessageV1) -> ExternalRoomParticipantV1:
         return ExternalRoomParticipantV1(
@@ -970,11 +749,13 @@ class SocialRoomBridgeService:
         *,
         correlation_id: str | None = None,
         decision: SocialTurnPolicyDecisionV1 | None = None,
+        extra: Optional[Mapping[str, Any]] = None,
     ) -> ExternalRoomTurnSkippedV1:
         base = self._intake_event(message, correlation_id=correlation_id)
         payload = base.model_dump(mode="json")
-        payload.pop("skip_reason", None)
-        metadata = dict(payload.get("metadata") or {})
+        for own in ("skip_reason", "direction", "event_type"):     # the skip row's own, not the message's: "inbound" reads as owed
+            payload.pop(own, None)
+        metadata = {**(payload.get("metadata") or {}), **(extra or {})}
         if decision is not None:
             metadata["policy_decision"] = decision.model_dump(mode="json")
             metadata["policy_reasons"] = list(decision.reasons)
@@ -992,6 +773,7 @@ class SocialRoomBridgeService:
         delivery_ok: bool = True,
         delivery_error: str | None = None,
         gif_policy: SocialGifPolicyDecisionV1 | None = None,
+        about: Mapping[str, Any] | None = None,     # the ids it answers, the lane, how long the turn took
     ) -> ExternalRoomPostResultV1:
         return ExternalRoomPostResultV1(
             correlation_id=correlation_id,
@@ -1010,18 +792,22 @@ class SocialRoomBridgeService:
             raw_payload=delivery_raw,
             metadata={
                 "inbound_message_id": message.message_id,
+                "answers": [message.message_id],
                 "thread_id": message.thread_id,
                 "chat_profile": "social_room",
                 "social_gif_policy": gif_policy.model_dump(mode="json") if gif_policy else None,
-            } | self._gif_transport_metadata(gif_policy),
+            } | self._gif_transport_metadata(gif_policy) | dict(about or {}),
             delivery_ok=delivery_ok,
             delivery_error=delivery_error,
         )
 
-    def _record_outbound(self, message: CallSyneRoomMessageV1, *, gif_policy: SocialGifPolicyDecisionV1 | None = None) -> None:
+    def record_outbound(self, taken: Taken, *, gif_policy: SocialGifPolicyDecisionV1 | None = None) -> None:
+        """The turn limit stops two AIs from answering each other for ever. A person in the turn starts the count again."""
+        message = taken.owed[-1].message
+        from_a_person = any(o.message.sender_kind == "human" for o in taken.owed)
         state = self._room_state.setdefault(self._room_key(message), RoomState())
         state.last_outbound_at = float(self._clock())
-        state.consecutive_orion_turns += 1
+        state.consecutive_orion_turns = 0 if from_a_person else state.consecutive_orion_turns + 1
         state.gif_usage_state = update_live_gif_usage_state(
             usage_state=state.gif_usage_state,
             policy=gif_policy,
@@ -1062,8 +848,18 @@ class SocialRoomBridgeService:
         }
 
     async def _publish(self, channel: str, kind: str, payload: Any) -> None:
+        if self.bus is not None and getattr(self.bus, "enabled", False):
+            await self.bus.publish(channel, self._envelope(kind, payload))
+
+    async def publish_heard(self, channel: str, kind: str, payload: Any) -> None:
+        """For a row that must be stored. orion-sql-writer is the one plain subscriber of these channels: with none, the
+        message is gone, and Redis says nothing about it."""
         if self.bus is None or not getattr(self.bus, "enabled", False):
             return
+        if await self.bus._publish_counting_listeners(channel, self._envelope(kind, payload)) == 0:
+            raise RuntimeError("no database writer listens")
+
+    def _envelope(self, kind: str, payload: Any) -> BaseEnvelope:
         envelope = BaseEnvelope(
             kind=kind,
             source=ServiceRef(
@@ -1073,7 +869,12 @@ class SocialRoomBridgeService:
             ),
             payload=payload.model_dump(mode="json") if hasattr(payload, "model_dump") else payload,
         )
-        await self.bus.publish(channel, envelope)
+        # orion-sql-writer takes the row's correlation_id from the envelope, not from the payload.
+        try:
+            envelope = envelope.model_copy(update={"correlation_id": UUID(str(getattr(payload, "correlation_id", None)))})
+        except ValueError:
+            pass    # none given, or not an id the envelope can carry: it keeps its own
+        return envelope
 
     async def _load_social_memory(self, message: CallSyneRoomMessageV1) -> Dict[str, Any]:
         try:

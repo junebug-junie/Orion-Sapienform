@@ -61,6 +61,7 @@ Hub only. No contract changed.
 - `scripts/check_async_routes_not_blocking.py`: the new rule.
 - `services/orion-hub/tests/`: tests for all three, and one direct caller updated.
 - `services/orion-hub/README.md`: both rules.
+- `docs/superpowers/specs/2026-11-13-core-memory-pages-and-concept-growth-design.md`: takes private words out again. A merge had put them back on main, and that fails CI for every branch made from it. The text is the same as in PR #6111 and PR #6118.
 
 ## Schema / bus / API changes
 
@@ -111,4 +112,4 @@ Hub must be rebuilt and restarted. The post-pull deploy does that. Expect about 
 
 ## PR link
 
-Added after the pull request opens.
+https://github.com/junebug-junie/Orion-Sapienform/pull/6119

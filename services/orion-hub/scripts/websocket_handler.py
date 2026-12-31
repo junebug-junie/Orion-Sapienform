@@ -1689,7 +1689,7 @@ async def websocket_endpoint(websocket: WebSocket):
             # first (its row is marked before it is killed; in the background, never in front of this turn). A
             # message from the game page (surface "retro") gets the game's frames, and a guest's gets its own
             # history source and no Juniper origin.
-            retro_origin: Optional[str] = "juniper"
+            retro_origin: Optional[str] = message.origin
             _retro_commentary = getattr(scripts.main, "retro_commentary", None)
             if _retro_commentary is not None:
                 _retro_commentary.person_spoke()      # the yield starts now, before any other await

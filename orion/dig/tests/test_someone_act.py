@@ -40,4 +40,5 @@ def test_where_their_name_is_read_is_said_before_orion_writes_it(kind, github):
     lines = S.where_read("Quillon", kind, ["reddit:Quillon"])
     assert github in lines[1] and ("reddit:Quillon" in lines[1]) == (kind != "ai")
     assert "not taken out" in lines[2] and "not taken out" in lines[3] and "Juniper" in lines[3]
+    assert "CallSyne" in lines[4] and "not taken out" in lines[4]      # code posts there, and no list of names is asked
     assert S.where_read(None, kind, []) == []

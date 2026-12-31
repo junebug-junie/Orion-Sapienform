@@ -519,15 +519,18 @@ def _save(event: OrionSomeoneEventV1, runner: PsqlRunner, publish: Optional[Publ
 # --- showing -----------------------------------------------------------------------------------
 
 def where_read(name: Optional[str], kind: Optional[str], handles: Sequence[str]) -> list[str]:
-    """Where their name is read, and what is done to it there, so Orion knows before writing it. The rule: what code posts where anybody
-    can read it is guarded (orion/privacy/public_text.py). What goes to somebody in particular is not, and what Juniper carries she reads first."""
+    """Where their name is read, and what is done to it there, so Orion knows before writing it. The rule: what code writes on GitHub
+    is checked for names (orion/privacy/public_text.py). What goes to somebody in particular is not, and what Juniper carries she reads first. A
+    CallSyne room is outside the rule: code posts there after Orion's own second look and a check for copied text (services/orion-hub/scripts/
+    room_outgoing.py), and neither knows the names."""
     if not name:
         return []
     github = ("an AI's name is not held back there" if kind == "ai" else "a write with their name in it is refused, and in what Hub copies there the name is left out"
               + (f". Their handle may stand there, whole: {', '.join(handles)}" if handles else ""))
     return ["WHERE THEIR NAME IS READ:", f"  GitHub, which anybody can read: {github}",
             "  Hub chat, cards and email: the name is not taken out, also not from an email to somebody other than Juniper, and nothing checks who else is looking",
-            "  Reddit, or wherever Juniper carries your words: the name is not taken out. She reads them first, and then everybody can"]
+            "  Reddit, or wherever Juniper carries your words: the name is not taken out. She reads them first, and then everybody can",
+            "  A CallSyne room, which anybody there can read: the name is not taken out. You look at your reply once more before it is posted, and that look is what there is"]
 
 
 def _all(runner: PsqlRunner) -> tuple[list[str], dict[str, Any]]:

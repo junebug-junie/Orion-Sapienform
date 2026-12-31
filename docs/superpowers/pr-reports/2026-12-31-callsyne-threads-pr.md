@@ -123,6 +123,8 @@ After Orion's third review: day dream on a real Postgres with its other tests 76
 
 After the fourth code review: day dream on a real Postgres 6 passed; the memory distiller 29 passed; orion/memory with a real Postgres, dig days and the eval's own tests 4124 passed, 11 skipped; bridge 119 passed; the role files on a real Postgres, with the service grants, 69 passed. The steps of `orion-static-gates.yml` that CI skipped after its first failure were run by hand: 67 of 68 passed, and the one that failed (the order of lines in a role file) is fixed and passes.
 
+Main was then merged in, and one commit was copied from PR #6118: it takes personal terms out of a design file from main, which had turned "Static repo gates" red here. On that tree, 72 steps of `orion-static-gates.yml` were run by hand and all pass (the Hub frontend step, which installs from npm, was left to CI), and so do this branch's own test files.
+
 After the second card for the look: Hub `test_room_outgoing`, `test_callsyne_turn` 65 passed, and the static gates of `orion-static-gates.yml` that this touches: ok.
 
 ## Evals run

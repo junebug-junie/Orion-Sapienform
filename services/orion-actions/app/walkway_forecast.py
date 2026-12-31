@@ -554,7 +554,10 @@ def build_grade_seed(
     totals_line = ""
     if graded or pending:
         counted = f", as counted on {as_of.astimezone(tz):%Y-%m-%d at %H:%M}" if as_of else ""
-        totals_line = f"In all{counted}: " + ", ".join(
+        # These totals never count the parts of the day, whose verdicts have their own lines. "In all" beside them made
+        # the night of 2026-12-30 read as 2 disconfirmed when two evening guesses had come true.
+        whose = "The ones I know by name" if head_lines else "In all"
+        totals_line = f"{whose}{counted}: " + ", ".join(
             [f"{n} {w}" for w, n in totals.items()] + ([f"{len(pending)} not scored yet"] if pending else [])) + "."
         head_lines.append(totals_line)
     lines = head_lines + _grade_lines(graded, pending)

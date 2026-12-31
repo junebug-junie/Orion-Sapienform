@@ -63,7 +63,8 @@ without the bands, and their first line says that those guesses could not be rea
 **The seam in the vision record.** The first `issued_at` in `street_band_forecast` is the date. From then on
 `vision.percept_expectation` ("guesses about what I'll see next") is named individuals only, about 2 % of the rows it
 had, and `vision.street_bands` starts. Its record is a different mix before and after, so a change across that date is
-not Orion getting better or worse. The session that checks the deploy writes the date here: not deployed yet.
+not Orion getting better or worse. The seam is 2026-12-30 23:55:07 UTC (read on
+2026-12-31, after the deploy). That day has only its evening part; 2026-12-31 is the first whole day.
 
 ## Not in it
 

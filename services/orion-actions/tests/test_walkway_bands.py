@@ -127,6 +127,18 @@ def test_a_trimmed_grade_keeps_the_band_lines_and_the_note_counts_them() -> None
     assert note.endswith(f" bands=6 decided={600 + sum('came' in b for b in part['bands'])}")
 
 
+@pytest.mark.parametrize("bands, unread, opening", [(True, False, "The ones I know by name: "), (False, True, "The ones I know by name: "),
+                                                    (False, False, "In all: ")])
+def test_the_total_says_in_all_only_when_it_counts_the_whole_night(bands, unread, opening) -> None:
+    # The entry for 2026-12-30 ended "In all: 2 disconfirmed" under two confirmed evening guesses.
+    named = [{"subject_label": s, "peak_minute": 640, "status": "missed"} for s in ("Mail carrier", "the black dog")]
+    part = wb.grade_part(_day(), [], today=TODAY, tomorrow=TOMORROW) if bands else None
+    seed = wf.build_grade_seed(named, [], day=TODAY, tz=TZ, bands=part, bands_unread=unread)
+    assert seed["say_last"] == opening + "2 disconfirmed."
+    assert seed["say_last"] in seed["lines"]
+    assert unsupported_numbers(seed["say_last"], seed) == [] and wf.wrong_verdict_counts(seed["say_last"], seed) == []
+
+
 def _collect(monkeypatch, tables, **kw):
     async def fetch(dsn, sql, params, *, label):
         return tables.get(label)

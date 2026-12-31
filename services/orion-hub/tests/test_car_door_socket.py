@@ -221,7 +221,9 @@ def test_words_join_a_running_turn_only_from_the_same_person(talk, door, small, 
     talk.run(scenario)
 
 
-def test_a_clip_nobody_answered_is_not_put_on_her_page(talk, door, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("fence,on_her_page", [(True, []), (False, ["car-2"])])
+def test_a_clip_nobody_answered_is_not_put_on_her_page(talk, door, monkeypatch, fence, on_her_page):  # noqa: F811
+    monkeypatch.setattr(wh.settings, "HUB_LISTENER_FENCE_ENABLED", fence, raising=False)
     kept = []
     monkeypatch.setattr(wh, "_keep_unanswered_voice", lambda message, **_kw: kept.append(message.client_turn_id))
 
@@ -229,10 +231,12 @@ def test_a_clip_nobody_answered_is_not_put_on_her_page(talk, door, monkeypatch):
         page.send(CAR_CLIP)
         await _until(lambda: model.started)
         page.send({**CAR_CLIP, "audio": "again", "client_turn_id": "car-2"})
-        await _until(lambda: len(talk.voice.asked) == 2)
+        await _until(lambda: "words of again" in str(page.frames))
         page.leave()
         await _quiet()
-        assert kept == []
+        model.finish("words of car", "late")
+        await _quiet()
+        assert kept == on_her_page
     talk.run(scenario)
 
 

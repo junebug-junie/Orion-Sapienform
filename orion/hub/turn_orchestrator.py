@@ -3019,9 +3019,9 @@ async def execute_unified_turn(**kwargs: Any) -> list[dict[str, Any]]:
             try:
                 frames = await _execute_unified_turn_body(**kwargs)
             except _AnotherListener:
-                # Nothing of the first start goes on: the second one reads only what the person who spoke may hear.
+                # The second start is fenced from its first line, so nothing that was read for Juniper goes on. It is heard only once.
                 logger.info("unified_turn_started_again corr=%s reason=another_listener", kwargs.get("correlation_id"))
-                kwargs.update(emit_observation_fn=lambda **_kw: None, continuity_messages=None)
+                kwargs["emit_observation_fn"] = lambda **_kw: None
                 frames = await _execute_unified_turn_body(**kwargs)
             return frames
     except BaseException:

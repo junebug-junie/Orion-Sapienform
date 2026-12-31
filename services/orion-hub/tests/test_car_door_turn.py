@@ -61,8 +61,15 @@ async def test_a_name_said_in_the_message_counts_for_this_very_reply(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_a_known_name_reads_only_this_drives_lines(monkeypatch, drive):  # noqa: F811
+    await drive.door.choose(who="name", name="Sam")
+    out, _ = await at_the_car(monkeypatch, drive)
+    assert out.stance.listener == someone("car:sam") and [k["only_session"] for _ids, k in out.rows] == ["car-lease-1"]
+
+
+@pytest.mark.asyncio
 async def test_a_name_that_is_not_in_the_transcript_is_not_taken(monkeypatch, drive):  # noqa: F811
-    out, door = await at_the_car(monkeypatch, drive, hears=claim("Sam"))
+    out, _ = await at_the_car(monkeypatch, drive, hears=claim("Sam"))
     assert out.run.listener.kind == "unknown" and turn_row(out)["speaker"] == "unknown" and out.run.at_the_door.name is None
 
 

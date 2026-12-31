@@ -58,7 +58,7 @@ from orion.schemas.memory_episode import (
     EpisodeDistillationV1,
 )
 from orion.memory.episode.brought import puts_their_words_in_her_mouth
-from orion.schemas.carried import BROUGHT_UNKNOWN
+from orion.schemas.carried import BROUGHT_UNKNOWN, part_id
 from orion.schemas.said import SPEAKER_ORION, SPEAKER_UNKNOWN, speaker_is_juniper, words_are_junipers, words_are_junipers_sql
 
 # Juniper's timezone: the prompt asks for datetimes "in her timezone", so a value the model
@@ -135,6 +135,11 @@ class EpisodeTurn:
     carried_from: Optional[str] = None
 
     @property
+    def evidence_id(self) -> str:
+        """What a quote of this turn is stored under. A part has its own id (orion/schemas/carried.py)."""
+        return part_id(self.correlation_id, self.label.rpartition(".")[2]) if self.carried else self.correlation_id
+
+    @property
     def said_by(self) -> Optional[str]:
         """Who the prompt is from when it may not be kept as Juniper's words. None = hers."""
         if words_are_junipers(speaker=self.speaker, speaker_basis=self.speaker_basis, door=self.door):
@@ -145,7 +150,7 @@ class EpisodeTurn:
 @dataclass
 class VerifiedEvidence:
     source_kind: str      # chat_prompt | chat_response | chat_carried (words Juniper brought from somebody else)
-    source_id: str        # the turn's correlation_id
+    source_id: str        # EpisodeTurn.evidence_id
     quote: str
     verified: bool
     said_by: Optional[str] = None   # a prompt quote that is not Juniper's: whose it is
@@ -373,7 +378,7 @@ def _verify(evidence: list[DistillEvidenceV1], by_label: dict[str, EpisodeTurn])
             (
                 VerifiedEvidence(
                     source_kind="chat_carried" if turn is not None and turn.carried else f"chat_{ev.field}",
-                    source_id=turn.correlation_id if turn else f"unknown:{ev.turn}",
+                    source_id=turn.evidence_id if turn else f"unknown:{ev.turn}",
                     quote=_clean_quote(said),
                     verified=verified,
                     said_by=turn.said_by if turn is not None and ev.field == "prompt" else None,
@@ -682,9 +687,9 @@ def validate_distillation(
 
 
 def quote_is_junipers_sql(evidence: str) -> str:
-    """SQL: this episode_memory_evidence row does not quote a chat row that somebody else spoke. ``evidence``: the
-    table's name or alias in the query."""
-    return (f"NOT EXISTS (SELECT 1 FROM chat_history_log said WHERE said.correlation_id = {evidence}.source_id "
+    """SQL: this episode_memory_evidence row does not quote a chat row that somebody else spoke, nor words she brought.
+    ``evidence``: the table's name or alias in the query."""
+    return (f"{evidence}.source_kind <> 'chat_carried' AND NOT EXISTS (SELECT 1 FROM chat_history_log said WHERE said.correlation_id = {evidence}.source_id "
             f"AND NOT {words_are_junipers_sql('said')})")
 
 

@@ -11,6 +11,10 @@ after --since (give the time the first pull request went live):
               of her own (orion/memory/episode/brought.py, the validator's own rule, asked again over the stored rows). They
               can cite her own line, so "wrong part" cannot see them. Must be 0. A paraphrase mixed into her words is not seen
   brought     her messages that brought other people's words, and how many parts
+  long        messages of hers of 3,000 characters or more that brought nothing. A text that long is mostly pasted. It says how
+              often the button was passed over, at most, and nothing about who wrote the text. Never a failure
+  old reply   messages of the last 2 days that brought words and were answered by an orion-harness-governor from before it
+              could tell her line from the thread (HarnessRunV1.heard_message_read). Must be 0: deploy the governor
   not one row chat messages quoted in Juniper's voices whose id matches no chat row, or several. Must be 0: with none
               there is nobody to check, and with several another row can hide whose words they are
   no speaker  chat messages stored without a speaker, whatever their source. Must be 0. A row with no prompt has no words
@@ -65,6 +69,7 @@ if __name__ == "__main__":
     _use_a_python_with_the_packages()
 
 from orion.memory.episode.brought import puts_their_words_in_her_mouth  # noqa: E402
+from orion.memory.mesh_edge import PASTE_CHARS  # noqa: E402
 from orion.memory.episode.validate import JUNIPER_VOICES, SOMEONE_VOICE  # noqa: E402
 from orion.schemas.said import SPEAKER_ORION, words_are_junipers_sql  # noqa: E402
 
@@ -97,7 +102,7 @@ SELECT json_build_object(
   'checked', (SELECT count(*) FROM cited),
   'wrong', (SELECT count(*) FROM cited WHERE quotes_somebody OR NOT quotes_her),
   'wrong_part', (SELECT count(DISTINCT m.memory_id) FROM episode_memory m
-                 JOIN episode_memory_evidence e ON e.memory_id = m.memory_id AND e.source_kind = 'chat_carried'
+                 JOIN episode_memory_evidence e ON e.memory_id = m.memory_id AND e.verified AND e.source_kind = 'chat_carried'
                  WHERE m.voice IN ({_VOICES}) AND m.created_at >= '{{since}}'::timestamptz),
   'brought', (SELECT count(*) FROM brought), 'parts', (SELECT COALESCE(sum(parts), 0) FROM brought),
   'not_one_row', (SELECT count(*) FROM quoted q
@@ -109,10 +114,19 @@ SELECT json_build_object(
               AND created_at >= '{{since}}'::timestamptz),
   'lost', (SELECT count(*) FROM episode_memory_event WHERE op = 'rejected_invalid' AND reason = 'said_by_not_migrated'
            AND created_at >= '{{since}}'::timestamptz),
+  'long', (SELECT count(*) FROM said c WHERE {words_are_junipers_sql('c')} AND length(c.prompt) >= {PASTE_CHARS}
+           AND jsonb_typeof(c.client_meta->'carried'->'parts') IS DISTINCT FROM 'array'),
   'somebody_else', (SELECT count(*) FROM said c WHERE {_SOMEBODY})) AS counts
 """
 
 
+OLD_REPLY_SQL = """
+SELECT to_json(count(DISTINCT c.correlation_id)) FROM chat_history_log c
+JOIN harness_turn_trace t ON c.correlation_id IN (t.correlation_id, t.chat_correlation_id)
+WHERE c.created_at >= '{since}'::timestamptz AT TIME ZONE 'UTC' AND c.created_at >= now() AT TIME ZONE 'UTC' - interval '2 days'
+  AND jsonb_typeof(c.client_meta->'carried'->'parts') = 'array' AND coalesce(t.run_artifact->>'final_text', '') <> ''
+  AND t.run_artifact->>'heard_message_read' IS DISTINCT FROM 'true'
+"""
 # Every memory that could put a brought claim in her mouth, with all that was said in its episode.
 CROSSED_SQL = f"""
 WITH ep AS (
@@ -124,7 +138,7 @@ WITH ep AS (
   WHERE s.last_turn_at >= '{{since}}'::timestamptz
   GROUP BY s.episode_id HAVING bool_or(jsonb_typeof(c.client_meta->'carried'->'parts') = 'array'))
 SELECT coalesce(json_agg(json_build_object('voice', m.voice, 'statement', m.statement, 'turns', ep.turns, 'quotes', (
-         SELECT coalesce(json_agg(json_build_object('kind', e.source_kind, 'id', e.source_id, 'quote', e.quote, 'verified', e.verified)), '[]')
+         SELECT coalesce(json_agg(json_build_object('kind', e.source_kind, 'id', split_part(e.source_id, '#', 1), 'quote', e.quote, 'verified', e.verified)), '[]')
          FROM episode_memory_evidence e WHERE e.memory_id = m.memory_id))), '[]')
 FROM episode_memory m JOIN ep ON ep.episode_id = m.episode_id
 WHERE m.voice <> '{SOMEONE_VOICE}' AND m.created_at >= '{{since}}'::timestamptz
@@ -168,8 +182,9 @@ def judge(counts: dict[str, int]) -> tuple[int, str]:
                f"refused over who spoke {counts['refused']}, lost for the missing column {counts['lost']}, "
                f"messages that brought words {counts['brought']} ({counts['parts']} parts), "
                f"memories in her voice resting on words she brought {counts['wrong_part']}, "
-               f"with a claim made of them {counts['crossed']}")
-    if counts["wrong"] or counts["wrong_part"] or counts["crossed"] or counts["not_one_row"] or counts["no_speaker"] or counts["lost"]:
+               f"with a claim made of them {counts['crossed']}, long messages that brought nothing {counts['long']}, "
+               f"brought words answered by an old orion-harness-governor {counts['old_reply']}")
+    if counts["wrong"] or counts["wrong_part"] or counts["crossed"] or counts["old_reply"] or counts["not_one_row"] or counts["no_speaker"] or counts["lost"]:
         return FAILED, f"FAILED: {numbers}"
     if not counts["somebody_else"] and not counts["brought"]:
         return NOTHING_YET, f"nothing to judge yet, nobody else has spoken: {numbers}"
@@ -185,7 +200,9 @@ def check(since: datetime, fetch: Callable[[str], Any]) -> tuple[int, str]:
     at = since.astimezone(timezone.utc).isoformat()
     counts = fetch(COUNTS_SQL.format(since=at))
     # Only when she brought words at all: until then there is nothing to read.
-    return judge({**counts, "crossed": crossed(fetch(CROSSED_SQL.format(since=at))) if counts["brought"] else 0})
+    if not counts["brought"]:
+        return judge({**counts, "crossed": 0, "old_reply": 0})
+    return judge({**counts, "crossed": crossed(fetch(CROSSED_SQL.format(since=at))), "old_reply": fetch(OLD_REPLY_SQL.format(since=at))})
 
 
 def live_since(fetch: Callable[[str], Any]) -> Optional[datetime]:

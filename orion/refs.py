@@ -179,6 +179,8 @@ def canonical_ref(raw: Any) -> Optional[str]:
     kind, sep, ident = ref.partition(":")
     if not sep:
         return None
+    if kind == "chat_carried":      # "<message id>#<part>": the turn is the message
+        ident = ident.partition("#")[0]
     ref = f"{REF_KIND_ALIASES.get(kind, kind)}:{ident}"
     return ref if _REF_FORM_RE.fullmatch(ref) else None
 

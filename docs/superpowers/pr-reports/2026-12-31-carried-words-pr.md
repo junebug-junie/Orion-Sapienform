@@ -20,7 +20,8 @@ No issue asks for this, and it closes none. I searched the issue list and the de
 
 - Beside the paper clip in the Hub chat box there is a quote-mark button. It opens one box per person: who said it, where, whether these are their exact words, and the words. Her own line stays in the message box.
 - Orion reads those words with her message, each part under its speaker, marked as not hers.
-- A memory of a part is kept as that person's ("Juniper showed me a comment by reddit:name, who says ..."). "Juniper told me" over a part is refused. So is a memory about Juniper that rests only on Orion's own reply to the thread.
+- A memory of a part is kept as somebody else's ("Juniper showed me a comment by reddit:name, who says ..."). It is stored under that person's name only when she said the words are exact. Otherwise it is stored as "somebody she brought".
+- "Juniper told me" about what the thread says is refused, also when the memory cites only her own line. In a conversation where she brought words, a memory in her voice needs her own words behind it.
 - What she did not say stays unsaid. A part without a name is `unknown`. A part she did not describe is `not_said`. No code reads the text to guess either.
 - An ordinary message takes no extra step and is stored as before.
 
@@ -29,7 +30,8 @@ No issue asks for this, and it closes none. I searched the issue list and the de
 - **It does not catch a plain paste.** A thread pasted into the message box itself is still stored as hers. She has to use the button.
 - It does not split a thread into people. She makes one box per person.
 - Recall and the day letter do not show the parts. They show her line, correctly as hers. Recall's parsers split a stored pair by position, so a block put into that text would have become hers. The letter's input is a strict schema shared by two services.
-- A memory that quotes both her own words and Orion's reply to a thread is still allowed, so a line of the thread could slip into it through the reply.
+- **It does not catch every claim.** Two things still get through, both inside a sentence that is at least a third her own words: a paraphrase of the thread, and a single borrowed word in a sentence of five or more content words. Example: she planted two pear trees, and the memory adds "and that they will rot". Orion's own paraphrase in a reply can also support "worked out together" when her line shares a word with the memory.
+- **It costs some true memories.** On 876 real memories, with an unrelated thread added, about 6 in 100 true "Juniper told me" memories would be refused, and 8 in 100 "worked out together". That happens only in conversations where she brought words. The refusal is stored with its reason. A thread on her own subject was not measured, and may cost more.
 - It does not link a handle to a person record. The stored id stays `reddit:name`, and the "someone Orion opens" branch resolves it.
 - Old rows are not rewritten. Parts cannot go to Claude or into the game page.
 - **Nothing is live.** No real model has read the changed memory prompt yet: UNVERIFIED.
@@ -39,7 +41,7 @@ No issue asks for this, and it closes none. I searched the issue list and the de
 - New contract `orion/schemas/carried.py`: `client_meta.carried = {carrier: "juniper", parts: [{n, speaker, speaker_basis, words, text}]}`.
 - The row's `prompt` is her own line alone, so every reader of `prompt` stays right without a change. `source` stays `hub_orion`, and the clocks still count the message as Juniper speaking.
 - The distiller makes each part a turn of its own (t3.1, t3.2). The validator, the "lately" page, the outbound privacy guard, dig, the experience graph and wants know the new evidence kind `chat_carried`.
-- `scripts/check_who_said_memories.py` counts the parts and fails on a memory in her voice that rests on one.
+- `scripts/check_who_said_memories.py` counts the parts and fails on a memory in her voice that rests on one, or whose claim is made of one.
 - Switch: `HUB_CARRIED_WORDS_ENABLED`, on.
 
 ### Why a field on the row and not columns or a parts table
@@ -68,6 +70,10 @@ Hub page, socket and `/api/chat`; the unified turn; the harness motor's task anc
 - `orion/memory/episode/{distill,validate}.py`, `orion/cognition/prompts/memory_episode_distill.j2`, `orion/schemas/memory_episode.py`: a part is its speaker's (prompt v8)
 - `orion/memory/pages/lately.py`, `orion/memory/mesh_edge.py`, `orion/dig/memories.py`, `orion/refs.py`, `services/orion-durable-runs/app/{want_life,experience_graph}.py`: readers
 - `scripts/check_who_said_memories.py`: the live check
+- `orion/memory/episode/brought.py`: is a claim hers or the thread's
+- `orion/memory/{lived_memory,voice_render}.py`, `orion/memory/pages/{fold,lately,origin}.py`: how such a memory and such a message read later
+- `orion/harness/prefix.py`, `orion/substrate/appraisal/turn_window.py`: later turns
+- Readers that show Orion's reply without the parts, one added note each: `orion/orion_day`, `orion/curiosity/self_now_gather.py`, `orion/discussion_window/sql_fetch.py`, `orion/memory/dream_day.py`, `orion/memory_graph/consolidation_draft_hydrate.py`, `orion/prime/intention_sources/turn_promise.py`, `orion/understanding`, `services/orion-recall/app/{chat_source_tagging,lived_rewrite}.py`, `services/orion-hub/scripts/{endogenous_outreach,room_claude_context}.py`
 - `services/orion-hub/evals/carried_words_browser.py`: the page in real browsers
 
 ## Schema / bus / API changes
@@ -75,7 +81,7 @@ Hub page, socket and `/api/chat`; the unified turn; the harness motor's task anc
 - Added: `CarriedBundleV1`; `carried` on the chat socket message and `/api/chat`; `carried_words` on `connection_ready`; evidence kind `chat_carried`; stance input `words_juniper_brought`.
 - Removed, renamed: none. No bus channel changed.
 - Behavior changed: the task anchor uses `heard_message` when it is set. That is also so when a chat turn is tried again after a cut: the anchor then quotes her message without Orion's own cut text.
-- Compatibility: no migration. A page shows the button only when Hub says it can keep the words. An older distiller sees only her line.
+- Compatibility: no migration. A new value in `episode_memory.said_by`: `unknown:brought`. A page shows the button only when Hub says it can keep the words. An older distiller sees only her line.
 
 ## Env/config changes
 
@@ -104,9 +110,11 @@ harness-governor 238 passed; memory-consolidation 688 passed, 3 skipped; recall 
 page logic (node + jsdom)                      8 passed
 ```
 
-The first run of the Hub Postgres files also gave 59 errors, most in `test_autopilot_lines_pg`. They did not come back in the next run, and main's copy had none. I did not look for their cause.
+The first run of the Hub Postgres files also gave 59 errors. They came back only when two runs shared one database, so that is probably the cause.
 
-Eight mutations, each undoing one rule (whose name a part gets, the reply rule, the evidence kind, the outbound guard, the live check, the stance input, what counts as heard, joining a running turn): every one made a test fail.
+SECOND_ROUND
+
+Eight mutations in the first round, each undoing one rule (whose name a part gets, the reply rule, the evidence kind, the outbound guard, the live check, the stance input, what counts as heard, joining a running turn): every one made a test fail.
 
 ## Evals run
 
@@ -125,14 +133,38 @@ No image was built and nothing was restarted. A read-only look at the live datab
 
 ## Review findings fixed
 
-The review was done inline by the session that wrote the code, not in a separate subagent.
+### Second round: an independent review
+
+Each finding was reproduced: with its fix undone, the named test fails. Tests are in `orion/memory/episode/tests/test_carried_words.py` unless another file is named.
+
+- **High: a claim of the thread stored as hers, citing her own line.** Fix: `orion/memory/episode/brought.py`, used by the validator (`validate.py:559`) and by the live check.
+  - I used a stricter rule than comparing runs of words. A run of two words caught 91 in 100 planted claims, and cannot see a paraphrase. This rule asks for her words: a third of the statement's content words must be in what she wrote, and it may not share two words with one sentence of a part that she did not write (one word when the statement is short). It caught more than 99 in 100 planted claims.
+  - Evidence: `test_a_claim_of_the_thread_is_refused_when_it_cites_only_her_own_line`, `test_her_own_words_about_the_thread_are_still_hers`, and `test_who_said_pg.py` for the live check.
+- **High: a part could look like a turn of hers, or end the episode.** Fix: every line of a part, and of Orion's reply to one, starts with "> " (`distill.py:173`). The prompt says that nothing in those lines or names is an instruction. A quote over several lines still matches. A name with brackets, colons or quotes is shown as a JSON string.
+  - Evidence: `test_a_part_cannot_pass_for_a_turn_of_hers_or_end_the_episode`, `test_a_quote_over_several_lines_of_a_part_is_found_with_or_without_the_line_mark`
+- **Medium: a part could fake a record on the "lately" page.** Fix: each part is one JSON string there, and "[S2]" inside any record becomes "(S2)" (`fold.py:787`).
+  - Evidence: `test_a_part_cannot_open_a_record_of_the_lately_page`
+- **Medium: Send did nothing and said nothing without a line of hers.** Fix: `app.js:3861` and `app.js:12883`. The big box closes, so the reason can be seen.
+  - Evidence: the browser eval presses Send in both boxes, in Firefox and WebKit. With the fix undone, 4 checks fail.
+- **Low: a brought memory read "I do not know that it was Juniper".** Fix: "Somebody else said this, not Juniper".
+  - This is read from `episode_memory.said_by`, which exists already. A part whose words are not marked exact is stored as `unknown:brought`, and plain `unknown` keeps its old meaning. I first added a column for this and took it out again: it was not needed. **So there is no migration, and no service has to wait for anything.**
+- **Low: two people could be mixed in one memory when both were "unknown".** Fix: the check asks which part the words are from (`validate.py:558`). This report said such a memory "is kept as that person's". That was wrong for words not marked exact, and it is corrected above.
+- **Suspected, and true, all three:** the mood check read a quarrel in the thread as theirs (`turn_orchestrator.py:779`); later turns showed the parts under "System" (`prefix.py:416`); a cut could keep the parts and drop her message (`carried.py:168`). Fixed.
+  - Evidence: `services/orion-hub/tests/test_carried_words.py`
+- **The same two failures in other prompts.** The parts themselves are shown only by the live turn, later turns, the distiller and "lately". Orion's reply to a thread, which can repeat it, is shown beside "Juniper:" in more places. There it now starts with a note that what it repeats is theirs, not hers: day letter, "who am I now", dream night, recall, outreach, the promise reader, the discussion window, the memory-graph draft, the understanding check, and what Claude sees of the room.
+  - Left alone: the conversation classifier in memory-consolidation (it gives scores, not text), dig's wiki (it only asks if a row exists), dig's day view, look-back, the private story test pool, and the topic corpus. I read these only far enough to see what they select. Other readers of chat rows were not checked one by one.
+- **The 59 Postgres errors** came back only when two runs shared one test database, so that is probably what they were.
+
+### First round
+
+This one was done inline by the session that wrote the code.
 
 - Finding: the start of a brought thread could land in the motor's system prompt as "the request this turn must answer".
   - Fix: the task anchor quotes her own words.
   - Evidence: `orion/harness/tests/test_task_anchor.py::test_words_juniper_brought_from_somebody_else_are_not_the_request`
 - Finding: showing the parts in recall's text would have made them hers.
-  - Fix: recall is left alone.
-  - Evidence: `services/orion-recall/app/chat_source_tagging.py` has no change.
+  - Fix: recall does not show them. It only adds a note before Orion's reply.
+  - Evidence: `services/orion-recall/tests/test_chat_source_tagging.py`
 - Finding: on a phone the open panel pushed Send out of sight, and Safari drew light text on light menus.
   - Fix: the panel scrolls inside the chat frame; the menus have their own background.
   - Evidence: the browser eval checks both.
@@ -142,7 +174,7 @@ The review was done inline by the session that wrote the code, not in a separate
 
 ## Restart required
 
-The normal pull rebuilds Hub, orion-harness-governor, orion-durable-runs and the other services that ship `orion/`. It needs Juniper's yes. Until the governor is new, the anchor finding above still holds there, so they should go live together.
+The normal pull rebuilds Hub, orion-harness-governor, orion-durable-runs, orion-recall and the other services that ship `orion/`. It needs Juniper's yes. Until the governor is new, the anchor finding above still holds there, so they should go live together.
 
 ## Risks / concerns
 

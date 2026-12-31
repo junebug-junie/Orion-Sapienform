@@ -92,7 +92,7 @@ lived AS (
     coalesce(bool_or(c.correlation_id = ANY(%(said_in)s::text[]) OR c.reply_turn_id = ANY(%(said_in)s::text[])), false) AS own
   FROM episode_memory m
   LEFT JOIN episode_memory_evidence v ON v.memory_id = m.memory_id AND v.source_kind IN ('chat_prompt', 'chat_response', 'chat_carried')
-  LEFT JOIN chat_history_log c ON c.id = v.source_id
+  LEFT JOIN chat_history_log c ON c.id = CASE WHEN v.source_kind = 'chat_carried' THEN split_part(v.source_id, '#', 1) ELSE v.source_id END
   WHERE m.episode_id IN (SELECT episode_id FROM hit) GROUP BY m.episode_id)
 SELECT hit.*, lived.began FROM hit JOIN lived USING (episode_id) WHERE lived.began > %(held_at)s AND NOT lived.own
 """

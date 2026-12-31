@@ -2888,6 +2888,7 @@ every clip, and `{"kind": "tts_finished"}` when no more clips will come, also af
 - Her row's `prompt` is her own line alone. The parts are in `client_meta.carried`: `{carrier: "juniper", parts: [{n, speaker,
   speaker_basis, words, text}]}`. `speaker` is `<platform>:<handle>` on her word, or `unknown`. `words` is `own`, `summary` or
   `not_said` (the default). A new reader of chat that wants them must take them from there and label them.
+  A reader that shows Orion's reply without them uses `noted_reply` (it can repeat them).
 - Orion reads them beside her message in that turn (stance: `words_juniper_brought`; motor: after her message), and in the
   turns after it as a line of their own (up to 6000 characters).
 - A message that cannot be kept whole is refused with a reason: another mode than Orion or Agent, the game page, no line of

@@ -238,3 +238,17 @@ def test_a_reply_to_a_message_that_brought_other_peoples_words_says_it_may_repea
         [night, _by_correlation] = conn.execute(RESOLVE_SQL["chat_turn"], (["chat-" + TURN], [])).fetchall()
         for text in (turn.response, night["text"], night["detail"]):
             assert (note in text) is noted and text.endswith("Slowly.")
+
+
+def test_a_part_has_its_own_id_and_its_message_is_still_found(conn):
+    from orion.refs import canonical_ref
+
+    assert canonical_ref("chat_carried:turn-1#2") == "chat_turn:turn-1" and canonical_ref("chat_prompt:turn-1") == "chat_turn:turn-1"
+    conn.execute("CREATE TEMP TABLE episode_memory (memory_id text, created_at timestamptz); "
+                 "CREATE TEMP TABLE episode_memory_evidence (memory_id text, source_kind text, source_id text, verified boolean)")
+    conn.execute("INSERT INTO episode_memory VALUES ('m', %s)", (NOW,))
+    conn.execute("INSERT INTO episode_memory_evidence VALUES ('m', 'chat_carried', 'turn-1#2', true), ('m', 'chat_prompt', 'turn-0', true)")
+    [writer] = [w for w in experience_graph.WRITERS if w.name == "chat"]
+    rows = conn.execute(writer.sql, {"lo": LO, "hi": HI}).fetchall()
+    assert {(r["to_ref"], r["evidence_ref"]) for r in rows} == {
+        ("chat_turn:turn-1", "episode_memory_evidence:m:chat_carried:turn-1#2"), ("chat_turn:turn-0", "episode_memory_evidence:m:chat_prompt:turn-0")}

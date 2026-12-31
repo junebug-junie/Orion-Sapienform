@@ -15,7 +15,7 @@ from typing import Any, Iterable, Optional
 from zoneinfo import ZoneInfo
 
 from orion.memory.episode.validate import DEFAULT_TZ, EpisodeTurn
-from orion.schemas.carried import carried_of, part_label, quoted_lines
+from orion.schemas.carried import carried_of, part_id, part_label, quoted_lines
 from orion.schemas.memory_episode import EpisodeDistillationV1
 from orion.schemas.said import SPEAKER_ORION, SPEAKER_UNKNOWN
 
@@ -91,7 +91,7 @@ def turns_from_rows(rows: Iterable[dict[str, Any]]) -> list[EpisodeTurn]:
                 label=f"{turn.label}.{part.n}", correlation_id=turn.correlation_id, prompt=part.text, response="",
                 created_at=turn.created_at, speaker=who, speaker_basis="carrier_said" if who != SPEAKER_UNKNOWN else "none",
                 door=turn.door, carried=part_label(part),
-                carried_from=part.speaker if part.speaker != SPEAKER_UNKNOWN else f"{turn.correlation_id}#{part.n}"))
+                carried_from=part.speaker if part.speaker != SPEAKER_UNKNOWN else part_id(turn.correlation_id, part.n)))
     return out
 
 

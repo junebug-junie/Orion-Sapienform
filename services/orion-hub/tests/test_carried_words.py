@@ -46,6 +46,13 @@ def test_a_thread_is_one_message_with_a_part_per_speaker_and_the_next_turn_still
     hub(scenario)
 
 
+@pytest.fixture(autouse=True)
+def _switched_on(monkeypatch):
+    """It ships off."""
+    assert type(wh.settings).model_fields["HUB_CARRIED_WORDS_ENABLED"].default is False
+    monkeypatch.setattr(wh.settings, "HUB_CARRIED_WORDS_ENABLED", True, raising=False)
+
+
 @pytest.mark.parametrize("change, says", [
     (dict(mode="brain"), "Only a message to Orion"),
     (dict(surface_context={"surface": "retro"}), "Only a message to Orion"),
@@ -219,10 +226,65 @@ def test_a_later_turn_never_reads_the_parts_as_the_house_or_without_her_message(
     assert [m["role"] for m in whole] == ["user", "system", "assistant"]
     text = "\n".join(format_recent_turns([TurnWindowMessageV1(role=m["role"], content=m["content"]) for m in whole]))
     assert "Other people's words, brought by Juniper" in text and "System" not in text
-    # A cut takes the parts with her message.
-    assert [m.role for m in build_turn_window(whole, max_turns=2)] == ["assistant"]
-    cut = build(history=history, latest_user_prompt="", turns=1, keep_timestamps=True)
-    assert [m["role"] for m in cut] == ["assistant"]
+    # A cut takes the parts with her message, and they do not push a message out.
+    assert [m.role for m in build_turn_window(whole, max_turns=1)] == ["assistant"]
+    assert [m.role for m in build_turn_window(whole, max_turns=2)] == ["user", "system", "assistant"]
+    cut = build(history=history * 2, latest_user_prompt="", turns=1, keep_timestamps=True)
+    assert [m["role"] for m in cut] == ["user", "system", "assistant"]
+
+
+def test_the_stance_reads_enough_of_a_brought_thread_and_is_told_where_it_is_cut():
+    from orion.harness.prefix import format_recent_turns
+    from orion.schemas.carried import carried_block, carried_from_page
+    from orion.schemas.pre_turn_appraisal import TurnWindowMessageV1
+
+    long = carried_block(carried_from_page({"parts": [{"platform": "reddit", "handle": "a", "words": "own", "text": "pear " * 900}]}, own_words=ASK))
+    turns = [TurnWindowMessageV1(role="system", content=long), TurnWindowMessageV1(role="assistant", content="x" * 900)]
+    stance = format_recent_turns(turns, max_content_chars=400)
+    assert 2000 < len(stance[1]) < 2200 and f"(cut here: {len(long) - 2000} more characters" in stance[1]
+    assert len(stance[2]) < 500 and long in format_recent_turns(turns)[1]
+
+
+@pytest.mark.parametrize("in_history", [False, True])
+def test_the_prompt_of_the_turn_holds_her_line_and_the_parts_once(in_history):
+    """The real prompt, also when the history already holds this message with its parts."""
+    from orion.harness.prompt_build import build_harness_prompt
+    from orion.schemas.carried import carried_block, carried_of
+    from orion.schemas.harness_finalize import HarnessRepairOverlayV1
+    from orion.schemas.thought import ThoughtEventV1
+
+    build = _SCRIPTS["scripts.cortex_request_builder"].build_continuity_messages
+    now = {"role": "user", "content": ASK, **({"carried": STORED} if in_history else {})}
+    history = build(history=[{"role": "user", "content": "hello"}, {"role": "assistant", "content": "hey"}, now], latest_user_prompt=ASK, keep_timestamps=True)
+    recent = turn_orchestrator.recent_turns_before(ASK, history)
+    assert [m.content for m in recent] == ["hello", "hey"]
+    prompt = build_harness_prompt(
+        thought=ThoughtEventV1.model_validate(_THOUGHT), user_message=f"{ASK}\n\n{carried_block(carried_of({'carried': STORED}))}",
+        repair_overlay=HarnessRepairOverlayV1(), recent_turns=recent)
+    assert prompt.count(ASK) == prompt.count(PEAR) == prompt.count(FIG) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read, says", [(True, False), (None, True)])
+async def test_a_governor_that_cannot_tell_her_line_from_the_thread_is_reported(monkeypatch, caplog, read, says):
+    from test_durable_chat_turn_patch1 import _FakeBus, _make_run
+    from orion.schemas.thought import ThoughtEventV1
+
+    async def _run(self, request, **_kw):
+        return _make_run("I like pears.").model_copy(update={"heard_message_read": read})
+
+    async def _react(self, request, **_kw):
+        return SimpleNamespace(failure_reason=None, thought=ThoughtEventV1.model_validate(_THOUGHT))
+
+    monkeypatch.setattr(turn_orchestrator, "_run_pre_turn_appraisal", AsyncMock(return_value=(None, {})))
+    monkeypatch.setattr("scripts.thought_client.ThoughtClient.react", _react)
+    monkeypatch.setattr("scripts.harness_governor_client.HarnessGovernorClient.run", _run)
+    monkeypatch.setattr("scripts.chat_history.publish_chat_history", AsyncMock())
+    monkeypatch.setattr("scripts.chat_history.publish_chat_turn", AsyncMock())
+    await turn_orchestrator.execute_unified_turn(
+        bus=_FakeBus(), correlation_id="8f138a84-9520-4abc-8def-0123456789ab", session_id="s-1", payload={"mode": "orion"}, utterance_origin="juniper",
+        user_message=ASK, client_meta={"carried": STORED}, emit_observation_fn=lambda **_kw: None)
+    assert ("carried_words_governor_too_old" in caplog.text) is says
 
 
 @pytest.mark.asyncio

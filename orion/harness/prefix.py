@@ -253,6 +253,8 @@ _RECENT_TURN_ROLE_LABELS: dict[str, str] = {
     "system": "System",
 }
 _BROUGHT_LABEL = "Other people's words, brought by Juniper"
+# Of a line like that the stance reads this much. The usual trim would leave it some 200 characters of the thread.
+_BROUGHT_TRIM_CHARS = 2000
 
 
 # Juniper's wall clock. Hosts run UTC; a bare UTC time reads wrong to both
@@ -430,8 +432,13 @@ def format_recent_turns(
             if mark:
                 label = f"{label[:-1]}, {mark})" if label.endswith(")") else f"{label} ({mark})"
         content = msg.content
-        if max_content_chars is not None and len(content) > max_content_chars:
-            content = content[:max_content_chars].rstrip() + " …"
+        limit = max_content_chars
+        if limit is not None and is_carried_line(msg):
+            limit = max(limit, _BROUGHT_TRIM_CHARS)
+            if len(content) > limit:
+                content = f"{content[:limit].rstrip()} … (cut here: {len(content) - limit} more characters, which you will see when you answer)"
+        elif limit is not None and len(content) > limit:
+            content = content[:limit].rstrip() + " …"
         lines.append(f"- {label}: {content}")
         prev_at = msg.at
     tail_gap = _gap_line(prev_at, now)

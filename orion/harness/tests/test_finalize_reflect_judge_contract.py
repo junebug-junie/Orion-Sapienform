@@ -106,6 +106,11 @@ def test_context_requests_schema_thinking_off_and_a_grade_turn() -> None:
     assert ctx["messages"] == [{"role": "user", "content": FINALIZE_REFLECT_USER_TURN}]
     # Spark and gateway logs still see the turn's real request.
     assert ctx["raw_user_text"] == READING_REQUEST
+    # When she brought other people's words the judge reads all of it, and the request is her line.
+    both = build_finalize_reflect_context(
+        correlation_id="c", draft_text="d", thought=make_thought(), substrate_appraisal=make_appraisal(),
+        repair_overlay=make_repair_overlay(), user_message="look\n\n> pears rot", heard_message="look")
+    assert (both["user_message"], both["raw_user_text"]) == ("look\n\n> pears rot", "look")
 
 
 def test_rendered_prompt_quotes_the_draft_and_request_as_data() -> None:

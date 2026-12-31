@@ -9,8 +9,8 @@ Two questions, both on content words (function words out, endings cut), and both
 
 The numbers come from 876 real memories in her voices (2026-12-31, read only, counts only). With the thread made of unrelated
 messages of hers, 6 in 100 true "Juniper told me" memories fail, and 8 in 100 "worked out together". With the thread made of the
-memory's own source and another message as hers, more than 99 in 100 false ones fail. Asking for half of the words instead of a
-third would lose 11 in 100. All of this is asked only in an episode where she brought words.
+memory's own source and another message as hers, more than 99 in 100 false ones fail. A thread that shares many
+words with what she writes about was not measured. All of this is asked only in an episode where she brought words.
 
 What still passes: a paraphrase in a sentence that is at least a third her own words, and one borrowed word in a longer
 statement ("... and that her trees will rot"). Orion's own paraphrase of a part, in a reply, can support "worked out together" when

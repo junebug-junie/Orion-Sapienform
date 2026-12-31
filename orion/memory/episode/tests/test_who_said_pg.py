@@ -69,6 +69,7 @@ async def _verdict(pool):
 
 
 async def _tables(conn, *, said_by=True):
+    await conn.execute("CREATE TABLE harness_turn_trace (correlation_id text, chat_correlation_id text, run_artifact jsonb)")
     await conn.execute("CREATE TABLE chat_history_log (id text, correlation_id text, source text, prompt text, "
                        "response text, created_at timestamp, client_meta jsonb)")
     await conn.execute(SPEAKER)
@@ -251,7 +252,7 @@ def test_a_quote_counts_as_hers_only_when_its_chat_row_is():
             await _tables(conn)
             for kind in SAID:
                 await _chat(conn, kind, HERS, kind)
-            for source, sid in [*(("chat_prompt", k) for k in SAID), ("orion_ask", "her card")]:
+            for source, sid in [*(("chat_prompt", k) for k in SAID), ("orion_ask", "her card"), ("chat_carried", "juniper#1")]:
                 await conn.execute("INSERT INTO episode_memory_evidence VALUES (%s, %s, %s, 'q', %s, true)",
                                    (uuid.uuid4(), source, sid, hashlib.sha256(sid.encode()).hexdigest()))
         found = await _all(pool, f"SELECT source_id FROM episode_memory_evidence WHERE {quote_is_junipers_sql('episode_memory_evidence')}")
@@ -309,7 +310,7 @@ def test_a_thread_juniper_brought_is_remembered_as_its_speakers_and_the_live_che
                        mem(boat, statement="Juniper told me her sister is selling a boat."))
         assert await _all(pool, "SELECT m.voice, m.said_by, e.source_kind, e.source_id FROM episode_memory m JOIN episode_memory_evidence e "
                                 "USING (memory_id) ORDER BY 1") == [
-            ("juniper_said", None, "chat_prompt", "a"), ("someone_said", "reddit:boat_seller", "chat_carried", "a")]
+            ("juniper_said", None, "chat_prompt", "a"), ("someone_said", "reddit:boat_seller", "chat_carried", "a#1")]
         code, text = await _verdict(pool)
         assert code == PASSED and "in her voice resting on words she brought 0" in text and "refused over who spoke 1" in text
         # Leaving the house, those words are guarded like any other private message, and not as hers.
@@ -324,7 +325,7 @@ def test_a_thread_juniper_brought_is_remembered_as_its_speakers_and_the_live_che
 
 def test_the_live_check_sees_a_claim_of_the_thread_that_cites_only_her_own_line():
     from orion.memory import lived_memory
-    from orion.schemas.carried import carried_from_page
+    from orion.schemas.carried import PARTS_SQL, carried_from_page
 
     brought = carried_from_page({"parts": [{"platform": "reddit", "handle": "boat_seller", "words": "own", "text": THEIRS}]}, own_words=HERS)
 
@@ -345,7 +346,25 @@ def test_the_live_check_sees_a_claim_of_the_thread_that_cites_only_her_own_line(
         read = lived_memory.record_from_row(lived_memory.KIND_EPISODE, {"record_id": "m", "said_by": who, "voice": voice, "text": said})
         assert read.text.startswith("Somebody else said this, not Juniper: ")
         code, text = await _verdict(pool)
-        assert code == PASSED and "with a claim made of them 0" in text
+        assert code == PASSED and "with a claim made of them 0" in text and "long messages that brought nothing 0" in text
+        # A quote that was not found is no proof of anything, so it fails nothing.
+        await _all(pool, "INSERT INTO episode_memory_evidence SELECT memory_id, 'chat_carried', 'a#1', 'made up', 'x', false "
+                         "FROM episode_memory WHERE voice = 'juniper_said' RETURNING 1")
+        assert (await _verdict(pool))[0] == PASSED
+        # A long text of hers without parts is counted, and is no failure.
+        async with pool.connection() as conn:
+            await _chat(conn, "long", "word " * 700, "juniper")
+        code, text = await _verdict(pool)
+        assert code == PASSED and "long messages that brought nothing 1" in text
+        # Hub was new and the governor was old: seen from the stored run.
+        await _all(pool, """INSERT INTO harness_turn_trace VALUES ('try-1', 'a', '{"final_text": "ok"}') RETURNING 1""")
+        code, text = await _verdict(pool)
+        assert code == FAILED and "answered by an old orion-harness-governor 1" in text
+        await _all(pool, """UPDATE harness_turn_trace SET run_artifact = '{"final_text": "ok", "heard_message_read": true}' RETURNING 1""")
+        assert (await _verdict(pool))[0] == PASSED
+        # The same parts as rows, under the id a quote carries, in the shape orion/someone/carried.py (PR #6116) reads.
+        assert await _all(pool, f"SELECT part_id, speaker, text, words, brought_at > now() - interval '1 hour' FROM {PARTS_SQL} WHERE words = 'own'") == [
+            ("a#1", "reddit:boat_seller", THEIRS, "own", True)]
         # A row from before the rule: it cites her own line, so no other number can see it.
         await _all(pool, "UPDATE episode_memory SET statement = 'Juniper told me her sister is selling a boat in Marlow.' WHERE voice = 'juniper_said' RETURNING 1")
         code, text = await _verdict(pool)

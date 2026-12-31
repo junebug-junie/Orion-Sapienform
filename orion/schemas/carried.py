@@ -166,9 +166,36 @@ def is_carried_line(message: Any) -> bool:
 
 
 def cut_history(messages: list, limit: int) -> list:
-    """The last ``limit`` messages. Parts whose message was cut off go with it."""
-    kept = messages[-limit:] if len(messages) > limit else messages
-    return kept[1:] if len(kept) < len(messages) and is_carried_line(kept[0]) else kept
+    """The last ``limit`` messages. Parts take no place of their own: they stay or go with their message."""
+    start, places = len(messages), 0
+    for i in range(len(messages) - 1, -1, -1):
+        if is_carried_line(messages[i]):
+            continue
+        if places == limit:
+            break
+        start, places = i, places + 1
+    return messages[start:]
+
+
+def drop_last_message(messages: list, text: str) -> list:
+    """``messages`` without its last one when that is ``text``, and without the parts it brought."""
+    end = len(messages) - 1
+    while end >= 0 and is_carried_line(messages[end]):
+        end -= 1
+    last = messages[end] if end >= 0 else None
+    return messages[:end] if isinstance(last, Mapping) and str(last.get("content") or "").strip() == text.strip() else messages
+
+
+def part_id(correlation_id: Any, n: Any) -> str:
+    """What a cite of one part carries: the message's id, "#", and the part's number. Without "#..." it is the message."""
+    return f"{correlation_id}#{n}"
+
+
+# One row per part, for a reader that wants a table (FROM this).
+PARTS_SQL = """(SELECT c.correlation_id || '#' || (part ->> 'n') AS part_id, part ->> 'speaker' AS speaker, part ->> 'text' AS text,
+  part ->> 'words' AS words, c.created_at AT TIME ZONE 'UTC' AS brought_at
+FROM chat_history_log c, jsonb_array_elements(CASE WHEN jsonb_typeof(c.client_meta->'carried'->'parts') = 'array'
+  THEN c.client_meta->'carried'->'parts' ELSE '[]'::jsonb END) AS part) AS carried_parts"""
 
 
 def noted_reply(row: Mapping[str, Any]) -> str:
@@ -201,5 +228,5 @@ def carried_block(bundle: Optional[CarriedBundleV1], *, max_chars: Optional[int]
 
 
 __all__ = ["BROUGHT_UNKNOWN", "CARRIED_HISTORY_MAX_CHARS", "CARRIED_INTRO", "CARRIED_KEY", "CarriedBundleV1", "CarriedPartV1", "MAX_HANDLE_CHARS", "MAX_PARTS",
-           "MAX_TEXT_CHARS", "REPLY_NOTE", "carried_block", "carried_from_page", "carried_of", "cut_history", "is_carried_line", "known_not_juniper", "noted_reply",
-           "part_label", "quoted_lines", "reply_note_sql"]
+           "MAX_TEXT_CHARS", "PARTS_SQL", "REPLY_NOTE", "carried_block", "carried_from_page", "carried_of", "cut_history", "drop_last_message", "is_carried_line", "known_not_juniper", "noted_reply",
+           "part_id", "part_label", "quoted_lines", "reply_note_sql"]

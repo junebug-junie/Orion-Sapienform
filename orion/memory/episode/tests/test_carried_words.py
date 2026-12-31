@@ -51,7 +51,8 @@ def test_a_part_is_kept_as_its_speakers_and_never_as_junipers_or_orions():
                mem(OWN, statement="Juniper told me she planted two pear trees.", purpose="about_juniper"))
     assert [(m.voice, m.said_by, m.purpose) for m in kept.memories] == [
         ("someone_said", "reddit:pear_fan", "happened"), ("juniper_said", None, "about_juniper")]
-    assert [e.source_kind for m in kept.memories for e in m.evidence] == ["chat_carried", "chat_prompt"]
+    # The part's own id: the message, and which part of it.
+    assert [(e.source_kind, "#" in e.source_id) for m in kept.memories for e in m.evidence] == [("chat_carried", True), ("chat_prompt", False)]
     assert not [e for m in kept.memories for e in m.events if e.op == "ungrounded_name"]
     wrong = run(TURNS, mem(THEIR, statement="Juniper told me pears rot."), mem(THEIR, voice="orion_thought", statement="I think pears rot."),
                 mem(OWN, THEIR, statement="Juniper says her pears rot from the inside."),

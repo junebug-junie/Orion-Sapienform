@@ -57,7 +57,7 @@ from orion.schemas.harness_finalize import (
 )
 from orion.prime.handback import PLAY_GUEST_SOURCE, PLAY_LINE_SOURCE
 from orion.schemas.look_back_run import is_look_back_turn
-from orion.schemas.carried import carried_block, carried_of, is_carried_line
+from orion.schemas.carried import carried_block, carried_of, drop_last_message, is_carried_line
 from orion.schemas.said import said_at_door, speaker_is_juniper
 from orion.schemas.self_sense import SELF_SENSE_SESSION_ID
 from orion.schemas.pre_turn_appraisal import (
@@ -145,10 +145,7 @@ def recent_turns_before(
 ) -> list[Any]:
     """The conversation before ``message``. Hub's own history ends with the message itself; a prompt that also shows
     it as "User message" must not carry it twice (live review 2026-08-20)."""
-    history = list(continuity_messages or [])
-    last = history[-1] if history else None
-    if isinstance(last, dict) and str(last.get("content") or "").strip() == message.strip():
-        history = history[:-1]
+    history = drop_last_message(list(continuity_messages or []), message)
     return build_turn_window(history, max_turns=max_messages, keep_timestamps=True)
 
 
@@ -2232,6 +2229,11 @@ async def _execute_unified_turn_body(
             )
             return
         await publish_cockpit_frames(bus, [timeline_complete_frame(correlation_id)])
+
+    if brought_words and run is not None and run.heard_message_read is not True:
+        # A governor from before this field takes the start of the thread for the request (orion/harness/runner.py, task anchor).
+        # scripts/check_who_said_memories.py finds the stored run and says so at the next coding session.
+        logger.error("carried_words_governor_too_old corr=%s: it may have read the thread as her request", correlation_id)
 
     if run is None:
         # HarnessGovernorClient.run returns None on a timeout AND on an error/undecodable reply.

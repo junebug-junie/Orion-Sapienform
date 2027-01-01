@@ -75,7 +75,10 @@ def test_rejected_or_none_answer_is_recorded_once(raw):
 
 def test_gateway_uses_background_hold_and_no_recall(monkeypatch):
     from test_journal_compose_graph import _runner_with_reply
-    runner, bus = _runner_with_reply({"content": json.dumps(answer()), "raw": {"model": "fixture"}})
+    runner, bus = _runner_with_reply({
+        "ok": True, "final_text": json.dumps(answer()),
+        "steps": [{"result": {"LLMGatewayService": {"content": json.dumps(answer()), "raw": {"model": "fixture"}}}}],
+    })
     from orion.schemas.gpu_pool import GpuLeaseRefV1
     world = World()
     world.grant()
@@ -83,7 +86,8 @@ def test_gateway_uses_background_hold_and_no_recall(monkeypatch):
         run_id="resonance-1", correlation_id="trace-1", gpu_lease=GpuLeaseRefV1.model_validate(world.ref())))
     assert result["text"]
     request = bus.rpc_request.call_args.args[1]
-    assert request.kind == "llm.chat.request"
+    assert request.kind == "cortex.orch.request"
+    assert request.payload["verb"] == "durable_frozen_evidence"
     assert request.payload["options"]["gpu_lease"] == world.ref()
     assert request.payload["options"]["purpose"] == "reading_resonance"
     assert request.payload["options"]["chat_template_kwargs"]["enable_thinking"] is False

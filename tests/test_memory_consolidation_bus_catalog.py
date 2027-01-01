@@ -41,3 +41,4 @@ def test_memory_consolidation_cortex_and_llm_channels_cataloged():
     llm_res = ch["orion:exec:result:LLMGatewayService:*"]
     assert "orion-memory-consolidation" not in llm_res["consumer_services"]
     assert "orion-dream" not in llm_res["consumer_services"]
+    assert "orion-durable-runs" not in llm_res["consumer_services"]

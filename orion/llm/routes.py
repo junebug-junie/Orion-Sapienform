@@ -315,8 +315,10 @@ AGENT_LANE_ROUTES: FrozenSet[str] = frozenset({"agent", "judge", "understanding_
 #: (orion/harness/finalize.py build_finalize_reflect_context).
 # `metacog_perception` (2026-12-25): vision-council scene interpretation reaches
 # cortex-exec as this override. Dropped, the hop would fall through to `quick`.
+# `memory_distill` (2027-01-01): the nightly page fold and the durable-run evidence calls, moved onto
+# cortex in PR #6132. Dropped, the fold went to `quick`: Orion's core pages written by the small model.
 CORTEX_OVERRIDE_SYSTEM_ROUTES: FrozenSet[str] = frozenset(
-    {"quick_embodied", "judge", "understanding_judge", "metacog_perception"}
+    {"quick_embodied", "judge", "understanding_judge", "metacog_perception", "memory_distill"}
 )
 
 if not CORTEX_OVERRIDE_SYSTEM_ROUTES <= SYSTEM_LLM_ROUTES:

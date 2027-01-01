@@ -58,6 +58,7 @@ def _decide(route, priority, *, override=None, enabled=True):
     "memory_turn_classify", "topic_foundry_extract", "vision_council_interpret",
     "dream_recombine", "memory_concept_relation", "hub_concept_relation_classify",
     "curiosity_finding_judge",
+    "core_page_fold", "durable_frozen_evidence",
 ])
 def test_orions_background_verbs_are_low_priority(verb):
     """These are _BACKGROUND_VERBS -- Orion dreaming and journalling, nobody waiting on them."""

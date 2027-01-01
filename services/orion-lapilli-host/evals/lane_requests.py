@@ -571,11 +571,18 @@ def _frozen_evidence(runner: ModuleType) -> LaneCase:
 
     async def call(bus: LaneBus) -> str:
         me = SimpleNamespace(_bus=bus, _source=lambda: ServiceRef(name="lane-test"),
-                             _settings=SimpleNamespace(llm_intake_channel="c"))
+                             _settings=SimpleNamespace(cortex_request_channel="c"))
+        me._cortex_orch_rpc = runner.DurableRunner._cortex_orch_rpc.__get__(me, runner.DurableRunner)
         got = await runner.DurableRunner._call_frozen_evidence_llm(
             me, "Judge the evidence. Reply with one JSON object.", brief=brief, run_id="r", correlation_id=CORR, gpu_lease=_held(), purpose="lane_test")
         return "" if isinstance(json.loads(got["text"]), dict) else "not an object"
-    return _bus_case("frozen_evidence_judge", call, '{"verdict": "keep"}')
+    bus = LaneBus('{"verdict": "keep"}')
+    _run(call(bus))
+    if bus.sent is None:
+        raise AssertionError("frozen_evidence_judge sent nothing")
+    return _case("frozen_evidence_judge", through_orch(bus.sent),
+                 lambda text, _raw: "" if isinstance(json.loads(text), dict) else "not an object",
+                 '{"verdict": "keep"}')
 
 
 def _reveries() -> Iterator[LaneCase]:

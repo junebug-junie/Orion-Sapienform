@@ -327,13 +327,27 @@ def _error_shaped(text: str) -> bool:
     return looks_like_error_text(text) and not _is_json_document(text)
 
 
-def gateway_chat_fields_from_cortex_payload(raw: dict[str, Any]) -> dict[str, Any]:
+def has_gateway_chat_block(raw: dict[str, Any]) -> bool:
+    """True when a step carries the gateway's own reply, the only place ``finish_reason`` lives.
+
+    Without it, ``gateway_chat_fields_from_cortex_payload`` can still return ``final_text``, and a
+    caller that checks for a token-cut answer cannot tell a whole answer from a cut one."""
+    steps = (raw.get("steps") or raw.get("step_results") or []) if isinstance(raw, dict) else []
+    return any(
+        isinstance(step, dict) and isinstance(step.get("result"), dict)
+        and isinstance(step["result"].get("LLMGatewayService"), dict)
+        for step in (steps if isinstance(steps, list) else [])
+    )
+
+
+def gateway_chat_fields_from_cortex_payload(raw: dict[str, Any], *, drop_error_text: bool = True) -> dict[str, Any]:
     """The gateway chat block inside a CortexClientResult dict.
 
     Logprobs and pool refusals live on ``steps[].result["LLMGatewayService"]``,
     not on ``final_text``. The last gateway block wins when a plan has more
     than one model step. ``content`` falls back to ``final_text`` when the
-    step recorded text only there.
+    step recorded text only there. ``drop_error_text=False`` keeps gateway prose
+    that only reads like an error, for a caller with its own check.
     """
     content = ""
     gateway_raw: dict[str, Any] = {}
@@ -353,7 +367,7 @@ def gateway_chat_fields_from_cortex_payload(raw: dict[str, Any]) -> dict[str, An
             piece = block.get("content")
             if not isinstance(piece, str) or not piece:
                 piece = block.get("text") if isinstance(block.get("text"), str) else ""
-            if _error_shaped(piece):
+            if drop_error_text and _error_shaped(piece):
                 piece = ""
             content = piece or ""
             block_raw = block.get("raw")

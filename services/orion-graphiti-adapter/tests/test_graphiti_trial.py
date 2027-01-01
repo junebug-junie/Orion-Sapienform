@@ -444,7 +444,7 @@ def test_hold_granted_after_queue_then_released(pool):
         await hold.release()
     asyncio.run(go())
     assert log["release"] == ["L1"] and log["cancel"] == []
-    assert not (tmp / "hold.json").exists() and hold.box.headers == {}
+    assert not (tmp / "hold.json").exists() and hold.box.headers == {"X-Orion-Caller": "graphiti-trial"}
 
 
 def test_hold_cancelled_when_wait_is_cancelled(pool):

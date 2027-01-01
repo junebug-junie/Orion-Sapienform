@@ -301,7 +301,7 @@ def gateway_headers(model: str, grant: Grant, holder: str = HOLDER) -> dict[str,
     return {
         GPU_LEASE_HEADER: encode_gpu_lease_header(ref),
         OPERATOR_HOLDER_HEADER: holder,
-        "X-Orion-Caller": caller_name_from_holder(holder),
+        CALLER_HEADER: caller_name_from_holder(holder),
     }
 
 

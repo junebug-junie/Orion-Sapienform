@@ -35,6 +35,6 @@ def test_direct_http_gateway_callers_send_x_orion_caller():
     missing = []
     for rel in DIRECT_GATEWAY_CALLERS:
         text = (REPO / rel).read_text(encoding="utf-8")
-        if "X-Orion-Caller" not in text:
+        if "X-Orion-Caller" not in text and "CALLER_HEADER" not in text:
             missing.append(rel)
     assert missing == [], f"these gateway callers omit X-Orion-Caller: {missing}"

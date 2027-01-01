@@ -199,7 +199,8 @@ def http_model(url: str, model: str, *, timeout: float = 120.0, max_tokens: int 
                 "chat_template_kwargs": {"enable_thinking": False},
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}]}
         req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
-                                     headers={"Content-Type": "application/json"})
+                                     headers={"Content-Type": "application/json",
+                                              "X-Orion-Caller": "now-ablation-eval"})
         with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 -- local model only
             data = json.loads(resp.read())
         return str(((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "")

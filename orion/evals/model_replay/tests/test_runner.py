@@ -226,6 +226,10 @@ def test_model_calls_go_to_the_gateway_under_the_tasks_hold():
     assert __import__("json").loads(req.content)["model"] == "operator_agent_gpu2"
     ref = decode_gpu_lease_header(req.headers[GPU_LEASE_HEADER])
     assert (ref.lease_id, ref.generation, ref.role) == ("L7", 3, "agent-gpu2")
+    from orion.evals.leased_llm import CALLER_HEADER, OPERATOR_HOLDER_HEADER
+    from orion.evals.model_replay.pool_hold import HOLDER
+    assert req.headers[OPERATOR_HOLDER_HEADER] == HOLDER
+    assert req.headers[CALLER_HEADER] == "bonsai-replay-eval"
 
 
 def test_void_tasks_leave_both_denominators_and_rerun_on_resume(tmp_path):

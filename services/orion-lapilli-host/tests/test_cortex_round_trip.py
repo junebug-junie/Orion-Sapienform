@@ -11,6 +11,7 @@ import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -148,7 +149,7 @@ def test_a_dream_lease_keeps_the_id_of_the_cycles_act(direct_lane, monkeypatch):
     from orion.core.bus.bus_schemas import ChatResponsePayload, ServiceRef
     from orion.schemas.cortex.contracts import CortexClientRequest
 
-    act_id = lane.CORR
+    act_id = "0f0e0d0c-0b0a-4908-8706-050403020100"   # not lane.CORR, which the harness fills in by itself
     asked = lane.LaneBus("x")
     with lane.service("orion-dream") as load:
         emit = load("app.act_emit")
@@ -185,10 +186,16 @@ def test_a_dream_lease_keeps_the_id_of_the_cycles_act(direct_lane, monkeypatch):
         with pytest.raises((TimeoutError, RuntimeError)):
             lane._run(orch.call_verb_runtime(OrchBus("x"), source=ServiceRef(name="t"), correlation_id=str(asked.env.correlation_id),
                                              client_request=CortexClientRequest.model_validate(asked.sent)))
-        plan = orch.build_plan_request(CortexClientRequest.model_validate(asked.sent), str(asked.env.correlation_id))
     assert [str(env.correlation_id) for env in to_exec] == [act_id]
 
-    call, _step, _model = lane.exec_step(plan, ChatResponsePayload(content="x", raw=lane.reply_of("x")))
-    assert call["correlation_id"] == act_id
+    chat = lane._answering(ChatResponsePayload(content="x", raw=lane.reply_of("x")))
+    with lane.service("orion-cortex-exec") as load:
+        monkeypatch.setattr(load("app.settings").settings, "service_name", "cortex-exec")   # its own name; its verb runtime asks for it
+        intake = load("app.main")
+        quiet = SimpleNamespace(bus=AsyncMock())   # exec's service object: every publish goes nowhere
+        with patch.object(load("app.executor").LLMGatewayClient, "chat", chat), patch.object(intake, "svc", quiet), \
+                patch.object(intake, "_bus_for_rpc", lambda: quiet.bus):
+            lane._run((intake.handle if direct_lane else intake._handle_verb_request)(to_exec[0]))
+    assert chat.call["correlation_id"] == act_id
     with lane.service("orion-llm-gateway") as load:
-        assert load("app.pool_placement").caller_lease_turn_id(call["req"].options) is None   # so the gateway leases under that id
+        assert load("app.pool_placement").caller_lease_turn_id(chat.call["req"].options) is None   # so the gateway leases under that id

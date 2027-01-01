@@ -110,6 +110,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from orion.act_consequence import ACT_CONSEQUENCE_READERS_LIVE
 from orion.prime.state import (NeedDampV1, NeedFiredV1, PrimeNeedsStateV1, PrimeStateV1, concern_ttl,
                                is_promise_concern)
+from orion.prime.someone import SOMEONE_FAMILY, SOMEONE_WHY, someone_of
 from orion.prime.wants import (NEED_FAMILY, NEED_REF, WANT_FAMILY, WANT_REF, is_need_offer, is_offer_of, need_brought, need_of, offer_of, plan_came_due,
                                want_id_of)
 from orion.prime.wants_menu import MOVE_KIND as TAKE_UP_WANT
@@ -273,6 +274,13 @@ def event_horizon_needs(state: PrimeStateV1, now: datetime,
             out.append(("horizon", EVENT_DRIVE_CAP, f"{why}: {label} [event_id {ref}]",
                         ref[:REF_CAP], max(1.0, (end - now).total_seconds()), None, event_damp_key(f"{WANT_FAMILY}:{ref.rsplit(':', 1)[-1]}")))
             continue
+        if w.get("family") == SOMEONE_FAMILY:
+            # At once, as a want is, and quieted for each offer apart: somebody's answer is no reason to miss somebody else's.
+            label = " ".join(str(w.get("label") or "").split())[:200]
+            if someone_of(ref) is not None and label and now < end and ref not in has:
+                out.append(("horizon", EVENT_DRIVE_CAP, f"{SOMEONE_WHY}: {label} [event_id {ref}]", ref[:REF_CAP],
+                            max(1.0, (end - now).total_seconds()), None, event_damp_key(f"{SOMEONE_FAMILY}:{ref.rsplit(':', 1)[-1]}")))
+            continue
         if w.get("family") == NEED_FAMILY:
             label = " ".join(str(w.get("label") or "").split())[:200]
             if need_of(ref) is not None and label and now < end and ref not in has:
@@ -348,7 +356,8 @@ def is_own_thought_act(source_kind: Any, payload: Any) -> bool:
 # (services/orion-durable-runs/app/run_acts.py) are never a surprise for Prime either. Orion's own work
 # would become a need, and the 2026-12-08 rule says it must not (docs/superpowers/specs/2026-12-25-orion-pursuit-design.md, Prime,
 # "Not a wake"). An act row carries its actor as target_id (orion/grammar/act_ledger.py). The act stays in the diary; only hunger skips it.
-OWN_PURSUIT_ACTORS = (PURSUIT_ACTOR, PURSUIT_FAMILY)
+# The same for what Orion says about somebody (orion/dig/someone.py): opening a person is Orion's own doing, and no news to them.
+OWN_PURSUIT_ACTORS = (PURSUIT_ACTOR, PURSUIT_FAMILY, "orion.someone")
 
 
 def is_own_pursuit_act(source_kind: Any, payload: Any) -> bool:

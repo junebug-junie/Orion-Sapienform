@@ -176,6 +176,51 @@ def test_same_person_join_browser_smoke() -> None:
     assert errors == []
 
 
+def test_orion_took_a_join_apart_browser_smoke() -> None:
+    """Review of PR #6116, 7: Juniper reads it on the card, with the reason, and a refused join says why."""
+    pytest.importorskip("playwright.sync_api")
+    from playwright.sync_api import sync_playwright
+
+    page_html = f"<!doctype html><html><body>{_panel_html()}<script src=\"/static/js/people.js\"></script></body></html>"
+    script, posted, read = JS.read_text(encoding="utf-8"), [], []
+    note = {"person_id": "p-b", "name": "Bram", "other": "Sam", "because": "two <b>voices</b>", "facts": ["Age: ten"], "facts_known": True}
+
+    def handle(route):
+        url = route.request.url
+        if url.endswith("/home"):
+            return route.fulfill(body=page_html, content_type="text/html")
+        if url.endswith("/static/js/people.js"):
+            return route.fulfill(body=script, content_type="application/javascript")
+        if url.endswith("/api/people"):
+            people = [{"person_id": pid, "name": name, "role": "other", "categories": [], "status": "active", "days": 1, "facts": [], "also_called": [],
+                       "orion_says_two": [] if read or pid == "p-c" else [note]} for pid, name in (("p-a", "Sam"), ("p-b", "Bram"), ("p-c", "Cleo"))]
+            return route.fulfill(body=json.dumps({"ok": True, "people": people}), content_type="application/json")
+        body = json.loads(route.request.post_data or "{}")
+        posted.append((url.split("hub.test")[1], body))
+        if body["into"]:
+            return route.fulfill(status=409, body=json.dumps({"detail": {"code": "orion_said_two_people", "because": "two voices"}}), content_type="application/json")
+        read.append(1)
+        return route.fulfill(body=json.dumps({"ok": True}), content_type="application/json")
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page()
+        page.route("http://hub.test/**", handle)
+        page.set_viewport_size({"width": 360, "height": 800})
+        page.goto("http://hub.test/home")
+        page.wait_for_selector("[data-orion-says-two]")
+        assert page.locator("[data-orion-says-two]").count() == 2
+        text = page.inner_text('[data-person-id="p-a"] [data-orion-says-two]')
+        assert 'Orion says they are two people: "two <b>voices</b>"' in text and "Age: ten" in text
+        page.select_option('[data-person-id="p-b"] [data-person-field="same-as"]', "p-a")
+        page.click('[data-person-id="p-b"] [data-person-action="same-as"]')
+        page.wait_for_function("document.getElementById('peopleStatus').textContent.startsWith('Not joined. Orion says')")
+        page.click('[data-person-id="p-a"] [data-person-action="two-read"]')
+        page.wait_for_selector("[data-orion-says-two]", state="detached")
+        browser.close()
+    assert posted == [("/api/people/p-b/same-as", {"into": "p-a"}), ("/api/people/p-b/same-as", {"into": None})]
+
+
 def test_animal_card_browser_smoke() -> None:
     """2026-12-17: an animal's card has its own words and menu, no "Not a person" button, and is
     never offered to be joined to a person."""

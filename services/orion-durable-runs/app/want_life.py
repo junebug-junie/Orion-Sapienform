@@ -12,6 +12,9 @@ Between Orion's own plans and what touched a want, a need that rose may bring on
 notes when a need went quiet. Its offers share the day's room with all the others. A rise that a rule refused is one ``orion_need_refusal`` row
 for each reason, written after the offer and apart from it: a record that can not be written costs no offer.
 
+The people Orion opened come through here too (app/someone_life.py, ORION_SOMEONE_ENABLED): an answer from somebody who matters, the day to
+look again, a camera name Juniper corrected, and one line after an exchange. They share the day's room. A want can be about somebody and wait for them.
+
 A link Orion drew by hand (a mark that names a want and a record) becomes a touch first, held or not (``store_links``).
 
 **One timer.** While a turn holds an open pursuit for a want (app/pursuit_store.py), the want makes no offer, not for its plan and not for a need
@@ -36,15 +39,19 @@ from orion.physiology.appetite import no_slot_cost
 from orion.physiology.event_wants import event_want
 from orion.schemas.grammar import ActCostV2
 from orion.schemas.orion_pursuit import LIVE_STATES
+from orion.schemas.orion_someone import person_of_ref
 from orion.schemas.orion_want import UNKNOWN_PERSON_REF, WAIT_JUNIPER_CHAT
 from orion.schemas.physiology_want import WantV1
 from orion.schemas.said import speaker_is_juniper_sql
+from orion.someone.someone import EXCHANGE_GAP
 from orion.temporal_self.now import HELD_FROM_READERS, SHADOW_NOW_EXCLUDED_KINDS, now_label
 from orion.wants import needs as wn
 from orion.wants import offers as wo
 from orion.wants.refusals import NOT_FUNDED, REASONS, REFUSALS_SHOWN, WANT_IN_A_TURN, Refusal, refusal_text
 from orion.wants.shown import offer_rows, shown_by_id, shown_sql
 from orion.wants.story import NOTHING_CAN_TOUCH, HeldWant, as_time, began_as, fold_story, held_wants, serves_in_force, story_text
+
+from app.someone_life import SomeoneLife, room_left
 
 logger = logging.getLogger("orion-durable-runs.want_life")
 
@@ -296,10 +303,11 @@ class WantLifeLoop:
                  now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                  need_inputs: Optional[Callable[[], Awaitable[Any]]] = None,
                  learning: Optional[Callable[[], Awaitable[Any]]] = None,
-                 pursuits_start: Callable[[], bool] = lambda: False) -> None:
+                 pursuits_start: Callable[[], bool] = lambda: False, someone: Optional[SomeoneLife] = None) -> None:
         self.pool, self.market_getter, self.now = pool, market_getter, now
         self.offers_enabled, self.interval_sec = bool(offers_enabled), interval_sec
         self.pursuits_start = pursuits_start
+        self.someone, self.seen = someone, None  # the people Orion opened (app/someone_life.py), and what this pass read of them
         self.need_inputs, self.learning = need_inputs, learning
         self.needs_state = "starting" if need_inputs is not None else "off"
         self.need_totals = {"reached_with_a_want": 0, "reached_open": 0, "went_quiet": 0, "bids_not_funded": 0, "bid_again": 0}
@@ -318,7 +326,7 @@ class WantLifeLoop:
         return {"state": self.state, "offers_enabled": self.offers_enabled, "interval_sec": self.interval_sec, "last": dict(self.last),
                 "since_boot": dict(self.totals), "errors": dict(self.errors), "marked_by_kind": dict(self.marked),
                 "camera_visits": {"stayed": sum(self.judged.values()), "too_brief": len(self.judged) - sum(self.judged.values())},
-                "links_refused": len(self.refused_links), "needs": {
+                "links_refused": len(self.refused_links), "someone": self.someone.health() if self.someone is not None else {"state": "off"}, "needs": {
                     "state": self.needs_state, "refusal_records": self.refusals_state,
                     "since_boot": {**self.need_totals, "refused_passes": dict(self.refused)}}}
 
@@ -365,13 +373,20 @@ class WantLifeLoop:
                 last = {"at": now.isoformat(), "held": len(held), "nothing_can_touch": sum(not w.touchable for w in held),
                         "touches": links, "offers": 0, "not_funded": 0}
                 reaches, known = await self._known_reaches(conn) if read is not None else (None, True)
-                # Orion's own plans first, while the day has room; then the needs; then what touched a want.
+                self.seen = await self.someone.load(conn) if self.someone is not None else None
+                # Orion's own plans first, while the day has room; then the needs; then the people Orion opened; then what touched a want; and
+                # last the line after an exchange.
                 for want in (w for w in held if w.wait_for):
                     await self._want_turn(conn, want, events, reaches, now, last, known=known)
                 if reaches is not None:
                     reaches = await self._needs_turn(conn, *read, reaches, events, now, last)
+                if self.seen is not None and self.offers_enabled:
+                    last["offers"] += await self.someone.turn(conn, self.seen, now, await self._room(conn, reaches, known, now), lambda b: self._bid(b, now),
+                                                              lambda bids: self._bid_lost(conn, bids, now))
                 for want in (w for w in held if not w.wait_for):
                     await self._want_turn(conn, want, events, reaches, now, last, known=known)
+                if self.seen is not None and self.offers_enabled:
+                    last["offers"] += await self.someone.after(conn, self.seen, now, await self._room(conn, reaches, known, now), lambda b: self._bid(b, now))
         except Exception as exc:  # noqa: BLE001 -- a failed pass is counted, the service stays up
             self.state = "failing"
             self._error("pass", exc)
@@ -383,6 +398,12 @@ class WantLifeLoop:
         self.totals["bids_not_funded"] += last["not_funded"]
         if last["touches"] or last["offers"] or last["not_funded"]:
             logger.info("want_life_pass %s", last)
+
+    async def _room(self, conn: Any, reaches: Optional[Sequence[Mapping[str, Any]]], known: bool, now: datetime) -> int:
+        """How many offers the day still has, over wants, needs and people together."""
+        needs = sum(r["reached_at"] > now - wo.OFFER_LIFE for r in reaches or ()) if known else wn.NEED_OFFERS_A_DAY
+        people = len(self.seen.today(now)) if self.seen is not None else 0
+        return room_left((await _rows(conn, TODAY_SQL, since=now - wo.OFFER_LIFE))[0]["n"] + needs + people)
 
     async def _want_turn(self, conn: Any, want: HeldWant, events: list[dict], reaches: Optional[list[dict]], now: datetime,
                          last: dict[str, Any], *, known: bool) -> None:
@@ -433,6 +454,7 @@ class WantLifeLoop:
                 self._bid_reach(wn.reach_of(r), r["reached_at"]) for r in reaches
                 if r["quiet_at"] is None and now < r["reached_at"] + wo.OFFER_LIFE and r["want_id"] not in in_a_turn], now)
             offers = await _rows(conn, ALL_OFFERS_SQL, ids=sorted({e["want_id"] for e in events}), since=now - wo.OFFER_LIFE)
+            offers += self.seen.as_want_offers(now) if self.seen is not None else []
             reach, refused = wn.judge_rises(wn.risen(inputs, learning, now), held=held_wants(events, offers), reaches=reaches, offers=offers, now=now)
             if reach is not None and reach.want_id in in_a_turn:
                 self.totals["quiet_for_pursuit"] += 1
@@ -480,7 +502,16 @@ class WantLifeLoop:
             stored = 0
             for t in await find_touches(conn, want, events, known, now, self.judged):
                 stored += (await conn.execute(INSERT_TOUCH_SQL, t.row())).rowcount
+            for t in await self._words_of(conn, want, events) if self.seen is not None else ():
+                if t.record_ref not in known:
+                    stored += (await conn.execute(INSERT_TOUCH_SQL, t.row())).rowcount
         return stored
+
+    async def _words_of(self, conn: Any, want: HeldWant, events: list[dict]) -> list[wo.Touch]:
+        """An exchange with somebody the want is about is one touch. The turn the want was said or held in is never one."""
+        own = [str(e["turn_corr"]) for e in events if e["turn_corr"]]
+        return [wo.Touch(want.want_id, x.first_ref, ref, "conversation", " ".join(f"they said: {x.rows[0]['words']}".split())[:300], x.began)
+                for ref in want.about if person_of_ref(ref) for x in await self.someone.said_since(conn, self.seen, ref, want.held_at, not_in=own)]
 
     async def _in_a_turn(self, conn: Any) -> set[str]:
         """The wants whose pursuit a turn holds now, or whose waiting pursuit starts its own next turn: neither their plan, a touch nor a need offers them."""
@@ -504,15 +535,22 @@ class WantLifeLoop:
         self.totals["bid_again"] += await self._bid_lost(
             conn, [self._bid_want(want_id, o["offer_id"], o["offered_at"]) for o in rows["offers"] if now < o["offered_at"] + wo.OFFER_LIFE], now)
         [want] = held_wants(events, rows["offers"])
-        chat_at = None
+        chat_at = someone_at = someone_ended = None
+        silence_read = False  # nobody looked: then nobody can say that they said nothing
+        if person_of_ref(want.wait_for) and self.seen is not None:
+            own = [str(e["turn_corr"]) for e in events if e["event_id"] == want.plan_event_id]
+            spoke = await self.someone.said_since(conn, self.seen, want.wait_for, want.plan_at, not_in=own)
+            someone_at = next((x.began for x in spoke if now - x.ended >= EXCHANGE_GAP), None)  # when it has ended: a greeting is not all of it
+            silence_read = someone_at is not None or not spoke
+            someone_ended = self.someone.ended(self.seen, want.wait_for)
         if want.wait_for == WAIT_JUNIPER_CHAT:
             own_turn = next((e["turn_corr"] for e in events if e["event_id"] == want.plan_event_id), None)
             chat_at = (await _rows(conn, JUNIPER_CHAT_SQL, plan_at=want.plan_at, own_turn=own_turn))[0]["at"]
-        offer = wo.due_offer(want, **{**rows, "offers": [*rows["offers"], *wn.as_offers(reaches)]}, juniper_chat_at=chat_at, now=now)
+        offer = wo.due_offer(want, **{**rows, "offers": [*rows["offers"], *wn.as_offers(reaches)]}, juniper_chat_at=chat_at, now=now,
+                             someone_at=someone_at, someone_ended=someone_ended, someone_read=silence_read)
         if offer is None:
             return None
-        needs_today = sum(r["reached_at"] > now - wo.OFFER_LIFE for r in reaches) if known else wn.NEED_OFFERS_A_DAY
-        if (await _rows(conn, TODAY_SQL, since=now - wo.OFFER_LIFE))[0]["n"] + needs_today >= wo.OFFERS_A_DAY:
+        if not await self._room(conn, reaches, known, now):
             self.totals["held_by_day_cap"] += 1
             return None
         if not await self._bid(self._bid_want(want_id, offer.offer_id, now), now):

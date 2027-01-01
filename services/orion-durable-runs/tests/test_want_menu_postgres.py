@@ -202,6 +202,29 @@ def test_people_whose_label_gives_no_name_are_counted_with_the_draw():
     run(go)
 
 
+def test_somebody_orion_opened_counts_by_the_name_they_told_also_after_it_was_replaced():
+    async def go(w):
+        await ready(w)
+        await w.sql("ALTER TABLE person ADD COLUMN person_id text, ADD COLUMN said_name text, ADD COLUMN kind text")
+        await w.sql("INSERT INTO person (person_id, role, status, said_name) VALUES ('p1', 'contact', 'met', 'Brannoch'), ('p2', 'contact', 'met', NULL)")
+        await w.sql("CREATE TABLE IF NOT EXISTS orion_someone_event (person_id text, person_kind text, said_name text)")
+        await w.sql("DELETE FROM orion_someone_event")
+        await w.sql("INSERT INTO orion_someone_event (person_id, said_name) VALUES ('p1', 'Oddvar'), ('p1', 'Brannoch')")
+        await w.want("spoke", T, want_id=WALL, words="ask Brannoch what the pond is like")
+        await w.want("spoke", T, want_id=TOWN, words="ask Oddvar about the ice")
+        await w.want("spoke", T, want_id=MET, words="a town")
+        got = await read_menu(w.pool, w.now)
+        assert ids(got) == [MET] and got.named == 2
+        # Somebody who told no name has no label that could hide one.
+        assert (await w.sql("SELECT people_unnamed FROM orion_want_draw"))[0]["people_unnamed"] == 0
+    try:
+        run(go)
+    finally:
+        async def gone(w):
+            await w.sql("DROP TABLE IF EXISTS orion_someone_event")
+        run(gone)
+
+
 def test_a_table_of_people_with_no_names_or_that_is_stuck_counts_as_unread():
     async def go(w):
         await three(w)

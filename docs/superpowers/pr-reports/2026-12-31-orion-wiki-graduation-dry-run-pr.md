@@ -81,15 +81,25 @@ Scratch pages live as files under `/mnt/orion-fcc/wiki`. Durable-runs mounts tha
 ## Tests run
 
 ```text
-PYTHONPATH=<worktree> pytest orion/memory/pages/tests/test_wiki_graduate.py
-  -> 12 passed
+ORION_DIG_NOW_ROOT=/tmp/orion-ci-missing-now-root
+  PYTHONPATH=<worktree> pytest orion/memory/pages/tests/test_wiki_graduate.py
+  services/orion-durable-runs/tests/test_wiki_graduate_dry_run.py
+  -> 28 passed
+PYTHONPATH=<worktree> pytest orion/memory/pages/tests -> 258 passed
+PYTHONPATH=<worktree> pytest orion/memory/pages/tests
+  orion/harness/tests/test_core_page_relationship_block.py
+  orion/substrate/tests/test_felt_state_core_page_lane.py
+  orion/memory/tests/test_mesh_edge.py -> 328 passed
 (cd services/orion-durable-runs) pytest tests/test_wiki_graduate_dry_run.py
-  tests/test_core_page_fold.py -> 65 passed
-PYTHONPATH=<worktree> pytest tests/test_d1_swing1_role_sql.py tests/test_sql_grant_scan.py
-  -> 108 passed
+  -> 7 passed
+(cd services/orion-durable-runs) pytest tests -> 2107 passed, 776 skipped
+PYTHONPATH=<worktree> pytest tests/test_d1_swing1_role_sql.py
+  tests/test_sql_grant_scan.py tests/test_agents_wiki.py -> 122 passed
 python3 scripts/check_postgres_table_writers.py --require-base -> ok
 python3 scripts/check_migration_required_by.py --base origin/main -> ok
 python3 scripts/check_env_template_parity.py -> PASS
+python3 scripts/sync_local_env_from_example.py --check -> exit 0
+  (ok for HEAD 0c8ffd07d8)
 ```
 
 ## Evals run
@@ -107,9 +117,20 @@ Not run. No deploy. Live dry-run UNVERIFIED.
 
 ## Review findings fixed
 
-- Finding: none yet. Code review of this branch is still to run.
-  - Fix:
-  - Evidence:
+- Finding: `_psycopg_sql` turned `$10` into `%s0`, so the dry-run upsert could not bind.
+  - Fix: swap every `$n` with a regex.
+  - Evidence: `test_psycopg_sql_swaps_placeholders` failed on `%s0` before the change. After the change the converted upsert has 10 `%s` placeholders.
+- Finding: a grant miss looked like no candidates.
+  - Fix: skip only `UndefinedTable`.
+  - Evidence: `test_grant_miss_is_not_reported_as_no_candidates` failed before the change.
+- Finding: a missing `[[cats]]` after `cats` moved to `pets/cats` was listed as missing.
+  - Fix: follow recorded wiki moves when listing missing links.
+  - Evidence: `test_missing_links_follow_a_recorded_move` failed before the change.
+- Finding: way and finding pages needed fixtures, and the pending-unwritable log was not asserted.
+  - Fix: add those tests, and assert `wiki_graduate_pending_unwritable`.
+- Finding: an empty night still created `wiki/pending/`, which fails on the read-only mount.
+  - Fix: create `pending/` only when there is an eligible candidate.
+  - Evidence: `test_no_eligible_candidate_does_not_create_pending_dir` failed before the change.
 
 ## Restart required
 

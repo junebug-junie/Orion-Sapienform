@@ -16,7 +16,7 @@ for p in (str(REPO_ROOT), str(SERVICE_DIR)):
 
 from app.settings import Settings  # noqa: E402
 from app.wiki_graduate_dry_run import WikiGraduateDryRunner, _psycopg_sql  # noqa: E402
-from orion.memory.pages.graduate import SPOKE_TURN_IDS_SQL  # noqa: E402
+from orion.memory.pages.graduate import DRY_RUN_UPSERT_SQL, SPOKE_TURN_IDS_SQL  # noqa: E402
 
 NOW = datetime(2026, 12, 31, 8, 5, tzinfo=timezone.utc)
 
@@ -92,6 +92,10 @@ def test_psycopg_sql_swaps_placeholders():
     sql = _psycopg_sql(SPOKE_TURN_IDS_SQL)
     assert "%s" in sql
     assert "$1" not in sql
+    upsert = _psycopg_sql(DRY_RUN_UPSERT_SQL)
+    assert "%s0" not in upsert
+    assert "$" not in upsert
+    assert upsert.count("%s") == 10
 
 
 def test_dry_run_writes_pending_and_no_concept_page(tmp_path):
@@ -111,7 +115,46 @@ def test_dry_run_writes_pending_and_no_concept_page(tmp_path):
     assert "INSERT INTO self_concept_history" not in sqls
 
 
-def test_unwritable_pending_still_writes_the_dry_run_table(tmp_path, monkeypatch):
+def test_grant_miss_is_not_reported_as_no_candidates(tmp_path):
+    from psycopg.errors import InsufficientPrivilege
+
+    wiki = _wiki(tmp_path)
+
+    class GrantConn(FakeConn):
+        async def execute(self, sql, params=None):
+            raise InsufficientPrivilege("permission denied for table chat_history_log")
+
+        async def rollback(self):
+            return None
+
+    class GrantPool(FakePool):
+        def connection(self):
+            pool = self
+
+            class _CM:
+                async def __aenter__(self_inner):
+                    return GrantConn(pool)
+
+                async def __aexit__(self_inner, *exc):
+                    return False
+
+            return _CM()
+
+    settings = Settings.model_construct(
+        orion_wiki_graduate_apply=False,
+        postgres_uri="postgresql://unused",
+        emergence_projector_wiki_dir=str(wiki),
+    )
+    runner = WikiGraduateDryRunner(settings=settings, pool=GrantPool(), wiki_root=wiki)
+    try:
+        asyncio.run(runner.run_once(now=NOW))
+    except InsufficientPrivilege:
+        pass
+    else:
+        raise AssertionError("a grant miss must fail the tick, not look like no candidates")
+
+
+def test_unwritable_pending_still_writes_the_dry_run_table(tmp_path, monkeypatch, caplog):
     wiki = _wiki(tmp_path)
     pool = FakePool()
     settings = Settings.model_construct(
@@ -125,10 +168,48 @@ def test_unwritable_pending_still_writes_the_dry_run_table(tmp_path, monkeypatch
 
     monkeypatch.setattr("app.wiki_graduate_dry_run.write_pending_reviews", boom)
     runner = WikiGraduateDryRunner(settings=settings, pool=pool, wiki_root=wiki)
-    report = asyncio.run(runner.run_once(now=NOW))
+    with caplog.at_level("WARNING"):
+        report = asyncio.run(runner.run_once(now=NOW))
     assert report.candidate_count == 1
     sqls = " ".join(sql for sql, _ in pool.calls)
     assert "wiki_graduate_dry_run" in sqls
+    assert not (wiki / "pending" / "cats.md").exists()
+    assert "wiki_graduate_pending_unwritable" in caplog.text
+
+
+def test_missing_spoke_table_skips_without_writing_candidates(tmp_path):
+    from psycopg.errors import UndefinedTable
+
+    wiki = _wiki(tmp_path)
+
+    class MissingConn(FakeConn):
+        async def execute(self, sql, params=None):
+            raise UndefinedTable("chat_history_log")
+
+        async def rollback(self):
+            return None
+
+    class MissingPool(FakePool):
+        def connection(self):
+            pool = self
+
+            class _CM:
+                async def __aenter__(self_inner):
+                    return MissingConn(pool)
+
+                async def __aexit__(self_inner, *exc):
+                    return False
+
+            return _CM()
+
+    settings = Settings.model_construct(
+        orion_wiki_graduate_apply=False,
+        postgres_uri="postgresql://unused",
+        emergence_projector_wiki_dir=str(wiki),
+    )
+    runner = WikiGraduateDryRunner(settings=settings, pool=MissingPool(), wiki_root=wiki)
+    report = asyncio.run(runner.run_once(now=NOW))
+    assert report.candidate_count == 0
     assert not (wiki / "pending" / "cats.md").exists()
 
 

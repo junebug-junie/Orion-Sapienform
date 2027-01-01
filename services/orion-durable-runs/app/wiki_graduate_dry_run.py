@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -30,11 +31,12 @@ DRY_RUN_TABLE = "wiki_graduate_dry_run"
 
 
 def _psycopg_sql(sql: str) -> str:
-    """graduate.py templates use asyncpg ``$n`` placeholders; durable-runs uses psycopg ``%s``."""
+    """graduate.py templates use asyncpg ``$n`` placeholders; durable-runs uses psycopg ``%s``.
+
+    Replace every ``$n``, including ``$10`` and above. A 1..9 loop turns ``$10`` into ``%s0``.
+    """
     out = sql.replace("%", "%%")
-    for n in range(9, 0, -1):
-        out = out.replace(f"${n}", "%s")
-    return out
+    return re.sub(r"\$(\d+)", "%s", out)
 
 
 class WikiGraduateDryRunner:
@@ -75,9 +77,9 @@ class WikiGraduateDryRunner:
                     joined = int(row.get("joined") or 0)
                     total = int(row.get("hub_orion_with_prompt") or 0)
             except Exception as exc:
-                from psycopg.errors import InsufficientPrivilege, UndefinedColumn, UndefinedTable
+                from psycopg.errors import UndefinedTable
 
-                if not isinstance(exc, (UndefinedTable, UndefinedColumn, InsufficientPrivilege)):
+                if not isinstance(exc, UndefinedTable):
                     raise
                 logger.warning("wiki_graduate_dry_run_unreadable err=%s", type(exc).__name__)
                 try:

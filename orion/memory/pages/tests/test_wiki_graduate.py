@@ -213,6 +213,19 @@ def test_skill_pages_are_not_graduation_candidates(tmp_path: Path) -> None:
     assert all(c.slug != "note" or c.eligible is False for c in report.candidates)
 
 
+def test_way_and_finding_pages_are_not_graduation_candidates(tmp_path: Path) -> None:
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    _page(wiki, "a-way", "A way", "Walk the long path.", kind="way")
+    _page(wiki, "a-finding", "A finding", "The sill stays warm.", kind="finding")
+    for slug in ("a-way", "a-finding"):
+        for tid in ("turn-a", "turn-b", "turn-c"):
+            _open(wiki, slug, tid)
+    report = evaluate_graduation_candidates(wiki, spoke_turn_ids=SPOKE, now=NOW)
+    assert report.candidate_count == 0
+    assert all(c.slug not in {"a-way", "a-finding"} for c in report.candidates)
+
+
 def test_core_page_links_are_not_listed_missing(tmp_path: Path) -> None:
     wiki = tmp_path / "wiki"
     wiki.mkdir()
@@ -237,6 +250,24 @@ def test_pending_stems_do_not_collide_for_slash_and_double_hyphen(tmp_path: Path
     assert set(written) == {"a/b", "a--b"}
     pending = list((wiki / "pending").glob("*.md"))
     assert len(pending) == 2
+
+
+def test_missing_links_follow_a_recorded_move(tmp_path: Path) -> None:
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    _page(wiki, "pets/cats", "Cats", "The office cat sat on the sill.", header_slug="cats")
+    _page(wiki, "notes", "Notes", "See [[cats]] and the sill.")
+    moved = (NOW - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    (wiki / ".moves.jsonl").write_text(
+        json.dumps({"from": "cats", "to": "pets/cats", "moved_at": moved}) + "\n",
+        encoding="utf-8",
+    )
+    for tid in ("turn-a", "turn-b", "turn-c"):
+        _open(wiki, "notes", tid)
+    report = evaluate_graduation_candidates(wiki, spoke_turn_ids=SPOKE, now=NOW)
+    by_slug = {c.slug: c for c in report.candidates}
+    assert by_slug["notes"].missing_links == []
+    assert by_slug["notes"].eligible is True
 
 
 def test_missing_links_are_listed_and_do_not_block_dry_run(tmp_path: Path) -> None:
@@ -275,6 +306,17 @@ def test_spoke_join_totals_use_the_same_sighting_join_as_spoke_ids() -> None:
     assert "cockpit_turn_sighting" in SPOKE_JOIN_TOTALS_SQL
     assert "created_at >= since_ts AND correlation_id" not in SPOKE_JOIN_TOTALS_SQL
     assert "count(*)" in SPOKE_JOIN_TOTALS_SQL
+
+
+def test_no_eligible_candidate_does_not_create_pending_dir(tmp_path: Path) -> None:
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    _page(wiki, "cats", "Cats", "The office cat sat on the sill.")
+    _open(wiki, "cats", "turn-a")
+    report = evaluate_graduation_candidates(wiki, spoke_turn_ids=SPOKE, now=NOW)
+    written = write_pending_reviews(wiki, report)
+    assert written == []
+    assert not (wiki / "pending").exists()
 
 
 def test_apply_flag_cannot_write_a_concept_page(tmp_path: Path, monkeypatch) -> None:

@@ -16,6 +16,7 @@ from orion.dig.wiki import (
     LINK_RE,
     WikiError,
     _current_pages,
+    _follow_moved_slug,
     _hand_move_aliases,
     _hit_lines,
     _kind,
@@ -257,7 +258,7 @@ def evaluate_graduation_candidates(
                 spoke_ids.append(tid)
         missing = sorted({
             link for link in LINK_RE.findall(f"{title}\n{body}")
-            if link not in present
+            if link not in present and _follow_moved_slug(wiki_root, link) not in present
         })
         personal_hit = slug in hits
         if hashes is not None:
@@ -292,12 +293,13 @@ def evaluate_graduation_candidates(
 
 def write_pending_reviews(wiki_root: Path, report: GraduationDryRunReport) -> list[str]:
     """Write pending review files for eligible candidates. Never writes a concept page."""
+    eligible = [cand for cand in report.candidates if cand.eligible]
+    if not eligible:
+        return []
     pending = wiki_root / "pending"
     pending.mkdir(parents=True, exist_ok=True)
     written: list[str] = []
-    for cand in report.candidates:
-        if not cand.eligible:
-            continue
+    for cand in eligible:
         dest = pending / f"{_pending_stem(cand.slug)}.md"
         dest.parent.mkdir(parents=True, exist_ok=True)
         lines = [

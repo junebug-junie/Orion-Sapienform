@@ -13,6 +13,7 @@ import time
 
 import aiohttp
 from aiohttp.test_utils import TestClient, TestServer
+from pathlib import Path
 
 from orion.dev_universe import serve
 
@@ -106,6 +107,63 @@ def test_a_reader_gets_the_last_snapshot_while_a_rebuild_runs(tmp_path):
     assert json.loads(body) == {"n": 1}
     assert parsed == {"n": 1}
     assert elapsed < 0.5
+    assert json.loads(cache.get()) == {"n": 2}
+
+
+def test_parsed_pairs_the_bytes_with_the_mtime_of_the_same_file(tmp_path, monkeypatch):
+    """A rebuild can replace snapshot.json between the read and the mtime check.
+    The sessions table must not keep the old parse under the new mtime."""
+    path = tmp_path / "snapshot.json"
+    path.write_text(json.dumps({"n": 1}))
+    cache = serve.SnapshotCache(tmp_path, ttl=3600, window_days=7, builder=lambda **_: None)
+    real_read = Path.read_bytes
+    swapped = {"done": False}
+
+    def read_then_replace(self):
+        data = real_read(self)
+        if self == path and not swapped["done"]:
+            swapped["done"] = True
+            path.write_text(json.dumps({"n": 2}))
+            os.utime(path, ns=(time.time_ns() + 1_000_000, time.time_ns() + 1_000_000))
+        return data
+
+    monkeypatch.setattr(Path, "read_bytes", read_then_replace)
+    assert cache.parsed() == {"n": 2}
+    assert cache.parsed() == {"n": 2}
+
+
+def test_a_stale_snapshot_is_rebuilt_in_the_background(tmp_path):
+    started = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def builder(*, state_dir, window_days):
+        calls.append(1)
+        if len(calls) > 1:
+            started.set()
+            assert release.wait(5)
+        out = state_dir / "snapshot.json"
+        tmp = out.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"n": len(calls)}))
+        tmp.replace(out)
+
+    cache = serve.SnapshotCache(tmp_path, ttl=0.01, window_days=7, builder=builder)
+    assert json.loads(cache.get()) == {"n": 1}
+    time.sleep(0.02)
+    t0 = time.time()
+    body = cache.get()
+    elapsed = time.time() - t0
+    assert started.wait(2)
+    release.set()
+    path = tmp_path / "snapshot.json"
+    for _ in range(50):
+        if json.loads(path.read_text()) == {"n": 2}:
+            break
+        time.sleep(0.02)
+    assert json.loads(body) == {"n": 1}
+    assert elapsed < 0.5
+    assert json.loads(path.read_text()) == {"n": 2}
+    cache.ttl = 3600
     assert json.loads(cache.get()) == {"n": 2}
 
 

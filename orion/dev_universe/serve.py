@@ -104,8 +104,11 @@ class SnapshotCache:
     def __init__(self, state_dir: Path, ttl: float, window_days: float, builder=snapshot_mod.run):
         self.state_dir, self.ttl, self.window_days, self.builder = state_dir, ttl, window_days, builder
         self.lock = threading.Lock()
+        self._bg_lock = threading.Lock()
+        self._bg_running = False
+        self._bg_failed_at = 0.0
 
-        self._parsed: tuple[float, dict] | None = None
+        self._parsed: tuple[int, dict] | None = None
 
     def _age(self) -> float | None:
         try:
@@ -113,14 +116,29 @@ class SnapshotCache:
         except OSError:
             return None
 
-    def _read(self) -> tuple[bytes, float]:
+    def _stamp(self, st: os.stat_result) -> tuple[int, int, int]:
+        return (st.st_ino, st.st_mtime_ns, st.st_size)
+
+    def _read(self) -> tuple[bytes, int]:
         path = self.state_dir / "snapshot.json"
-        # snapshot.run writes a temp file and replaces, so a reader never sees a half file.
-        return path.read_bytes(), path.stat().st_mtime
+        # snapshot.run replaces the file in one step. Stat, read, stat again, so the
+        # bytes and the stamp belong to the same file. A replace in between retries.
+        for _ in range(5):
+            before = self._stamp(path.stat())
+            body = path.read_bytes()
+            after = path.stat()
+            if before == self._stamp(after):
+                return body, after.st_mtime_ns
+        after = path.stat()
+        return path.read_bytes(), after.st_mtime_ns
 
     def _rebuild_in_background(self) -> None:
-        if self.lock.locked():
+        if time.time() - self._bg_failed_at < MIN_REFRESH_SECONDS:
             return
+        with self._bg_lock:
+            if self._bg_running or self.lock.locked():
+                return
+            self._bg_running = True
 
         def run() -> None:
             try:
@@ -129,11 +147,15 @@ class SnapshotCache:
                     if age is None or age >= self.ttl:
                         self.builder(state_dir=self.state_dir, window_days=self.window_days)
             except Exception as exc:  # a failed rebuild leaves the last snapshot in place
+                self._bg_failed_at = time.time()
                 print(f"snapshot rebuild failed: {exc}", flush=True)
+            finally:
+                with self._bg_lock:
+                    self._bg_running = False
 
         threading.Thread(target=run, daemon=True, name="snapshot-rebuild").start()
 
-    def _get(self, refresh: bool, min_age: float | None) -> tuple[bytes, float]:
+    def _get(self, refresh: bool, min_age: float | None) -> tuple[bytes, int]:
         age = self._age()
         floor = MIN_REFRESH_SECONDS if min_age is None else min_age
         forced = refresh and (age is None or age >= floor)

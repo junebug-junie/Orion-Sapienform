@@ -107,21 +107,54 @@ class SnapshotCache:
 
         self._parsed: tuple[float, dict] | None = None
 
-    def _get(self, refresh: bool, min_age: float | None) -> tuple[bytes, float]:
+    def _age(self) -> float | None:
+        try:
+            return time.time() - (self.state_dir / "snapshot.json").stat().st_mtime
+        except OSError:
+            return None
+
+    def _read(self) -> tuple[bytes, float]:
         path = self.state_dir / "snapshot.json"
+        # snapshot.run writes a temp file and replaces, so a reader never sees a half file.
+        return path.read_bytes(), path.stat().st_mtime
+
+    def _rebuild_in_background(self) -> None:
+        if self.lock.locked():
+            return
+
+        def run() -> None:
+            try:
+                with self.lock:
+                    age = self._age()
+                    if age is None or age >= self.ttl:
+                        self.builder(state_dir=self.state_dir, window_days=self.window_days)
+            except Exception as exc:  # a failed rebuild leaves the last snapshot in place
+                print(f"snapshot rebuild failed: {exc}", flush=True)
+
+        threading.Thread(target=run, daemon=True, name="snapshot-rebuild").start()
+
+    def _get(self, refresh: bool, min_age: float | None) -> tuple[bytes, float]:
+        age = self._age()
+        floor = MIN_REFRESH_SECONDS if min_age is None else min_age
+        forced = refresh and (age is None or age >= floor)
+        # A rebuild on this host now takes about a minute. Hub waits 8 seconds.
+        # Readers keep the last snapshot; only a missing file, or an asked refresh, waits.
+        if age is not None and not forced:
+            if age >= self.ttl:
+                self._rebuild_in_background()
+            return self._read()
         with self.lock:
-            age = (time.time() - path.stat().st_mtime) if path.exists() else None
+            age = self._age()
             stale = age is None or age >= self.ttl
-            floor = MIN_REFRESH_SECONDS if min_age is None else min_age
             forced = refresh and (age is None or age >= floor)
             if stale or forced:
                 self.builder(state_dir=self.state_dir, window_days=self.window_days)
-            # Bytes and mtime read under the lock, so a rebuild cannot slip in between.
-            return path.read_bytes(), path.stat().st_mtime
+            return self._read()
 
     def get(self, refresh: bool = False, min_age: float | None = None) -> bytes:
-        """The snapshot bytes. Rebuilt when older than ttl, or when refresh is asked and the
-        snapshot is older than min_age (MIN_REFRESH_SECONDS unless given)."""
+        """The snapshot bytes. A reader gets the last file at once. A missing file is
+        built first. refresh rebuilds when the file is older than min_age
+        (MIN_REFRESH_SECONDS unless given). An old file is rebuilt in the background."""
         return self._get(refresh, min_age)[0]
 
     def parsed(self) -> dict:

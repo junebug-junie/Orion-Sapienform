@@ -8,6 +8,7 @@ import os
 import socket
 import stat
 import re
+import threading
 import time
 
 import aiohttp
@@ -74,6 +75,38 @@ def test_routes_refresh_and_404s(tmp_path, monkeypatch):
         for bad in ("/static/serve.py", "/static/..%2Fserve.py", "/nope"):
             assert (await c.get(bad)).status == 404, bad
     _run(_app(tmp_path, builder=builder), fn)
+
+
+def test_a_reader_gets_the_last_snapshot_while_a_rebuild_runs(tmp_path):
+    """Hub waits 8 seconds. A rebuild on athena now takes about a minute, and the
+    cache used to hold every reader until that rebuild finished."""
+    started = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def builder(*, state_dir, window_days):
+        calls.append(1)
+        if len(calls) > 1:
+            started.set()
+            assert release.wait(5)
+        (state_dir / "snapshot.json").write_text(json.dumps({"n": len(calls)}))
+
+    cache = serve.SnapshotCache(tmp_path, ttl=3600, window_days=7, builder=builder)
+    assert json.loads(cache.get()) == {"n": 1}
+
+    rebuild = threading.Thread(target=lambda: cache.get(refresh=True, min_age=0.0))
+    rebuild.start()
+    assert started.wait(2)
+    t0 = time.time()
+    body = cache.get()
+    parsed = cache.parsed()
+    elapsed = time.time() - t0
+    release.set()
+    rebuild.join(5)
+    assert json.loads(body) == {"n": 1}
+    assert parsed == {"n": 1}
+    assert elapsed < 0.5
+    assert json.loads(cache.get()) == {"n": 2}
 
 
 def test_forced_refresh_is_rate_limited(tmp_path):

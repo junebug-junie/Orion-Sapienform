@@ -104,9 +104,12 @@ GET :8132/reachable
 
 ## Review findings fixed
 
-- Finding: pending code review
-  - Fix:
-  - Evidence:
+- Finding: a leftover sentence said the numbers below it used the old outreach filter, which would have covered the new 28-day read.
+  - Fix: the sentence now says the 14-day read used the old filter, and the 28-day read records both.
+  - Evidence: spec lines around the outreach-filter note.
+- Finding: the 28-day span said 673 settled rows for an origin range that holds 672.
+  - Fix: the span now names 672 settled hours, and names the dropped 06:00Z stub beside them.
+  - Evidence: 342 + 330 = 672 under the new filter.
 
 ## Restart required
 

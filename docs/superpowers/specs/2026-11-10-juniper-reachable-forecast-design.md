@@ -255,7 +255,8 @@ Live grade from `GET :8132/reachable`, read 2026-12-01 10:53Z: 482 settled hours
   Until PR #4539 the SQL also required a session outside `orion_*`, which missed outreach sent with no
   browser open (stored under `orion_outreach`; issue #4582). Reads taken before that deploy undercount
   exposure: the live grade on 2026-12-22 showed 206 of 480 hours exposed under the old filter, and the
-  41-day replay with the filter gone shows 449 of 960. The numbers quoted below are from before.
+  41-day replay with the filter gone shows 449 of 960. The 14-day read below used that old filter.
+  The 28-day read records both filters.
 - Each row stores `fit` (jsonb): Hub window version (`v2`; rows before #3945 are v1 and never pooled,
   since they have no `p_no_hub`), arm (rules / state_fallback / prior; the last two are ties by
   construction), typing_log_covered, and both arms' fitted coefficients. The replay's
@@ -312,9 +313,9 @@ Live grade from `GET :8132/reachable`, read 2026-12-01 10:53Z: 482 settled hours
   gap -0.021, SE 0.018, P 0.87. PR #4539 removes that filter, so the exposure counts in the 28-day read
   (about 2026-12-30) will differ from this one. `all` does not use them.
 - **28-day read, taken late, on 2027-01-01** (it was due about 2026-12-30). The stored rows of the
-  first 28 full Denver days, origins 2026-12-02 07:00Z to 2026-12-30 07:00Z. 673 settled rows in that
-  span; `hub_vs_no_hub` dropped 1 partial day (the 2026-12-02 06:00Z stub) and graded 672 hours over
-  28 days. Gap is Hub minus no Hub per day; negative means the Hub inputs help. This is the final
+  first 28 full Denver days, origins 2026-12-02 07:00Z to 2026-12-30 07:00Z, 672 settled hours.
+  `hub_vs_no_hub` also saw the 2026-12-02 06:00Z stub, dropped that partial day, and graded those
+  672 hours over 28 days. Gap is Hub minus no Hub per day; negative means the Hub inputs help. This is the final
   read. PR #4539 deployed 2026-12-23.
 
   | Hours | n | with a message | gap/day | SE | P(Hub better) |

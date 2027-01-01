@@ -758,13 +758,15 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
                 )
                 ticks_today_val: Optional[int] = None
                 rollup["attempted"] = True
+                write_error_class = "rollup_write_failed"
                 try:
                     ticks_today_val = await deps.record_feeling_rollup(tick_delta)
-                except Exception:  # noqa: BLE001
+                except Exception as exc:  # noqa: BLE001
                     logger.warning("feeling_rollup_record_failed", exc_info=True)
+                    write_error_class = type(exc).__name__
                 if ticks_today_val is None:
                     problems.append("feeling_rollup_write_failed")
-                    await _mark_rollup_lane_failed("rollup_write_failed")
+                    await _mark_rollup_lane_failed(write_error_class)
                 else:
                     rollup["written"] = True
                 return ticks_today_val
@@ -852,7 +854,7 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
             # the tick's delta is lost unless the commit finished just before the cancel.
             store = _failed_store_warnings()
             if rollup["written"] is False and rollup["attempted"]:
-                await _mark_rollup_lane_failed("rollup_write_failed")
+                await _mark_rollup_lane_failed("TimeoutError")
             return {
                 "feeling": {
                     "error": f"timeout after {deps.feeling_timeout_sec:.0f} s",
@@ -867,7 +869,7 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
             logger.warning("feeling_node_failed elapsed_ms=%s", elapsed_ms, exc_info=True)
             store = _failed_store_warnings()
             if rollup["written"] is False and rollup["attempted"]:
-                await _mark_rollup_lane_failed("rollup_write_failed")
+                await _mark_rollup_lane_failed(type(exc).__name__)
             return {
                 "feeling": {
                     "error": f"{type(exc).__name__}: {str(exc)[:300]}",

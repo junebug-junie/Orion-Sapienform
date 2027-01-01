@@ -32,8 +32,8 @@ It does not change live Feeling math. It does not put the marker in Orion's now,
 
 ## Summary
 
-- Writes one `feeling_rollup_lane_failed:<day_id>` row when the daily rollup write fails, times out, or raises. A later failed tick the same day is a no-op.
-- `GET /feeling/state` returns today's marker as `rollup_lane_failed`.
+- Writes one `feeling_rollup_lane_failed:<day_id>` row when the daily rollup write fails, times out, or raises. The payload holds the first failure's exception class. A later failed tick the same day is a no-op.
+- `GET /feeling/state` returns today's marker as `rollup_lane_failed`. No alarm watches it. A person reads the endpoint, the README rule, or SQL.
 - Missing valence or activation print `no reading` in the now and in the stored label.
 - `scripts/analysis/replay_feeling.py --sensitivity` also sweeps domain weights and restores the live weights.
 - The marker stays out of every now, Prime catch-up, the explorers, and Understanding.
@@ -71,7 +71,7 @@ A quiet day with a failed rollup write can be told apart from a dead loop. A mis
 - Removed: none.
 - Renamed: none.
 - Behavior changed: a failed rollup write leaves a marker; missing feeling numbers say `no reading`.
-- Compatibility notes: additive kind on `TemporalNowItemV1` (`extra="forbid"`). Deploy the now's readers (`orion-thought`, `orion-hub`, `orion-mind`, `orion-prediction`) before `orion-durable-runs` writes the first marker. `orion_scope.temporal_self_event` already exposes every `source_kind`. No view change. No new grant.
+- Compatibility notes: the marker stays out of every now and out of catch-up in `orion-durable-runs`. Deploy `orion-explorer` before `orion-durable-runs` writes the first marker, because an older explorer skip list does not name the new kind. `orion_scope.temporal_self_event` already exposes every `source_kind`. No view change. No new grant.
 
 ## Env/config changes
 
@@ -128,22 +128,25 @@ No Docker build. The live marker is UNVERIFIED until deploy.
 - Finding: `load_rollup_lane_failed` ran `SET LOCAL` outside a transaction.
   - Fix: the read now uses `_ro_fetchall`.
   - Evidence: `test_load_rollup_lane_failed_reads_inside_a_read_only_timeout`.
+- Finding: Orion review 1/3 asked for the real exception class on the marker, a lockstep test, the explorer deploy order, and a reading rule outside the applied migration comment.
+  - Fix: the marker stores `TimeoutError` or the exception name; `record_daily_rollup` re-raises after logging; `tests/test_feeling_shadow_isolation.py` asserts the new kind on every exclusion surface; the README holds the marker-plus-rollup rule; the report names `orion-explorer` in the deploy order and says no alarm watches the marker.
+  - Evidence: timeout and raising-write tests now assert `TimeoutError` and `RuntimeError`.
 
 ## Restart required
 
 ```text
-No restart from this draft. After merge, deploy the now's readers before orion-durable-runs. That deploy waits on Juniper's yes.
+No restart from this draft. After merge, deploy orion-explorer before orion-durable-runs. That deploy waits on Juniper's yes.
 ```
 
 ## Risks / concerns
 
 - Severity: medium
-- Concern: an older now reader can drop a now item if `orion-durable-runs` writes the new kind first.
-- Mitigation: deploy readers first. The marker is kept out of every now, so a current reader never seats it.
+- Concern: an older explorer can return the marker as a nearby record if `orion-durable-runs` writes it first.
+- Mitigation: deploy `orion-explorer` first. The marker is kept out of every now and out of catch-up.
 
-- Severity: medium
-- Concern: PR #6122 also edits `orion/temporal_self/sources.py`, `orion/temporal_self/tests/test_now.py`, `orion/sky_trail/hops.py`, `services/orion-durable-runs/app/main.py`, `services/orion-durable-runs/app/temporal_self_graph.py`, and `services/orion-durable-runs/README.md`.
-- Mitigation: merge order matters. This branch is rebased on current main.
+- Severity: low
+- Concern: the marker uses the same Postgres pool as the rollup write. A full database outage can leave no marker.
+- Mitigation: that outage also stops other `temporal_self_event` writes. The `feeling_rollup_write_failed` log line remains. No alarm watches the marker.
 
 - Severity: low
 - Concern: issue #5625 is not settled. The sweep shows which weights move the 14-day replay. It is not an outside fit.

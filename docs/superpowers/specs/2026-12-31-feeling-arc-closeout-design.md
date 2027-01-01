@@ -24,7 +24,7 @@ None. Issue #5646 named the marker, the reading rule, and the reader. Issue #562
 
 `orion_scope.temporal_self_event` already exposes every `source_kind`. No view change. No new grant.
 
-Deploy: additive kind on `TemporalNowItemV1` (`extra="forbid"`). Deploy the now's readers (`orion-thought`, `orion-hub`, `orion-mind`, `orion-prediction`) before `orion-durable-runs` writes the first marker.
+Deploy: the marker is kept out of every now and out of catch-up by `orion-durable-runs` itself. An older `orion-explorer` still queries `temporal_self_event` with a skip list that does not name the new kind, so deploy `orion-explorer` before `orion-durable-runs` writes the first marker.
 
 ## Files likely to touch
 

@@ -890,7 +890,8 @@ async def record_daily_rollup(
     strictly invariant (every counter in the table counts counted ticks only).
     A failed write loses that whole tick's delta, so ``ticks_evaluated`` reads "ticks whose rollup
     write committed", not "ticks the loop ran" (Orion PR #5639 r2 Q3).
-    Returns the new ``ticks_evaluated`` for ``delta.day_id``, or ``None`` on DB error.
+    Returns the new ``ticks_evaluated`` for ``delta.day_id``. A DB error is logged and re-raised
+    so the feeling node can store the exception class on the quiet-day marker.
     """
     try:
         cutoff_day = (date.fromisoformat(delta.day_id) - timedelta(days=max(1, int(retention_days)))).isoformat()
@@ -925,9 +926,9 @@ async def record_daily_rollup(
         if rows and isinstance(rows[0], Mapping) and rows[0].get("ticks_evaluated") is not None:
             return int(rows[0]["ticks_evaluated"])
         return int(delta.ticks_evaluated)
-    except Exception:  # noqa: BLE001 - best-effort diagnostic rollup; never break feeling/regulate
+    except Exception:  # noqa: BLE001 - best-effort diagnostic rollup; the feeling node catches this
         logger.warning("feeling_rollup_write_failed day_id=%s", getattr(delta, "day_id", None), exc_info=True)
-        return None
+        raise
 
 
 def rollup_lane_failed_row(day_id: str, occurred_at: datetime, error_class: str) -> dict[str, Any]:

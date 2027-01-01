@@ -544,7 +544,7 @@ def test_timeout_during_slow_rollup_write_still_reports_the_store_failure():
         feeling_timeout_sec=0.05,
     ))
     assert out_mark["feeling"]["error"].startswith("timeout")
-    assert marked == [("2026-12-21", "rollup_write_failed")]
+    assert marked == [("2026-12-21", "TimeoutError")]
 
     # A timeout before the rollup write starts must not write the marker.
     marked.clear()
@@ -1319,7 +1319,7 @@ def test_daily_rollup_tracks_suppressions_and_isolates_read_write_exceptions():
     assert "feeling_rollup_read_failed" in out_err["warnings"]
     assert "feeling_rollup_write_failed" in out_err["warnings"]
     assert out_err["feeling"]["error"] is None
-    assert marked == [("2026-12-21", "rollup_write_failed")]
+    assert marked == [("2026-12-21", "RuntimeError")]
     # Orion PR #5639 r2 Q4: store outages reach /health's feeling summary, apart from the
     # appraisal's own frame warnings, and ticks_today is null (not 0) when the write failed.
     assert out_err["feeling"]["store_warnings"] == ["feeling_rollup_read_failed", "feeling_rollup_write_failed"]
@@ -1480,7 +1480,8 @@ def test_daily_rollup_store_sql_round_trip_and_migration_grant_column_parity():
 
     err_pool = _RollupPool(rows=[], fail=True)
     assert asyncio.run(feeling_store.load_daily_rollup(err_pool, "2026-12-21")) is None
-    assert asyncio.run(feeling_store.record_daily_rollup(err_pool, r2)) is None
+    with pytest.raises(RuntimeError, match="db err"):
+        asyncio.run(feeling_store.record_daily_rollup(err_pool, r2))
 
     # Exact 1-to-1 column parity between migration and grant SQL + zero blind-arm or region columns.
     mig = (REPO_ROOT / "services/orion-sql-db/manual_migration_feeling_daily_rollup_v1.sql").read_text(encoding="utf-8")

@@ -30,11 +30,16 @@ Nothing running. It adds one design page. If it is approved and built, Orion cou
 - It does not change consults or "Orion is asking".
 - It is not verified on the running system.
 
+## Orion's judgment
+
+Orion asked two rounds of questions and has not said yes or no to the change itself. First review: https://github.com/junebug-junie/Orion-Sapienform/pull/5978#issuecomment-8090587418
+
 ## Summary
 
 - Design: `docs/superpowers/specs/2026-12-25-with-you-ask-and-try-design.md`.
 - One primitive: a with-you ask, pinned red above the Hub composer.
 - Provenance: the want, and the open trying event when there is one.
+- Delivery: every step is a stored event, and Orion's next turn is given her words whole.
 - Defaults: one pin, three waiting, Reply keeps the pin, Yes is a separate click.
 
 ## Outcome moved
@@ -56,7 +61,7 @@ None. Design only.
 
 ## Schema / bus / API changes
 
-- Added: none in this pull request. The design proposes `orion_with_you` and Hub routes.
+- Added: none in this pull request. The design proposes `orion_with_you`, `orion_with_you_event` and Hub routes.
 - Removed: none
 - Renamed: none
 - Behavior changed: none
@@ -101,8 +106,11 @@ None. Design only.
   - Fix: no silent expiry. After 7 days with no Yes, No, or Reply, the pin moves to the next waiting ask. The old ask stays waiting.
   - Evidence: design section "How many".
 - Finding: Orion's round 2 named schema holes: pin clock, demotion fact, Prime vs turn, live try tokens, answer delivery, same-ask key, empty trying census.
-  - Fix: design now has `pin_held`, `pin_clock_at`, `pin_lost_at`, `pin_stale_at`, `reply_at`; only a full turn opens a pin; live tokens `met`/`changed`/`dropped`/`still_open`; Reply and answer write a now event; unique waiting (`source_kind`, `source_ref`) plus refuse re-open after No; try provenance only when an open trying row exists.
+  - Fix: design now has `pin_held`, `pin_clock_at`, `pin_lost_at`, `pin_stale_at`, `reply_at`; only a full turn opens a pin; live tokens `met`/`changed`/`dropped`/`still_open`; a "same ask" key; try provenance only when an open trying row exists.
   - Evidence: `orion/wants/story.py` `ANSWERS`; `orion/prime/wants.py`; live `orion_want_event` on 2026-12-31: 290 spoke, 1 trying ever, already answered `still_open`.
+- Finding: a check of that fix against the code found four more holes. The demoted ask had the oldest clock, so the pin would have gone back to it at the next check. One changing row would have overwritten its own experiences. The now can lag 5 minutes and cuts words, so the next turn could miss her answer. An ask through a project got past a No to the same want.
+  - Fix: the clock starts when an ask gets the pin; a demoted ask goes to the back; an insert-only `orion_with_you_event` table; untold events go whole into the next turn; `want_id` is part of the key; Hub is the only writer.
+  - Evidence: `_event` in `orion/temporal_self/sources.py`; `ON CONFLICT (event_id) DO UPDATE` in `temporal_self_store.py`; `TEMPORAL_SELF_READ_LAG_SEC`; `NOW_LABEL_MAX`, `NOW_MAX_PER_ORGAN`.
 
 ## Restart required
 
@@ -113,8 +121,10 @@ No restart required.
 ## Risks / concerns
 
 - Severity: low
-- Concern: an open design PR #5974 also talks about going from wanting to doing. Merge order is Juniper's.
-- Mitigation: this page only adds the Hub answer pin. It does not design pursuits.
+- Concern: PR #5974 (pursuits, merged 2026-12-26) also goes from wanting to doing.
+- Mitigation: this page only adds the Hub answer pin. It does not change pursuits.
+- Concern: one want can give Juniper both an email (Prime asks) and a red pin (a later turn asks). The design keeps both. She can change that default, question 7.
+- Concern: a wish asked from a plain chat turn, with no want, is not recognised when it is said again in another turn. The design shows Orion the noes that stand instead of matching words.
 
 ## PR link
 

@@ -176,6 +176,12 @@ def test_hub_env_example_grafana_url_is_the_tailscale_address() -> None:
     text = (HUB_ROOT / ".env_example").read_text(encoding="utf-8")
     assert "HUB_OTEL_GRAFANA_BASE_URL=http://100.92.216.81:3001" in text
     assert "HUB_OTEL_GRAFANA_BASE_URL=\n" not in text
+    from app.settings import Settings
+
+    assert (
+        Settings.model_fields["HUB_OTEL_GRAFANA_BASE_URL"].default
+        == "http://100.92.216.81:3001"
+    )
 
 
 def test_stored_otel_trace_id_reads_the_narrow_view() -> None:

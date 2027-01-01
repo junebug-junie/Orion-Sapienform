@@ -660,7 +660,7 @@ class Settings(BaseSettings):
 
     # --- OpenTelemetry / Grafana (operator deep links; spec Phase 1) ---
     HUB_OTEL_GRAFANA_BASE_URL: str = Field(
-        default="",
+        default="http://100.92.216.81:3001",
         alias="HUB_OTEL_GRAFANA_BASE_URL",
         description="Grafana base URL (e.g. http://100.92.216.81:3001) for Tempo Explore links from Hub. Athena is headless, so this is the Tailscale address.",
     )

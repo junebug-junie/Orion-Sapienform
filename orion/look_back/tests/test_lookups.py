@@ -51,6 +51,51 @@ def test_a_save_that_was_refused_and_tried_again_is_no_lookup(tmp_path):
     assert of(tmp_path) == Lookups(0, "no")
 
 
+NO = "look-back: WHY: is 876 characters; at most 800. Nothing saved."
+TWO = SAVE + "\n" + core.save_command(2)
+
+
+@pytest.mark.parametrize("running,lookups_seen,marks", [
+    (TWO, 1, "no"), (core.save_command(2) + "\n" + SAVE, 1, "no"), ("cd /repo && " + TWO, 1, "no"),        # two answers in one command
+    (SAVE + "\necho done", 1, "no"), (SAVE.replace("write 1", 'write "1"'), 1, "no"),
+    (SAVE.replace("<<'EOF'", "<<'EOF' && cat page"), 1, "no"), (SAVE.replace("python ", "python3.11 "), 1, "no"),
+    ("set -e\nexport A=1\n# save\ncd \"/a b\" && " + SAVE, 1, "no"), (SAVE.replace("write 1", "write 01"), 1, "no"),
+    # What was read before the save in its own command is not in the record yet.
+    ("cat page\n" + SAVE, None, "cannot_tell"), ("cat > /tmp/a <<'EOF'\nx\nEOF\n" + SAVE, None, "cannot_tell")])
+def test_a_save_is_found_whatever_else_its_command_does(tmp_path, running, lookups_seen, marks):
+    turn(tmp_path, ("ls /x", "a file"), (running, None))
+    assert of(tmp_path) == (NOT_KNOWN if lookups_seen is None else Lookups(lookups_seen, marks))
+
+
+def test_two_saves_in_one_finished_command_are_no_lookup_and_a_page_read_with_them_is_one(tmp_path):
+    turn(tmp_path, (TWO, NO), (SAVE + "\ncat page", NO + "\nwords"), (SAVE, None))
+    assert of(tmp_path) == Lookups(1, "no")
+
+
+@pytest.mark.parametrize("earlier,count", [
+    (SAVE.replace("<<'EOF'", "<<'EOF' 2>&1"), 0), (SAVE.replace("write 1", "write 1 2>&1"), 0), (SAVE.replace("<<'EOF'", "<<'EOF' || true"), 0),
+    (SAVE + '\necho "exit $?"', 0), ("echo hi", 1), (SAVE + "\necho $(cat page)", 1), (SAVE + "\ncat page", 1)])
+def test_a_save_with_a_redirect_or_an_echo_is_no_lookup(tmp_path, earlier, count):
+    turn(tmp_path, (earlier, NO), (SAVE, None))
+    assert of(tmp_path).count == count
+
+
+def test_a_long_answer_is_read_fast(tmp_path):
+    import time
+
+    turn(tmp_path, (SAVE.replace("WHY: your words", "WHY: " + "\n" * 10000 + "a b " * 5000), NO), ("cat <<'EOF'\n" + "\n" * 10000, "x"), (SAVE, None))
+    start = time.monotonic()
+    assert of(tmp_path).count == 1 and time.monotonic() - start < 2
+
+
+@pytest.mark.parametrize("running", [
+    "grep -rn 'python -P -m orion.dig look-back write 1' /x", "echo \"python -P -m orion.dig look-back write 1\"", core.save_command(2),
+    core.save_command(2).replace("WHY: your words", "WHY: I ran\npython -P -m orion.dig look-back write 1")])
+def test_a_command_that_only_names_the_save_is_not_the_save(tmp_path, running):
+    turn(tmp_path, (running, None))
+    assert of(tmp_path) == NOT_KNOWN
+
+
 @pytest.mark.parametrize("command,result,marks", [
     ("python -P -m orion.dig act act_1", "\n".join(_render_act({"act_id": ACT, "closed_at": "t", "outcome_value": 1.0, "outcome_source": "resolver"})), "yes"),
     ("python -P -m orion.dig act act_1", "\n".join(_render_act({"act_id": ACT, "closed_at": "t", "outcome_source": "covered_while_looking_back"})), "no"),

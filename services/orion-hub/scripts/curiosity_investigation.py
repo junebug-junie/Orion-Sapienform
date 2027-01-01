@@ -82,7 +82,7 @@ import os
 import re
 import time
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from typing import Any, Awaitable, Callable, Literal, Mapping, Optional, Sequence, Tuple, overload
@@ -1203,6 +1203,16 @@ def charter_file_path(*, module_file: str, repo_root: str = "", app_root: str = 
         if candidate.is_file():
             return candidate
     return candidates[0]
+
+#: Before this day in Denver, LOOK_BACK_IN_STORY does nothing. The day is only the earliest one. Code cannot see the other conditions: the "Who
+#: am I now?" trial has closed, its step 9c is measured, and Juniper said yes. Moving the day is a change that is reviewed.
+LOOK_BACK_STORY_NOT_BEFORE = date(2027, 1, 9)
+
+
+def look_back_story_on(switch: bool, now: datetime) -> bool:
+    """Orion asked for a check on the day and not only a sentence (review of PR #6108)."""
+    return switch and now.astimezone(ZoneInfo("America/Denver")).date() >= LOOK_BACK_STORY_NOT_BEFORE
+
 
 def _juniper_guess_enabled() -> bool:
     try:
@@ -5245,9 +5255,12 @@ class CuriosityInvestigation:
                 since = last or await first_story_start(conn.fetch)
                 if since is None:
                     raise RuntimeError("no letter to start from")
+                looked_back = self._looked_back_lines if look_back_story_on(self.look_back_in_story, now) else None
+                if self.look_back_in_story and looked_back is None:
+                    logger.warning("curiosity_self_now_look_back_too_early run=%s: LOOK_BACK_IN_STORY is on before its day, so no answer enters", run_id)
                 story, not_held = await gather_self_now(
                     conn.fetch, now=now, since=since, first_story=last is None, charter_file=self._charter_file_path(),
-                    looked_back=self._looked_back_lines if self.look_back_in_story else None)
+                    looked_back=looked_back)
                 if not_held is None:
                     await conn.execute(INSERT_SITTING_START_SQL, *start_args(run_id=run_id, started_at=now, story=story))
         except Exception as exc:  # noqa: BLE001 -- a crash here must not block the family

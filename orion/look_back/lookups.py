@@ -53,8 +53,16 @@ _LOOKUP_OUTCOME = re.compile(r"\boutcome -?\d[\d.]* \(|^close note: ")
 _TOLD = re.compile(r"(?i)\bheld\b|\bdid not hold\b|\bnats\b|\bgraded outcome|\bungraded\b|\buse rate|\bgoodhart")
 _PAGES = re.compile(r"(?i)orion[-_]day|day[-_]letter|dream[-_]day|temporal_self_day|\borion\.dig\b[^\n|;&]*\s(?:organs|days)\b")
 _CUT = re.compile(r"(?i)persisted-output|output too large|truncated|characters? (?:cut|omitted)|chars elided")
-_SAVE = re.compile(r"\s*(?:cd\s+\S+\s*(?:&&|;|\n)\s*)?(?:[A-Z_][A-Z0-9_]*=\S+\s+)*(?:\S*/)?python3?(?:\s+-P)?\s+-m\s+orion\.dig\s+look-back\s+write\s+(\d+)"
-                   r"\s*<<-?\s*['\"]?(\w+)['\"]?[ \t]*\n.*?^\s*\2\s*", re.S | re.M)
+#: What stands in an answer is words, not a command, so it is taken out before a command is read.
+_HEREDOC = re.compile(r"(<<-?[ \t]*['\"]?(\w+)['\"]?[^\n]*)\n.*?^[ \t]*\2[ \t]*$", re.S | re.M)
+#: What can stand before a save and looks nothing up.
+_LEAD = r"\s*(?:(?:cd[ \t]+(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s;&]+)|set[ \t]+[-+]\w+|export[ \t]+[^\s;&\x60(]+|\#[^\n]*)[ \t]*(?:&&|;|\n)\s*)*"
+_WRITE = r"(?:[A-Z_][A-Z0-9_]*=\S+\s+)*(?:\S*/)?python[\d.]*(?:\s+-P)?\s+-m\s+orion\.dig\s+look-back\s+write\s+[\"']?(\d+)[\"']?"
+#: Where a command can start. A save that is only named, in a grep or inside quotes, is none.
+_SAVES = re.compile(rf"(?:^|[\n;&|(])[ \t]*{_WRITE}")
+_FIRST = re.compile(rf"{_LEAD}{_WRITE}")
+_INTO = r"(?:[ \t]*(?:<<-?[ \t]*['\"]?\w+['\"]?|\d?>&\d|&?\d?>>?[ \t]*[\w./-]+))*"
+_ONLY_SAVES = re.compile(rf"{_LEAD}(?:(?:{_WRITE}{_INTO}|true|echo\b[^\n;|&\x60(]*)[ \t]*(?:;|&&|\|\||\n|$)\s*)+")
 
 
 #: The files that hold what Orion answered before, named in a command. ``dig look-back`` holds that answer back itself.
@@ -80,10 +88,21 @@ class _Call:
     result: Optional[str] = None
 
     @property
-    def saves(self) -> Optional[int]:
-        """The number this call saves an answer to, when that is all it does."""
-        m = _SAVE.fullmatch(str(self.input.get("command") or "")) if self.name == "Bash" else None
-        return int(m.group(1)) if m else None
+    def _command(self) -> str:
+        return _HEREDOC.sub(r"\1", str(self.input.get("command") or "")) if self.name == "Bash" else ""
+
+    @property
+    def only_saves(self) -> bool:
+        """It saves one or more answers and does nothing else."""
+        return _SAVES.search(self._command) is not None and _ONLY_SAVES.fullmatch(self._command) is not None
+
+    def is_saving(self, n: int) -> bool:
+        """It runs now, and a save of number ``n`` is in it, whatever else is."""
+        return self.result is None and n in map(int, _SAVES.findall(self._command))
+
+    def starts_with_save(self, n: int) -> bool:
+        m = _FIRST.match(self._command)
+        return m is not None and int(m.group(1)) == n
 
 
 def _text(content: Any) -> str:
@@ -194,9 +213,10 @@ def _earlier_in(c: _Call, passages: Sequence[str]) -> Known:
 
 
 def summarize(calls: dict[str, _Call], act_id: str, run_id: Optional[str] = None, *, earlier: Optional[Sequence[str]] = None,
-              known: Sequence[str] = (), work: Sequence[str] = ()) -> Lookups:
+              known: Sequence[str] = (), work: Sequence[str] = (), n: int = 0) -> Lookups:
     mine = {act_id, run_id, *work} - {None, ""}
-    looked = [c for c in calls.values() if c.saves is None and c.name not in _NOT_A_LOOK]
+    # What stands behind the running save in its own command has not run yet, so nothing was looked up there.
+    looked = [c for c in calls.values() if not c.only_saves and c.name not in _NOT_A_LOOK and not (c.is_saving(n) and c.starts_with_save(n))]
     seen = {_marks_in(c, mine) for c in looked}
     again: Optional[Known] = None
     if earlier is not None:
@@ -220,8 +240,11 @@ def of_answer(home: Path, day: date, n: int, act_id: str, run_id: Optional[str] 
         if not ran:
             return NOT_KNOWN
         calls = {k: v for part in ran for k, v in part.items()}
-        if any(c.saves == n and c.result is None for c in ran[-1].values()):
-            return summarize(calls, act_id, run_id, earlier=earlier, known=known, work=work)
+        saving = [c for c in ran[-1].values() if c.is_saving(n)]
+        if saving and not all(c.only_saves or c.starts_with_save(n) for c in saving):
+            return NOT_KNOWN                   # something stands before the save in its own command, and what it showed is not in the record yet
+        if saving:
+            return summarize(calls, act_id, run_id, earlier=earlier, known=known, work=work, n=n)
         if time.monotonic() >= end:
             return NOT_KNOWN
         time.sleep(0.2)

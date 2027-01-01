@@ -29,7 +29,7 @@ POND, WALL = "want_aaaaaaaaaaaa", "want_bbbbbbbbbbbb"
 NODE = "referent-000000000001"
 TABLES = """
 DROP TABLE IF EXISTS chat_history_log;
-CREATE TABLE chat_history_log (id text, correlation_id text, source text, prompt text, created_at timestamp, reply_turn_id text, speaker text);
+CREATE TABLE chat_history_log (id text, correlation_id text, source text, prompt text, created_at timestamp, reply_turn_id text, speaker text, client_meta jsonb);
 DROP TABLE IF EXISTS episode_memory;
 CREATE TABLE episode_memory (memory_id text PRIMARY KEY, episode_id text, channel text, statement text, occurred_at timestamptz,
   created_at timestamptz, invalid_at timestamptz);

@@ -11,9 +11,10 @@ Known entities come from Orion's own stores, never from a hand-written list:
   past events). Concepts, files and PR numbers are topics, not entities, and are left out. The
   key's slug is not a name on its own ("project:curiosity" would make "out of curiosity" an
   entity): only what the distiller wrote down as a name counts.
-- **People** (``person``): active display names. A display name that is a proper name (two or
+- **People** (``person``): active display names, and what somebody Orion opened (status ``met``) said they are called. A display name that is a proper name (two or
   more words, each capitalized) also counts by its first word; a role-like name ("Mail carrier")
-  does not.
+  does not. A name somebody only told Orion can be an ordinary word, and whoever told it picked it: it counts
+  whole and with its capitals (``orion/person_model/told_name.py``), and never over a name that was known before.
 
 The two participants never count, so "thanks Orion" does not search: the ``person`` rows with
 role ``self`` and ``interlocutor``, every referent that has one of their names as a key slug or
@@ -25,8 +26,11 @@ characters and a letter, and is not a function word.
 """
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from typing import Any, Dict, Iterable, List, Set, Tuple
+
+from orion.person_model.told_name import told_name_re
 
 from .lived_links import HUB_MAX_DEGREE, normalize, usable_name
 
@@ -49,10 +53,16 @@ JOIN referent_alias k ON k.node_id = a.node_id AND k.alias_class = 'key'
 WHERE a.alias_class = 'name'
 """
 
+# Somebody Orion opened has an empty display_name on purpose (camera readers look there); said_name is read through jsonb, so this also
+# runs on a database that has no such column yet. One who turned out to be Juniper or Orion counts as that participant, never as an entity.
 PERSON_NAMES_SQL = """
-SELECT display_name, role
+SELECT display_name, role, false AS told
 FROM person
 WHERE status = 'active'
+UNION ALL
+SELECT to_jsonb(p) ->> 'said_name', coalesce(k.role, p.role), true
+FROM person p LEFT JOIN person k ON k.person_id = p.merged_into
+WHERE p.status = 'met' AND btrim(coalesce(to_jsonb(p) ->> 'said_name', '')) <> ''
 """
 
 
@@ -79,20 +89,23 @@ class EntityIndex:
 
     def __init__(self, referent_degrees: Iterable[Tuple[str, int]] = (),
                  aliases: Iterable[Tuple[str, str]] = (),
-                 persons: Iterable[Tuple[str, str]] = (), *,
+                 persons: Iterable[Tuple[Any, ...]] = (), *,
                  hub_max_degree: int = HUB_MAX_DEGREE) -> None:
         self.names: Dict[str, Set[str]] = defaultdict(set)
         degrees = [(str(k or ""), int(n or 0)) for k, n in referent_degrees]
         aliases = [(normalize(a), str(k or "")) for a, k in aliases]
-        persons = [(str(d or ""), str(r or "")) for d, r in persons]
+        # (name, role), and a third True for a name that was only told to Orion.
+        persons = [(str(p[0] or ""), str(p[1] or ""), len(p) > 2 and bool(p[2])) for p in persons]
+        self.told: Dict[str, re.Pattern[str]] = {}
         names_of: Dict[str, Set[str]] = defaultdict(set)
         for alias, key in aliases:
             names_of[key].add(alias)
 
-        participants = {normalize(d) for d, role in persons if role in PARTICIPANT_ROLES}
+        participants = {normalize(d) for d, role, told in persons if role in PARTICIPANT_ROLES and not told}
         participants.discard("")
-        # A participant's name, and its first word, is never anyone's name.
-        self.blocked: Set[str] = participants | {_first(p) for p in participants}
+        # A participant's name, and its first word, is never anyone's name. One they were only told by counts whole.
+        self.blocked: Set[str] = participants | {_first(p) for p in participants} | {
+            normalize(d) for d, role, told in persons if role in PARTICIPANT_ROLES and told and normalize(d)}
         if participants:
             excluded = {k for k, _n in degrees
                         if _slug_name(k) in self.blocked or names_of.get(k, set()) & self.blocked}
@@ -106,11 +119,15 @@ class EntityIndex:
         for alias, key in aliases:
             if key in keep:
                 self._add(alias, key, first_name=_entity_type(key) in FIRST_NAME_TYPES)
-        for display, role in persons:
-            if role in PARTICIPANT_ROLES:
+        for display, role, told in persons:
+            if role in PARTICIPANT_ROLES or told:
                 continue
             full = normalize(display)
             self._add(full, f"person_name:{full}", first_name=is_proper_name(display))
+        for display, role, told in persons:   # last: a name that is known already stays whose it was
+            name = normalize(display)
+            if told and role not in PARTICIPANT_ROLES and usable_name(name) and name not in self.blocked and name not in self.names:
+                self.told[name] = told_name_re(display)
 
     def _add(self, alias: str, key: str, *, first_name: bool = False) -> None:
         name = normalize(alias)
@@ -122,20 +139,21 @@ class EntityIndex:
             self.names[first].add(key)
 
     def __len__(self) -> int:
-        return len(self.names)
+        return len(self.names) + len(self.told)
 
     def matched_names(self, text: str) -> Set[str]:
         """The known names that appear in ``text`` as whole words."""
         norm = f" {normalize(text)} "
         if not norm.strip():
             return set()
-        return {alias for alias in self.names if f" {alias} " in norm}
+        return {alias for alias in self.names if f" {alias} " in norm} | {
+            name for name, pattern in self.told.items() if pattern.search(str(text or ""))}
 
     def mentions(self, text: str) -> Set[str]:
         """Entity keys whose name appears in ``text`` as whole words."""
         out: Set[str] = set()
         for alias in self.matched_names(text):
-            out |= self.names[alias]
+            out |= self.names[alias] if alias in self.names else {f"person_name:{alias}"}
         return out
 
 
@@ -143,7 +161,7 @@ async def load_entities(pool: Any) -> EntityIndex:
     degrees: List[Tuple[str, int]] = [(str(r["referent_key"]), int(r["n"]))
                                       for r in await pool.fetch(REFERENT_DEGREE_SQL)]
     aliases = [(str(r["alias"]), str(r["referent_key"])) for r in await pool.fetch(REFERENT_ALIASES_SQL)]
-    persons = [(str(r["display_name"]), str(r["role"])) for r in await pool.fetch(PERSON_NAMES_SQL)]
+    persons = [(str(r["display_name"]), str(r["role"]), bool(r.get("told"))) for r in await pool.fetch(PERSON_NAMES_SQL)]
     return EntityIndex(degrees, aliases, persons)
 
 

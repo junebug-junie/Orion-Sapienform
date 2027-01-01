@@ -5,7 +5,7 @@
     "change_count": 1,
     "high_severity_count": 0,
     "changes": [
-      "medium added metric://bus_channel/orion-hub/orion:harness:run:request:fenced"
+      "medium added metric://bus_channel/orion-durable-runs/orion:dig:someone"
     ]
   },
   "definitions": {
@@ -1434,6 +1434,18 @@
       "notes": "kind=request stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-durable-runs/orion:dig:someone": {
+      "schema_id": "OrionSomeoneEventV1",
+      "all_producers": [
+        "orion-durable-runs",
+        "orion-harness-governor"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-durable-runs/orion:dream:carry:step:request": {
       "schema_id": "DreamCarryStepRequestV1",
       "all_producers": [
@@ -2656,17 +2668,6 @@
       "registry_source": "orion/bus/channels.yaml"
     },
     "metric://bus_channel/orion-hub/orion:harness:run:request:agent": {
-      "schema_id": "HarnessRunRequestV1",
-      "all_producers": [
-        "orion-hub"
-      ],
-      "declared_consumers": [
-        "orion-harness-governor"
-      ],
-      "notes": "kind=request stability=experimental",
-      "registry_source": "orion/bus/channels.yaml"
-    },
-    "metric://bus_channel/orion-hub/orion:harness:run:request:fenced": {
       "schema_id": "HarnessRunRequestV1",
       "all_producers": [
         "orion-hub"

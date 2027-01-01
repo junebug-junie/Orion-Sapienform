@@ -97,7 +97,7 @@ PYTHONPATH=. /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest -q -p no:c
 node --test orion/dev_universe/static/sessions-core.test.js
 node --test orion/dev_universe/static/universe-core.test.js
 
-518 passed in 51.71s
+523 passed in 52.01s
 15 passed in 0.74s
 sessions-core: 5 passed
 universe-core: 22 passed
@@ -199,6 +199,15 @@ Orion review 1/3 asked five questions. The public comment is https://github.com/
   - Evidence: `test_last_typed_comes_from_the_prompt_ledger_not_transcript_activity`. After the fix, the live 1000-row cut dropped 79 running rows and 0 headless rows, the same shape as the old last-activity cut.
 - Finding: `on_screen` names travel on the unpaired `/sessions.json` path.
   - Fix: none. `/sessions.json` is already open like `/snapshot.json`, and running rows already carry `live.tmux`. Hub is always unpaired and reads this same payload.
+
+A later code review of those fixes found two leftover ledger bugs. Both are fixed.
+
+- Finding: the payload read the ledger twice, so `typed_ledger` could say ok while the rows had no times.
+  - Fix: the payload uses the same read that filled the rows.
+  - Evidence: `test_payload_ledger_flag_comes_from_the_same_read_as_the_rows`
+- Finding: a cached ok could hide a later unreadable ledger if the mtime did not change.
+  - Fix: the cache key includes file size, and a failed read drops the cached ok.
+  - Evidence: `test_a_cached_ok_does_not_hide_a_later_unreadable_ledger`
 
 ## Restart required
 

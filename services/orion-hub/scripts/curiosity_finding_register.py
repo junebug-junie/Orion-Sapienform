@@ -5,7 +5,7 @@ Pure parts (prompt, parser, novelty, corpus selection) live in ``orion/curiosity
 
 After a curiosity turn ends, Hub writes ONE row to ``curiosity_finding_register``:
 
-1. **Judge.** One LLM call through orion-llm-gateway on the curiosity lane's own route (Juniper,
+1. **Judge.** One LLM call through cortex verb `curiosity_finding_judge` on the curiosity lane's own route (Juniper,
    2026-11-15: the lane that wrote the finding judges it), with the pinned prompt v2, temperature 0,
    thinking off. Kept only when the served model passed the judge-agreement eval
    (``register.judge_model_passed``); otherwise ``judge_error = model_not_evaluated:<model>``. A gateway

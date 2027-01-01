@@ -197,6 +197,20 @@ def test_llm_complete_forwards_gpu_lease_route_and_tokens():
     assert "gpu_lease" not in opts and opts["max_tokens"] == 320 and opts["purpose"] == "dream_recombine"
 
 
+def test_dream_recombine_verb_timeout_covers_default_carry_hop():
+    """Carry default hop budget is 165 s; exec waits the verb step timeout on a held call."""
+    from pathlib import Path
+
+    import yaml
+    from orion.schemas.dream_carry import DreamCarryBriefV1
+
+    verb = yaml.safe_load(
+        (Path(__file__).resolve().parents[3] / "orion/cognition/verbs/dream_recombine.yaml").read_text()
+    )
+    hop_budget = float(DreamCarryBriefV1(trigger_id="t").timeout_sec) - 15.0
+    assert verb["timeout_ms"] >= int((hop_budget + 5.0) * 1000)
+
+
 # --- finish ---------------------------------------------------------------------------
 
 

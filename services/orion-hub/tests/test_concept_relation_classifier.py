@@ -136,7 +136,10 @@ def _decode_content_passthrough(data: dict) -> _FakeDecoded:
 
 
 def test_classify_pair_supports_case_returns_predicate(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: dict[str, Any] = {}
+
     async def rpc_fn(channel, envelope, *, reply_channel, timeout_sec):
+        sent.update(channel=channel, envelope=envelope)
         return _content_msg(json.dumps({"predicate": "supports"}))
 
     _install_fake_bus(monkeypatch, rpc_fn=rpc_fn, decode_fn=_decode_content_passthrough)
@@ -148,6 +151,9 @@ def test_classify_pair_supports_case_returns_predicate(monkeypatch: pytest.Monke
     classifier = crc.build_llm_relation_classifier([(node_a, node_b, edge)], settings=_fake_settings())
     result = classifier(node_a, node_b, edge)
     assert result == "supports"
+    assert sent["channel"] == "orion:cortex:request"
+    assert sent["envelope"].kind == "cortex.orch.request"
+    assert sent["envelope"].payload["verb"] == "hub_concept_relation_classify"
 
 
 def test_classify_pair_contradicts_case_returns_predicate(monkeypatch: pytest.MonkeyPatch) -> None:

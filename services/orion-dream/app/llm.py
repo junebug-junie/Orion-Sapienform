@@ -123,10 +123,9 @@ async def complete(
     final = str(result.get("final_text") or "")
     if text.startswith("[Error:") or final.startswith("[Error:"):
         raise GatewayRefused("upstream_error:")
-    if raw.get("error") or not text.strip():
+    if raw.get("error"):
         details = raw.get("details") if isinstance(raw.get("details"), dict) else {}
-        reason = raw.get("error") or "empty_content"
-        raise GatewayRefused(f"{reason}:{details.get('reason') or ''}")
+        raise GatewayRefused(f"{raw.get('error')}:{details.get('reason') or ''}")
     if not text.strip():
         detail = cortex_exec_failure_detail(result)
         if detail:

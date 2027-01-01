@@ -2922,6 +2922,32 @@ def orion_want(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | Non
     )
 
 
+# What Orion said about somebody. An act that is not here (a road, a name, a question, the silence that code stores) makes no experience.
+SOMEONE_ACTION_WORDS = {"open": "I opened somebody", "matters": "I said that somebody matters to me", "let_go": "I let somebody go",
+                        "did_not_survive": "I said that somebody did not survive"}
+
+
+def someone_moment(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One act of Orion's on somebody they opened (an ``orion_someone_event`` row that was not refused). Time: when the command ran; available
+    when it was stored. Label: a code-written lead, the name they were known by then, and Orion's own reason. No magnitude: salience NULL.
+    It can hold somebody's name or words, so it goes to no contractor peer."""
+    action, person_id = str(row.get("action") or ""), str(row.get("person_id") or "").strip()
+    because = " ".join(str(row.get("because") or "").split())
+    if action not in SOMEONE_ACTION_WORDS or not person_id or not because or row.get("refused"):
+        return None
+    name = " ".join(str(row.get("name") or "").split())
+    prefix = f"{SOMEONE_ACTION_WORDS[action]} ({clip_at_word_end(name, 40) if name else 'no name yet'}): "
+    shown = clip_at_word_end(because, NOW_LABEL_MAX - len("someone moment: ") - len(prefix) - len(f" [{action}]"))
+    turn = str(row.get("turn_corr") or "").strip()
+    stored = as_utc(row.get("stored_at"))
+    return _event(
+        kind="someone_moment", table="orion_someone_event", ref=row.get("event_id"), at=row.get("at"), tz_name=tz_name, subject_ref=None,
+        correlation_id=turn or None, related_refs=[f"someone:{person_id}"] + ([f"correlation:{turn}"] if turn else []), label=prefix + shown,
+        verdict=action, privacy_class="juniper_chat",
+        payload={"person_id": person_id, "action": action, "name": name or None, "because": clip(because), "turn_corr": turn or None,
+                 **({"available_at": stored.isoformat()} if stored else {})})
+
+
 # One set of words for the row's label and for the now. A verdict that is not here makes no experience.
 PURSUIT_VERDICT_WORDS = {
     "opened": "I took something up", "picked_up": "I picked it up again", "turn_ended": "A turn of it that started by itself ended",
@@ -3047,6 +3073,7 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "embodied_roam": embodied_roam,
     "body_change_review": body_change_review,
     "orion_want": orion_want,
+    "someone_moment": someone_moment,
     "rest_transition": rest_transition,
     "exploration_finding": exploration_finding,
     "chore": chore,
@@ -3084,11 +3111,11 @@ EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime
                                    "camera_switch", "integration_measure", "choice_sitting",
                                    "name_told", "name_correction", "who_told",
                                    "camera_answer", "understanding_version", "way_moment", "wonder_sitting", "look_back_day",
-                                   "autopilot_turn", "feeling_noticed", "mind_change"})
+                                   "autopilot_turn", "feeling_noticed", "mind_change", "someone_moment"})
 EXPERIENCE_ONLY_TABLES = frozenset({"prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
                                     "field_goal_episode", "rhythm_clock_measure",
-                                    "prediction_turn_self_bet", "orion_want_event",
+                                    "prediction_turn_self_bet", "orion_want_event", "orion_someone_event",
                                     "rest_mode", "exploration_finding", "feeling",
                                     "integration_measure", "personality_choice",
                                     "cockpit_turn_sighting", "vision_name_correction", "vision_who_told",

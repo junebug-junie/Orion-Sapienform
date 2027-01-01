@@ -54,7 +54,7 @@ SELECT person_id, ref AS image_ref, at FROM (
   FROM vision_person_exemplar e
   JOIN vision_crop_observation c ON c.crop_id = e.crop_id
   JOIN person p ON lower(btrim(p.display_name)) = lower(btrim(e.person_label)) AND p.role <> 'animal'
-  WHERE e.source = 'confirm_pick_yes' AND e.polarity = 1 AND e.revoked_at IS NULL
+  WHERE e.source = 'confirm_pick_yes' AND e.polarity = 1 AND e.revoked_at IS NULL AND btrim(p.display_name) <> ''
     AND coalesce(p.merged_into, p.person_id) = ANY(@IDS@)
 ) x
 WHERE ref LIKE 'thumb:%'

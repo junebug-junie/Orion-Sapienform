@@ -205,7 +205,10 @@ parts:
     tables:
       person_fact: {at: created_at}
       person_link: {at: created_at}
-    note: A light is a fact that was told or written down about a person, or a camera name that was tied to a person. A fact is not a sighting.
+      orion_someone_event: {at: stored_at}
+    channels: ["orion:dig:someone"]
+    kinds: [someone_moment]
+    note: A light is a fact that was told or written down about a person, a camera name that was tied to a person, or something Orion said about somebody they opened. A fact is not a sighting.
     services: [social-memory, social-room-bridge]
 
   self:

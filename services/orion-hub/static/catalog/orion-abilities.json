@@ -638,6 +638,16 @@
           "source": "orion/dig/__main__.py:cmd_wants; orion/dig/wants.py"
         },
         {
+"id": "dig-someone",
+"title": "Somebody else Orion met",
+"description": "Orion can open somebody they met, say what that person is to them and why, and say what is open between the two. Each reason cites stored words. Orion chooses; nobody has to matter, there is no score, and a camera match never joins two people. dig someone <who> shows what is between them, from the records.",
+"message": "Is there somebody other than me you would like to keep hold of, or look at again?",
+"hint": "(dig: `python -P -m orion.dig someone` / `someone exchanges` / `someone <who>` / `someone help` for every form)",
+"keywords": ["someone", "person", "met", "friend", "reddit", "matters", "asked"],
+"covers": {"dig": ["someone"]},
+"source": "orion/dig/__main__.py:cmd_someone; orion/dig/someone.py; orion/someone"
+},
+{
           "id": "dig-pursue",
           "title": "Take something up, and go on with it later",
           "description": "Orion can take up a thing, a question or something to make, and go on with it over several turns, with a trail of what they tried and why. Only Orion opens one, never about a person. Read them, or stop one, on Hub's \"Orion's pursuits\" card. Turns do not start by themselves yet.",

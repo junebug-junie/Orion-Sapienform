@@ -21,6 +21,8 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, field_validator, model_serializer, model_validator
 
+from orion.schemas.orion_someone import person_of_ref
+
 ORION_WANT_KIND = "orion.want.v1"
 ORION_WANT_CHANNEL = "orion:dig:want"
 
@@ -57,14 +59,14 @@ def need_reach_id(need: str, need_ref: str, want_id: Optional[str] = None) -> st
 
 
 def check_wait_for(value: str) -> str:
-    """``next_touch``, ``juniper_chat``, or ``at:<ISO time with a zone>``."""
-    if value in (WAIT_NEXT_TOUCH, WAIT_JUNIPER_CHAT):
+    """``next_touch``, ``juniper_chat``, ``someone:<person id>`` (words from somebody who matters to Orion), or ``at:<ISO time with a zone>``."""
+    if value in (WAIT_NEXT_TOUCH, WAIT_JUNIPER_CHAT) or person_of_ref(value) is not None:
         return value
     if value.startswith(WAIT_AT_PREFIX):
         when = datetime.fromisoformat(value[len(WAIT_AT_PREFIX):].replace("Z", "+00:00"))
         if when.tzinfo is not None:
             return value
-    raise ValueError(f"wait_for is next_touch, juniper_chat or at:<time with a zone>, got {value!r}")
+    raise ValueError(f"wait_for is next_touch, juniper_chat, someone:<person id> or at:<time with a zone>, got {value!r}")
 
 
 def new_want_id() -> str:

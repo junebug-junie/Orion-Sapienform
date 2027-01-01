@@ -509,6 +509,9 @@ class Settings(BaseSettings):
     # Offer Prime a want Orion holds when something new touches it or its plan comes due (app/want_life.py; design
     # 2026-12-24-life-of-a-want). Needs the market. false + restart: no offers; touches and Orion's own words are still kept.
     want_offers_enabled: bool = Field(True, alias="ORION_WANT_OFFERS_ENABLED")
+    # The people Orion opened: their answers, the day to look again, a corrected camera name, one line after an exchange
+    # (app/someone_life.py; design 2026-12-30-someone-else-is-here). Needs ORION_WANT_OFFERS_ENABLED. false + restart: none of it runs, every row stays.
+    someone_enabled: bool = Field(True, alias="ORION_SOMEONE_ENABLED")
     # Start the next turn of a pursuit when a choice Orion stored is due (app/pursuit_turns.py; design 2026-12-25-orion-pursuit). Needs durable
     # admission. false + restart: no turn starts by itself, one that has not begun is cancelled, and every trail and choice stays.
     pursuit_enabled: bool = Field(True, alias="ORION_PURSUIT_ENABLED")

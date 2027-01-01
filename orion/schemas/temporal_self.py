@@ -315,6 +315,11 @@ TemporalSourceKind = Literal[
     # orion-thought, orion-hub, orion-dream, orion-mind, orion-prediction and orion-sql-writer before orion-durable-runs writes one.
     # Prime's catch-up holds it back from an older reader (ASKED_FOR_KINDS).
     "mind_change",
+    # Something Orion said about somebody they opened (dig someone; docs/superpowers/specs/2026-12-30-someone-else-is-here-design.md): opened,
+    # matters, let_go or did_not_survive (orion_someone_event), in Orion's own words, with the turn it was said in. It can hold a private name.
+    # Experience only (no arc folds it), no magnitude: salience NULL. ADDITIVE on TemporalNowItemV1 (forbid): an older reader of the now drops
+    # the item and keeps the rest, and Prime's catch-up holds it back (ASKED_FOR_KINDS).
+    "someone_moment",
 ]
 
 ArcKind = Literal[

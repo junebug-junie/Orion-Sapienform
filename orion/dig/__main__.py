@@ -126,6 +126,7 @@ path of a file with the full result; read only what you need from that file.
   marks [<words>]       replies said to use a memory; unmark <id> --because "<why>": not so.
   want hold|rest|try|met|wait <id>  carry a want (at most 5), and what comes of it; want refs <words>; wants held.
                          `want help` has the forms; wants --for <need>: those for one need of yours.
+  someone [<who>|exchanges]  others you met, and what is between you. `someone help`: forms.
   pursue "<what>" --about thing|question|make --because "<why>"   take something up over later
                          turns, with a trail. Then pursue note|next|pick-up|show; pursue: your open ones. `pursue help`: forms.
   felt "<words>"         your words for the change in you this turn was shown. Optional
@@ -2977,7 +2978,7 @@ def cmd_dream_day(day: date, out: Out, runner=None, claude_home: Path | None = N
     calls, digs_unread, took, n_transcripts = _read_digs(day, runner, claude_home)
     unread.update(digs_unread)
     chat = sum(1 for c in calls if c.chat_id or c.chat_pool or c.source == "cockpit" or c.workflow == "chat")
-    out.write(f"organs-{day.isoformat()}-{day.isoformat()}", [dataclasses.asdict(roundup)])
+    roundup_path = out.write(f"organs-{day.isoformat()}-{day.isoformat()}", [dataclasses.asdict(roundup)])
     digs_path = out.write(f"digs-{day.isoformat()}", digs.to_file(day, calls, digs_unread))
     try:
         dig_lines = digs.render(calls)
@@ -3001,7 +3002,9 @@ def cmd_dream_day(day: date, out: Out, runner=None, claude_home: Path | None = N
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(receipt.model_dump_json(indent=1), encoding="utf-8")
     tmp.replace(path)
-    page = capped(roundup.lines, tail=f"(organ roundup: {len(roundup.lines)} lines, {len(roundup.refs)} refs)").split("\n")
+    page = capped(roundup.lines, tail=f"(organ roundup: {len(roundup.lines)} lines, {len(roundup.refs)} refs; all of it: {roundup_path})").split("\n")
+    if cut := [x for x in organs.people_lines(roundup.lines) if x not in page]:
+        page += ["from the part that was cut, what you said about somebody that day:", *cut]
     page += ["", f"digs on {day.isoformat()} (times Denver; {n_transcripts} transcript(s) read):"]
     page += capped(dig_lines, tail=f"{len(calls)} dig command(s): {chat} in chat, {len(calls) - chat} in background "
                                     f"runs; read in {took:.1f} s; full list: {digs_path}").split("\n")
@@ -3413,6 +3416,18 @@ def cmd_body_answers(run_id: str | None, out: Out, runner=None, home: Path | Non
     return capped(body_answers.render_one(one), tail=f"full: {path}")
 
 
+def cmd_someone(args: list[str], out: Out, runner=None, **kwargs) -> str:
+    """`someone`: who Orion opened, what Orion said about them, and what is between them (orion/dig/someone.py)."""
+    from orion.dig import someone
+
+    try:
+        slug, lines, full = someone.run_someone(args, runner or _project_psql(), **kwargs)
+    except someone.SomeoneError as exc:
+        raise DigError(f"someone: {exc}") from exc
+    path = out.write(slug, full)
+    return capped(lines, tail=f"full: {path}")
+
+
 def cmd_wants(args: list[str], out: Out, runner=None) -> str:
     """`wants [<words>]`: Orion's active wants, the held ones (`wants held`), or every want holding those words."""
     from orion.dig import wants
@@ -3679,6 +3694,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_want(a, out)
         elif ns.command == "wants":
             text = cmd_wants(a, out)
+        elif ns.command == "someone":
+            text = cmd_someone(a, out)
         elif ns.command == "wonder":
             text = cmd_wonder(a, out)
         elif ns.command == "belief":

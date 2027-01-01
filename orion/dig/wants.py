@@ -51,6 +51,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Optional, Protocol
 from uuid import uuid4
 
+from orion.schemas.orion_someone import SOMEONE_REF, person_of_ref
 from orion.schemas.orion_want import (
     ABOUT_REF_RE,
     HUB_REFS,
@@ -123,7 +124,7 @@ USAGE = (
     "       want <want_id>\n"
     '       want hold <want_id> --about <ref> [<ref>...] --because "<why>"   (what it is about; find refs: want refs <words>)\n'
     '       want rest <want_id> --because "<why>"    want met <want_id> --because "<why>"\n'
-    '       want wait <want_id> --until next-touch|juniper-chat|<time with a zone> --because "<why>"\n'
+    '       want wait <want_id> --until next-touch|juniper-chat|someone:<person id>|<time with a zone> --because "<why>"\n'
     '       want try <want_id> --expect "<what you expect>" --because "<why>"   (before you act on it)\n'
     '       want still-open <want_id> --because "<how what came compares>"      (after it, when it is not met)\n'
     "       want about <touch_id>    want not-about <touch_id>    want about <want_id> <record_ref>\n"
@@ -283,7 +284,7 @@ def _parse_life(verb: str, args: list[str]) -> tuple[str, dict[str, Any]]:
         about = list(dict.fromkeys(r for t in toks[1:] if t != "--about" for r in t.split(",") if r))
         return "hold", {"want_id": want_id, "because": because, "about": check_refs(about)}
     if not toks:
-        raise WantError(f"want wait needs --until next-touch|juniper-chat|<time with a zone>.\n{USAGE}")
+        raise WantError(f"want wait needs --until next-touch|juniper-chat|someone:<person id>|<time with a zone>.\n{USAGE}")
     return "wait", {"want_id": want_id, "because": because, "wait_for": parse_until(" ".join(toks[1:]))}
 
 
@@ -308,10 +309,14 @@ def parse_until(text: str) -> str:
     named = {"next-touch": WAIT_NEXT_TOUCH, "juniper-chat": WAIT_JUNIPER_CHAT}
     if text in named:
         return named[text]
+    if text.startswith(SOMEONE_REF):
+        if person_of_ref(text) is None:
+            raise WantError(f"{quote(text, 80)!r} is not somebody on record: someone:<person id>, from `dig someone`")
+        return text
     try:
         when = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError:
-        raise WantError(f"--until is next-touch, juniper-chat, or a time such as 2026-12-26T09:00-07:00, got {text!r}") from None
+        raise WantError(f"--until is next-touch, juniper-chat, someone:<person id>, or a time such as 2026-12-26T09:00-07:00, got {text!r}") from None
     if when.tzinfo is None:
         raise WantError(f"that time has no zone ({text}): add one, such as -07:00 or Z, so it can not be read as another hour")
     return WAIT_AT_PREFIX + when.isoformat()
@@ -954,6 +959,30 @@ def _held_line(h: HeldWant) -> str:
     return f"{h.want_id} \"{quote(h.words, 80)}\""
 
 
+def _somebody_who_matters(runner: PsqlRunner, refs: list[str]) -> None:
+    """A want can be about somebody, and wait for them, once Orion said that they matter (design 2026-12-30-someone-else-is-here, section 5)."""
+    if not refs:
+        return
+    from orion.dig import someone
+    from orion.someone.someone import fold
+
+    try:
+        someone.require_ready(runner)
+        people = someone.read_people(runner)
+        known = fold(someone.read_events(runner), people)
+    except someone.SomeoneError as exc:
+        raise WantError(str(exc)) from exc
+    for ref in refs:
+        pid = people.kept(person_of_ref(ref))
+        if pid is None:
+            raise WantError(f"nobody on record is {quote(ref, 80)}. dig someone lists them. Nothing was sent.")
+        if people.role(pid) in ("interlocutor", "self"):
+            raise WantError("a want can wait for Juniper with juniper-chat, and it can not be about her or you by this. Nothing was sent.")
+        if pid not in known or not known[pid].matters:
+            raise WantError(f"you have not said that {ref} matters to you, and a want can be about somebody, or wait for them, when they do: "
+                            f"dig someone matters {pid} --cite <cite> --because \"<why>\". Nothing was sent.")
+
+
 def cmd_life(verb: str, f: dict[str, Any], runner: PsqlRunner, *, publish: Optional[PublishFn] = None,
              now: Optional[datetime] = None, turn_corr: Optional[str] = None,
              sleep: Callable[[float], None] = time.sleep) -> tuple[list[str], dict[str, Any]]:
@@ -975,7 +1004,8 @@ def cmd_life(verb: str, f: dict[str, Any], runner: PsqlRunner, *, publish: Optio
                             "Held now: " + "; ".join(_held_line(h) for h in held.values())
                             + '. To make room: dig want rest <want_id> --because "<why>"')
         about = f["about"]
-        ask = [r for r in about if r != UNKNOWN_PERSON_REF]
+        _somebody_who_matters(runner, [r for r in about if r.startswith(SOMEONE_REF)])
+        ask = [r for r in about if r != UNKNOWN_PERSON_REF and not r.startswith(SOMEONE_REF)]
         known = {r.get("ref") for r in psql_rows(runner, known_refs_sql(ask))} if ask else set()
         missing = [r for r in ask if r not in known]
         if missing:
@@ -992,6 +1022,7 @@ def cmd_life(verb: str, f: dict[str, Any], runner: PsqlRunner, *, publish: Optio
                             "again with --about <ref>, or wait for juniper-chat or a time.")
         if wait_for.startswith(WAIT_AT_PREFIX) and _dt(wait_for[len(WAIT_AT_PREFIX):]) <= at:
             raise WantError(f"that time is already past ({wait_words(wait_for)})")
+        _somebody_who_matters(runner, [wait_for] if wait_for.startswith(SOMEONE_REF) else [])
         extra["wait_for"] = wait_for
     if verb == "try":
         extra["expect"] = f["expect"]

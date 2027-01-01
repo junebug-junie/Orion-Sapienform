@@ -75,6 +75,8 @@ EPISODE_KINDS: frozenset[str] = frozenset({
     "feeling_noticed",
     # A belief, finding or concept of Orion's that changed. That it changed, never the words.
     "mind_change",
+    # What Orion said about somebody they opened: that they met them, that they matter, that they are let go.
+    "someone_moment",
 })
 SENSING_KINDS: frozenset[str] = frozenset({
     "vision_percept", "attention_row", "attention_loop_raised", "attention_loop_verdict", "body_binding",
@@ -91,7 +93,7 @@ EXCLUDED_KINDS: frozenset[str] = frozenset({
 # Kinds a reader must say it knows (``?knows=``) before they are on its page. The page is validated as a whole, so one kind an older
 # orion-mind does not know would cost Prime the whole catch-up. Held back, it stays unread (unread is by event id) and comes once the
 # reader is new. A new episode kind goes in here too.
-ASKED_FOR_KINDS: frozenset[str] = frozenset({"who_told", "feeling_noticed", "mind_change"})
+ASKED_FOR_KINDS: frozenset[str] = frozenset({"who_told", "feeling_noticed", "mind_change", "someone_moment"})
 
 # FEELING_NOTICED_ENABLED, which orion-durable-runs passes in as ``feelings_noticed``. On: the noticed feeling is the line, and the change
 # behind it is only counted in the gap. Off: the change is the line, as before, and no noticed feeling is listed.

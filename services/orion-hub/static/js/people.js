@@ -50,6 +50,20 @@
     return String(f.label || f.category || "") + ": " + String(f.value || "");
   }
 
+  function twoLine(t) {
+    const facts = t.facts || [];
+    const back = facts.length ? " What you had said about " + t.name + " is on their own card again: " + facts.join("; ") + "." :
+      t.facts_known ? "" : " What you had said about " + t.name + " before the join may still be on the card of " + t.other + ".";
+    return "You joined " + t.name + " and " + t.other + ". Orion says they are two people: \"" + String(t.because || "") + "\"." + back;
+  }
+
+  // Why something did not save, in words.
+  function refusal(body) {
+    const d = body && body.detail;
+    return d && d.code === "orion_said_two_people" ? "Not joined. Orion says they are two people: \"" + String(d.because || "") + "\"."
+      : "That did not save. Please try again.";
+  }
+
   function renderPerson(doc, p, onActionRaw, people, savedFetch) {
     const noun = isAnimal(p) ? "animal" : "person";
     const active = p.status === "active";
@@ -79,7 +93,7 @@
     // "Also called": each joined name, with Undo (it becomes its own person again).
     (p.also_called || []).forEach(function (a) {
       const line = el(doc, "div", "text-[11px] text-gray-400 flex items-center gap-2");
-      line.appendChild(el(doc, "span", "", "Also called " + String(a.name || "")));
+      line.appendChild(el(doc, "span", "", (a.by_orion ? "Orion says this is also " : "Also called ") + String(a.name || "")));
       const undo = el(doc, "button", "text-[11px] text-gray-400 underline hover:text-gray-200", "Undo");
       undo.setAttribute("type", "button");
       undo.setAttribute("data-person-action", "split");
@@ -91,6 +105,19 @@
     });
     head.appendChild(title);
     card.appendChild(head);
+    // Orion said "these are two people" about two names Juniper had joined. It stands, and she reads it here with the reason.
+    (p.orion_says_two || []).forEach(function (t) {
+      const note = el(doc, "div", "rounded border border-amber-700 px-2 py-1 text-xs text-amber-200 space-y-1");
+      note.setAttribute("data-orion-says-two", String(t.person_id || ""));
+      note.appendChild(el(doc, "div", "", twoLine(t)));
+      const ok = el(doc, "button", "text-[11px] text-gray-300 underline hover:text-white", "OK, two people");
+      ok.setAttribute("type", "button");
+      ok.setAttribute("data-person-action", "two-read");
+      buttons.push(ok);
+      ok.addEventListener("click", function () { onAction(t.person_id, "same-as", { into: null }); });
+      note.appendChild(ok);
+      card.appendChild(note);
+    });
 
     const list = el(doc, "ul", "space-y-1");
     (p.facts || []).forEach(function (f) {
@@ -235,16 +262,17 @@
       const req = request(action, personId, data || {});
       if (!req) return;
       if (action === "add-fact" && !req.body.value) return;
-      let ok = false;
+      let ok = false, why = refusal(null);
       try {
         const resp = await fetchFn(req.url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(req.body) });
         ok = !!(resp && resp.ok);
+        if (!ok && resp && resp.status === 409) why = refusal(await resp.json());
       } catch (_e) {
         ok = false;
       }
       if (!ok) {
         // Keep what she typed on screen and say it did not save.
-        status.textContent = "That did not save. Please try again.";
+        status.textContent = why;
         return;
       }
       if (action === "add-fact") {
@@ -267,6 +295,7 @@
   }
 
   const api = { thumbUrl: thumbUrl, seenLine: seenLine, statusLine: statusLine, factLine: factLine,
+                twoLine: twoLine, refusal: refusal,
                 request: request, renderPerson: renderPerson, mount: mount };
   global.OrionPeople = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;

@@ -363,15 +363,20 @@ organs:
     temporal_sources: [project_step]
     reads_now: orion/dig/project_now.py
   wants:
+    # orion.someone (2026-12-31): what Orion says about somebody with dig someone, one act each, from inside a turn. dig want still owes its own.
+    acts: [orion.someone]
     owed_acts: "Orion says, changes or drops a want with dig want. Each is stored in orion_want_event and none is an act"
     # Orion's wants (issue #4693, docs/superpowers/specs/2026-12-09-orions-wants-design.md). Orion writes a want
     # in their own words with `dig want` (spoke / changed / dropped; held / rested / waiting / met since the life of a want,
     # docs/superpowers/specs/2026-12-24-life-of-a-want-design.md), from inside the turn that said it. Each act
     # is one orion_want experience (orion_want_event, insert-only via orion:dig:want). No magnitude: salience
     # NULL. Its own organ, not chat: the now hides the reader's own organ, and a chat turn must see its wants.
-    temporal_sources: [orion_want]
+    # someone_moment: what Orion said about somebody they opened with `dig someone` (opened, matters, let go, did not survive). Here because it
+    # shares the wants' loop and their six lines a day, and an organ with few rows keeps its place in the now and the daily roundup.
+    temporal_sources: [orion_want, someone_moment]
+    families: [orion.someone]
     # orion:dig:want:touch: Orion's mark on one touch of a held want (about it, or not). It corrects a record; it is no experience of its own.
-    channels: ["orion:dig:want", "orion:dig:want:touch"]
+    channels: ["orion:dig:want", "orion:dig:want:touch", "orion:dig:someone"]
     reads_now: null
     exempt_read: "organ wants only writes (one dig want act inside a turn); it has no reader of its own, so a cite by it would be fake. A want reaches a later turn two ways. (1) Orion asks: dig wants / dig want <id> read orion_want_event directly; that read is not a now read and stores no cite. (2) A want act lands in another organ's now read (experience_shown): wants is its own organ, and the now seats every emitting organ once before any second seat (24 seats, #4752), so an act inside a read's window is seated. It is credited to that reader in experience_use only when the reader records cites of its now read; chat does not (its uses are day-arc cites, and orion_want is experience-only, never in an arc; issue #4121), so a want a chat turn sees in Prime's lines is shown but not credited. Live check after deploy: scripts/check_want_reached_now.py."
   pursuit:
@@ -495,6 +500,7 @@ unproven_acts:
   orion.shown_choice: {until: 2027-03-31, why: "Orion's own choice of what their runs start with (dig shown, new 2026-12-30, ships switched off). They can use it and need not. On the date: if HUB_CURIOSITY_SHOWN_CHOICE_ENABLED is still false, or they have not used it, move the date (0 rows, 2026-12-30)"}
   orion.self_test_stop: {until: 2027-03-31, why: "Orion's stop of a test on their own mind (dig self-test stop, new 2026-12-30, ships switched off). They can use it and need not. On the date: if HUB_SELF_TESTS_ENABLED is still false, or they stopped no test, move the date (0 rows, 2026-12-30)"}
   orion.self_test_size: {until: 2027-03-31, why: "Orion's number for how large a change counts in a test on their own mind (dig self-test size, new 2026-12-30, ships switched off). The test cannot start without it, and they need not give it. On the date: if HUB_SELF_TESTS_ENABLED is still false, or they gave no number, move the date (0 rows, 2026-12-30)"}
+  orion.someone: {until: 2027-03-31, why: "what Orion says about somebody they met (dig someone, new 2026-12-31). They can use it once it is deployed, and need not: opening nobody is a full answer, and nobody should tell them that somebody ought to matter. On the date: if orion_someone_event has rows that code did not store (action other than looked) and this actor has none, the acts are not reaching the ledger, and that is a fault. If it has none, move the date (0 rows, 2026-12-31)"}
   orion.memory_hold: {until: 2027-02-28, why: "Orion's own choice to keep a memory from fading (dig hold, new 2026-12-25). They can use it and need not. On the date, move the date if they still have not (0 rows, 2026-12-25)"}
   body.roam: {until: 2027-01-31, why: "Orion's free roam of the body car (verb skills.body.roam.v1). An act opens only when Orion starts or stops a roam themself, inside a window Juniper opened. The roam code is not deployed and no roam has run, so there are 0 rows (2026-12-25). On the date: a window existed when body_operator_request (PR #5939) has a row with op open_window and ok true. No table holds that Orion knew of it, so such a row with no act is not by itself a choice against roaming: ask them. If there were windows and they chose not to roam, move the date; if segments are stored and no act opened, that is a fault in services/orion-sql-writer/app/body_roam_persist.py"}
   orion.watch_choice: {until: 2027-01-31, why: "Orion's own switch for watching a game (dig watch). They can use it and have not, which is their choice and no fault. On the date, move the date (0 rows, 2026-12-24)"}
@@ -505,6 +511,7 @@ exempt_families:
   attention.win: "a nomination, not a new experience: the thing that won is already an experience of the organ it came from (a forecast miss, a camera scene, a page opened), and what Prime does with the offer is Prime's own recorded thought and act. The reader has no model and makes no choice from other organs' now. Design 2026-12-15 (attention winner steers), patch 3."
   want.touched: "a nomination, not a new experience: a want Orion already said and holds (an orion_want experience of organ wants), brought back because of a record some other organ already made (a conversation, a visit, a reading), or because a plan of Orion's own came due. The loop has no model and matches exact ids only, so it chooses nothing and has nothing to cite. What Prime does with it is Prime's own recorded thought and act, and that act carries goal_ref want:<id>. Design 2026-12-24 (life of a want)."
   need.open: "a nomination, not a new experience: a need orion/prime/hunger.py already finds in other organs' rows (Juniper's last message, a surprise, a forecast series that moved), brought to Prime because Orion holds no want named for it. Same loop as want.touched: no model and no choice of its own. What Prime does with it is Prime's own recorded thought and act; the want a turn may end in is an orion_want experience of organ wants. Design 2026-12-25 (a need reaches for a want)."
+  someone.offer: "a nomination, not a new experience: what somebody said is already a chat turn, a corrected camera name is already a name_correction, and the day to look again is one Orion chose. Same loop as want.touched: no model and no choice of its own, and what Prime does with the line is Prime's own recorded thought and act (docs/superpowers/specs/2026-12-30-someone-else-is-here-design.md)."
   execution_dispatch.maintain: "dispatch ladder retired 2026-11-07 (ladder retirement PR 6); no grammar_acts row for this actor ever (live, 2026-11-15)"
   execution_dispatch.inspect: "dispatch ladder retired 2026-11-07 (ladder retirement PR 6); no grammar_acts row for this actor ever (live, 2026-11-15)"
   execution_dispatch.substrate: "dispatch ladder retired 2026-11-07 (ladder retirement PR 6); no grammar_acts row for this actor ever (live, 2026-11-15)"
@@ -611,6 +618,7 @@ chronology:
     name_told: {category: point_receipt, why: "single camera face-name carried into a turn"}
     who_told: {category: point_receipt, why: "Juniper named one visit no camera could name"}
     orion_want: {category: standing_state, why: "long-lived commitment with its own multi-week story (dig want); daily work makes pursuit and carry arcs"}
+    someone_moment: {category: point_receipt, why: "one act of Orion's on somebody they opened; the exchange itself is a conversation arc"}
     personality_choice: {category: standing_state, why: "folded Prime choice in Habits (Personality); downstream of Sleep, not a daily arc"}
     prediction_surprise: {category: telemetry, as_of: 2026-12-26, why: "high-volume sensor forecast surprisals (~560/day); belongs in Now and Inner Sky, not daily arcs"}
     prime_thought: {category: point_receipt, why: "brief between-conversation wake pulse; covered by Prime's own daily letter section, while launched work makes curiosity, imagery, pursuit, and carry arcs"}

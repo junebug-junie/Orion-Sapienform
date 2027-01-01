@@ -284,19 +284,45 @@ def _saved_lines(ended: Path, name: str, cwd: str | None) -> list[str]:
         return [f"cwd={cwd}"] if cwd else []
 
 
-def _save_ended(ended: Path, name: str, sid: str, lines: list[str], now: float) -> None:
+def _home(transcript: Path) -> str | None:
+    """The folder a session belongs to. claude --resume finds it only from there, and a terminal can
+    have moved on since. Claude names the transcript's own folder after it."""
+    try:
+        with open(transcript, "rb") as fh:
+            for line in fh:
+                for raw in _CWD.findall(line):
+                    cwd = raw.decode("utf-8", "replace")
+                    if re.sub(r"[^A-Za-z0-9]", "-", cwd) == transcript.parent.name:
+                        return cwd
+    except OSError:
+        pass
+    return None
+
+
+def _save_ended(ended: Path, name: str, sid: str, lines: list[str], now: float) -> bool:
     """The row claude-reopen lists. tmux's own hook writes it when Claude exits, but not when the
     whole server is stopped. status is not a number, so the shell does not report it as Claude's
-    exit status."""
+    exit status. True when a row was there and named another session, or none."""
     row = ended / f"{name}.txt"
     if row.exists():  # Claude had ended before. claude-reopen lists 3 days by the file's date
-        os.utime(row)
-        return
+        had = row.read_text().splitlines()
+        old = next((ln[8:] for ln in had if ln.startswith("session=")), "")
+        if old == sid:
+            os.utime(row)
+            return False
+        # The row, the record and the brief must name one session. The older one stays as was=.
+        cwd = [ln for ln in lines if ln.startswith("cwd=")] or [ln for ln in had if ln.startswith("cwd=")]
+        keep = [ln for ln in had if not ln.startswith(("session=", "cwd=")) and ln != f"was={sid}"] + cwd
+        tmp = ended / f"{name}.txt.tmp"
+        tmp.write_text("\n".join([f"session={sid}", *keep, *([f"was={old}"] if old else [])]) + "\n")
+        tmp.replace(row)
+        return True
     at = datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     ended.mkdir(parents=True, exist_ok=True)
     tmp = ended / f"{name}.txt.tmp"
     tmp.write_text("\n".join([f"ended_at={at}", "status=closed", f"session={sid}", *lines]) + "\n")
     tmp.replace(row)
+    return False
 
 
 def _gone(name: str, run: live_mod.Runner) -> bool:
@@ -319,17 +345,19 @@ def _log(state: Path, rows: list[dict[str, Any]]) -> None:
         fh.writelines(json.dumps(r) + "\n" for r in rows)
 
 
-def _brief(state: Path, name: str, projects: Path) -> bool:
+def _brief(state: Path, name: str, projects: Path, *, again: bool = False) -> bool:
     """Write the brief a normal exit leaves, and say whether there is one. tmux's own hook does not
-    run when the whole server is stopped. One that is there already, from Claude's own exit, stays."""
+    run when the whole server is stopped. One that is there already, from Claude's own exit, stays,
+    unless it is about another session (again)."""
     path = state / "ended" / f"{name}.brief.txt"
-    if not path.exists():
-        try:
-            brief_mod.write_brief_file(tmux=name, ended_dir=state / "ended", snapshot_path=state / "snapshot.json",
-                                       projects_root=projects)
-        except Exception:  # noqa: BLE001 -- the terminal is closed already, and the log says there is no brief
-            return False
-    return path.exists()
+    if not again and path.exists():
+        return True
+    try:
+        path.unlink(missing_ok=True)
+        return brief_mod.write_brief_file(tmux=name, ended_dir=state / "ended", snapshot_path=state / "snapshot.json",
+                                          projects_root=projects) is not None
+    except Exception:  # noqa: BLE001 -- the terminal is closed already, and the log says there is no brief
+        return False
 
 
 def _close_one(name: str, rows: list[dict[str, Any]], ids: list[str], found: dict[str, Path], state: Path,
@@ -347,6 +375,10 @@ def _close_one(name: str, rows: list[dict[str, Any]], ids: list[str], found: dic
     if any(_mark(r, found, sessions_dir) != r["mark"] for r in rows):
         return "something happened in it just now"
     rows[0]["saved_lines"] = _saved_lines(state / "ended", name, rows[0]["cwd"])  # before the tracker cleans up
+    home = _home(found[rows[0]["last_id"]])
+    if home:
+        rows[0]["cwd"] = home
+        rows[0]["saved_lines"] = [f"cwd={home}", *(ln for ln in rows[0]["saved_lines"] if not ln.startswith("cwd="))]
     try:
         run(["tmux", "-L", name, "kill-server"])
     except (OSError, RuntimeError, subprocess.TimeoutExpired):
@@ -400,9 +432,9 @@ def close(state: Path, code: str, *, now: float | None = None, me: str | None = 
                 continue
             done.append(name)  # first, so that it counts whatever fails after this
             lost.append(rows[0])  # until its row is saved
-            _save_ended(state / "ended", name, rows[0]["last_id"], rows[0]["saved_lines"], now)
+            other = _save_ended(state / "ended", name, rows[0]["last_id"], rows[0]["saved_lines"], now)
             lost.pop()
-            brief = _brief(state, name, kw.get("projects") or PROJECTS)
+            brief = _brief(state, name, kw.get("projects") or PROJECTS, again=other)
             if not brief:
                 unbriefed.append(name)
             _log(state, [note(name, "closed", was=rows[0]["state"], session_id=rows[0]["last_id"], cwd=rows[0]["cwd"],

@@ -57,7 +57,6 @@ The `scripts/universe` command line, and the shell block that `scripts/install_c
 - `orion/dev_universe/README.md`, `.agents/wiki/terminals.md`, `.agents/rules.md`: how to use it
 - tests beside each
 
-- `docs/superpowers/specs/2026-11-13-core-memory-pages-and-concept-growth-design.md`: three lines, not part of this work. A merge brought private words back on main, and the repo gate fails for every branch. Same text as PRs #6110, #6111, #6118 and #6119
 
 ## Schema / bus / API changes
 
@@ -71,7 +70,7 @@ None.
 
 ```text
 PYTHONPATH=. pytest -q orion/dev_universe/tests tests/test_agents_wiki.py
-512 passed in 49.77s
+516 passed in 49.92s
 ```
 
 ## Evals run
@@ -154,6 +153,14 @@ A second code review of these changes found four things, all fixed:
 - Finding: a leftover placeholder in this report.
   - Fix: removed.
 
+From Orion's third review (they approve):
+
+- Finding: when a terminal had a saved row from an earlier exit, the row and the brief could name an older session than the record of the run. None of the 162 is in that state now: 11 have such a row, and all 11 name the right session.
+  - Fix: all three name the session with the newest activity, with that session's own folder. The older id stays in the row. A code review of this fix caught the folder, and an old brief left behind when the new one could not be written.
+  - Evidence: `test_the_row_the_record_and_the_brief_name_one_session`
+- Finding: this report named a design file that the pull request no longer changes.
+  - Fix: removed. That fix is on main.
+
 Found while testing the fixes: right after a stop, tmux sometimes says "server exited unexpectedly" (11 of 300 under load), which read as not closed. It is asked again now: `test_a_server_that_is_still_stopping_is_asked_again`.
 
 ## Restart required
@@ -164,13 +171,19 @@ No restart required. After the pull, once, on athena:
 scripts/install_claude_tmux.sh
 ```
 
-It backs up `~/.bashrc` first. Between the pull and that run, `claude-reopen` in shells with the old functions shows names and folders without titles.
+The session that does the pull, with Juniper's yes, runs it right after, from the primary checkout.
+
+It backs up `~/.bashrc` first. Between the pull and that run, `claude-reopen` in shells with the old functions shows only names and folders: no titles, last prompts or open pull requests. A shell that was open before the install stays that way until it is closed.
 
 ## Risks / concerns
 
 - Severity: medium
 - Concern: a terminal she still wants is called safe. A half-typed prompt is invisible to it.
 - Mitigation: it needs her yes to a list she has seen, looks again before each close, and keeps the conversation.
+
+- Severity: low
+- Concern: 10 of the 162 worked in a folder that is gone now (checked 2027-01-01 at 01:54 UTC), so `claude-reopen` refuses to resume them after a close.
+- Mitigation: the transcript stays. Making the folder again lets Claude resume it.
 
 - Severity: low
 - Concern: a brief can be nearly empty. Of the 162, 8 are not in the map's snapshot, so their brief has no first or last prompt. 4 of those already have a brief from their own exit, which is kept.

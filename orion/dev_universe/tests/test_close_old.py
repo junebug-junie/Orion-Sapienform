@@ -464,6 +464,38 @@ def test_a_close_leaves_the_brief_and_keeps_one_that_was_there(tmp_path):
     assert all(json.loads(ln)["brief"] for ln in (tmp_path / close_old.LOG).read_text().splitlines()[1:])
 
 
+@pytest.mark.parametrize("old,was", [(f"session={B}\nwas={A}\ncwd=/other\n", [f"was={B}"]), ("cwd=/other\n", [])])
+@pytest.mark.parametrize("brief_fails", [False, True])
+def test_the_row_the_record_and_the_brief_name_one_session(tmp_path, monkeypatch, old, was, brief_fails):
+    """Orion's question on PR #6114: a row from an earlier exit could name an older session."""
+    kw, _ = _closable(_setup(tmp_path, (A, "idle")))
+    _transcript(tmp_path, B, 12)
+    (tmp_path / "projects" / "-r-my-tree").mkdir()  # the session's own folder, wherever the terminal is now
+    main = tmp_path / "projects" / "p" / f"{A}.jsonl"
+    main.write_text(main.read_text() + '{"cwd":"/r/my_tree"}\n{"cwd":"/r/my_tree/sub"}\n')
+    main.rename(tmp_path / "projects" / "-r-my-tree" / f"{A}.jsonl")
+    (tmp_path / "ended").mkdir()
+    row = tmp_path / "ended" / "cc-t-0001.txt"
+    row.write_text("ended_at=x\nstatus=0\n" + old)
+    brief = tmp_path / "ended" / "cc-t-0001.brief.txt"
+    brief.write_text("about the older session\n")
+    (tmp_path / "snapshot.json").write_text(json.dumps({"built_at": "2027-01-01T00:00:00Z", "bodies": [], "sessions": [
+        {"id": A, "title": "The newer one", "cwd": "/r"}, {"id": B, "title": "The older one", "cwd": "/r"}]}))
+    if brief_fails:
+        monkeypatch.setattr(close_old.brief_mod, "write_brief_file", lambda **k: 1 / 0)
+    out, ok = close_old.close(tmp_path, _code(close_old.plan(tmp_path, 5, now=NOW, **kw)), now=NOW, **kw)
+    lines = row.read_text().splitlines()
+    assert ok and [ln for ln in lines if ln.startswith("session=")] == [f"session={A}"], out
+    assert [ln for ln in lines if ln.startswith("was=")] == was and "status=0" in lines
+    assert [ln for ln in lines if ln.startswith("cwd=")] == ["cwd=/r/my_tree"]
+    last = json.loads((tmp_path / close_old.LOG).read_text().splitlines()[-1])
+    assert (last["session_id"], last["cwd"], last["brief"]) == (A, "/r/my_tree", not brief_fails)
+    if brief_fails:  # none is better than one about the older session
+        assert not brief.exists() and "no brief could be written for: cc-t-0001" in out
+        return
+    assert "The newer one" in brief.read_text() and "older" not in brief.read_text()
+
+
 def test_a_brief_that_cannot_be_written_does_not_stop_the_run(tmp_path, monkeypatch):
     kw, killed = _closable(_setup(tmp_path, (A, "idle"), (B, "idle")))
     code = _code(close_old.plan(tmp_path, 5, now=NOW, **kw))

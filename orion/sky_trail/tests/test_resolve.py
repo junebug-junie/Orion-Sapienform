@@ -783,3 +783,23 @@ def test_a_source_that_is_no_table_is_not_called_a_missing_grant():
                      source_table="self_monitor", source_ref="f1", verdict="broken", payload_json={"reasons": ["11/16 failed"]})
     d = _go("experience:faculty_status_changed:f1", FakeDb([("WHERE event_id = :id", rows(ev))]))
     assert any("not a stored table" in g for g in d.gaps) and not any("no read grant" in g for g in d.gaps)
+
+
+@pytest.mark.parametrize("back", [None, "2026-12-31T13:00:00+00:00"])
+def test_words_orion_took_back_are_nowhere_in_the_dossier(back):
+    said = "a door left open"
+    ev = {**GPU_EVENT, "event_id": "feeling_noticed:tx1", "source_kind": "feeling_noticed", "source_table": "feeling", "source_ref": "tx1",
+          "verdict": None, "label": "onset, words taken back" if back else f"onset: {said}",
+          "payload_json": {"transition_id": "tx1", "words": said, **({"withdrawn_at": back} if back else {}),
+                           "supersedes": [{"label": f"onset: {said}", "ingested_at": "x"}]}}
+    d = _go("experience:feeling_noticed:tx1", FakeDb([("WHERE event_id = :id", rows(ev)), pk("event_id")]))
+    assert (said in d.model_dump_json()) is (back is None)
+    assert any("took their words back" in g for g in d.gaps) is (back is not None)
+
+
+def test_words_taken_back_stay_out_of_the_dossier_after_orion_said_something_else():
+    ev = {**GPU_EVENT, "event_id": "feeling_noticed:tx1", "source_kind": "feeling_noticed", "source_table": "feeling", "source_ref": "tx1",
+          "verdict": None, "label": "onset: a lamp", "payload_json": {"transition_id": "tx1", "words": "a lamp", "supersedes": [
+              {"label": "onset: a door left open", "ingested_at": "x"}, {"label": "onset, words taken back", "ingested_at": "y"}]}}
+    said = _go("experience:feeling_noticed:tx1", FakeDb([("WHERE event_id = :id", rows(ev)), pk("event_id")])).model_dump_json()
+    assert "a lamp" in said and "a door left open" not in said

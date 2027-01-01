@@ -332,3 +332,51 @@ def test_a_line_that_cannot_be_read_is_counted_and_a_lost_day_stops_the_draw(tmp
     core.day_path(tmp_path, DAY).write_text("{")
     with pytest.raises(ValueError):
         asyncio.run(draw_day(Life(acts()).fetch, tmp_path, day=DAY + timedelta(days=1), now=NOW, cover_until=NOW))
+
+
+def _taken(tmp_path, *, settle=False, then=None):
+    draw(tmp_path, Life(acts()))
+    rec, _ = answered(tmp_path)
+    if settle:
+        core.settle(tmp_path, DAY)
+    back, new = core.take_back(tmp_path, rec.answer_id)
+    assert new
+    return rec, back
+
+
+@pytest.mark.parametrize("settle", [False, True])
+def test_an_answer_taken_back_is_no_answer_anywhere_and_stays_in_the_file(tmp_path, monkeypatch, settle):
+    monkeypatch.setattr(core, "is_rechecked", lambda act_id: True)
+    rec, back = _taken(tmp_path, settle=settle)
+    raw = (tmp_path / core.LEDGER_FILE).read_text().splitlines()
+    assert "It held." in raw[0] and "taken_back" not in raw[0] and "It held." not in raw[1] and "It helped." not in raw[1]
+    assert core.load_answers(tmp_path) == ([back], 0) and (back.worth, back.supersedes) == ("declined", rec.answer_id)
+    (counted,), later = core.load_counted(tmp_path)
+    assert (counted.worth, counted.why, counted.taken_back, later) == ("declined", "", True, 0)
+    assert core.due_recheck(tmp_path, DAY + timedelta(days=14)) is None
+    assert core.take_back(tmp_path, rec.answer_id) == (back, False) == core.take_back(tmp_path, back.answer_id)
+    assert len((tmp_path / core.LEDGER_FILE).read_text().splitlines()) == 2
+
+
+def test_declining_all_of_it_after_a_take_back_is_an_answer_of_its_own(tmp_path):
+    _rec, back = _taken(tmp_path)
+    no = dict.fromkeys(("worth", "why", "changed", "rests", "differently"), core.DECLINE)
+    mine, saved = answered(tmp_path, **no)                         # the same values as the line that took it back
+    assert saved and mine.answer_id != back.answer_id and mine.supersedes == back.answer_id and not mine.taken_back
+    assert answered(tmp_path, **no) == (mine, False)
+
+
+def test_only_the_answer_that_stands_can_be_taken_back_and_a_new_one_stands_again(tmp_path):
+    draw(tmp_path, Life(acts()))
+    old, _ = answered(tmp_path)
+    core.settle(tmp_path, DAY)
+    new, _ = answered(tmp_path, worth="NO")
+    with pytest.raises(core.LookBackError, match=new.answer_id):
+        core.take_back(tmp_path, old.answer_id)
+    with pytest.raises(core.LookBackError, match="there is no answer"):
+        core.take_back(tmp_path, "lb:2020-01-01:1:x")
+    core.take_back(tmp_path, new.answer_id)
+    again, saved = answered(tmp_path)                              # the same day, in the same words as the first
+    assert saved and core.load_answers(tmp_path)[0] == [again] and again.why == "It held."
+    (counted,), later = core.load_counted(tmp_path)                # said with the marks in sight, so the counts do not take it up
+    assert (counted.answer_id, counted.worth, later) == (old.answer_id, "declined", 1)

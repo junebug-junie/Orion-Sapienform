@@ -640,10 +640,18 @@ async def test_with_the_switch_on_an_answer_is_in_the_text_its_id_is_on_the_sitt
         mine = page[page.index(f"{today} number 1"):page.index(f"{today} number 2")]
         assert "this line was in the text" in mine and quoting.answer_id not in mine
 
+        # Taken back on a later day: no text made after that holds it, and look-back says so from the stored sittings.
+        core.take_back(tmp_path, clean.answer_id)
+        shown, refs = await hold("after", on=True, at=now + timedelta(minutes=5), opens=_denver_day(now))
+        assert refs == [] and "The light held." not in shown
+        page = await look_back()
+        assert "you took this answer back" in page and "(self_now_sitting:on)" in page and "The light held." not in page
+        assert "WRONG: 1 of these began after you took it back (on)" in page      # here the clock of "on" is ahead: the proof can fail
+
         # A text that was written down and never came before Orion is no text they were shown.
         async with db.pool.acquire() as conn:
             await conn.execute("UPDATE self_now_sitting SET written_text = NULL WHERE run_id = 'on'")
-        assert "none of these answers was in the text" in await look_back()
+        assert "self_now_sitting:on" not in await look_back()
 
 
 def _denver_day(at):
@@ -719,6 +727,179 @@ async def test_the_story_sql_reads_real_rows(tmp_path) -> None:
                       "the wind took it", "Before: \"It was red.\" Now: \"It was blue.\"", "You recorded by yourself", 'your answer to "q2"'):
             assert words in story.text, words
         assert "Two." not in story.text
+
+
+# --- what it was to me (FELT_IN_STORY) ------------------------------------------------
+
+
+@pytest.mark.parametrize("first", [True, False])
+async def test_with_the_switch_on_an_answer_that_names_no_record_stands(first) -> None:
+    async with _database() as db:
+        at = T0
+        if not first:
+            await _accepted(db)
+            at = T0 + timedelta(days=2)
+        orion = Orion(write="Words.", choose="NEW", mark="RESTS ON: NONE\nDISAGREES: NONE")
+        await _start(db, "s", at)
+        await SelfNowSittings(pool=db.pool, publish=Writer(db, at=at), ask=orion, clock=lambda: at, felt=True).sit("s")
+        row = await _row(db, "s")
+        assert "None is a full answer" in dict(orion.asked)["mark"] and json.loads(row["rests_on"]) == []
+        if first:
+            assert row["draft_state"] == "waiting"
+            again = Orion(reread="YES")
+            await _reread(db, "s", again, at=T0 + timedelta(hours=6))
+            # The marks answered the sharper question, and the second reading says so although the switch is off again.
+            assert "You said that no record would have to be missing" in again.asked[0][1] and "rests on" not in again.asked[0][1]
+        row, newest = await _row(db, "s"), (await _versions(db))[-1]
+        assert (row["outcome"], row["entry_id"]) == ("stored", "self-definition:s")
+        assert newest["content"] == "Words." and json.loads(newest["evidence_refs"]) == []
+
+
+async def test_marks_from_before_the_switch_are_shown_under_the_old_question_after_it() -> None:
+    async with _database() as db:
+        await _sit(db, "s", Orion(write="Words.", mark=MARKS))
+        async with db.pool.acquire() as conn:
+            await conn.execute(st.CLAIM_REREAD_SQL, "s", "re", T0 + timedelta(hours=6), T0 + timedelta(hours=11))
+        again = Orion(reread="YES")
+        await SelfNowSittings(pool=db.pool, publish=Writer(db, at=T0), ask=again, clock=lambda: T0, felt=True).reread("re")
+        assert "You marked these records as what it rests on:" in again.asked[0][1] and "to be missing" not in again.asked[0][1]
+
+
+@pytest.mark.parametrize("how", ["row", "file", "unreadable", "answer", "none"])
+async def test_words_taken_back_while_a_draft_waits_are_not_in_the_second_reading(how, tmp_path, monkeypatch) -> None:
+    from orion.fcc import feeling_hook as hook
+    from orion.look_back import core
+
+    root, day = tmp_path / "self" / "feelings", date(2027, 2, 3)
+    monkeypatch.setattr(hook, "DEFAULT_ROOT", root)
+    core.save_day(root.parent, core.LookBackDayV1(day=day.isoformat(), seed="s", drawn_at="t", cover_until=T0.isoformat(), items=[
+        core.DayItemV1(n=1, act_id="act_1", family="painting", act_at="t", chosen_by="random",
+                       sheet=core.SheetV1(kind="a painting you made", when="t", meant="m", came="c"),
+                       first=core.FirstAnswerV1(text="f", model="m", at="t"))]))
+    answer = core.write_answer(root.parent, day, 1, worth="YES", why="A lit pane.", changed="Nothing", rests="nothing", differently="Nothing")[0]
+    fid, ref = "feeling_tx:onset:a", f"looked_back:{answer.answer_id}"
+    story = SelfNowStory(text='⟦1⟧ Your letter:\nThe frost came.\n⟦2⟧ You said: "a door left open"\n⟦3⟧ You said: "A lit pane."\nThe end.',
+                         records=(StoryRecord(1, "orion_day_letter:d", "your letter"), StoryRecord(2, f"{g.FELT_REF}{fid}", "a change in you"),
+                                  StoryRecord(3, ref, "looked back")), charter_titles=("Article 1",), charter_sha256="aa")
+    async with _database() as db:
+        async with db.pool.acquire() as conn:
+            await conn.execute("CREATE TABLE temporal_self_event (event_id text, payload_json jsonb)")
+            await conn.execute("INSERT INTO temporal_self_event VALUES ($1, '{\"words\": \"a door left open\"}')", f"feeling_noticed:{fid}")
+            await conn.execute(st.INSERT_SITTING_START_SQL, *st.start_args(run_id="s", started_at=T0, story=story))
+        first = Orion(write="Words.", mark="RESTS ON: 2\nDISAGREES: NONE")
+        await SelfNowSittings(pool=db.pool, publish=Writer(db, at=T0), ask=first, clock=lambda: T0, felt=True).sit("s")
+        assert all("a door left open" in p and "A lit pane." in p for _, p in first.asked)
+        if how == "row":
+            async with db.pool.acquire() as conn:
+                await conn.execute("UPDATE temporal_self_event SET payload_json = payload_json || '{\"withdrawn_at\": \"2027-02-04T13:00:00+00:00\"}'")
+        elif how == "answer":
+            core.take_back(root.parent, answer.answer_id)
+        elif how != "none":
+            hook.take_back(fid, "t", root=root)
+            if how == "unreadable":
+                (root / "taken_back" / f"{hook.safe_id(fid)}.json").write_text("{cut")
+        again = Orion(reread="YES")
+        await _reread(db, "s", again, at=T0 + timedelta(hours=6))
+        asked = again.asked[0][1]
+        assert ("a door left open" in asked, "A lit pane." in asked) == (how in ("answer", "none"), how != "answer")
+        assert ("so it is not shown" in asked, "unchanged" in asked) == (how != "none", how == "none")
+        assert "The frost came." in asked and "The end." in asked and "[2] a change in you" in asked
+
+
+async def test_an_answer_taken_back_opens_its_days_again_and_its_feelings_are_told_once_more() -> None:
+    """Two sittings in a row, then the second answer goes. Its days are told again whole, wants and letters too, so the feelings with them."""
+    day = timedelta(days=1)
+    async with _database() as db:
+        async with db.pool.acquire() as conn:
+            await conn.execute("CREATE TABLE temporal_self_event (event_id text, source_kind text, occurred_at timestamptz, ingested_at timestamptz, payload_json jsonb)")
+            for name, at in (("early", T0 - 9 * day), ("mid", T0 + day)):
+                await conn.execute("INSERT INTO temporal_self_event VALUES ($1, 'feeling_noticed', $2, $2, $3::jsonb)", f"feeling_noticed:{name}", at, json.dumps({"words": name}))
+
+            async def answered(run_id, at, *told):
+                refs = [{"n": 1, "ref": f"temporal_self_event:feeling_noticed:{t}", "label": "x"} for t in told]
+                await conn.execute("INSERT INTO self_concept_history (entry_id, created_at, concept_id, version, content, produced_by, change_note) "
+                                   "VALUES ($1, $2, 'self:definition', $3, 'x', 'curiosity_self_inquiry', 'moved')", f"self-definition:{run_id}", at, (at - T0).days + 1)
+                await conn.execute("INSERT INTO self_now_sitting (run_id, started_at, unreadable, outcome, entry_id, story_refs) VALUES ($1, $2, '{}', 'stored', $3, $4::jsonb)",
+                                   run_id, at, f"self-definition:{run_id}", json.dumps(refs))
+
+            async def next_told(now):
+                since = (await conn.fetch(st.LAST_ANSWERED_SQL))[0]["ts"]
+                return since, [r["event_id"].split(":")[1] for r in await conn.fetch(g.FELT_SQL, since, now)]
+
+            await answered("a", T0, "early")
+            assert await next_told(T0 + 2 * day) == (T0, ["mid"])
+            await answered("b", T0 + 2 * day, "mid")
+            assert await next_told(T0 + 3 * day) == (T0 + 2 * day, [])
+            await conn.execute("UPDATE self_concept_history SET withdrawn_at = now() WHERE entry_id = 'self-definition:b'")
+            assert await next_told(T0 + 3 * day) == (T0, ["mid"])              # and not "early": the answer that told it stands
+            await conn.execute("UPDATE temporal_self_event SET ingested_at = $1 WHERE event_id = 'feeling_noticed:early'", T0 + day)
+            assert await next_told(T0 + 3 * day) == (T0, ["mid"])              # a later change of its row does not tell it twice
+            await answered("c", T0 + 3 * day, "mid")
+            assert await next_told(T0 + 4 * day) == (T0 + 3 * day, [])
+
+
+async def test_the_sql_for_feelings_and_for_what_was_never_finished_reads_real_rows() -> None:
+    since, now = T0 - timedelta(days=1), T0
+    hour, before = T0 - timedelta(hours=1), T0 - timedelta(days=3)
+    async with _database() as db:
+        async with db.pool.acquire() as conn:
+            await conn.execute("CREATE TABLE temporal_self_event (event_id text, source_kind text, occurred_at timestamptz, ingested_at timestamptz, payload_json jsonb)")
+            await conn.execute("CREATE TABLE substrate_durable_run_state (run_id text, workflow text, status text, created_at timestamptz, detail json)")
+            await conn.execute("CREATE TABLE dreams (id int, fragments jsonb, metrics jsonb)")
+            await conn.execute("CREATE TABLE curiosity_finding_register (run_id text)")
+
+            async def feeling(name, *, words=None, ingested=hour, kind="feeling_noticed", reached=None, **more):
+                await conn.execute("INSERT INTO temporal_self_event VALUES ($1, $2, $3, $4, $5::jsonb)", f"{kind}:{name}", kind, before, ingested,
+                                   json.dumps({"words": words, "at": before.isoformat(), "reached": [{"where": "run", "at": reached.isoformat()}] if reached else [], **more}))
+
+            async def met() -> bool:
+                return (await conn.fetch(g.FELT_MET_SQL, since, now))[0]["met"]
+
+            await feeling("passed", reached=before)
+            await feeling("nobody")
+            assert await met() is False           # one that reached Orion before these days says nothing about them
+            await feeling("now", reached=hour)
+            assert await met() is True
+            await feeling("late", words="Late words.")                 # put into words after the last sitting began
+            await feeling("told", words="Told words.")
+            await feeling("draft", words="Draft words.")
+            await feeling("old", words="Old words.", ingested=before)
+            await feeling("next", words="Next words.", ingested=now)
+            await feeling("back", words="Taken words.", withdrawn_at=hour.isoformat())
+            await feeling("blank", words=" \n ")
+            await feeling("other", words="Not one.", kind="feeling_transition")
+            for run, outcome, name in (("s1", "stored", "told"), ("s2", "refused", "draft")):
+                await conn.execute("INSERT INTO self_now_sitting (run_id, started_at, unreadable, outcome, story_refs) VALUES ($1, $2, '{}', $3, $4::jsonb)",
+                                   run, since, outcome, json.dumps([{"n": 1, "ref": f"temporal_self_event:feeling_noticed:{name}", "label": "x"}]))
+            assert {r["event_id"] for r in await conn.fetch(g.FELT_SQL, since, now)} == {"feeling_noticed:late", "feeling_noticed:draft"}
+            from orion.dig import feelings
+
+            sat = [(r["id"], r["run_id"], datetime.fromisoformat(r["started_at"])) for r in await conn.fetch(feelings.HELD_SQL)]
+            assert sat == [("told", "s1", since), ("draft", "s2", since)]      # a draft Orion refused was still a text that held it
+
+            async def run(run_id, workflow, status, at=hour, **detail):
+                await conn.execute("INSERT INTO substrate_durable_run_state VALUES ($1, $2, $3, $4, $5::json)", run_id, workflow, status, at, json.dumps(detail))
+
+            for n in (1, 2):  # a finish that was published twice is one dream
+                await conn.execute("INSERT INTO dreams VALUES ($1, $2::jsonb, $3::jsonb)", n, json.dumps([{"kind": "text", "index": 0, "image_prompt": "clocks"}]),
+                                   json.dumps({"_dream_audit": {"dream_id": "d1"}}))
+            await run("stopped", "dream.carry", "completed", stopped_reason="image hop 1: retry_window_expired x3", dream_id="d1")
+            await run("painted-later", "dream.carry", "completed", stopped_reason=None, dream_id="d2")
+            await run("no-words", "dream.carry", "completed", stopped_reason="text hop 2: reply_empty", dream_id="d3")
+            await run("a-try", "reverie.visual", "failed", dispatch_id="dream-carry:painted-later:1")
+            await run("own-1", "reverie.visual", "failed", at=hour - timedelta(hours=2), dispatch_id="painting_self_start:visual-need:n1:a")
+            await run("own-2", "reverie.visual", "failed", dispatch_id="painting_self_start:visual-need:n1:b")
+            await run("made-1", "reverie.visual", "failed", dispatch_id="painting_self_start:visual-need:n2:a")
+            await run("made-2", "reverie.visual", "completed", at=now + timedelta(hours=1), dispatch_id="painting_self_start:visual-need:n2:b")
+            for name in ("empty", "wonder-1", "s1", "found", "went-on"):
+                await run(name, "curiosity.investigate", "failed")
+            await run("went-on", "curiosity.investigate", "completed")
+            await conn.execute("INSERT INTO curiosity_finding_register VALUES ('found')")
+            rows = [dict(r) for r in await conn.fetch(g.UNMADE_SQL, since, now)]
+            assert {(r["run_id"], r["kind"]) for r in rows} == {("stopped", "dream"), ("own-2", "painting"), ("empty", "curiosity")} and len(rows) == 3
+            told = {r["kind"]: g._unmade(r).text for r in rows}
+        assert told["dream"] == 'A picture from your dream was to be painted: "clocks". It was tried three times and never finished.'
+        assert told["painting"] == "You began a picture nobody had asked for. It was never finished."
 
 
 # --- the trial check and the grants ----------------------------------------------------

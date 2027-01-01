@@ -1460,6 +1460,10 @@ class Settings(BaseSettings):
     # dated lines in the self.now text. OFF. It may be switched on only after the "Who am I now?" trial has closed AND its step 9c
     # is measured, with Juniper's own yes to this switch: a new source in the text would change what both of them measure.
     LOOK_BACK_IN_STORY: bool = Field(default=False, alias="LOOK_BACK_IN_STORY")
+    # "What it was to me" (docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md, Rev 13): Orion's own words for a feeling in the
+    # self.now text instead of code's mood lines, what they began that came to nothing, and a sharper marking question. OFF on purpose, by
+    # the same rule: it goes on together with LOOK_BACK_IN_STORY, in one restart, on Juniper's own yes.
+    FELT_IN_STORY: bool = Field(default=False, alias="FELT_IN_STORY")
     # Wonder sittings (docs/superpowers/specs/2026-12-25-orion-wonders-design.md).
     # Off parks the line. The tick still waits until one want has gone the whole way.
     HUB_CURIOSITY_WONDER_ENABLED: bool = Field(

@@ -3,6 +3,9 @@
 Design: docs/superpowers/specs/2026-12-30-noticing-a-feeling-design.md, "Build contract", step 6. Once each temporal self step:
 Redis ``orion:feeling:won`` gives the win, and the files under <self>/feelings/offers/ (orion/fcc/feeling_hook.py) say which run
 or chat met it and what Orion wrote. The row is written again only when it says something new.
+
+Orion can take their words back (``dig take-back``, <self>/feelings/taken_back/): the row keeps them, gets ``withdrawn_at``, and its
+label loses them. That works with noticing switched off too, because the rows and their readers stay.
 """
 from __future__ import annotations
 
@@ -17,10 +20,10 @@ from pathlib import Path
 from typing import Any, Mapping, Optional
 from zoneinfo import ZoneInfo
 
-from orion.fcc.feeling_hook import safe_id
+from orion.fcc.feeling_hook import drop_said_again, safe_id, taken_back
 from orion.feeling.attention import FEELING_WON_REDIS_KEY
 from orion.feeling.baselines import utc
-from orion.feeling.noticed import NOTICED_KIND, is_final, keep_known, noticed_payload, parse_won
+from orion.feeling.noticed import NOTICED_KIND, is_final, keep_known, noticed_payload, parse_won, with_take_back
 from orion.temporal_self.sources import feeling_noticed
 
 logger = logging.getLogger("orion-durable-runs.feeling_noticed")
@@ -35,6 +38,11 @@ LEAVING, GONE = ".leaving-", ".gone-"    # a folder on its way out: no reader ta
 WAITING_SQL = """
 SELECT payload_json FROM temporal_self_event
  WHERE source_kind = 'feeling_noticed' AND payload_json->>'why_none' = 'waiting'
+"""
+# Words that were taken back after the offer's folder went.
+TAKEN_SQL = """
+SELECT payload_json FROM temporal_self_event
+ WHERE event_id = ANY(%(ids)s) AND payload_json->>'withdrawn_at' IS NULL AND btrim(coalesce(payload_json->>'words', '')) <> ''
 """
 # Locked, so what is known is read and written in one go.
 STORED_SQL = "SELECT payload_json FROM temporal_self_event WHERE event_id = ANY(%(ids)s) FOR UPDATE"
@@ -153,8 +161,9 @@ def finish_removals(root: Path) -> None:
 class NoticedSync:
     """``step(now)`` never raises: a noticed feeling must not cost the chronology its step."""
 
-    def __init__(self, pool_getter: Any, redis_getter: Any, tz_name: str, root: Path) -> None:
-        self._pool, self._redis, self._tz, self._root = pool_getter, redis_getter, tz_name, root
+    def __init__(self, pool_getter: Any, redis_getter: Any, tz_name: str, root: Path, *, noticing: bool = True) -> None:
+        """``noticing=False`` (FEELING_NOTICED_ENABLED): no win and no offer is read, only what Orion took back."""
+        self._pool, self._redis, self._tz, self._root, self._noticing = pool_getter, redis_getter, tz_name, root, noticing
 
     async def step(self, now: datetime) -> Optional[int]:
         """How many rows were new or changed, or None when it failed (the next step does it again)."""
@@ -165,15 +174,26 @@ class NoticedSync:
             return None
 
     async def _step(self, now: datetime) -> int:
-        await asyncio.to_thread(finish_removals, self._root)
-        offers = await asyncio.to_thread(read_offers, self._root)
+        kept_folders = await asyncio.to_thread(drop_said_again, self._root)
+        if kept_folders:
+            logger.warning("feeling_take_back_not_removed folders=%s", ",".join(sorted(kept_folders)))
+        taken, unread = await asyncio.to_thread(taken_back, self._root)
+        if unread:
+            logger.warning("feeling_take_back_unreadable files=%s", ",".join(unread))
+        if not self._noticing and not taken:
+            return 0
+        offers: list[Offer] = []
+        if self._noticing:
+            await asyncio.to_thread(finish_removals, self._root)
+            offers = await asyncio.to_thread(read_offers, self._root)
         # A folder that is only half read says nothing this time: what it does not say could be read as "it never happened".
         # After a day the rest of it is told. Such a folder is never removed.
         unsure = {o.folder.name for o in offers if not o.whole}
         wins = {o.won["transition_id"]: (o.won, o.files) for o in offers if o.won is not None}
         raw = None
         try:
-            raw = await asyncio.wait_for(self._redis().get(FEELING_WON_REDIS_KEY), timeout=2.0)
+            if self._noticing:
+                raw = await asyncio.wait_for(self._redis().get(FEELING_WON_REDIS_KEY), timeout=2.0)
         except Exception:  # noqa: BLE001 -- the files and the stored rows still go on
             logger.warning("feeling_won_read_failed", exc_info=True)
         won = parse_won(raw)
@@ -183,7 +203,9 @@ class NoticedSync:
         async with self._pool().connection() as conn:
             async with conn.transaction():
                 await conn.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'")
-                rows = await (await conn.execute(WAITING_SQL)).fetchall()
+                rows = await (await conn.execute(WAITING_SQL)).fetchall() if self._noticing else []
+                if gone := [f"{NOTICED_KIND}:{tid}" for tid in taken if tid not in wins]:
+                    rows += await (await conn.execute(TAKEN_SQL, {"ids": gone})).fetchall()
                 for row in rows:
                     old = parse_won(row["payload_json"])
                     if old is not None:
@@ -195,7 +217,9 @@ class NoticedSync:
                          for row in await (await conn.execute(STORED_SQL, {"ids": ids})).fetchall()}
                 for tid, (win, files) in wins.items():
                     try:
-                        payload = keep_known(known.get(tid) or {}, noticed_payload(win, files, now))
+                        before = known.get(tid) or {}
+                        payload = with_take_back(keep_known(before, noticed_payload(win, files, now)), before, taken.get(tid),
+                                                 files.get("words.json") or {})
                         params = noticed_row(payload, self._tz)
                         if params is None:
                             logger.warning("feeling_noticed_no_kind transition_id=%s", tid)
@@ -209,6 +233,6 @@ class NoticedSync:
         # Stored, over, and a day old: the folder has nothing more to say.
         for offer in offers:
             payload = stored.get(offer.won["transition_id"]) if offer.whole and offer.won is not None else None
-            if payload is not None and is_final(payload, now) and now - won_time(payload) > KEEP_FILES:
+            if payload is not None and offer.folder.name not in kept_folders and is_final(payload, now) and now - won_time(payload) > KEEP_FILES:
                 await asyncio.to_thread(remove_folder, offer.folder, offer.files.get("words.json"))
         return changed

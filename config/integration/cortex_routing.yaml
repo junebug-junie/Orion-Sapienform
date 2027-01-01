@@ -107,15 +107,21 @@ bypass:
     decided_by: "juniper (her build request of 2026-12-25; the spec names this entry's path)"
     decided_on: "2026-12-25"
 
-  # --- unreviewed: inside cortex-orch, but skipping cortex-exec
+  # --- decided: inside cortex-orch, but skipping cortex-exec (Juniper, 2026-12-31, #4162)
   services/orion-cortex-orch/app/decision_router.py:
     rails: [bus_gateway]
-    status: unreviewed
-    reason: "Auto-depth router: a 5 s classifier that picks a verb before any verb runs. Off by default (AUTO_ROUTER_LLM_ENABLED=false)."
+    status: decided
+    reason: "Auto-depth router stays off cortex: a 5 s classifier that picks a verb before any verb runs, so it cannot recurse through cortex. Off by default (AUTO_ROUTER_LLM_ENABLED=false). The gateway call names verb auto_depth_select."
+    ref: "#4162"
+    decided_by: juniper
+    decided_on: "2026-12-31"
   services/orion-cortex-orch/app/memory_extractor.py:
     rails: [bus_gateway]
-    status: unreviewed
-    reason: "Memory annotation call made from inside cortex-orch, outside any verb, so no verb trace."
+    status: decided
+    reason: "Memory-card annotation stays off cortex: the call is made from inside cortex-orch, so sending it through cortex would recurse orch into itself. The gateway call names verb memory_card_annotate."
+    ref: "#4162"
+    decided_by: juniper
+    decided_on: "2026-12-31"
 
   # --- unreviewed: services calling orion-llm-gateway on the bus themselves
   orion/memory/crystallization/concept_relation.py:
@@ -124,8 +130,11 @@ bypass:
     reason: "Concept-relation resolver for memory crystallization."
   services/orion-agent-council/app/llm_client.py:
     rails: [bus_gateway]
-    status: unreviewed
-    reason: "Agent council's own gateway client."
+    status: decided
+    reason: "Agent council stays off cortex: the container is up, and llm_call_usage shows 0 calls in the 7 days to 2026-12-31. It is a legacy deliberation service, not the live chat path. The gateway call names verb agent_council_generate so a later call is not blank."
+    ref: "#4162"
+    decided_by: juniper
+    decided_on: "2026-12-31"
   services/orion-dream/app/llm.py:
     rails: [bus_gateway]
     status: unreviewed
@@ -155,20 +164,32 @@ bypass:
     reason: "Labels each finished curiosity turn's finding and novelty."
   services/orion-hub/scripts/retro_planner.py:
     rails: [bus_gateway]
-    status: unreviewed
-    reason: "Retro game tactical choice."
+    status: decided
+    reason: "Retro planner stays off cortex: each tactical choice has a real-time game-timing budget (20-30 s RPC). A cortex hop would add orch and exec waits on that clock. The gateway calls name verb retro_goal or retro_goal_v2."
+    ref: "#4162"
+    decided_by: juniper
+    decided_on: "2026-12-31"
   services/orion-hub/scripts/retro_watch.py:
     rails: [bus_gateway]
-    status: unreviewed
-    reason: "Orion watches the game screen while a person plays."
+    status: decided
+    reason: "Retro watch stays off cortex: it looks at the game screen while a person plays, under a GPU hold, and it sends frame attachments. Cortex image pass-through is UNVERIFIED live (contracts.md / issue #4162), same decision as the foveal probe. The gateway call names verb retro_watch_look."
+    ref: "#4162"
+    decided_by: juniper
+    decided_on: "2026-12-31"
   services/orion-juniper-affective-state/app/vision_backend.py:
     rails: [bus_gateway]
-    status: unreviewed
-    reason: "VL read of Juniper's affect from clip frames (channels.yaml, 2026-08-26)."
+    status: decided
+    reason: "Juniper affect VL read stays off cortex: it sends clip-frame percept attachments, and cortex image pass-through is UNVERIFIED live (contracts.md / issue #4162), same decision as the foveal probe. Live 7 days to 2026-12-31: 0 calls. The gateway call names verb juniper_affect_vision."
+    ref: "#4162"
+    decided_by: juniper
+    decided_on: "2026-12-31"
   services/orion-mind/app/llm_client.py:
     rails: [bus_gateway]
-    status: unreviewed
-    reason: "orion-mind's model calls. Mind runs are started by cortex-orch (mind_runtime.py), but the calls inside skip cortex-exec."
+    status: decided
+    reason: "orion-mind stays off cortex: mind runs are started by cortex-orch, and each run makes several phase calls. Moving them onto cortex would add orch and exec hops per phase. Gateway calls already name mind_* verbs (PR #5966)."
+    ref: "#4162"
+    decided_by: juniper
+    decided_on: "2026-12-31"
   services/orion-recall/app/lived_rewrite.py:
     rails: [bus_gateway]
     status: decided

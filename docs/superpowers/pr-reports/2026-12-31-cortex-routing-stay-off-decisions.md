@@ -1,0 +1,133 @@
+# PR report: cortex routing stay-off decisions
+
+## Why this exists
+
+Thirteen model callers still have no written decision: they skip cortex, and nobody has said whether that is allowed. This slice writes Juniper's stay-off decisions for seven of those callers and names a verb on each gateway call so the usage row is not blank.
+
+## The broader arc
+
+Issue #4162: the cortex bypass list needs an order, an owner, and a date. The unreviewed count has to reach 0. This slice is the stay-off half. The remaining six callers move onto cortex in follow-up pull requests.
+
+## What came before
+
+PR #4140 added the routing registry and the CI gate. PR #4625 moved topic foundry and memory classify onto cortex. PR #5552 made cortex carry a caller's GPU hold and seat wait. PR #5966 decided recall and the foveal probe, named mind's verbs, and moved vision council onto cortex. This slice writes the next stay-off decisions Juniper asked to close on 2026-12-31.
+
+## Related tickets
+
+The bypass list still has unreviewed callers that need a decision or a move onto cortex: issue #4162. Cortex image pass-through is still unverified live, which is why the affect VL read and retro watch stay off cortex: issue #4162.
+
+## What this changes
+
+Seven callers that skip cortex now have a written stay-off decision. Each of those gateway calls names a verb, except mind, which already named `mind_*` verbs. After this pull request the unreviewed count is 6. The live system is not changed until merge and the normal rebuild. Live proof after that is UNVERIFIED.
+
+## What this does not do
+
+Dream, durable-runs, Hub concept-relation classify, curiosity finding register, and crystallization concept-relation still skip cortex. Those six stay `unreviewed` until the follow-up migrations. Issue #4162 stays open. Nothing is deployed.
+
+## Summary
+
+- Mark decided, with named verbs: mind, auto-depth router, memory-card annotation, retro planner, retro watch, affect VL, agent council.
+- Leave six callers unreviewed for the cortex migrations.
+- Unreviewed count on this branch: 6. Issue #4162 stays open.
+
+## Outcome moved
+
+Seven stay-off callers have a reviewed reason. Gateway rows for those calls can carry a verb name.
+
+## Current architecture
+
+A file that asks a model for text either goes through cortex or has a row in `config/integration/cortex_routing.yaml`. Thirteen rows were still `unreviewed`. Mind already named verbs. The other stay-off callers sent blank verb rows.
+
+## Architecture touched
+
+- Routing registry: seven decided rows.
+- Gateway `options.verb` on the stay-off callers that lacked one.
+
+## Files changed
+
+- `config/integration/cortex_routing.yaml`: seven decided rows
+- `services/orion-cortex-orch/app/decision_router.py`: verb `auto_depth_select`
+- `services/orion-cortex-orch/app/memory_extractor.py`: verb `memory_card_annotate`
+- `services/orion-hub/scripts/retro_planner.py`: verbs `retro_goal` and `retro_goal_v2`
+- `services/orion-hub/scripts/retro_watch.py`: verb `retro_watch_look`
+- `services/orion-juniper-affective-state/app/vision_backend.py`: verb `juniper_affect_vision`
+- `services/orion-agent-council/app/llm_client.py`: verb `agent_council_generate`
+- tests for each named verb
+- this report
+
+## Schema / bus / API changes
+
+- Added: none
+- Removed: none
+- Renamed: none
+- Behavior changed: stay-off gateway requests now carry `options.verb`
+- Compatibility notes: cortex path unchanged
+
+## Env/config changes
+
+- Added keys: none
+- Removed keys: none
+- Renamed keys: none
+- `.env_example` updated: no
+- local `.env` synced: not needed
+- skipped keys requiring operator action: none
+
+## Tests run
+
+```text
+cd services/orion-cortex-orch && PYTHONPATH=<worktree> .venv/bin/python -m pytest tests/test_stay_off_gateway_verbs.py tests/test_memory_extractor.py tests/test_auto_router.py -q
+# 56 passed (after UUID fix on the new tests)
+
+cd services/orion-hub && PYTHONPATH=<worktree> .venv/bin/python -m pytest tests/test_retro_stay_off_verbs.py tests/retro/test_experience.py -q
+# 93 passed
+
+cd services/orion-juniper-affective-state && PYTHONPATH=<worktree> .venv/bin/python -m pytest tests/test_vision_backend_verb.py tests/test_vision_backend.py -q
+# 31 passed
+
+cd services/orion-agent-council && PYTHONPATH=<worktree>:<service> .venv/bin/python -m pytest tests/test_llm_client_verb.py -q
+# 1 passed
+
+cd services/orion-mind && PYTHONPATH=<worktree> .venv/bin/python -m pytest tests/test_llm_client_verb.py -q
+# 4 passed
+
+python scripts/check_cortex_routing.py
+# ok; 7 new decided entries printed
+python scripts/check_verb_physiology.py
+# OK (127 verbs)
+python scripts/check_integration_seam.py
+# OK
+```
+
+## Evals run
+
+```text
+No eval harness change. Stay-off callers keep the same gateway request shape plus options.verb.
+```
+
+## Docker/build/smoke checks
+
+```text
+No Docker rebuild. Live hop UNVERIFIED until merge and the normal rebuild.
+```
+
+## Review findings fixed
+
+- Finding: pending code review
+  - Fix: pending
+  - Evidence: pending
+
+## Restart required
+
+```text
+No restart required until merge. After merge, rebuild the touched services in the normal deploy.
+```
+
+## Risks / concerns
+
+- Severity: low
+- Concern: live `llm_call_usage.verb` for these callers is UNVERIFIED until rebuild
+- Mitigation: unit tests assert the request carries the verb
+
+## PR link
+
+pending

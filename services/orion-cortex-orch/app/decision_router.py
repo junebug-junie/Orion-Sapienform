@@ -231,6 +231,8 @@ class DecisionRouter:
                 "max_tokens": 512,
                 "stream": False,
                 "response_format": {"type": "json_object"},
+                # Stays off cortex: this call picks the verb, so it cannot ride a verb.
+                "verb": "auto_depth_select",
             },
             user_id=req.context.user_id,
             session_id=req.context.session_id,

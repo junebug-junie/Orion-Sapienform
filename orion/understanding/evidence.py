@@ -123,6 +123,7 @@ EXCLUDED_KINDS: frozenset[str] = frozenset({
     "wonder_sitting",  # a sitting is not evidence for a later picture of what is going on
     "look_back_day",  # what Orion said of an act is read by nothing (spec 2026-12-24), and the row holds only that they looked
     "feeling_noticed",  # the change behind it is the evidence, and Orion's words about it are not for judging
+    "mind_change",  # what Orion makes of things now is no evidence of what happened, and the row holds no words
     "someone_moment",  # had no live row when it was added: allow it as _LABEL once one was read
     "with_you_ask",  # had no live row when it was added: allow it as _LABEL once one was read
     "reverie_chain", "expectation_verdict",  # retired

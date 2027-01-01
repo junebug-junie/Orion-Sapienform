@@ -899,6 +899,31 @@ async def _situation_with_game_sitting(
         return situation_prompt_fragment
 
 
+async def _situation_with_wants(
+    situation_prompt_fragment: str | None, session_id: str | None, *, settings: Any, payload: Mapping[str, Any] | None,
+    utterance_origin: str | None, correlation_id: str | None = None,
+) -> str | None:
+    """Append the held wants that a stored link ties to this session (The way round, part 6b; services/orion-hub/scripts/way_round_lists.py).
+    Only on a message Juniper sent from a Hub page: a guest, the car's microphone and Orion's own turns get none. Never raises."""
+    if not bool(getattr(settings, "WAY_ROUND_SEATS_ENABLED", False)) or utterance_origin != "juniper":
+        return situation_prompt_fragment
+    try:
+        from orion.regulation.juniper_turns import is_browser_surface_turn
+
+        if not is_browser_surface_turn(payload):
+            return situation_prompt_fragment
+        from scripts.way_round_lists import chat_wants_block
+
+        block = await chat_wants_block(session_id, correlation_id=correlation_id)
+    except Exception:
+        logger.warning("way_round_chat_wants_failed corr=%s", correlation_id, exc_info=True)
+        return situation_prompt_fragment
+    if not block:
+        return situation_prompt_fragment
+    logger.info("way_round_chat_wants corr=%s chars=%d", correlation_id, len(block))
+    return f"{situation_prompt_fragment}\n{block}" if situation_prompt_fragment else block
+
+
 async def _situation_with_outreach_provenance(
     situation_prompt_fragment: str | None,
     session_id: str | None,
@@ -2017,6 +2042,10 @@ async def _execute_unified_turn_body(
         )
         situation_prompt_fragment = await _situation_with_game_sitting(
             situation_prompt_fragment, bus, settings=cfg, correlation_id=correlation_id
+        )
+        situation_prompt_fragment = await _situation_with_wants(
+            situation_prompt_fragment, session_id, settings=cfg, payload=payload, utterance_origin=utterance_origin,
+            correlation_id=correlation_id,
         )
         try:
             from orion.with_you.turn import situation_with_with_you

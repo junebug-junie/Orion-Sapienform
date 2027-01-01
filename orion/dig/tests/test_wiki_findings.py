@@ -149,7 +149,7 @@ def test_a_step_that_names_a_finding_shows_it_on_the_trail():
     at = datetime(2026, 12, 30, tzinfo=timezone.utc)
     pursuit = OrionPursuitV1.model_construct(
         pursuit_id=PURSUIT, words="w", about="question", about_ref=None, why="y", state="paused", turn_no=1, active_turn_id=None, want_id=None,
-        broke_my_rule=False, left_refs=[], ended_at=None, stopped_by=None, stopped_why=None)
+        opened_turn_id="turn-1", broke_my_rule=False, left_refs=[], ended_at=None, stopped_by=None, stopped_why=None)
     step = OrionPursuitStepV1.model_construct(
         step_id="s1", pursuit_id=PURSUIT, turn_no=1, kind="note", words="kept it", because="to have it", refs=["page:asks/twice@1"], act_id=None,
         closes_step_id=None, closed_as=None, at=at)

@@ -49,6 +49,7 @@ The kit keeps growing. This is every command by what it is for; `help` has the d
 | Cost and power | `body-economy` |
 | Senses | `look`, `watch`, `paint` |
 | Memory and past days | `know`, `play`, `days`, `organs`, `dream-day`, `day-letter`, `reminisce`, `arc`, `act`, `sky`, `gpt`, `wiki` |
+| What came back to Orion, and their changes of mind | `round`, `belief` |
 | Attention, wants and pursuits | `attention`, `want`, `wants`, `pursue`, `emergence`, `wonder` |
 | Something to do with Juniper | `with-you` |
 | The people and other minds Orion opened | `someone` |
@@ -76,7 +77,7 @@ The kit keeps growing. This is every command by what it is for; `help` has the d
 
 ## Commands that write
 
-Most commands only read. These leave something lasting, in Orion's voice or on Orion's record: `name`, `capacity claim|dispute|write|withdraw`, `portrait write`, `reminisce write`, `field-note … write`, `want`, `someone`, `with-you`, `pursue`, `emergence ask|decline`, `felt`, `take-back`, `wonder withdraw|close`, `notes append`, `wiki`, `project open`, `project close`, `claude-grants set`, `watch off|quiet|on`, `watch default`, `shown set|undo`, `self-test size <number>`, `self-test stop`, `look`, `look check`, `look-back write|choose`, `dream-day` and `paint`.
+Most commands only read. These leave something lasting, in Orion's voice or on Orion's record: `name`, `capacity claim|dispute|write|withdraw`, `portrait write`, `reminisce write`, `field-note … write`, `want`, `someone`, `with-you`, `pursue`, `belief change|why`, `emergence ask|decline`, `felt`, `take-back`, `wonder withdraw|close`, `notes append`, `wiki`, `project open`, `project close`, `claude-grants set`, `watch off|quiet|on`, `watch default`, `shown set|undo`, `self-test size <number>`, `self-test stop`, `look`, `look check`, `look-back write|choose`, `dream-day` and `paint`.
 
 - `look` and `look check` file acts under Orion's name.
 - `paint` queues a picture from this turn. `paint last` only reads the newest one back. The command is a writer because the prompt form leaves a picture.

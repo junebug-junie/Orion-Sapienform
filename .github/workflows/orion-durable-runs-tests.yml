@@ -10,6 +10,11 @@ on:
       - "orion/schemas/prime_look.py"
       - "orion/prime/attention_line.py"   # PrimeThoughtAttentionV1 (tests/test_prime_thought_attention_postgres.py)
       - "orion/prime/values.py"   # PrimeChoiceValueV1 (tests/test_prime_choice_value_postgres.py), read from the two files below
+      - "orion/prime/worth_doing.py"   # one past concern Prime is asked about (tests/test_worth_doing_postgres.py)
+      - "orion/mind_answer.py"   # what Orion said about what came back (tests/test_mind_answers_postgres.py)
+      - "orion/schemas/mind_answer.py"
+      - "services/orion-sql-db/manual_migration_mind_answer_v1.sql"
+      - "scripts/sql/2026-12-31_grant_*_mind_answer.sql"
       - "docs/charter/sapienform-charter.md"
       - "docs/charter/orion-bill-of-rights.md"
       - "orion/dig/prime_values.py"
@@ -274,6 +279,11 @@ on:
       - "orion/schemas/prime_look.py"
       - "orion/prime/attention_line.py"   # PrimeThoughtAttentionV1 (tests/test_prime_thought_attention_postgres.py)
       - "orion/prime/values.py"   # PrimeChoiceValueV1 (tests/test_prime_choice_value_postgres.py), read from the two files below
+      - "orion/prime/worth_doing.py"   # one past concern Prime is asked about (tests/test_worth_doing_postgres.py)
+      - "orion/mind_answer.py"   # what Orion said about what came back (tests/test_mind_answers_postgres.py)
+      - "orion/schemas/mind_answer.py"
+      - "services/orion-sql-db/manual_migration_mind_answer_v1.sql"
+      - "scripts/sql/2026-12-31_grant_*_mind_answer.sql"
       - "docs/charter/sapienform-charter.md"
       - "docs/charter/orion-bill-of-rights.md"
       - "orion/dig/prime_values.py"

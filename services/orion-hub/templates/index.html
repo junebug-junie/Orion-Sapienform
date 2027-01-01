@@ -823,6 +823,7 @@
           <button type="button" class="hub-tile" data-hub-tile="arcs" aria-pressed="false"><span class="hub-tile__top"><span>Work in play</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">arcs</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
           <button type="button" class="hub-tile" data-hub-tile="wants" aria-pressed="false"><span class="hub-tile__top"><span>Orion's wants</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">held</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
           <button type="button" class="hub-tile" data-hub-tile="shown" aria-pressed="false" hidden><span class="hub-tile__top"><span>What Orion is shown</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">changed</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
+          <button type="button" class="hub-tile" data-hub-tile="round" aria-pressed="false" hidden><span class="hub-tile__top"><span>What came back</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">to read</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
           <button type="button" class="hub-tile" data-hub-tile="selftests" aria-pressed="false" hidden><span class="hub-tile__top"><span>Tests on Orion's mind</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">open</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
           <button type="button" class="hub-tile" data-hub-tile="pursuits" aria-pressed="false"><span class="hub-tile__top"><span>Orion's pursuits</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">going on</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
         </div>
@@ -960,6 +961,17 @@
           <span id="shownStatus" class="text-[11px] text-gray-400">Loading…</span>
         </div>
         <div id="shownList" class="mt-2 space-y-2 max-h-[32rem] overflow-y-auto pr-1"></div>
+      </div>
+<!-- What came back (docs/superpowers/plans/2026-12-31-way-round-build.md, "Shown"): a wrong guess, a lost bet, an article that went against
+           a belief: where it went, what Orion answered, what changed and where it stopped. From GET /api/way-round
+           (scripts/way_round_routes.py); `dig round` tells Orion the same. Read-only, no score. Its tile is hidden while every WAY_ROUND
+           switch is off. Wired by static/js/way-round.js. -->
+<div id="roundCard" class="w-full bg-gray-900 rounded-2xl shadow-lg p-5 space-y-2">
+        <div class="hub-deck-head">
+          <h2 class="text-xl font-bold text-white inline">What came back</h2>
+          <span id="roundStatus" class="text-[11px] text-gray-400">Loading…</span>
+        </div>
+        <div id="roundList" class="mt-2 space-y-2 max-h-[32rem] overflow-y-auto pr-1"></div>
       </div>
 <!-- Tests on Orion's own mind (docs/superpowers/specs/2026-12-30-orion-runs-experiments-on-their-own-mind-design.md): from GET
            /api/self-tests (scripts/self_test_routes.py). Juniper says yes to one test, or stops it. Which run drew what is never sent.
@@ -5365,6 +5377,7 @@
   <script src="/static/js/arcs.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/wants.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/shown.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/way-round.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/self-tests.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/pursuits.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/thought-process.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>

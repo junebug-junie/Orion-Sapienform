@@ -804,6 +804,7 @@ GENERIC_OK: dict[str, str] = {
     "feeling_transition": "the row itself (temporal_self_event) holds the FeelingTransitionV1 coordinates, causes, evidence_refs, and arousal freshness audit",
     "integration_measure": _GENERIC,
     "feeling_noticed": "the row itself (temporal_self_event) holds the change's id, the run or chat it reached, and Orion's own words. withdrawn_at: Orion took those words back, so do not quote them",
+    "mind_change": "source row is mind_change by change_id: the old words, the new ones, the reason and the two times",
     "look_back_day": "the row itself (temporal_self_event) holds the day and the act ids; what Orion said is in dig look-back alone",
     "wonder_sitting": "the row itself (temporal_self_event) holds the sitting outcome; turns, stands, and meetings stay closed to orion_readonly until test 2 is read",
     "understanding_version": "source row is understanding_version by version_id; its claims are in understanding_claim, each with the events it cites",

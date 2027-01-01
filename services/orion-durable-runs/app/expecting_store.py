@@ -11,6 +11,7 @@ from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional, Sequen
 
 from orion.expecting.misses import Miss, records, set_aside, waiting
 from orion.expecting.score import RECORD_LOST, wake_line
+from orion.understanding.back import LEFT_WITHIN, LeftMiss, left_misses
 from orion.schemas.expecting import ExpectationMenuItemV1, MindExpectationV1, UnderstandingMissAnswerV1
 from orion.schemas.feeling import FEELING_STATE_REDIS_KEY, parse_feeling_frame
 from orion.schemas.understanding import UnderstandingClaimV1
@@ -33,6 +34,20 @@ WHERE e.with_picture AND e.root_claim_ids && %(roots)s::text[]
 """
 ANSWERS_SQL = """
 SELECT expectation_id, root_claim_id, answer, shown_count FROM understanding_miss_answer WHERE root_claim_id = ANY(%(roots)s)
+"""
+# Claims with a guess that was settled lately and went wrong, whether or not the picture still has them (WAY_ROUND_ANSWERS_ENABLED).
+LATELY_WRONG_SQL = """
+SELECT DISTINCT c.claim_id AS root, c.claim_text AS words
+FROM mind_expectation e JOIN mind_expectation_result r USING (expectation_id) JOIN understanding_claim c ON c.claim_id = ANY(e.root_claim_ids)
+WHERE e.with_picture AND r.weight < 0 AND r.settled_at > %(since)s ORDER BY 1
+"""
+BACK_ANSWERS_SQL = """
+SELECT source_ref, about_ref, answer, shown_count FROM mind_answer
+WHERE about_ref = ANY(%(abouts)s) AND source_ref LIKE 'mind_expectation:%%'
+"""
+REFUSED_SQL = """
+SELECT m.pursue_refused, c.claim_text AS words FROM mind_answer m JOIN understanding_claim c ON m.about_ref = 'understanding_claim:' || c.claim_id
+WHERE m.pursue_refused IS NOT NULL AND m.source_ref LIKE 'mind_expectation:%%' AND m.answered_at >= %(since)s ORDER BY m.answered_at, m.answer_id LIMIT 3
 """
 OPEN_ROOTS_SQL = """
 SELECT DISTINCT unnest(e.root_claim_ids) AS root FROM mind_expectation e
@@ -57,8 +72,33 @@ async def read_roots(conn: Any, claims: Sequence[UnderstandingClaimV1]) -> dict[
     return {c.claim_id: first.get(c.claim_text, c.claim_id) for c in claims}
 
 
-async def read_waiting(conn: Any, claims: Sequence[UnderstandingClaimV1], *, line: float, now: datetime) -> tuple[list[Miss], list[str]]:
-    """(the misses of these claims that wait for an answer, the exact words of the claims whose record is lost)."""
+async def _back_answers(conn: Any, roots: Iterable[str]) -> list[dict[str, Any]]:
+    """The mind_answer rows about these claims, in the shape ``misses.waiting`` reads. "not_sure" closes a miss like any other answer."""
+    rows = await _all(conn, BACK_ANSWERS_SQL, {"abouts": [f"understanding_claim:{r}" for r in roots]})
+    return [{"expectation_id": r["source_ref"].partition(":")[2], "root_claim_id": r["about_ref"].partition(":")[2], "answer": r["answer"],
+             "shown_count": r["shown_count"]} for r in rows]
+
+
+async def read_left(conn: Any, claims: Sequence[UnderstandingClaimV1], *, line: float, now: datetime) -> list[LeftMiss]:
+    """The misses that wait for an answer, of claims that have left the picture. A claim is its exact words, so one that was written again has not left."""
+    held = {c.claim_text for c in claims}
+    words_of = {r["root"]: r["words"] for r in await _all(conn, LATELY_WRONG_SQL, {"since": now - LEFT_WITHIN}) if r["words"] not in held}
+    if not words_of:
+        return []
+    params = {"roots": sorted(words_of)}
+    answers = [*await _all(conn, ANSWERS_SQL, params), *await _back_answers(conn, words_of)]
+    return left_misses(words_of, await _all(conn, RESULTS_SQL, params), answers, line=line, now=now)
+
+
+async def read_refused(conn: Any, since: datetime) -> list[dict[str, Any]]:
+    """What Orion asked to go after in the last picture that was asked, and no pursuit was opened for."""
+    return await _all(conn, REFUSED_SQL, {"since": since})
+
+
+async def read_waiting(conn: Any, claims: Sequence[UnderstandingClaimV1], *, line: float, now: datetime,
+                       asks_back: bool = False) -> tuple[list[Miss], list[str]]:
+    """(the misses of these claims that wait for an answer, the exact words of the claims whose record is lost).
+    ``asks_back``: mind_answer is read too, because only it has "not_sure" and the showings after a claim had left."""
     if not claims:
         return [], []
     roots = await read_roots(conn, claims)
@@ -68,6 +108,8 @@ async def read_waiting(conn: Any, claims: Sequence[UnderstandingClaimV1], *, lin
         return [], []
     answers = await _all(conn, ANSWERS_SQL, params)
     totals = records(results, set_aside(results, answers))
+    if asks_back:
+        answers = [*answers, *await _back_answers(conn, params["roots"])]
     return (waiting(roots, results, answers, line=line, now=now),
             sorted({c.claim_text for c in claims if totals.get(roots[c.claim_id], 0.0) <= RECORD_LOST}))
 

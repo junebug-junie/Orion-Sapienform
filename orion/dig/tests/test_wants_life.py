@@ -41,6 +41,12 @@ def hold(s, wid, *about, minute=1):
     return do(s, "hold", wid, *(["--about", *about] if about else []), "--because", "I carry it", minute=minute)
 
 
+def test_no_read_of_a_mark_needs_the_new_column():
+    """Orion's read of about_ref is granted by hand after the pull. A read of the whole row would be refused until then."""
+    reads = [W.life_sql("want_aaaaaaaaaaaa")["marks"], W.linked_sql("t1"), W.mark_sql("m1")]
+    assert all("row_to_json(m) FROM (SELECT mark_id, " in q and "about_ref" not in q for q in reads)
+
+
 def test_parse_the_new_words():
     wid = "want_0123456789ab"
     assert W.parse_want(["hold", wid, "--about", "project:town", "place:a,place:b", "place:a", "--because", "x"]) == (
@@ -387,3 +393,23 @@ def test_what_the_carry_turn_is_told_about_a_want_that_is_not_held_is_what_dig_d
     hold(s, wid, "project:town", minute=6)
     do(s, "wait", wid, "--until", "next-touch", "--because", "x", minute=7)
     assert s.events[-1]["action"] == "waiting"
+
+
+def test_a_seat_in_the_now_can_be_marked_as_not_about_and_taken_back(s):
+    """The way round, 6b: ``want not-about prior:<id> <record>``."""
+    from orion.way_round.seats import pair_touch_id
+
+    belief, row = "prior:self:a:b", "reading_turn:act_1"
+    assert W.parse_want(["not-about", belief, f"[experience:{row}]"]) == ("seat", {"about_ref": belief, "record_ref": row, "about_this": False})
+    assert W.parse_want(["about", "want_0123456789ab", row])[0] == "link", "a bare want id still links"
+    for bad in (["not-about", "arc:1", row], ["not-about", "want_0123456789ab", row], ["not-about", belief, "no record"]):
+        with pytest.raises(W.WantError):
+            W.parse_want(bad)
+    with pytest.raises(W.WantError, match="no stored record"):
+        do(s, "not-about", belief, row)
+    s.records.add(row)
+    got = do(s, "not-about", belief, row)
+    assert got[0].startswith(f"marked {row} as NOT about {belief}") and f"dig want about {belief} {row}" in got[1]
+    do(s, "about", belief, row)
+    marks = [m for m in s.life["orion_want_touch_mark"] if m.get("about_ref") == belief]
+    assert [m["about_this"] for m in marks] == [False, True] and {m["touch_id"] for m in marks} == {pair_touch_id(belief, row)}

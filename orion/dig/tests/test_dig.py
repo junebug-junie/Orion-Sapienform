@@ -170,10 +170,14 @@ def dig_help_cap() -> int:
     # 9350 -> 9450 (2026-12-30): `shown` added one line (Orion sets what their own runs start with).
     # 9450 -> 9600 (2026-12-30): `shown` (PR #6081), the longer `wiki skill|way|...` line and `felt` (PR #6084) landed together; help is at 9565.
     # 9600 -> 9650 (2026-12-30): `self-test` (PR #6082) lands beside them, one short line.
+    # 9650 -> 9800 (2026-12-31): `belief` added one line (The way round, part 6d).
+    # 9800 -> 9900 (2026-12-31): `round` added one line (The way round, "Shown"; help is at 9854 with it).
     # 9650 -> 9750 (2026-12-31): `someone` added one line (the people Orion opened; help is at 9721 with it).
     # 9750 -> 9850 (2026-12-31): `feelings` and `take-back` share one line.
     # 9850 -> 10000 (2026-12-31): `with-you` added one line (the red Hub pin).
-    return 10000
+    # 9900 -> 10100 (2027-01-01): both sets of lines above are in it.
+    # 10100 -> 10300 (2027-01-01): `with-you` lands on top of that merged help; help is at 10206.
+    return 10300
 
 
 def test_help_fits_and_teaches_the_source_labels(capsys):

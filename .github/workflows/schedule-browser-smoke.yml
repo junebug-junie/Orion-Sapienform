@@ -16,6 +16,7 @@ on:
       - "orion/schemas/orion_pursuit.py"
       - "orion/schemas/orion_want.py"
       - "orion/curiosity/shown.py"
+      - "orion/way_round/trips.py"
       - "config/curiosity/shown_settings.yaml"
       - "orion/self_tests/**"
       - "orion/schemas/person_model.py"
@@ -203,6 +204,11 @@ jobs:
           set -o pipefail
           pytest -q -rs services/orion-hub/tests/test_shown_panel_browser_smoke.py -k ${{ matrix.browser }} | tee shown_smoke.out
           if grep -q "SKIPPED" shown_smoke.out; then echo "shown smoke skipped -- playwright missing" >&2; exit 1; fi
+      - name: What came back in ${{ matrix.browser }} (read-only, words stay text)
+        run: |
+          set -o pipefail
+          pytest -q -rs services/orion-hub/tests/test_way_round_card_browser_smoke.py -k ${{ matrix.browser }} | tee way_round_smoke.out
+          if grep -q "SKIPPED" way_round_smoke.out; then echo "way round smoke skipped -- playwright missing" >&2; exit 1; fi
       - name: Tests on Orion's mind in ${{ matrix.browser }} (a yes and a stop ask once more)
         run: |
           set -o pipefail

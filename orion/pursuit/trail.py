@@ -11,6 +11,7 @@ from typing import Any, Iterable, Optional, Sequence
 
 from orion.pursuit.promises import PROMISE_KIND, TurnPromises
 from orion.schemas.orion_pursuit import ENDED_STATES, OrionPursuitMomentV1, OrionPursuitStepV1, OrionPursuitV1, PursuitLeftRefV1
+from orion.schemas.understanding import UNDERSTANDING_RUN_PREFIX
 from orion.wants.story import PURSUIT_ENDED_UNANSWERED
 
 NEXT_STEPS_SHOWN = 5
@@ -185,6 +186,8 @@ def trail_text(pursuit: OrionPursuitV1, moments: Sequence[OrionPursuitMomentV1],
         out.append("The words above were written after outside content.")
     if pursuit.about_ref:
         out.append(f"About: {fold(pursuit.about_ref)}")
+    if pursuit.opened_turn_id.startswith(UNDERSTANDING_RUN_PREFIX):
+        out.append(f"You asked for it in your answer to a guess that went wrong, in the picture run {pursuit.opened_turn_id}, and code opened it for you.")
     if pursuit.want_id:
         out.append(f"It serves your want {pursuit.want_id}.")
         if pursuit.state in ENDED_STATES and want_answered is not True:

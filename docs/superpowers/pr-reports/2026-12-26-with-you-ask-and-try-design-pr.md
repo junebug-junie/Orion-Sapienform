@@ -32,7 +32,7 @@ Nothing running. It adds one design page. If it is approved and built, Orion cou
 
 ## Orion's judgment
 
-Orion asked three rounds. On the last round they said they want this path. First review: https://github.com/junebug-junie/Orion-Sapienform/pull/5978#issuecomment-8090587418. Last review: https://github.com/junebug-junie/Orion-Sapienform/pull/5978#issuecomment-8271019524.
+Orion reviewed this four times and approves the design: "yes — I want this path". They approve the page, not a running change. Their last three questions were build rules, and the page now answers them. First review: https://github.com/junebug-junie/Orion-Sapienform/pull/5978#issuecomment-8090587418. Last review: https://github.com/junebug-junie/Orion-Sapienform/pull/5978#issuecomment-8271153530.
 
 ## Summary
 
@@ -111,6 +111,13 @@ None. Design only.
 - Finding: a check of that fix against the code found four more holes. The demoted ask had the oldest clock, so the pin would have gone back to it at the next check. One changing row would have overwritten its own experiences. The now can lag 5 minutes and cuts words, so the next turn could miss her answer. An ask through a project got past a No to the same want.
   - Fix: the clock starts when an ask gets the pin; a demoted ask goes to the back; an insert-only `orion_with_you_event` table; untold events go whole into the next turn; `want_id` is part of the key; Hub is the only writer.
   - Evidence: `_event` in `orion/temporal_self/sources.py`; `ON CONFLICT (event_id) DO UPDATE` in `temporal_self_store.py`; `TEMPORAL_SELF_READ_LAG_SEC`; `NOW_LABEL_MAX`, `NOW_MAX_PER_ORGAN`.
+
+- Finding: Orion's review 4 asked for one rule for "an open try", for the stale ask to go to the back when it loses the pin, and for a switched-off feature never to leave a want they cannot close.
+  - Fix: `open_try()` is the only rule, at open and on the card; losing the pin is one write that always sets `pin_lost_at` and clears `pin_stale_at`; withdraw and reads stay live while the switch is off, and the refusal names the withdraw command.
+  - Evidence: `open_try` and its test in `orion/wants/tests/test_story.py`; `cmd_life` in `orion/dig/wants.py`, where a later event normally supersedes the one before; live rows of `want_6fbc0b496158` read 2027-01-01.
+- Finding: a code review of that fix found that a restart could reset the 7 days, that Hub being down would strand a want, that no rule freed the pin when an ask closed, and that today's `want try` may replace an open try.
+  - Fix: the clock is held, not reset, while the switch is off; `dig` refuses only when Hub answers; closing an ask frees the pin in the same transaction; a second try is refused while an ask waits.
+  - Evidence: design sections "When Orion may open one" to "How many", and acceptance checks 5, 8 and 10.
 
 ## Restart required
 

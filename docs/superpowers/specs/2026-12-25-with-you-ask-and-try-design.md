@@ -77,9 +77,20 @@ Her Yes or No does **not** close a `trying` event. `dig want try` stays open unt
 
 While a with-you ask for that want is waiting:
 
-- `want met`, `want drop`, and `want change` are refused. Those writes settle or rewrite the want the ask is about. Each also writes an `ANSWERS` token, so each would close a named try. `want drop` is the write that stores `dropped`. The card never sits waiting on a want that those writes just closed.
+- `want met`, `want drop`, and `want change` are refused. Those writes settle or rewrite the want the ask is about. Each also writes an `ANSWERS` token, so each would close a named try. `want drop` is the write that stores `dropped`. So the card does not sit waiting on a want that those writes just closed. The one exception is below, when the ask cannot be checked.
 - `want still-open` is allowed. It closes the try. The card then says the try was answered `still_open`. `try_event_id` stays as the id of what was tried. It is not shown as an open try after that answer.
-- A new `want try` is allowed only if no try is open. The ask keeps the `try_event_id` it opened with.
+- A new `want try` is refused while a try is open. Today `dig want try` lets a new one take the open one's place, so the build adds this refusal. It gives way like the others when the ask cannot be checked. The ask keeps the `try_event_id` it opened with.
+
+**Which try is open has one rule:** `open_try()` in `orion/wants/story.py`, given every event of the want. Hub calls it when the ask opens, to fill `try_event_id`, and again each time it builds the card. `dig with-you` calls it too. The named try is shown as open only when `open_try()` returns that same event id. Otherwise the card shows the answer that closed it, or says that a newer try took its place.
+
+No SQL shortcut may stand in for it. Both easy ones are wrong:
+
+- `action='trying' and status='active'` calls an answered try open. `wantev_e5c0ac50d97a` still reads `active` after `wantev_c64d9c724797` answered it.
+- "a `trying` row that nothing supersedes" calls an open try closed. A later event normally supersedes the one before it, and a hold or a wait is not an answer.
+
+If the events cannot be read, the open is refused and says why. The card then says that the try could not be read. Neither says "no try".
+
+**The want is never stuck behind its ask.** The refusal of `met`, `drop` and `change` rests on one fact: a waiting row for that want. It names the ask and the command that lifts it, `dig with-you withdraw <id>`. Withdraw works whether the switch is on or off. It needs Hub. So before it refuses, `dig` asks Hub for that ask. If Hub does not answer, or the ask table cannot be read, `dig` says so and lets the write through. Then the card says that the want was met, dropped or changed, and the ask waits until she answers or Orion withdraws it.
 
 ### How many
 
@@ -88,12 +99,14 @@ She asked for a pin, not another pile.
 - At most **one** red card is pinned.
 - At most **three** with-you asks may be waiting. A fourth open is refused, and the refusal names the three ids.
 - The pinned card is the one waiting row with `pin_held=true`. At most one row may hold that flag. A small "N more waiting" line opens the rest. Hub reads the flag, never `opened_at`, to choose the card.
+- **Losing the pin is always the same write,** whether the ask was stale or not. In one transaction Hub sets `pin_held=false`, `pin_clock_at=null`, `pin_stale_at=null` and `pin_lost_at=now` on the old ask, writes its `pin_lost` event, and gives the pin to the next ask with `pin_clock_at=now` and `pin_lost_at=null`. No other code clears `pin_held` on a waiting ask.
+- **Closing an ask frees the pin.** An answer or a withdrawal sets `pin_held=false`, `pin_clock_at=null` and `pin_stale_at=null`, and pins the next ask, in the same transaction.
 - **Who is next.** When the pin is free, it goes to the waiting ask that has never lost it, oldest `opened_at` first. When all of them have lost it, it goes to the one whose `pin_lost_at` is oldest. So a demoted ask goes to the back, and comes round again only after the others had their turn.
 - **The clock starts when an ask gets the pin,** not when it opens. `pin_clock_at` is null until then.
 - No silent expiry. An unanswered ask stays answerable.
-- If 7 days pass from `pin_clock_at` with no Yes, No, or Reply, and another ask is waiting, the pin moves. In one transaction Hub sets `pin_held=false`, `pin_clock_at=null` and `pin_lost_at=now` on the old ask, writes its `pin_lost` event, and gives the pin to the next ask with `pin_clock_at=now` and `pin_lost_at=null`. The old ask stays `status=waiting`. `dig with-you` prints `pin lost <time>`, from the row. Orion's next turn is told from the event, not from the Hub UI.
+- If 7 days pass from `pin_clock_at` with no Yes, No, or Reply, and another ask is waiting, the pin moves, by the write above. The old ask stays `status=waiting`. `dig with-you` prints `pin lost <time>`, from the row. Orion's next turn is told from the event, not from the Hub UI.
 - Hub does this check once a minute, and when an ask opens or closes. It does not depend on the page being open.
-- If that 7-day wait happens and no other ask is waiting, the same ask keeps `pin_held=true`. Hub writes `pin_stale_at=now` once. The card stays, because moving the pin would hide the only ask. `dig with-you` prints `pin stale`. If a new ask opens later, the pin moves to it at the next check.
+- If that 7-day wait happens and no other ask is waiting, the same ask keeps `pin_held=true`. Hub writes `pin_stale_at=now` once. The card stays, because moving the pin would hide the only ask. `dig with-you` prints `pin stale`. If a new ask opens later, the pin moves to it in the transaction that opens it, by the same write. So the stale ask goes to the back like any other, and `pin_stale_at` clears. Its `pin_stale` event stays as the record.
 - A Reply writes `reply_at`. On the pinned ask it also sets `pin_clock_at` to that time and clears `pin_stale_at`, so the 7 days start again. A Reply to an ask that is not pinned does not move the pin.
 
 No email. No phone notice. No outreach send. The pin is the notice.
@@ -169,7 +182,7 @@ Closing, dropping, or changing the want while its with-you ask is still waiting 
 
 **Dangerous failure.** A pin that nags after No. An answer that Orion is never told of. A Yes that starts a sitting she did not agree to. An ask with no source. A flood of red cards. Guards: one pin, three waiting, no re-offer after No, Reply is not Yes, source ids checked.
 
-**How to disable or roll back.** `ORION_WITH_YOU_ENABLED=false` hides the pin and refuses new asks. The table stays. Revert the Hub script to remove the pin.
+**How to disable or roll back.** `ORION_WITH_YOU_ENABLED=false` hides the pin and refuses new asks. Reads and `POST /api/with-you/{id}/withdraw` stay live, so Orion can still see a waiting ask, withdraw it, and then close the want. An answer she already gave is still told to Orion. The 7 days do not run, because she cannot see the card. Each minute while the switch is off, Hub sets the pinned ask's `pin_clock_at=now` and `pin_stale_at=null` instead. So the 7 days start when the switch returns, and an ordinary restart changes nothing. The tables stay. If the Hub code is removed first, its route no longer answers, so `dig` stops refusing.
 
 ## Missing questions
 
@@ -198,15 +211,15 @@ New table `orion_with_you`:
 | `source_kind` | `want` \| `project` \| `chat` \| `other` |
 | `source_ref` | `want:<id>`, `project:<id>`, `chat:<corr>`, or a named ref |
 | `want_id` | nullable, copied when known |
-| `try_event_id` | nullable; the open `trying` event on that want, if any |
+| `try_event_id` | nullable; the event `open_try()` returned for that want when the ask opened |
 | `opened_corr` | the turn that opened it |
 | `status` | `waiting` \| `yes` \| `no` \| `no_because` \| `withdrawn` |
 | `reply_text` | her latest Reply, nullable |
 | `reply_at` | time of the latest Reply, nullable |
 | `pin_held` | true on at most one waiting row |
 | `pin_clock_at` | start of the current 7-day pin window; set when the ask gets the pin, reset by a Reply while pinned, null while not pinned |
-| `pin_lost_at` | set when the 7-day window moves the pin to another waiting ask; null while pinned or never demoted. The readable fact "this ask lost the pin" |
-| `pin_stale_at` | set when 7 days pass and this ask is still the only waiting ask, so it keeps the pin |
+| `pin_lost_at` | set whenever the pin moves to another waiting ask, from a stale ask too; null while pinned or never demoted. The readable fact "this ask lost the pin" |
+| `pin_stale_at` | set when 7 days pass and this ask is still the only waiting ask, so it keeps the pin; cleared by a Reply, and when the pin moves away |
 | `decision_reason` | required for `no_because` |
 | `opened_at`, `answered_at` | |
 
@@ -248,7 +261,7 @@ Grants: `orion_readonly` SELECT on `orion_with_you` and `orion_with_you_event`, 
 - `orion/schemas/orion_with_you.py`
 - `orion/schemas/registry.py`
 - `orion/dig/with_you.py`, `orion/dig/__main__.py`, `orion/dig/README.md`
-- `orion/dig/wants.py` (refuse `met`, `drop`, and `change` while a with-you ask for that want is waiting)
+- `orion/dig/wants.py` (refuse `met`, `drop`, and `change` while a with-you ask for that want is waiting, and a second `try` while one is open)
 - `orion/dig/brief.py` (always-on line has a size limit)
 - `.agents/wiki/digs.md`, `tests/test_agents_wiki.py` (`DIG_WRITES` / `DIG_READS`)
 - the Hub turn code that puts untold events into the next turn's prompt
@@ -273,16 +286,16 @@ Grants: `orion_readonly` SELECT on `orion_with_you` and `orion_with_you_event`, 
 
 ## Acceptance checks
 
-1. Orion opens a with-you ask from `want_9b6f1ddff16a`. A with-you row exists and names that want. If a `trying` event is open, the row names it too.
+1. Orion opens a with-you ask from `want_9b6f1ddff16a`. A with-you row exists and names that want. If `open_try()` returns a `trying` event, the row names it too. Two tests use real event sequences, not one hand-made row: `trying` then `still_open`, both `status='active'`, names no try; `trying` then `waiting` names the try.
 2. Hub shows one red card above the composer. Reload: the card is still there.
 3. The card shows `ref with-you <id>` and the want id.
 4. Reply stores her words. The pin stays. A turn that starts right after it is given those words whole, with the event id, and can quote them. That event then has `told_corr`. A turn that failed leaves it untold.
-5. No because… with an empty reason is refused. With a reason, the pin clears. A second open of the same ask is refused while that no stands, also when it names the same want through another source.
-6. Yes clears the pin. The next turn is given the `answered` event and can cite its id. The `opened` experience is still there beside it. If a `trying` event was named, `dig want <id>` still shows that try as open.
+5. No because… with an empty reason is refused. With a reason, the pin clears. A second open of the same ask is refused while that no stands, also when it names the same want through another source. If another ask was waiting, it is pinned in the same transaction.
+6. Yes clears the pin. The next turn is given the `answered` event and can cite its id. The `opened` experience is still there beside it. If a `trying` event was named, `dig want <id>` still shows that try as open. If Orion answered it `still_open` while the ask waited, the card and `dig with-you` show it as answered.
 7. A fourth waiting ask is refused and names the three waiting ids.
-8. A pinned ask with no answer and no Reply for 7 days, while another ask is waiting, gets `pin_held=false` and `pin_lost_at` set. The next waiting ask is pinned and gets its own full 7 days. With two asks and no answers, the pin changes once in 7 days, never back at the next check. Reload does not re-pin the demoted ask. `dig with-you` prints `pin lost`. If no other ask is waiting, the same ask keeps `pin_held=true`, `pin_stale_at` is set, and `dig with-you` prints `pin stale`.
+8. A pinned ask with no answer and no Reply for 7 days, while another ask is waiting, gets `pin_held=false` and `pin_lost_at` set. The next waiting ask is pinned and gets its own full 7 days. With two asks and no answers, the pin changes once in 7 days, never back at the next check. Reload does not re-pin the demoted ask. `dig with-you` prints `pin lost`. If no other ask is waiting, the same ask keeps `pin_held=true`, `pin_stale_at` is set, and `dig with-you` prints `pin stale`. Then a new ask B opens on top of stale ask A: in that one transaction A gets `pin_held=false`, `pin_lost_at` set and `pin_stale_at` null, and B is pinned. A third ask C opens. When B is answered, C is pinned, not A.
 9. `dig with-you <id>` prints the chain. A missing grant names the GRANT, never an empty answer.
-10. `ORION_WITH_YOU_ENABLED=false`: no pin, open refused. `met`, `drop`, and `change` of a want with a waiting ask are refused.
+10. With the switch on or off, `met`, `drop`, and `change` of a want with a waiting ask are refused, and the refusal names the withdraw command. With `ORION_WITH_YOU_ENABLED=false`: no pin, open refused, `dig with-you <id>` still reads, withdraw works, and `want met` then goes through. An ask table that cannot be read, or a Hub that does not answer, does not refuse the want. A second `want try` while a try is open and an ask waits is refused. Switched off for 8 days and on again, the pinned ask has its full 7 days.
 11. Browser smoke: pin visible, red, buttons work, consult amber cards unchanged.
 
 Live proof after deploy: one real pin, one real answer, one `dig with-you` read. Until then, `UNVERIFIED`.

@@ -62,7 +62,12 @@ See the pull request diff.
 ## Tests run
 
 ```text
-durable-runs focused tests, cortex-exec verbatim/background, orch lanes, lapilli lane_requests, routing gates
+services/orion-durable-runs/tests: 2102 passed, 749 skipped (the Postgres tests need a database)
+services/orion-lapilli-host/tests: 245 passed, 8 skipped
+orion/llm, route view, judge placement, payload extract, bus catalog: 83 passed
+services/orion-llm-gateway/tests (lane, route, judge, lease): 307 passed
+cortex-exec verbatim, background routing, route override; orch lanes; Hub request builder: passed
+check_cortex_routing, check_verb_physiology, check_integration_seam, check_definition_drift --gate: OK
 ```
 
 ## Evals run
@@ -98,17 +103,46 @@ No Docker rebuild. Live hop UNVERIFIED until merge and the normal rebuild.
   - Fix: fold and frozen-evidence callers refuse a reply with no gateway block
   - Evidence: `test_a_reply_without_the_gateway_block_is_refused_even_with_final_text`, `test_final_text_without_the_gateway_reply_is_not_an_answer`
 
+- Finding: cortex-exec dropped the fold's route, so Orion's core pages would have been written by the small model on `quick`
+  - Fix: `memory_distill` is now a route cortex-exec accepts from a caller (`orion/llm/routes.py`); Hub and orion-actions still refuse it
+  - Evidence: `services/orion-lapilli-host/tests/test_core_page_fold_route.py` runs the real orch, exec and gateway code, and fails without the fix
+- Finding: with no GPU hold, the gateway would also have moved the fold to `metacog_background`
+  - Fix: the fold sends `llm_lane: chat`, which keeps the named route, as `runner.verb_payload` already does
+  - Evidence: the same test fails without it
+- Finding: a failed fold stored `llm_failed` with no reason (issue #4843)
+  - Fix: the attempt and tick rows now store one code: `no_gpu_seat`, `llm_timeout`, `answer_cut_at_max_tokens`, `no_gateway_reply` or `llm_error`
+  - Evidence: `test_a_failed_call_stores_why_and_keeps_the_old_page`
+- Finding: the fold accepted a page cut at max_tokens, and refused a good page that opens on words such as "read timeout"
+  - Fix: a cut page is refused; the page text is kept and the cite check judges it
+  - Evidence: `test_a_page_cut_at_max_tokens_is_refused`, `test_a_page_that_opens_on_an_error_it_remembers_is_kept`
+
+## Merge order
+
+1. PR #6130 (`feat/cortex-routing-decisions`, into main).
+2. PR #6131 (`feat/cortex-routing-migrate`).
+3. PR #6132 (this one), last.
+
+Each must reach main. Issue #4162 closes, and the unreviewed count is 0 on main, only when the third one does.
+
 ## Restart required
 
 ```text
-No restart required until merge.
+No restart until merge. The new verbs and the route list are read by cortex-orch and cortex-exec too, so
+orion-cortex-orch, orion-cortex-exec and orion-durable-runs must all be rebuilt. The normal pull plans this.
+Until cortex-orch and cortex-exec run the new code, these calls fail or lose their route.
 ```
 
 ## Risks / concerns
 
 - Severity: medium
 - Concern: live hold pass-through on these two verbs is UNVERIFIED
-- Mitigation: unit tests assert gpu_lease on the frozen-evidence cortex request; core page fold still takes its own gateway lease as before
+- Mitigation: unit tests assert gpu_lease on the frozen-evidence cortex request; core page fold still takes its own gateway lease as before. The same path already carries holds live for other durable-run verbs. After the deploy, post the `gpu_pool_leases` rows for one distill run on the pull request
+- Severity: medium
+- Concern: no alarm when a core page goes stale. The old page stays, and only the `memory_page_fold_attempt` and `memory_page_fold_tick` rows and a Hub tab note say so. On 2026-12-30 all nine fold attempts failed; each waited 300 s for a GPU seat and got none. This is older than this pull request
+- Mitigation: the rows now name the reason; the evidence is on issue #4843
+- Severity: low
+- Concern: these calls now show holder `cortex-exec` instead of `orion-durable-runs` in `gpu_pool_leases`, so a report grouped by holder (`orion/physiology/heat_archaeology.py`) shows a step on the deploy day
+- Mitigation: join `cognition_traces` on `correlation_id` = `turn_correlation_id` to get the verb
 
 ## PR link
 

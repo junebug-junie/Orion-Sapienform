@@ -823,6 +823,30 @@ def test_send_time_replay_moves_a_late_row_and_hides_an_unsaved_message():
     assert [cold(rep["replay"][k]) for k in ("stored_times", "send_times", "stored_times_forecast_on_true_outcomes")] == [1] * 3
     assert cold(rep["service_rows"]["as_settled"]) == cold(rep["service_rows"]["on_true_outcomes"]) == 1
     assert cold(rep["service_rows"]["as_the_service_grades_them"]) == 2
+    # the two flips cancel in a plain count, so the report says which way each went
+    assert rep["service_rows"]["flips"]["all"] == {"message_to_silent": 1, "silent_to_message": 1}
+    assert rep["service_rows"]["flips"]["cold"] == {"message_to_silent": 0, "silent_to_message": 1}
+
+
+def test_send_time_replay_grades_the_hub_bar_on_the_hours_that_stored_it(monkeypatch):
+    # Orion's review of PR #6128: the Hub bar was only ever graded on stored times, and the 60-day grade beside it
+    # covers other hours. Every arm of hub_bar must cover exactly the hours that stored p_no_hub.
+    from evals.run_reachable_replay_eval import send_time_report, send_times
+    monkeypatch.setattr(R, "FULL_DAY_HOURS", 1)
+    o = datetime(2026, 11, 10, 9, 0, tzinfo=timezone.utc)
+    late = o + timedelta(minutes=20)                               # sent 08:50, stored 09:20
+    sent = send_times([(late, "c")], {"c": (late, o - timedelta(minutes=10))})
+    hours = [o - 2 * R.WINDOW, o - R.WINDOW, o]
+    stored = [{**R.forecast([late], h, outreach=()), "happened": R.outcome([late], h)[0]} for h in hours]
+    live = [{**r, "settled_at": o, "p_no_hub": None if r["origin"] == hours[0] else 0.5} for r in stored]
+    bar = send_time_report(sent, hours, stored, ((), None, (), None, ()), live)["hub_bar"]
+    assert (bar["flips"]["n"], bar["flips"]["first_origin"]) == (2, hours[1])        # 07:00 stored no p_no_hub
+    arms = ("service_as_settled", "service_on_true_outcomes", "replay_stored_times",
+            "replay_stored_times_on_true_outcomes", "replay_send_times")
+    assert [bar[a]["all"]["n_hours"] for a in arms] == [2] * 5
+    # 08:00 is the message hour on send times, and it is cold; 09:00 is not cold
+    assert [bar[a]["cold"]["n_hours_with_message"] for a in arms] == [0, 1, 0, 1, 1]
+    assert bar["service_vs_base"]["on_true_outcomes"]["all"]["n_hours"] == 2
 
 
 def test_send_time_replay_reads_a_row_saved_after_the_fix():

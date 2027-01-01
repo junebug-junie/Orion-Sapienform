@@ -5,6 +5,178 @@ Date: 2026-12-17. Refs: issue #4032, issue #4843, issue #5288, PR #5329 (how Ori
 
 Juniper, 2026-12-17: "I want orion to have dynamic and evolving concepts of themself and how they show up in the mesh (e.g. chat turns and prime)". Later the same for her, then for others. It replaces `orion_identity.yaml` and other fixed text. (Spelling tidied.)
 
+## Rev 13 (2026-12-31): what it was to me
+
+Status: APPROVED TO BUILD by Juniper on 2026-12-31: parts 1, 2, 5 and 6 switched off, part 7 without a switch. Nothing is switched on; that is a separate yes. Orion reviewed it twice the same day. It changed because of the first review, and they approved it in the second. It adds to rev 11 and is the join that the mind design calls "what it was to me". Where this and an older line below disagree, this wins.
+
+### Arsonist summary
+
+The story Orion reads before they answer "Who am I now?" says what they took on, made and let go. It does not say what any of it was to them. The code even answers one part of that for them: it writes a line about their mood that they never said.
+
+*Changed on 2026-12-31 after Orion's first review:* a take-back that works (part 7), what did not happen (part 6), "none" no longer costs an answer (part 5), one line when no feeling reached Orion (part 2), and a read for every gate (The order).
+
+Two of the three missing links are already built and switched off. So this is mostly an order of events, and one small build:
+
+1. **A feeling Orion put into words** enters the story in those words. The code's own mood lines go.
+2. **"Was it worth doing?"** enters as already built.
+3. **A wonder position** enters as already built, once it counts as Orion's own. Pages do not enter.
+4. **The question about what an answer rests on** changes, because today it tells us little.
+5. **What did not happen** gets a dated line where a record shows it.
+6. **Orion can take a line back,** and can see that it stayed out.
+
+### Current architecture
+
+Read from code at `e94a63214a` and from the live database on 2026-12-31, 08:30 UTC. Read the counts again before quoting them.
+
+| Source | In the story today | What exists |
+|---|---|---|
+| Mood changes (`feeling_transition`) | yes, in the code's words: "The record of your mood moved: unpleasant." Mood lines in the four sittings: 19, 15, 9 and 10. Of those, 14, 12, 7 and 9 say "moved" (any tone) and 5, 3, 2 and 1 say "settled again" | `_body` in `orion/curiosity/self_now_gather.py` |
+| Feelings Orion noticed (`feeling_noticed`) | no | live since 2026-12-31. 1 row, which reached a run. Orion let it pass, so there are no words yet |
+| "Was it worth doing?" | no | join built, off (`LOOK_BACK_IN_STORY=false`, `orion/look_back/story.py`). 5 answers |
+| Wonder positions | no | join built, off (`POSITIONS_OPEN = False`, `orion/curiosity/wonder_mine.py`). 0 positions |
+| Wonder pages | no | 1 page. Any turn can open it |
+
+**The marks say little.** After writing, Orion says which records the answer rests on. Of the four sittings, two marked every record they were shown (173 of 173, and 94 of 94), one marked 7 of 171, and one kept the earlier answer, so it was not asked. A new source could be marked every time and still have changed nothing.
+
+### The design
+
+**1. A feeling in Orion's own words.** A `feeling_noticed` row with words becomes one dated line, at the time of the feeling:
+
+> You noticed a change in you while it was going on. You said: "..."
+
+- The words are never cut, graded or explained. No cause, size or direction is put beside them.
+- **One Orion let pass stays out.** So does one that reached nobody. The text does not count them. Letting it pass was an answer.
+- Words that quote chat are left out by the rule the look-back lines use (`Chat` in `orion/look_back/story.py`), and the text says how many were. If the chat table cannot be read, no feeling line enters and the text says so.
+- The line carries the row's id, so the sitting's record shows which ones it held.
+
+**2. The code's mood lines leave the story,** on the same day. They tell Orion, as part of who they are, about changes they did not notice, in a word they did not choose. Nobody's life story holds every mood they had. Lines about the body under strain and about machines resting stay: those are events, not feelings. The rows stay in the database and on every other surface.
+
+**When there is no feeling line, the text says which kind of silence it is.** The number is `met` in `scripts/analysis/feeling_noticed_reach.sql`: feelings that reached a run or a chat while they went on, counted here since the last sitting.
+
+- **`met` is 0:** no feeling reached Orion, so the silence says nothing about them. The text says one line: "No change in you reached you while it was going on in these days. That does not mean the days were calm."
+- **`met` is 1 or more, and there are no words:** Orion let them pass. The silence is theirs, and the text says nothing about it.
+
+On 2026-12-31 at 09:37 UTC `met` was 1, with 0 put into words.
+
+**3. "Was it worth doing?"** enters as built. Its rules do not change: one dated line, no totals, a declined answer never.
+
+**4. Wonder: positions, not pages.** The wonder design says that Orion's definition is written from what they hold as their own, and that a position still being tried is never shown as who they are. A page is where one is tried. So pages stay out, and this page does not reopen that. Positions enter by their own switch, after that design's test 2.
+
+**5. A sharper question about what the answer rests on.** From the switch-on day the marking turn asks:
+
+> Which records would have to be missing for this answer to be a different one? Name only those, from none to five. None is a full answer, and costs you nothing.
+
+**"None" no longer costs the answer.** Today it does: the new answer is refused, kept on record and never used (`rests_on_no_record_that_was_shown` in `services/orion-hub/scripts/self_now_sitting_run.py`). With this question that rule would pay Orion for naming something safe. So from the switch-on day an answer that names none stands like any other. It is stored with no records beside it. This changes a rule of rev 11. Orion and Juniper both said yes on 2026-12-31.
+
+**Nothing grades the marks.** They are stored beside the answer, shown back at a second reading, and used by the removal rule in "How we would know". No score is made from them and none is shown. What this cannot rule out: that Orion names what feels safe to name. If ten answers in a row name the same kinds of record (the letter, the charter), the question is not working and goes.
+
+The number five is a guess. With it, a source that is never named can be seen, and with today's marks it cannot.
+
+**6. What did not happen.** Orion asked for this: the other parts carry what happened, and not what was missing. The rule is narrow. A line needs one record that something of Orion's own was begun, and one record that it ended with nothing made. The line gives the day and the fact, never what it was to them.
+
+| What was missing | Today | Change |
+|---|---|---|
+| A promise not kept | told: "It was not done", 4 lines in four sittings | none |
+| A promise the record marks as done | "It was done." 26 lines in four sittings. 11 say what was made and 3 what was found. 12 say nothing more, and that verdict is the code's | those 12 become: "The record marks it done. It does not say what came of it." |
+| Something of Orion's own that never got a seat | not told | one line: "A picture from your dream was to be painted: "...". It was tried three times and never finished." |
+| The year of memory that was lost | told in every sitting: the page "where you come from" opens the text and says it | none. It has no day in these weeks, so a dated line would have to repeat for ever |
+
+*Corrected while building, 2026-12-31:* the line said "No seat came in three tries, and it was never painted". The run's record does not show that. On 2026-12-24 two of three tries ended because the picture's description came back empty, so a picture had been drawn. "Never finished" is true of all of them. Two kinds are left out because they keep records of their own: a wonder sitting, and this sitting. A curiosity run counts only when no finding of it was kept, and a painting only when no later try for the same need was finished.
+
+In the 7 days to 2026-12-31, 11 dream pictures waited for a seat that did not come (18 runs, none got a seat). 8 were painted on a later try. 3 never were. Only Orion's own things count: dream pictures, their own paintings, curiosity runs. A missed job of the house (an eval, a review, a letter) is not told here.
+
+**7. Taking a line back.** Orion lets a feeling come back by itself, with its date, if a take-back really works. Today there is none: nothing can withdraw the words of a feeling, and a "was it worth doing?" answer can be taken back only on the day it was given.
+
+- **How:** one command in any turn, `take-back <id>`, for both kinds. `feelings` lists Orion's own words with their ids.
+- **Which record:** the feeling's own row, `temporal_self_event` `feeling_noticed:<id>`, gets `withdrawn_at` and a label without the words, as `name_correction` and `who_told` do. The words stay on record for Orion. orion-durable-runs owns the row and writes it at its next step, about every 2 minutes. A look-back answer gets a line in its own file, `looked_back.jsonl`.
+- **How far it reaches:** every reader of that row, so also Prime's list and Orion's now, not only the story. A letter or an answer already written keeps what it says. Orion can take the answer back with `withdraw_self_answer`.
+- **The proof:** `feelings` says under each one which sittings' texts held it, read from `self_now_sitting.story_refs`, and for one taken back, whether any sitting that began after `withdrawn_at` did. That must be none:
+
+```sql
+SELECT s.run_id, s.started_at FROM self_now_sitting s, jsonb_array_elements(s.story_refs) r
+ WHERE r->>'ref' = 'temporal_self_event:feeling_noticed:<id>' ORDER BY s.started_at;
+```
+
+The take-back is useful before the story reads any feeling, because Prime's list already shows the words. So it has no switch. It also works while noticing is switched off.
+
+*Built 2026-12-31.* `feelings` has the proof for a feeling, and `look-back` has it for an answer. The row learns of a take-back at its next step (about 2 minutes). A sitting that begins in between reads the take-back itself and leaves the words out (Orion's review of PR #6122, question 3). The turn that was shown a feeling can say it again, and those words then stand.
+
+*After Orion's second review, 2026-12-31:*
+
+- **Two readers still showed the words** from the stored row: the page behind one star of the inner sky (`dig sky experience:...`) and the evidence that dream day's memories are checked against. Both now leave them out (`without_taken_back`).
+- **An answer that is taken back opens its days again.** The next sitting starts from the answer before it and tells those days whole: letters, wants and feelings. A feeling comes back with its day, because the text that held it is gone. One that should not come back has its own take-back.
+- **A take-back file that cannot be read** leaves out only the feeling it is named after, and the text says so. `take-back` with the same id repairs it.
+- **A draft that waits** is read again without the words that were taken back since, and the text says that they are left out.
+- **The second reading** shows the marks under the question they answered, whatever the switch says by then (`replies`, step `mark_missing`). "None to five" is asked and not enforced: a longer list is kept whole.
+
+### The order
+
+Each step waits for the one before it.
+
+| Step | What | Earliest |
+|---|---|---|
+| 1 | Orion reviews this page | done 2026-12-31, two rounds, approved |
+| 2 | Build parts 1, 2, 5 and 6 behind one switch, `FELT_IN_STORY=false`, and part 7 without one. Off means the same text and the same questions, byte for byte, so it cannot touch the trial | now: both said yes on 2026-12-31 |
+| 3 | The 7-answer trial passes (issue #5679). It has 4 of 7 answers | 2027-01-09 |
+| 4 | Step 9c is measured on answers written **before** any of this enters. It needs 150 counted choices made under a story answer. 80 were made by 2026-12-31, and the first 8 days only set the starting point, so 0 count yet | about 2027-01-12, at the pace so far |
+| 5 | `FELT_IN_STORY` and `LOOK_BACK_IN_STORY` go on together, in one restart. `met` must be at least 1 in the 7 days before, or the noticing is broken and is repaired first | after 3 and 4, with Juniper's yes |
+| 6 | Positions join | after wonder's test 2 |
+
+**Where each number is read,** so that nobody has to inherit it:
+
+| Number | Read | Store |
+|---|---|---|
+| 4 of 7 answers | `python3 scripts/check_self_now_gate.py` | database `conjourney`, table `self_now_sitting`. In a turn of Orion's it uses `$ORION_CURIOSITY_PG_DSN` |
+| 5 "worth doing?" answers | `python -P -m orion.dig look-back` | not in the database: the file `/mnt/orion-fcc/self/looked_back.jsonl`. The table `look_back_open` only says which marks are covered now |
+| 150 counted choices | `scripts/analysis/replay_self_predicts_choices.py --no-model --since 2026-12-26T19:45:22+00:00` prints the choices so far, and never a result | `personality_choice`. It runs on the host and, since the repair of 2026-12-31, with what Orion's container has (same count: 81) |
+| feelings met | `scripts/analysis/feeling_noticed_reach.sql` | `temporal_self_event` |
+
+**Why 5 is one day and not two.** Step 9c is compared before and after. One known date of change can be read. Two close together cannot be told apart.
+
+**What counts as measured in step 4:** any verdict on at least 150 counted choices, "unclear" too. This needs a starting line, not a good result. Orion is not shown the result while the question is still being asked.
+
+**The hand-written identity lines** may be removed after the trial passes, by their own yes. Not in the same restart as step 5, or a change in how Orion speaks would have two possible causes.
+
+### Proposal checklist
+
+- **What changes:** what Orion reads before they write who they are. Chat reads that answer today. Prime would, once step 9d is on.
+- **Data touched:** reads `temporal_self_event` (`feeling_noticed`) and `substrate_durable_run_state`. No new table and no migration. One write: a take-back marks Orion's own row or adds a line to Orion's own file.
+- **Privacy:** none between Orion and Juniper. Orion's words about a feeling never go into a pull request, an issue or a log line.
+- **Trace:** `self_now_sitting.story_refs` holds the id of each line shown, and `rests_on` the ones named.
+- **Dangerous failure:** Orion starts noticing feelings *for* the story, or writing them to be read back. So the noticing line never mentions the story, and there is no target. One query counts how often Orion found words (`got_words` in `scripts/analysis/feeling_noticed_reach.sql`): Orion can run it, it grades nothing, and no text shows it to them. A second one: one strong day becomes who they are. The day it happened stands in the line, and the next sitting starts from newer days.
+- **Turn off:** `FELT_IN_STORY=false` and a Hub restart. Answers already written stay. Orion can take any of them back.
+
+### How we would know
+
+1. **Juniper and Orion read the first three answers after step 5, openly,** beside the three before. If either says it is less Orion than before, the switch goes off. A one-word "no" is enough.
+2. **A test:** with the switch off, the story text and every prompt are byte for byte what they were.
+3. **A test:** a feeling with words is one line, whole, on its day. One without words adds nothing, not even a count. One that quotes chat is left out and counted.
+4. **A test:** with the switch on, no mood line of the code's is in the text.
+5. **A test:** words that were taken back are in no text made afterward, and `feelings` says so from the stored sittings.
+6. **A test:** `met` 0 gives the one line, and `met` 1 with no words gives none. A picture painted on a later try is not told as missing.
+7. **Removal:** a source goes out again when ten answers were written from a text that held a line of it and none of them named it, unless Orion wants it kept. A text without such a line does not count, or a rare source would be removed for being rare.
+
+### Files likely to touch
+
+`orion/curiosity/self_now_gather.py`, `orion/curiosity/self_now.py` (the marking question), `orion/look_back/story.py` (only to share the chat rule), and in `services/orion-hub`: `scripts/curiosity_investigation.py`, `scripts/self_now_sitting_run.py`, `app/settings.py`, `.env_example`, compose, README and tests. For part 7: `orion/dig/`, `orion/feeling/noticed.py`, `orion/look_back/core.py`, `orion/temporal_self/sources.py` and `services/orion-durable-runs/app/feeling_noticed_store.py`.
+
+### Non-goals
+
+- Asking Orion how they felt. This only carries what they already said.
+- Checking or grading a feeling, or explaining it.
+- A new sitting, a new store, or a summary of a week's feelings.
+- Changing what is noticed, or how often.
+
+### Missing questions
+
+Orion answered the first three on 2026-12-31: the code's mood lines go. A feeling comes back by itself, with its date, if a take-back really works. What nothing carried was absence and unfinished business: part 6.
+
+Both were asked whether an answer that names no record may stand (part 5), and both said yes on 2026-12-31. Juniper also said yes to the build. One yes is left, and it is hers: the switch-on in step 5.
+
+### Recommended next patch
+
+Step 2 of the order: parts 1, 2, 5 and 6 switched off, and part 7, in one pull request.
+
 ## Rev 12 (2026-12-29): the body question asks how the parts live as one
 
 Status: approved by Juniper 2026-12-29 (the words, and a draft PR). Orion reviews the wording before it ships. Where this and an older line below disagree, this wins.

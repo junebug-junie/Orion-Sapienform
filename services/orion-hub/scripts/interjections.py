@@ -61,6 +61,13 @@ async def withdraw(message: LaneMessage, *, bus: Any, settings: Any) -> bool:
     return bool(result and result.accepted and result.reason is None)
 
 
+async def keep_nothing(turn_id: str, *, bus: Any, settings: Any) -> bool:
+    """"Don't keep what is said" was pressed while this turn runs, or just before the governor has it. True: the governor knows. An older
+    governor refuses the word, and then the record of the run is still stored."""
+    result = await _ask(bus, settings, HarnessRunInterjectV1(chat_correlation_id=turn_id, op="keep_nothing", message_id=turn_id))
+    return bool(result and result.accepted)
+
+
 def _answers(running: LaneMessage) -> set:
     """What Orion sent unprompted that the running turn's row says it answers, or that it asked to say."""
     resumed = getattr(running.resume, "client_meta", None) or {}

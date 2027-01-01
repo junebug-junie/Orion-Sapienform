@@ -11,10 +11,12 @@ from pydantic import ValidationError
 
 from orion.cognition.plan_loader import build_plan_for_verb
 from orion.cognition.recall_query import cap_retrieval_query
+from orion.common_ground.fence import fence_context, fence_stance_request, is_fenced
 from orion.core.bus.async_service import OrionBusAsync, PubSubSilentError, PubSubWatchdog
 
 from .rpc_health import fold_bus
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+from orion.core.bus.not_kept import handling
 from orion.llm.resource_lease import GPU_LEASE_ROUTE
 from orion.schemas.reverie_visual_run import (
     REVERIE_VISUAL_STEP_CHANNEL,
@@ -179,6 +181,8 @@ def build_stance_react_context(
     label_estimates: bool = False,
     head_start: str | None = None,
 ) -> dict[str, Any]:
+    if is_fenced(request.listener):
+        request = fence_stance_request(request, request.listener, gate="stance_request")
     stance_inputs = (
         dict(request.stance_inputs)
         if isinstance(request.stance_inputs, dict)
@@ -297,6 +301,14 @@ def build_stance_react_context(
         # _default_llm_route_for_step's hardcoded "chat" default for this
         # verb.
         context["llm_route"] = request.llm_route
+    if is_fenced(request.listener):
+        context = fence_context(context, request.listener, space="stance", correlation_id=request.correlation_id)
+        # cortex-exec builds nothing of its own for this turn, and recalls nothing (fence_exec_ctx).
+        context["listener"] = request.listener.model_dump(mode="json")
+    if request.asks_who_speaks:
+        context["asks_who_speaks"] = True
+    if request.keep_nothing:
+        context["keep_nothing"] = True
     return context
 
 
@@ -473,7 +485,7 @@ async def _maybe_build_mind_coloring(
     bus: OrionBusAsync | None,
 ) -> dict[str, Any] | None:
     """Run Mind and select advisory coloring. Fail-open: any error/None short-circuits."""
-    if not settings.mind_enrichment_enabled:
+    if not settings.mind_enrichment_enabled or request.keep_nothing:    # the Mind service keeps its own records of a run
         return None
     try:
         mind_req = build_light_mind_request(
@@ -604,6 +616,19 @@ def _start_stance_prepare(
     )
 
 
+async def run_fenced_stance(request: StanceReactRequestV1, client: CortexExecClient) -> ThoughtEventV1:
+    """The stance for a turn somebody other than Juniper hears: the message, who is there, and what that person said before. No
+    Mind, no cues, no prepared context, and no capsule on the thought."""
+    request = fence_stance_request(request, request.listener, gate="thought")
+    exec_result, raw_payload = await execute_stance_react(request, client=client)
+    if ((exec_result or {}).get("metadata") or {}).get("listener_applied") != request.listener.kind:
+        # A cortex-exec from before the fence built this stance from everything. Its words may carry any of it.
+        raise RuntimeError("listener_fence_not_applied_by_cortex_exec")
+    thought = parse_stance_react_payload(raw_payload, correlation_id=request.correlation_id, session_id=request.session_id)
+    out = apply_stance_react_pipeline(thought, request, day_cue=None)
+    return out.model_copy(update={"listener_applied": request.listener.kind})
+
+
 async def run_stance_react(
     request: StanceReactRequestV1,
     *,
@@ -625,6 +650,8 @@ async def run_stance_react(
     imperative or stance slice looks wrong before the motor ever ran.
     """
     client = cortex_client or CortexExecClient(bus)
+    if is_fenced(request.listener):
+        return await run_fenced_stance(request, client)
     # The stance_react lane is decided once, here: the prepare goes to the
     # prepare channel of client.request_channel, the stance RPC to that channel.
     prepare_task = _start_stance_prepare(request, client)
@@ -778,6 +805,8 @@ async def handle_stance_react_request(
     corr = correlation_id or request.correlation_id or str(uuid4())
     causality = list(causality_chain or [])
     thought = await run_stance_react(request, bus=bus)
+    if not request.asks_who_speaks and thought.spoken_name is not None:
+        thought = thought.model_copy(update={"spoken_name": None})    # the model said more than it was asked
     payload = thought.model_dump(mode="json")
     envelope = BaseEnvelope(
         kind="thought.event.v1",
@@ -787,7 +816,8 @@ async def handle_stance_react_request(
         payload=payload,
     )
     await bus.publish(reply_to, envelope)
-    await bus.publish(settings.channel_thought_artifact, envelope)
+    if not request.keep_nothing:
+        await bus.publish(settings.channel_thought_artifact, envelope)
     logger.info(
         "stance_react complete corr=%s reply=%s artifact=%s disposition=%s",
         corr,
@@ -943,8 +973,11 @@ async def _handle_bus_message(bus: OrionBusAsync, raw_msg: dict[str, Any]) -> No
     if not decoded.ok:
         logger.warning("decode failed: %s", decoded.error)
         return
+    with handling(decoded.envelope):
+        await _handle_envelope(bus, raw_msg, decoded.envelope)
 
-    env = decoded.envelope
+
+async def _handle_envelope(bus: OrionBusAsync, raw_msg: dict[str, Any], env: BaseEnvelope) -> None:
     reply_channel = env.reply_to or (env.payload or {}).get("reply_channel")
     if not reply_channel:
         logger.warning("missing reply_to corr=%s", env.correlation_id)

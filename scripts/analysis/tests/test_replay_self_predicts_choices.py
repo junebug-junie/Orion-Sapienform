@@ -161,3 +161,38 @@ def test_an_earlier_answer_is_kept_only_for_the_same_prompt_and_route():
     earlier = {"choices": [m.asdict(first[0])]}
     assert m.take_up(ready(), earlier, "r1") == 4 and m.take_up(ready(), earlier, "r2") == 0
     assert m.take_up(ready("other words"), earlier, "r1") == 2  # the two arms that show no words
+
+
+class Python310(datetime):
+    """There a fraction of a second must have three or six digits, and Postgres leaves out the zeros at the end."""
+
+    @classmethod
+    def fromisoformat(cls, text):
+        assert len(text.partition(".")[2].partition("+")[0]) in (0, 3, 6), text
+        return datetime.fromisoformat(text)
+
+
+def test_a_count_needs_only_what_orions_container_has(monkeypatch, capsys):
+    """2026-12-31: --no-model could not connect there. It asked for a service .env and for psycopg; that container has the read-only
+    DSN and psycopg2."""
+    def no_host(*_):
+        raise SystemExit("no DSN: set ORION_PAGES_DSN")
+
+    asked = []
+
+    def over_dsn(query, dsn):
+        asked.append(dsn)
+        assert "::text FROM" in query  # psycopg2 turns json into a list, and the reader would then print it as Python
+        rows = [row(0, "a", at=T0), row(1, None)] if m.CHOICES_SQL in query else [word(1, T0 - timedelta(days=1))]
+        return json.dumps(rows, default=datetime.isoformat).replace("18:00:00+", "18:00:00.12345+")
+
+    monkeypatch.setattr(m.bench, "_live_tools", no_host)
+    monkeypatch.setattr(m.bench, "connect", no_host)
+    monkeypatch.setattr(m, "datetime", Python310)
+    monkeypatch.setattr(m.gate, "_read_over_dsn", over_dsn)
+    monkeypatch.setenv("ORION_READONLY_PG_DSN", "postgresql://orion_readonly:CHANGE_ME@h/d")
+    monkeypatch.setenv("ORION_CURIOSITY_PG_DSN", "postgresql://orion_readonly:x@db/d")
+    assert m.main(["--no-model"]) == 0
+    assert asked == ["postgresql://orion_readonly:x@db/d"] * 2
+    got = json.loads(capsys.readouterr().out)
+    assert (got["asked_about"], got["took_none"], got["different_words"]) == (2, 1, 1)

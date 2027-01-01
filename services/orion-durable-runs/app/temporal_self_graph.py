@@ -222,7 +222,7 @@ class TemporalSelfDeps:
     record_feeling_rollup_lane_failed: Optional[Callable[[str, str], Awaitable[bool]]] = None
     feeling_news_config: Optional[FeelingNewsConfig] = None
     feeling_tz_name: str = "America/Denver"
-    # Feelings that won attention: one row each, brought up to date (app/feeling_noticed_store.py). Never raises. None: switch off.
+    # Feelings that won attention: one row each, brought up to date (app/feeling_noticed_store.py). Never raises. None: not wired.
     sync_feeling_noticed: Optional[Callable[[datetime], Awaitable[Optional[int]]]] = None
     feeling_timeout_sec: float = 30.0
 

@@ -7,8 +7,10 @@ import re
 from typing import Any, Dict, List
 
 from orion.cognition.recall_query import RECALL_QUERY_MODE_KEY
+from orion.common_ground.fence import fence_exec_ctx
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import ServiceRef
+from orion.core.bus.not_kept import nothing_is_kept
 
 from .executor import (
     _forward_llm_uncertainty_metadata,
@@ -66,8 +68,13 @@ def _debug_snippet(value: Any, max_len: int = 200) -> str:
     return f"{text[:max_len]}…"
 
 
+def _rejected_preview(diag: Dict[str, Any]) -> str:
+    """The start of an answer that did not fit its form, for the log. An answer of a turn that is not kept is not shown."""
+    return "" if nothing_is_kept() else str(diag.get("structured_rejection_preview") or "")[:240]
+
+
 def _preview_text(value: str | None, limit: int = 220) -> str:
-    if not value:
+    if not value or nothing_is_kept():
         return ""
     return repr(value[:limit])
 
@@ -962,7 +969,8 @@ class PlanRunner:
             or (isinstance(options, dict) and (options.get("diagnostic") or options.get("diagnostic_mode")))
         )
         mode = extra.get("mode") or ctx.get("mode") or "brain"
-        recall_cfg = extra.get("recall") or ctx.get("recall") or {}
+        fenced = fence_exec_ctx(ctx)
+        recall_cfg = {"enabled": False} if fenced else extra.get("recall") or ctx.get("recall") or {}
         if (
             isinstance(plan.metadata, dict)
             and str(plan.metadata.get("recall_enabled_default") or "").lower() == "false"
@@ -1456,6 +1464,7 @@ class PlanRunner:
 
             if (
                 settings.orion_unified_grounding_enabled
+                and not fenced
                 and str(plan.verb_name or "").strip().lower() == "stance_react"
                 and step.step_name == "llm_stance_react"
                 and step_res.status == "success"
@@ -1579,7 +1588,7 @@ class PlanRunner:
         ):
             overall_status = "fail"
             empty_output_reason = _empty_structured_output_reason(step_results, final_text_diag)
-            preview = str(final_text_diag.get("structured_rejection_preview") or "")[:240]
+            preview = _rejected_preview(final_text_diag)
             logger.error(
                 "===MEMGRAPH_SUGGEST_TRACE=== structured_empty_terminal_output corr_id=%s verb=%s "
                 "structured_output_rejected=%s preview=%r candidates=%s rejected=%s",
@@ -1664,6 +1673,8 @@ class PlanRunner:
                 metadata["structured_rejection_preview"] = str(final_text_diag["structured_rejection_preview"])[:500]
         if isinstance(ctx.get("grounding_capsule"), dict):
             metadata["grounding_capsule"] = ctx["grounding_capsule"]
+        if ctx.get("listener_applied"):
+            metadata["listener_applied"] = ctx["listener_applied"]
         if isinstance(ctx.get("autonomy_slice"), dict):
             metadata["autonomy_slice"] = ctx["autonomy_slice"]
         if isinstance(ctx.get("stance_prepare_overlap"), dict):

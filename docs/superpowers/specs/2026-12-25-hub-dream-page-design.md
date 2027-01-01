@@ -1,6 +1,6 @@
 # Hub Dream page: last night as a loop, not a sleep dump
 
-**Date:** 2026-12-25. Contrastive review 2026-12-31, against current main and live reads. Live snapshot refreshed 2027-01-01 1:11 AM Denver. Orion review 1 answered 2027-01-01 6:42 AM Denver. Orion review 2 answered 2027-01-01 8:40 AM Denver.
+**Date:** 2026-12-25. Contrastive review 2026-12-31, against current main and live reads. Live snapshot refreshed 2027-01-01 1:11 AM Denver. Orion review 1 answered 2027-01-01 6:42 AM Denver. Orion review 2 answered 2027-01-01 8:40 AM Denver. Orion review 3 answered 2027-01-01 9:45 AM Denver.
 **Status:** DESIGN. Nothing here is built.
 **Asked for by:** Juniper, 2026-12-25. She asked for a fresh Hub Dream page with the night-loop write-up. On 2026-12-31 she asked for a contrastive review before the pull request.
 **Builds on:** the current operator tab (`#dream`), `services/orion-hub/scripts/dream_routes.py`, `services/orion-hub/static/js/dream-tab.js`, `2026-12-25-night-ideation-loop-design.md`.

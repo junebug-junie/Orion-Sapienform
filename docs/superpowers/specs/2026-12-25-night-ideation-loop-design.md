@@ -1,6 +1,6 @@
 # Night ideation loop: sleep recombines a lived day, waking tests the claims
 
-**Date:** 2026-12-25. Contrastive review 2026-12-31, against current main and live reads. Live snapshot refreshed 2027-01-01 1:11 AM Denver. Orion review 1 answered 2027-01-01 6:42 AM Denver. Orion review 2 answered 2027-01-01 8:40 AM Denver.
+**Date:** 2026-12-25. Contrastive review 2026-12-31, against current main and live reads. Live snapshot refreshed 2027-01-01 1:11 AM Denver. Orion review 1 answered 2027-01-01 6:42 AM Denver. Orion review 2 answered 2027-01-01 8:40 AM Denver. Orion review 3 answered 2027-01-01 9:45 AM Denver.
 **Status:** DESIGN. Proposal mode. Nothing here is built.
 **Asked for by:** Juniper, 2026-12-25. She asked for the big slice of dream-cycle ideation, then asked for this write-up. On 2026-12-31 she asked for a contrastive review before the pull request, because a week had passed.
 **Builds on:** `2026-10-09-dream-sleep-pressure-novelty-design.md`, `2026-10-10-dream-carry-through-design.md`, `2026-11-17-nightly-day-dream-design.md`, coincidence pairing (issue #3664), the blind restart (issue #4914).
@@ -84,7 +84,7 @@ Extend `ReplaySourceKind` in `orion/schemas/dream_cycle.py`. Each row names the 
 |---|---|---|---|---|---|
 | `want` | `orion_want_event`: newest `spoke` or `changed` row per `want_id` in the window, that row’s `status = active`, `words` non-empty | `words` | `at` | `want:<want_id>` | 0.70 |
 | `project_step` | `orion_project_step` join `orion_project` on `project_id`, `closed_at` in the window | project `title`, then step `note` | `closed_at` | `project_step:<step_id>` | 0.70 |
-| `painting` | `reverie_visual_chain`: `terminal_reason = max_steps`, `prior_description` non-empty. Dream hops write no chain row. Live 2027-01-01 7:52 AM Denver: 2,349 chain rows, 2,288 at `max_steps`; 468 `reverie_visual_attempt` rows with `dream_hop`, 0 of them with a `chain_id`. `_finish_dream_hop` in `services/orion-thought/app/visual_steps.py` closes a dream picture with `chain_id: None`. Deferred and failed rows stay out | `prior_description` | `created_at` | `painting:<chain_id>` | 0.65 |
+| `painting` | `reverie_visual_chain`: `terminal_reason = max_steps`, `prior_description` non-empty. Dream hops write no chain row. Live 2027-01-01 7:52 AM Denver: 2,349 chain rows, 2,288 at `max_steps`; 468 `reverie_visual_attempt` rows with `dream_hop`, 0 of them with a `chain_id`. `_finish_dream_hop` in `services/orion-thought/app/visual_steps.py` closes a dream picture with `chain_id: None`. Deferred and failed rows stay out. A painting seeded from a reverie question stays in the tray. It is not paired with that question. Live 2027-01-01 9:40 AM Denver: 83 chains pass this filter whose attempt stamps `stage_json->plan->context_selection->reverie->thought_id = reverie_question:<id>`; all 83 source questions pass the `reverie_question` filter; 31 of the 83 sit within 120 minutes of their question; median gap 189 minutes | `prior_description` | `created_at` | `painting:<chain_id>` | 0.65 |
 | `reverie_question` | `reverie_question`: `question` non-empty, `none_reason` empty, `refused_reason` empty | `question` | `created_at` | `reverie_question:<question_id>` | 0.65 |
 | `play` | `retro_play_sessions`: `kind` in (`leisure`, `co_play`), `ended_at` in the window. Drop `human_play`: that sitting is a person’s, not Orion’s. Live 2026-12-31: human_play 85, leisure 60, co_play 50 | `game_title` plus `kind` | `ended_at` | `play:<session_id>` | 0.60 |
 
@@ -94,7 +94,7 @@ AI Town sessions stay out of this design. They live in Redis `orion:aitown:sessi
 
 Weights sit below a critical metacog (1.0) and a high-salience crystallization, and at or above a missed walkway grade (0.5). Walkway needed a floor because weight alone never won a slot. The new kinds get floors for the same reason.
 
-`orion_dream` needs `SELECT` on `orion_want_event`, `orion_project`, `orion_project_step`, `reverie_visual_chain`, `reverie_question`, and `retro_play_sessions`. Those grants go to `orion_dream`, not to `orion_readonly`. Blind tables stay closed to Orion.
+`orion_dream` needs `SELECT` on `orion_want_event`, `orion_project`, `orion_project_step`, `reverie_visual_chain`, `reverie_question`, and `retro_play_sessions`. Those grants go to `orion_dream`, not to `orion_readonly`. Blind tables stay closed to Orion. The seed question is readable from `reverie_visual_chain.chain_json`, which painting replay already reads.
 
 ### Tray rules
 
@@ -103,6 +103,8 @@ Keep 12 slots. Load the new sources after the pressure read, the same way arcs a
 Floors, applied before weight ranking: 1 `want`, 1 `project_step`, and 1 from the group `painting` / `reverie_question` / `play` (the heaviest candidate in that group). Cap `metacog` at `DREAM_METACOG_REPLAY_CAP`. Default 3. Cap 6 restores today’s half-tray limit. Keep arc cap 4 and walkway floor 1.
 
 Control draws from the candidate pool, not from the 12-item tray. Add the new sources to that pool with the same caps.
+
+A painting and the reverie question it was seeded from are the same lived moment. `dream_pairs` today skips only a shared `source_kind`, and the 120-minute window would still accept 31 of those pairs. `_echoes` only tests whether the claim is a substring of one fragment. Patch 1 therefore refuses that pair on both arms. The seed is `chain_json->'context_selection'->'reverie'->>'thought_id'` on the chain row. If that value is `reverie_question:<id>`, neither the dream arm nor the control arm may pair `painting:<chain_id>` with `reverie_question:<id>`. Live 2027-01-01 9:50 AM Denver, that chain path and the attempt path `result_json->>'chain_id'` plus `stage_json->'plan'->'context_selection'->'reverie'->>'thought_id'` name the same 83 chains, with no mismatch. Both items may still sit in the tray. A refused pair is not scored. Issue #4331 does not count a self-echo as a dream link.
 
 ### Pressure
 
@@ -181,6 +183,7 @@ The companion page design adds read-only night and day-dream routes. Those route
 - a Patch 1 test that `orion_dream` can `SELECT` the six life-source tables, and that `config/integration/postgres_table_writers.yaml` lists those reads. No such test exists today.
 - a Patch 1 test that default `DREAM_METACOG_REPLAY_CAP` moves a fixture tray from metacog 6 to metacog 3, and that cap 6 keeps metacog 6. A test that only checks source kinds is not enough.
 - a Patch 1 test that a `dream_hop` visual attempt does not become a `painting:` replay row.
+- a Patch 1 test that a painting seeded from `reverie_question:<id>` is not paired with that question on either arm.
 - a claim-gate migration: `dream_cycle.check_valid_count`, `dream_cycle.check_missing_count`, and `dream_hypothesis.check`. `DreamCycleV1` and `DreamHypothesisV1` gain the same fields. After that patch, Hub’s night route returns the two cycle counts on each sleep.
 - `docs/superpowers/specs/2026-12-25-hub-dream-page-design.md`
 
@@ -204,7 +207,7 @@ The companion page design adds read-only night and day-dream routes. Those route
 
 1. A sleep whose tray has a want, a project step, and an alarm stores those source kinds in `dream_replay_item`. Metacog count is at most the live `DREAM_METACOG_REPLAY_CAP`. Default 3. Cap 6 makes metacog 6 legal.
 2. Pressure on a day with wants and no new metacog stays below threshold. Sleep does not start from wants alone.
-3. A completed sleep still stores 4 pair answers. A decline remains a legal outcome.
+3. A completed sleep still stores 4 pair answers. A decline remains a legal outcome. A painting is not paired with the reverie question that seeded it, on either arm.
 4. A `link: true` answer that names no later check is stored as `unparseable` and writes no `dream_hypothesis` row. The same sleep records the three counts: valid `check`, missing or unknown `check`, and decline. Those two new counts sit on `dream_cycle` and on `DreamCycleV1`. A stored hypothesis carries the verb on `dream_hypothesis.check`.
 5. With the worldview snapshot readable, curiosity offers at most 3 claims, arm hidden, even if `/api/dream/scorecard` is 503. Ignoring them writes no Prior. With the worldview unavailable, curiosity offers none and stamps no `offered_at`.
 6. Carry hop 0 that receives claims receives both arms’ claims, unlabeled, and does not receive `arm`, `ref_a`, or `ref_b`.
@@ -215,7 +218,7 @@ The companion page design adds read-only night and day-dream routes. Those route
 
 ## Recommended next patch
 
-Patch 1 is the tray. Add the five life sources, the floors, `DREAM_METACOG_REPLAY_CAP` default 3, and the `orion_dream` SELECT grants. Leave pairing, carry, offer, and the day dream unchanged. Ship the flags on.
+Patch 1 is the tray. Add the five life sources, the floors, `DREAM_METACOG_REPLAY_CAP` default 3, and the `orion_dream` SELECT grants. Refuse to pair a painting with the reverie question that seeded it, on both arms. Leave the rest of pairing, carry, offer, and the day dream unchanged. Ship the flags on.
 
 That patch can fail in a useful way. If life fragments still yield `no_link=4`, the next patch is the claim gate and the pair window. If life fragments start producing claims, the claim-gate patch still has to show that the model can name a `check`. The offer path already exists, and curiosity can test a kept claim.
 
@@ -237,7 +240,7 @@ The Hub page patch can land beside Patch 1. It does not wait on new sources. It 
 
 ## Patch order
 
-1. Tray: life sources, floors, metacog cap.
+1. Tray: life sources, floors, metacog cap, and the painting/question pair refusal.
 2. Hub Dream page, companion design. Can overlap Patch 1.
 3. Claim gate.
 4. Carry from claim.

@@ -40,7 +40,7 @@ A coding session can read the proposed night loop and the proposed Hub Dream pag
 
 - Adds the night ideation loop design: lived replay sources, metacog cap, claim check, later carry and offer patches.
 - Adds the Hub Dream page design: last night, tray, day dream, scorecard, with missing and failed nights shown as such.
-- Records the 2026-12-31 contrastive review, the 2027-01-01 1:11 AM Denver live refresh, and the answers to Orion review 1 and review 2.
+- Records the 2026-12-31 contrastive review, the 2027-01-01 1:11 AM Denver live refresh, and the answers to Orion review 1, review 2, and review 3.
 - Leaves both documents in proposal mode. Each later patch needs Juniper's yes before build.
 
 ## Outcome moved
@@ -84,7 +84,7 @@ Docs only. No service, schema, bus, env, or grant change.
 git diff --check origin/main...HEAD
   clean
 /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest tests/test_no_personal_terms.py tests/test_agents_wiki.py -q -p no:cacheprovider
-  23 passed in 34.48s
+  23 passed in 33.48s
 ```
 
 No dream-service tests apply: this pull request changes no service code.
@@ -153,6 +153,12 @@ No build. Live reads used for the design snapshot, 2027-01-01 1:11 AM Denver, wi
 Orion review 1/3 approved the direction and said nothing changes until Juniper approves a patch: https://github.com/junebug-junie/Orion-Sapienform/pull/6140#issuecomment-8281982259
 
 Orion review 2/3 approved the direction and made build approval conditional on the claim gate being measurable: https://github.com/junebug-junie/Orion-Sapienform/pull/6140#issuecomment-8283458795
+
+- Finding: Orion review 3 asked whether Patch 1 refuses to pair a painting with the reverie question that seeded it.
+  - Fix: both arms refuse that pair. The tray may still hold both items. A refused pair is not scored. The seed is read from `chain_json.context_selection.reverie.thought_id`. The attempt path names the same 83 chains.
+  - Evidence: live 2027-01-01 9:40 AM Denver: 83 painting-filter chains seeded from a reverie question; all 83 questions pass the question filter; 31 within 120 minutes; median gap 189 minutes. `dream_pairs` skips only a shared `source_kind`. `_echoes` is a substring check.
+
+Orion review 3/3 approved, and asked one last question about painting and reverie-question self-echo: https://github.com/junebug-junie/Orion-Sapienform/pull/6140#issuecomment-8285685284
 
 ## Restart required
 

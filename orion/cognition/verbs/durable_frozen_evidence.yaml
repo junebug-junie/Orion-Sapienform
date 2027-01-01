@@ -1,0 +1,43 @@
+name: durable_frozen_evidence
+label: Durable frozen evidence
+description: >
+  One JSON completion over frozen evidence for a durable run (episode distill,
+  supersede, reading resonance). The caller sends its own user message
+  (options.caller_messages_verbatim) and the run's GPU hold (options.gpu_lease).
+  No recall, no identity injection.
+
+category: ExecutiveControl
+priority: low
+
+interruptible: true
+can_interrupt_others: false
+
+requires_gpu: true
+requires_memory: false
+recall_enabled: false
+
+timeout_ms: 605000
+max_recursion_depth: 0
+
+services:
+  - LLMGatewayService
+
+prompt_template: durable_frozen_evidence.j2
+
+plan:
+  - name: llm_durable_frozen_evidence
+    description: Single JSON completion. Messages come from the caller.
+    order: 0
+    prompt_template: durable_frozen_evidence.j2
+    services:
+      - LLMGatewayService
+    requires_gpu: true
+    requires_memory: false
+
+safety_rules: []
+
+physiology:
+  tier: 1
+  family: memory.consolidation
+  lanes: [fast]
+  deferrable_window_s: 86400

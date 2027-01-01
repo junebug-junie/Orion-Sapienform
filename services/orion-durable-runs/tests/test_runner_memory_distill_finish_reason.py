@@ -25,8 +25,9 @@ BRIEF = EpisodeDistillBriefV1(episode_id="ep-1", turn_ids=["c-1"], started_at="2
 
 def _runner(raw: dict) -> DurableRunner:
     codec = OrionCodec()
-    reply = BaseEnvelope(kind="llm.chat.result", source=ServiceRef(name="orion-llm-gateway"),
-                         payload={"content": '{"memories": [', "raw": raw})
+    reply = BaseEnvelope(kind="cortex.orch.result", source=ServiceRef(name="orion-cortex-orch"),
+                         payload={"ok": True, "final_text": '{"memories": [',
+                                  "steps": [{"result": {"LLMGatewayService": {"content": '{"memories": [', "raw": raw}}}]})
     bus = SimpleNamespace(codec=codec, rpc_request=AsyncMock(return_value={"data": codec.encode(reply)}))
     settings = Settings(_env_file=None, DURABLE_RUNS_GRAPH_HOST="", POSTGRES_URI="postgresql://unused",
                         ORION_BUS_ENABLED=False)

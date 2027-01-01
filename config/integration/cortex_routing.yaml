@@ -131,14 +131,6 @@ bypass:
     ref: "#4162"
     decided_by: juniper
     decided_on: "2026-12-31"
-  services/orion-durable-runs/app/core_page_fold.py:
-    rails: [bus_gateway]
-    status: unreviewed
-    reason: "Nightly core memory page fold. Runs inside a durable run, which carries its own GPU pool hold."
-  services/orion-durable-runs/app/runner.py:
-    rails: [bus_gateway]
-    status: unreviewed
-    reason: "memory.episode_distill calls the gateway under the run's GPU pool hold (channels.yaml, 2026-10-02)."
   services/orion-graphiti-adapter/scripts/graphiti_trial_clients.py:
     rails: [http_model]
     status: decided

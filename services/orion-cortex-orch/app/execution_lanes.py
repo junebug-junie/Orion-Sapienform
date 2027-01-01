@@ -58,6 +58,8 @@ def resolve_execution_lane(req: CortexClientRequest) -> ExecutionLaneDecision:
         "memory_concept_relation",
         "hub_concept_relation_classify",
         "curiosity_finding_judge",
+        "core_page_fold",
+        "durable_frozen_evidence",
     }:
         return ExecutionLaneDecision(lane="background", reason="verb_background", explicit=False, requested=None)
 

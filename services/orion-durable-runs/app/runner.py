@@ -460,43 +460,53 @@ class DurableRunner:
         self, prompt: str, *, brief: Any, run_id: str, correlation_id: str, gpu_lease: GpuLeaseRefV1, purpose: str,
         temperature: float = 0.2,
     ) -> dict[str, Any]:
-        """Tool-free gateway call under the supplied hold; no recall changes frozen evidence."""
+        """Tool-free cortex call under the supplied hold; no recall changes frozen evidence."""
         import time
 
+        from orion.cognition.cortex_payload_extract import gateway_chat_fields_from_cortex_payload
         from orion.cognition.model_output import AnswerCutAtMaxTokens
-        from orion.core.bus.bus_schemas import ChatRequestPayload, LLMMessage
+        from orion.core.bus.bus_schemas import LLMMessage
 
         if self._bus is None:
             raise RuntimeError("no_bus")
         timeout = float(brief.timeout_sec)
-        payload = ChatRequestPayload(
-            messages=[LLMMessage(role="user", content=prompt)],
-            route=brief.llm_route,
+        payload = CortexClientRequest(
+            mode="brain",
+            route_intent="none",
+            verb="durable_frozen_evidence",
+            packs=[],
             options={
                 "llm_route": brief.llm_route,
                 "max_tokens": int(brief.max_tokens),
                 "temperature": float(temperature),
                 "purpose": purpose,
+                "execution_lane": "background",
+                "caller_messages_verbatim": True,
+                "skip_brain_reply_context": True,
+                "skip_unified_beliefs": True,
+                "skip_autonomy_context": True,
+                "skip_chat_stance_inputs": True,
+                "no_write": True,
                 "structured_output_method": "json_object_only",
                 "chat_template_kwargs": {"enable_thinking": False},
                 "skip_spark_candidate_publish": True,
                 "gateway_read_timeout_sec": timeout,
                 "gpu_lease": gpu_lease.model_dump(mode="json"),
             },
+            recall=RecallDirective(enabled=False),
+            context=CortexClientContext(
+                messages=[LLMMessage(role="user", content=prompt)],
+                trace_id=correlation_id,
+                metadata={"purpose": purpose},
+            ),
         )
-        rpc_correlation_id = uuid4()
-        reply_channel = f"orion:exec:result:LLMGatewayService:{rpc_correlation_id}"
-        envelope = BaseEnvelope(kind="llm.chat.request", source=self._source(), correlation_id=rpc_correlation_id,
-                                reply_to=reply_channel, payload=payload.model_dump(mode="json"))
         started = time.monotonic()
-        msg = await self._bus.rpc_request(self._settings.llm_intake_channel, envelope,
-                                          reply_channel=reply_channel, timeout_sec=timeout + 30.0,
-                                          require_listener=True)
-        decoded = self._bus.codec.decode(msg.get("data"))
-        if not decoded.ok or decoded.envelope is None:
-            raise RuntimeError(f"gateway_decode_failed:{decoded.error}")
-        result = decoded.envelope.payload if isinstance(decoded.envelope.payload, dict) else {}
-        raw = result.get("raw") if isinstance(result.get("raw"), dict) else {}
+        result = await self._cortex_orch_rpc(
+            payload.model_dump(mode="json"), timeout_sec=timeout + 30.0, label="durable_frozen_evidence",
+            reply_name="frozen-evidence",
+        )
+        fields = gateway_chat_fields_from_cortex_payload(result)
+        raw = fields.get("raw") if isinstance(fields.get("raw"), dict) else {}
         if raw.get("error"):
             # Strata and Lapilli lanes refuse JSON that ran out of tokens, so no text and no finish_reason come back.
             if "finish_reason=length" in str((raw.get("details") or {}).get("message") or ""):
@@ -506,16 +516,17 @@ class DurableRunner:
         choices = raw.get("choices") if isinstance(raw.get("choices"), list) else []
         first = choices[0] if choices and isinstance(choices[0], dict) else {}
         finish_reason = first.get("finish_reason") if isinstance(first.get("finish_reason"), str) else None
-        text = str(result.get("content") or result.get("text") or "")
+        text = str(fields.get("content") or "")
         if not text.strip():
             if finish_reason == "length":
                 raise AnswerCutAtMaxTokens(f"answer_cut_at_max_tokens:{brief.max_tokens}")
             raise RuntimeError("gateway_empty_text")
+        meta = result.get("metadata") if isinstance(result.get("metadata"), dict) else {}
         logger.info("frozen_evidence_judged purpose=%s run=%s chars=%s usage=%s finish_reason=%s",
                     purpose, run_id, len(text), usage, finish_reason)
         return {"text": text, "finish_reason": finish_reason,
                 "usage": {k: usage.get(k) for k in ("prompt_tokens", "completion_tokens")},
-                "model": raw.get("model") or result.get("model"),
+                "model": raw.get("model") or meta.get("model"),
                 "latency_ms": int((time.monotonic() - started) * 1000)}
 
     async def _call_memory_distill_llm(self, prompt: str, **kwargs) -> dict[str, Any]:

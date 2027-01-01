@@ -15,13 +15,16 @@ LEASE = GpuLeaseRefV1(lease_id="l", generation=1, role="agent", holder="h")
 
 def ask(message, raw=None):
     raw = raw or {"error": "upstream_http_5xx", "details": {"reason": "http_502", "message": message}}
-    payload = {"content": "", "text": "", "raw": raw}
+    payload = {"ok": False, "final_text": "",
+               "steps": [{"result": {"LLMGatewayService": {"content": "", "raw": raw}}}]}
 
     async def rpc_request(*_a, **_kw):
         return {"data": b""}
     decoded = SimpleNamespace(ok=True, error=None, envelope=SimpleNamespace(payload=payload))
     me = SimpleNamespace(_bus=SimpleNamespace(rpc_request=rpc_request, codec=SimpleNamespace(decode=lambda _d: decoded)),
-                         _source=lambda: ServiceRef(name="t"), _settings=SimpleNamespace(llm_intake_channel="c"))
+                         _source=lambda: ServiceRef(name="t"),
+                         _settings=SimpleNamespace(cortex_request_channel="c"))
+    me._cortex_orch_rpc = DurableRunner._cortex_orch_rpc.__get__(me, DurableRunner)
     brief = SimpleNamespace(timeout_sec=5.0, llm_route="memory_distill", max_tokens=4096)
     return asyncio.run(DurableRunner._call_frozen_evidence_llm(
         me, "p", brief=brief, run_id="r", correlation_id="00000000-0000-4000-8000-000000000001", gpu_lease=LEASE, purpose="t"))

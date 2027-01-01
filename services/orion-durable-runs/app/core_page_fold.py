@@ -761,46 +761,65 @@ async def run_not_started_forever(pool: Any, concept_ids: list[str], reason: str
 
 
 def bus_llm_caller(bus: Any, settings: Any, source: Any) -> CallLlm:
-    """One tool-free gateway call on ``CORE_PAGE_FOLD_ROUTE``. No ``gpu_lease`` option: the gateway
+    """One tool-free cortex call on ``CORE_PAGE_FOLD_ROUTE``. No ``gpu_lease`` option: the gateway
     takes its own pool lease for the call (config/gpu_pool.yaml routes). Thinking off: the page is
     short prose, and Qwen-family thinking eats ``max_tokens`` on prose."""
-    from orion.core.bus.bus_schemas import BaseEnvelope, ChatRequestPayload, LLMMessage
+    from orion.cognition.cortex_payload_extract import gateway_chat_fields_from_cortex_payload
+    from orion.core.bus.bus_schemas import BaseEnvelope, LLMMessage
+    from orion.schemas.cortex.contracts import CortexClientContext, CortexClientRequest, RecallDirective
 
     async def call(prompt: str) -> dict[str, Any]:
         if bus is None:
             raise RuntimeError("no_bus")
         route = str(settings.core_page_fold_route)
         timeout = float(settings.core_page_fold_timeout_sec)
-        payload = ChatRequestPayload(
-            messages=[LLMMessage(role="user", content=prompt)],
-            route=route,
+        payload = CortexClientRequest(
+            mode="brain",
+            route_intent="none",
+            verb="core_page_fold",
+            packs=[],
             options={
                 "llm_route": route,
                 "max_tokens": int(settings.core_page_fold_max_tokens),
                 "temperature": 0.3,
                 "purpose": "core_page_fold",
+                "execution_lane": "background",
+                "caller_messages_verbatim": True,
+                "skip_brain_reply_context": True,
+                "skip_unified_beliefs": True,
+                "skip_autonomy_context": True,
+                "skip_chat_stance_inputs": True,
+                "no_write": True,
                 "chat_template_kwargs": {"enable_thinking": False},
                 "skip_spark_candidate_publish": True,
                 "gateway_read_timeout_sec": timeout,
             },
+            recall=RecallDirective(enabled=False),
+            context=CortexClientContext(
+                messages=[LLMMessage(role="user", content=prompt)],
+                metadata={"purpose": "core_page_fold"},
+            ),
         )
         corr = uuid.uuid4()
-        reply_channel = f"orion:exec:result:LLMGatewayService:{corr}"
-        envelope = BaseEnvelope(kind="llm.chat.request", source=source, correlation_id=corr,
+        reply_channel = f"orion:cortex:result:core-page-fold:{corr}"
+        envelope = BaseEnvelope(kind="cortex.orch.request", source=source, correlation_id=corr,
                                 reply_to=reply_channel, payload=payload.model_dump(mode="json"))
-        msg = await bus.rpc_request(settings.llm_intake_channel, envelope, reply_channel=reply_channel,
+        request_channel = str(getattr(settings, "cortex_request_channel", "orion:cortex:request"))
+        msg = await bus.rpc_request(request_channel, envelope, reply_channel=reply_channel,
                                     timeout_sec=timeout + 30.0, require_listener=True)
         decoded = bus.codec.decode(msg.get("data"))
         if not decoded.ok or decoded.envelope is None:
             raise RuntimeError(f"gateway_decode_failed:{decoded.error}")
         result = decoded.envelope.payload if isinstance(decoded.envelope.payload, dict) else {}
-        raw = result.get("raw") if isinstance(result.get("raw"), dict) else {}
+        fields = gateway_chat_fields_from_cortex_payload(result)
+        raw = fields.get("raw") if isinstance(fields.get("raw"), dict) else {}
         if raw.get("error"):
             raise RuntimeError(f"gateway_error:{raw.get('error')}")
-        text = str(result.get("content") or result.get("text") or "")
+        text = str(fields.get("content") or "")
         if not text.strip():
             raise RuntimeError("gateway_empty_text")
-        return {"text": text, "model": raw.get("model") or result.get("model")}
+        meta = result.get("metadata") if isinstance(result.get("metadata"), dict) else {}
+        return {"text": text, "model": raw.get("model") or meta.get("model")}
 
     return call
 

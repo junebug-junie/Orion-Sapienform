@@ -312,9 +312,6 @@ channels:
       # orion-affectgpt-worker. See services/orion-juniper-affective-state/
       # app/vision_backend.py.
       - "orion-juniper-affective-state"
-      # Added 2026-10-02: memory.episode_distill calls the gateway directly under its GPU
-      # pool hold (route memory_distill). services/orion-durable-runs/app/runner.py
-      - "orion-durable-runs"
       # Added 2026-11-17 (issue #3534): lived-memory query rewrite, one short fast-lane call
       # (route quick_turn) per chat turn. services/orion-recall/app/lived_rewrite.py
       - "orion-recall"

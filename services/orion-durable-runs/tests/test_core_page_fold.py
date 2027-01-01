@@ -352,8 +352,12 @@ def test_published_but_not_yet_visible_does_not_refold_tonight():
 def _gateway_reply(payload: dict):
     from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 
-    env = BaseEnvelope(kind="llm.chat.result", source=ServiceRef(name="llm-gateway", version="t", node="n"),
-                       payload=payload)
+    content = str(payload.get("content") or payload.get("text") or "")
+    raw = payload.get("raw") if isinstance(payload.get("raw"), dict) else {}
+    env = BaseEnvelope(kind="cortex.orch.result", source=ServiceRef(name="orion-cortex-orch", version="t", node="n"),
+                       payload={"ok": True, "final_text": content,
+                                "metadata": {"model": raw.get("model")},
+                                "steps": [{"result": {"LLMGatewayService": {"content": content, "raw": raw}}}]})
     return env
 
 
@@ -380,7 +384,7 @@ def _caller(env):
     from orion.core.bus.bus_schemas import ServiceRef
 
     s = SimpleNamespace(core_page_fold_route="memory_distill", core_page_fold_timeout_sec=600.0,
-                        core_page_fold_max_tokens=3000, llm_intake_channel="orion:exec:request:LLMGatewayService")
+                        core_page_fold_max_tokens=3000, cortex_request_channel="orion:cortex:request")
     bus = _RpcBus(env)
     return bus, bus_llm_caller(bus, s, ServiceRef(name="orion-durable-runs", version="t", node="athena"))
 
@@ -390,10 +394,11 @@ def test_bus_llm_caller_sends_the_route_without_a_hold_and_parses_the_reply():
     out = asyncio.run(call("prompt"))
     assert out == {"text": "Page [S1].", "model": "m27b"}
     ((channel, env, reply, timeout, require_listener),) = bus.sent
-    assert channel == "orion:exec:request:LLMGatewayService" and require_listener is True
+    assert channel == "orion:cortex:request" and require_listener is True
     assert reply.endswith(str(env.correlation_id)) and timeout == 630.0
     opts = env.payload["options"]
-    assert env.payload["route"] == "memory_distill" and opts["llm_route"] == "memory_distill"
+    assert env.kind == "cortex.orch.request" and env.payload["verb"] == "core_page_fold"
+    assert opts["llm_route"] == "memory_distill"
     assert "gpu_lease" not in opts and opts["chat_template_kwargs"] == {"enable_thinking": False}
 
 

@@ -1,0 +1,100 @@
+# PR report: cortex routing durable-runs migration
+
+## Why this exists
+
+Durable-runs still asked the model gateway itself for core page folds and frozen-evidence judgments, so those calls had no verb trace. Cortex now carries a caller's GPU hold, so these two files can hop through cortex without dropping the hold.
+
+## The broader arc
+
+Issue #4162: the cortex bypass list needs an order, an owner, and a date. This is the last slice. After it, the unreviewed count is 0.
+
+## What came before
+
+PR #5552 made cortex carry `gpu_lease` and `gateway_pool_wait_sec`. Durable-runs already sent other verbs through cortex with the run hold. The stay-off decisions and the four background migrations are the two stacked pull requests this one sits on.
+
+## Related tickets
+
+The bypass list needed every unreviewed caller decided or moved onto cortex: issue #4162.
+
+## What this changes
+
+Core page fold and frozen-evidence durable-run calls become traced cortex verbs. The frozen-evidence call still carries the run's GPU hold. After this pull request the unreviewed count is 0. The live system is not changed until merge and the normal rebuild. Live proof after that is UNVERIFIED.
+
+## What this does not do
+
+Nothing is deployed. Live cortex hops for these verbs are UNVERIFIED. This pull request is stacked on the background-migrations branch.
+
+## Summary
+
+- New verbs `core_page_fold` and `durable_frozen_evidence`.
+- Delete the last two unreviewed bypass rows.
+- Unreviewed count: 0. `Fixes #4162`.
+
+## Outcome moved
+
+The cortex bypass registry has no unreviewed callers.
+
+## Current architecture
+
+`core_page_fold.py` and `runner.py` built `llm.chat.request`. Durable-runs already had `_cortex_orch_rpc` for other verbs.
+
+## Architecture touched
+
+- Two new verbs
+- Durable-runs callers
+- Cortex-exec / orch verbatim and background lists
+- Channel catalog: durable-runs no longer produces gateway intake
+
+## Files changed
+
+See the pull request diff.
+
+## Schema / bus / API changes
+
+- Added: verbs `core_page_fold`, `durable_frozen_evidence`
+- Removed: durable-runs direct gateway requests
+- Behavior changed: frozen-evidence replies are read from the cortex gateway block; `gpu_lease` still rides the request
+
+## Env/config changes
+
+- none
+
+## Tests run
+
+```text
+durable-runs focused tests, cortex-exec verbatim/background, orch lanes, lapilli lane_requests, routing gates
+```
+
+## Evals run
+
+```text
+Lapilli frozen_evidence_judge now goes through orch/exec.
+```
+
+## Docker/build/smoke checks
+
+```text
+No Docker rebuild. Live hop UNVERIFIED until merge and the normal rebuild.
+```
+
+## Review findings fixed
+
+- Finding: pending
+  - Fix: pending
+  - Evidence: pending
+
+## Restart required
+
+```text
+No restart required until merge.
+```
+
+## Risks / concerns
+
+- Severity: medium
+- Concern: live hold pass-through on these two verbs is UNVERIFIED
+- Mitigation: unit tests assert gpu_lease on the frozen-evidence cortex request; core page fold still takes its own gateway lease as before
+
+## PR link
+
+pending

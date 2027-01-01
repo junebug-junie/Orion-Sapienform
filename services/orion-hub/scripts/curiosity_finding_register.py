@@ -32,7 +32,10 @@ from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
 from uuid import uuid4
 
-from orion.cognition.cortex_payload_extract import gateway_chat_fields_from_cortex_payload
+from orion.cognition.cortex_payload_extract import (
+    cortex_exec_failure_detail,
+    gateway_chat_fields_from_cortex_payload,
+)
 from orion.core.bus.bus_schemas import BaseEnvelope, LLMMessage
 from orion.schemas.cortex.contracts import CortexClientContext, CortexClientRequest, RecallDirective
 from orion.curiosity.register import (
@@ -154,7 +157,7 @@ async def judge_finding(
     content = str(fields.get("content") or "")
     if raw.get("error") or not content.strip():
         # The gateway answers a refusal (pool unavailable, lease rejected, timeout) as an empty reply.
-        return JudgeResult(None, None, f"call: {raw.get('error') or 'empty_reply'}"[:200], model)
+        return JudgeResult(None, None, f"call: {raw.get('error') or cortex_exec_failure_detail(body) or 'empty_reply'}"[:200], model)
     if not judge_model_passed(model):
         return JudgeResult(None, None, f"model_not_evaluated: {model or 'unknown'}"[:200], model)
     reg, reason, err = parse_judge_reply(content)

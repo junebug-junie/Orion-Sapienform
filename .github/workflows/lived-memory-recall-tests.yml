@@ -45,6 +45,7 @@ on:
       - "services/orion-recall/tests/test_lived_memory.py"
       - "services/orion-recall/tests/test_lived_memory_step2.py"
       - "services/orion-recall/tests/test_lived_know_and_status.py"
+      - "services/orion-recall/tests/test_know_page_read.py"
       - "services/orion-recall/tests/test_recall_telemetry_persist.py"
       - "services/orion-recall/tests/test_lived_short_gate.py"
       - "services/orion-recall/app/http_models.py"
@@ -138,7 +139,7 @@ jobs:
         run: |
           PYTHONPATH=.:${{ github.workspace }} python -m pytest -q -p no:cacheprovider \
             tests/test_lived_memory.py tests/test_lived_memory_step2.py evals/test_lived_memory_replay_eval.py \
-            tests/test_lived_know_and_status.py tests/test_recall_telemetry_persist.py \
+            tests/test_lived_know_and_status.py tests/test_know_page_read.py tests/test_recall_telemetry_persist.py \
             tests/test_lived_short_gate.py tests/test_lived_time_window.py evals/test_dig_know_bank_eval.py \
             tests/test_lived_marks.py
       - name: Living memory, build 1 (reading, decoys, nearness, paths, report)

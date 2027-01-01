@@ -1,0 +1,117 @@
+"""Nightly birth dry-run writes the ladder and never a concept page while apply is false."""
+from __future__ import annotations
+
+import asyncio
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+SERVICE_DIR = Path(__file__).resolve().parents[1]
+REPO_ROOT = SERVICE_DIR.parents[1]
+for p in (str(REPO_ROOT), str(SERVICE_DIR)):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+from app.concept_birth_dry_run import ConceptBirthDryRunner, _psycopg_sql  # noqa: E402
+from app.settings import Settings  # noqa: E402
+from orion.memory.pages.birth import ARCHIVE_CANDIDATES_SQL, BIRTH_DEMAND_SQL  # noqa: E402
+
+
+class FakeCursor:
+    def __init__(self, rows):
+        self._rows = rows
+
+    async def fetchall(self):
+        return list(self._rows)
+
+    async def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+
+class FakeConn:
+    def __init__(self, db):
+        self.db = db
+
+    async def execute(self, sql, params=None):
+        self.db.calls.append((sql, params))
+        text = " ".join(sql.split())
+        if "FROM by_referent" in sql or "juniper_spoke_turns" in sql and "referent_key" in sql:
+            return FakeCursor(self.db.demand)
+        if "all_hub_total_turns" in sql:
+            return FakeCursor([self.db.totals])
+        if "page:concept:%" in sql and "DISTINCT" in sql:
+            return FakeCursor([{"concept_id": c} for c in self.db.existing])
+        return FakeCursor([])
+
+    async def commit(self):
+        self.db.commits += 1
+
+
+class FakePool:
+    def __init__(self):
+        self.calls: list[tuple[str, Any]] = []
+        self.commits = 0
+        self.demand = [{
+            "referent_key": "concept:drag-race",
+            "all_hub_turns": 4,
+            "juniper_spoke_turns": 3,
+            "distinct_memories": 2,
+        }]
+        self.totals = {"all_hub_total_turns": 10, "juniper_spoke_total_turns": 8}
+        self.existing: list[str] = []
+
+    def connection(self):
+        pool = self
+
+        class _CM:
+            async def __aenter__(self_inner):
+                return FakeConn(pool)
+
+            async def __aexit__(self_inner, *exc):
+                return False
+
+        return _CM()
+
+
+def test_apply_flag_ships_false():
+    assert Settings.model_fields["memory_page_birth_apply"].default is False
+
+
+def test_psycopg_sql_escapes_like_percents_and_swaps_placeholders():
+    demand = _psycopg_sql(BIRTH_DEMAND_SQL)
+    assert "episode_memory:%%" in demand
+    assert "%s" in demand
+    assert "$1" not in demand
+    archive = _psycopg_sql(ARCHIVE_CANDIDATES_SQL)
+    assert "page:concept:%%" in archive
+    assert "%s" in archive
+
+
+def test_dry_run_upserts_ladder_and_writes_no_concept_page(tmp_path):
+    pool = FakePool()
+    settings = Settings.model_construct(
+        memory_page_birth_apply=False,
+        postgres_uri="postgresql://unused",
+        emergence_projector_wiki_dir=str(tmp_path / "wiki"),
+    )
+    runner = ConceptBirthDryRunner(settings=settings, pool=pool, wiki_root=tmp_path / "wiki")
+    report = asyncio.run(runner.run_once(now=datetime(2026, 12, 31, 8, 5, tzinfo=timezone.utc)))
+    assert report.after_denylist == 1
+    sqls = " ".join(sql for sql, _ in pool.calls)
+    assert "memory_page_birth_dry_run" in sqls
+    assert "self_concept_history" not in sqls or "INSERT INTO self_concept_history" not in sqls
+    assert "INSERT INTO self_concept_history" not in sqls
+
+
+def test_apply_true_is_still_refused_in_this_patch(tmp_path):
+    pool = FakePool()
+    settings = Settings.model_construct(
+        memory_page_birth_apply=True,
+        postgres_uri="postgresql://unused",
+        emergence_projector_wiki_dir=str(tmp_path / "wiki"),
+    )
+    runner = ConceptBirthDryRunner(settings=settings, pool=pool, wiki_root=tmp_path / "wiki")
+    asyncio.run(runner.run_once(now=datetime(2026, 12, 31, 8, 5, tzinfo=timezone.utc)))
+    sqls = " ".join(sql for sql, _ in pool.calls)
+    assert "INSERT INTO self_concept_history" not in sqls

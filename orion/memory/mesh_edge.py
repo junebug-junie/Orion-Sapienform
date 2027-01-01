@@ -89,10 +89,11 @@ REDACTION_MARKER = "[withheld: private memory]"
 # No stemming, no stop-word removal: every word still holds its place in the run.
 _FUNCTION_FOLD = {"an": "a", "the": "a", "which": "that"}
 
-# Every version of every core page: an older version is still private once replaced.
+# Every version of every core page and guarded concept page: an older version is still private once replaced.
 CORE_PAGES_SQL = (
     "SELECT concept_id, content FROM self_concept_history "
-    "WHERE concept_id IN ('page:juniper', 'page:origin', 'page:lately', 'page:anchor')"
+    "WHERE concept_id IN ('page:juniper', 'page:origin', 'page:lately', 'page:anchor') "
+    "OR concept_id LIKE 'page:concept:%'"
 )
 # Privacy, not serving: retired, superseded, rejected and removed rows stay guarded too.
 # Bare table names on purpose (issue #3567): the governor reads as orion_readonly, whose search_path

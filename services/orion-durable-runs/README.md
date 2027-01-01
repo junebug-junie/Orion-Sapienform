@@ -1235,6 +1235,10 @@ Not a durable run: it is one LLM call, so it is a tick (`app/core_page_fold.py`)
   until a version ships. The guard detail counts these sentences as `veto_fallback_removed_facts`.
 - **Off / rollback:** `ORION_CORE_PAGES_ENABLED=false` (here: no fold; cortex-exec: today's RELATIONSHIP).
   Rows are insert-only: to roll back a bad version, publish a copy of the previous one as a new version.
+- **Phase 2 birth dry-run (Swing 5):** once per Denver day in the core-page fold window, `app/concept_birth_dry_run.py`
+  writes `memory_page_birth_dry_run` (Juniper-spoke vs all-hub, ≥2 memories, denylist, scratch-slug collision)
+  and copies new scratch opens into `memory_page_read` as `dig.wiki`. `MEMORY_PAGE_BIRTH_APPLY=false`.
+  This patch never writes a `page:concept:*` row, even if the flag is flipped.
 - **`page:origin` and a kept answer (issue #5595):** when a `self.now` sitting ends `unchanged`, Hub stamps
   `reaffirmed_at` on the standing `self:definition` row and writes no copy. The fold reads that stamp: it
   counts as a change (so the page refolds that night), and the record's label says it is my answer today

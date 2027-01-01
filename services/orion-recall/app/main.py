@@ -361,6 +361,19 @@ async def lived_know_endpoint(body: LivedKnowRequestBody):
     task = asyncio.ensure_future(persist_decision_async(decision))
     _know_writes.add(task)
     task.add_done_callback(_know_writes.discard)
+    # Phase 2 (Swing 5): log dig.know to memory_page_read; zero-hit misses keep concept_id NULL.
+    real_turn_id = str(body.turn_id or "").strip() or None
+    top_strong_id = result.strong[0].rec.doc_id if result.strong else None
+    top_ref_id = top_strong_id or (result.weak[0].rec.doc_id if result.weak else None)
+    from .worker import persist_know_page_read_async
+    read_task = asyncio.ensure_future(persist_know_page_read_async(
+        read_id=f"know-{uuid4()}",
+        concept_id=top_ref_id,
+        turn_id=real_turn_id,
+        ref_id=top_ref_id,
+    ))
+    _know_writes.add(read_task)
+    read_task.add_done_callback(_know_writes.discard)
     logger.info(
         "lived_know corr_id=%s status=%s strong=%s weak=%s unverified=%s backend=%s latency_ms=%s",
         corr, result.status, len(result.strong), len(result.weak), result.unverified,

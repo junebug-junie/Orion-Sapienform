@@ -175,6 +175,7 @@ def core_pages_for_ctx(
 
 _CORE_PAGE_CTX_KEYS = (CORE_PAGE_ANCHOR_CTX_KEY, CORE_PAGE_JUNIPER_CTX_KEY, CORE_PAGE_ORIGIN_CTX_KEY,
                        CORE_PAGE_LATELY_CTX_KEY)
+CONCEPT_PAGE_TITLES_CTX_KEY = "orion_concept_page_titles"
 
 
 def hydrate_core_pages(ctx: Dict[str, Any], *, pages: bool = True, voice_note: bool = False) -> None:
@@ -182,6 +183,8 @@ def hydrate_core_pages(ctx: Dict[str, Any], *, pages: bool = True, voice_note: b
     fail-open, never raises), and the voice-note lane when ``voice_note``. Lanes already in ctx are
     not read again."""
     keys = (_CORE_PAGE_CTX_KEYS if pages else ()) + ((VOICE_NOTE_CTX_KEY,) if voice_note else ())
+    if pages:
+        keys = keys + (CONCEPT_PAGE_TITLES_CTX_KEY,)
     missing = tuple(k for k in keys if ctx.get(k) is None)
     if not missing:
         return
@@ -388,6 +391,9 @@ def build_grounding_capsule(
         self_body=self_body,
         operational_self=operational_self,
         positions=list((ctx.get(POSITIONS_CTX_KEY) or {}).get("lines") or []),
+        concept_page_titles=[
+            str(t).strip() for t in (ctx.get(CONCEPT_PAGE_TITLES_CTX_KEY) or []) if str(t).strip()
+        ],
         identity_summary=_str_list(ctx.get("orion_identity_summary")),
         relationship_summary=_str_list(ctx.get("juniper_relationship_summary")),
         response_policy_summary=_str_list(ctx.get("response_policy_summary")),

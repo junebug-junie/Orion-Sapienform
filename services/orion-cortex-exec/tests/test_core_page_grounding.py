@@ -80,7 +80,7 @@ async def test_assemble_hydrates_only_the_page_lane_when_enabled(monkeypatch, en
     assert capsule is not None
     if enabled:
         assert calls == [("orion_core_page_anchor", "orion_core_page_juniper", "orion_core_page_origin",
-                          "orion_core_page_lately")]
+                          "orion_core_page_lately", "orion_concept_page_titles")]
         assert [p.version for p in capsule.core_pages] == [2]
         assert capsule.context_provenance.get("orion_core_page_juniper") == "memory_recall"
     else:
@@ -101,8 +101,10 @@ async def test_voice_note_lane_rides_the_same_hydrate_call(monkeypatch, pages):
     await assemble_stance_grounding(
         bus=None, source=None, ctx=dict(BASE), correlation_id="c-1", recall_cfg={}, stance_step_text="{}",
         exec_settings=cfg)
-    assert len(calls) == 1 and calls[0][-1] == "orion_voice_note"
+    assert len(calls) == 1
+    assert "orion_voice_note" in calls[0]
     assert ("orion_core_page_origin" in calls[0]) is pages
+    assert ("orion_concept_page_titles" in calls[0]) is pages
 
 
 @pytest.mark.asyncio
@@ -145,11 +147,13 @@ def test_hydrate_skips_lanes_already_in_ctx(monkeypatch):
     monkeypatch.setattr(reader, "hydrate_felt_state_ctx", _hydrator(calls, PAYLOAD))
     ctx = {"orion_core_page_anchor": ANCHOR}
     gc.hydrate_core_pages(ctx)
-    assert calls == [("orion_core_page_juniper", "orion_core_page_origin", "orion_core_page_lately")]
+    assert calls == [("orion_core_page_juniper", "orion_core_page_origin", "orion_core_page_lately",
+                      "orion_concept_page_titles")]
     # page:juniper is in ctx now; only the lanes that found no row are asked again (the reader caches them).
     gc.hydrate_core_pages(ctx)
-    assert calls == [("orion_core_page_juniper", "orion_core_page_origin", "orion_core_page_lately"),
-                     ("orion_core_page_origin", "orion_core_page_lately")]
+    assert calls == [("orion_core_page_juniper", "orion_core_page_origin", "orion_core_page_lately",
+                      "orion_concept_page_titles"),
+                     ("orion_core_page_origin", "orion_core_page_lately", "orion_concept_page_titles")]
 
 
 ORIGIN = {

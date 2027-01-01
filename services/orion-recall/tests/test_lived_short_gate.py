@@ -160,6 +160,17 @@ def test_without_participant_rows_the_degree_backstop_blocks_hubs():
     assert ix.mentions("juniper and vesper") == {"project:vesper"}
 
 
+def test_a_name_somebody_told_orion_counts_whole_and_as_a_name():
+    """Review 2 of PR #6116: whoever tells it picks it, and it can be an ordinary word."""
+    ix = EntityIndex(DEGREES, ALIASES, [*PERSONS, ("Hazel", "other", True), ("Heath Marsh", "other", True), ("Vesper", "other", True),
+                                        ("Juniper", "other", True), ("Sorrel Finch", "interlocutor", True)])
+    assert ix.mentions("those hazel eyes") == ix.mentions("the heath is wet") == ix.mentions("Heath is wet") == set()
+    assert ix.mentions("did Hazel write?") == {"person_name:hazel"} and ix.mentions("and Heath Marsh?") == {"person_name:heath marsh"}
+    assert ix.matched_names("did Hazel write?") == {"hazel"}
+    assert ix.mentions("how is Vesper?") == {"project:vesper"}                 # known before: it stays whose it was
+    assert ix.mentions("thanks Juniper") == ix.mentions("Sorrel Finch") == set()
+
+
 def test_entity_index_loads_from_the_pool():
     ix = asyncio.run(load_entities(Pool({})))
     assert "vesper" in ix.names and "juniper" not in ix.names and "orion" not in ix.names

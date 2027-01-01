@@ -68,7 +68,8 @@ SOURCE_KIND = "person_record"
 MINTED_PREFIX = "person-"       # orion/person_model/record.py minted_person_id
 _NAMESPACE = uuid.UUID("2d8f5f0e-7c4b-5a39-9e61-4b3a8c1d7e25")
 
-PERSONS_SQL = "SELECT person_id, display_name, status, created_at FROM person"
+# 'met': somebody Orion opened (2026-12-31). They have no camera cluster and no display name, so no node here.
+PERSONS_SQL = "SELECT person_id, display_name, status, created_at FROM person WHERE status <> 'met'"
 LINKS_SQL = (
     "SELECT l.link_id, l.person_id, l.source_ref, l.evidence_ref, l.decided_by, "
     "v.label, v.kind, v.label_ask_id, v.stream_id, v.label_copied, o.answered_at, v.labeled_at, v.last_seen_at "

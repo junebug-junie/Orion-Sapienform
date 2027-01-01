@@ -14,7 +14,11 @@ Reads the person record that orion-sql-writer keeps (``person``, ``person_link``
   is the same person as another (a first name and a full name, a nickname). The
   name is kept as "also called", its facts move over, its open question closes,
   and orion-sql-writer moves its camera links on its next tick. ``{"into": null}``
-  undoes it (facts that moved stay with the person kept).
+  undoes it, and the facts that moved with the name go back with it. What she says is kept in
+  ``person_join``; who is one with whom is worked out from that and from what Orion said
+  (orion/someone/groups.py). Orion's "these are two people" always wins: such a join is refused
+  with Orion's reason (409), and one of hers that Orion took apart is on both cards
+  (``orion_says_two``), with the reason and the facts that went back.
 - ``POST /api/people/{person_id}/status``: ``not_a_person`` for names like a
   delivery company or two people named together. Orion stops asking about them
   and their open question closes; ``active`` undoes it.
@@ -45,6 +49,9 @@ from pydantic import BaseModel, Field
 
 from orion.person_model.facts import SOURCE_KIND_PERSON_FACT, VOICE_HUB_EDIT, categories_for, category_keys
 from orion.person_model.pictures import confirmed_pictures_sql, newest_distinct
+from orion.person_model.resolve import PERSONS_SQL, ROADS_SQL, People
+from orion.someone import groups
+from orion.someone.joins import two_people
 
 from scripts import ask_routes
 
@@ -88,11 +95,12 @@ SELECT p.person_id, p.display_name, p.role, p.status,
 FROM person p
 LEFT JOIN person_link l ON l.person_id = p.person_id AND l.revoked_at IS NULL
 LEFT JOIN vision_individual i ON i.individual_id = l.source_ref
-WHERE p.role <> 'self' AND p.merged_into IS NULL
+WHERE p.role <> 'self' AND p.merged_into IS NULL AND p.status <> 'met'  -- 'met': opened by Orion, no camera behind them
 GROUP BY p.person_id
 -- A name left with no link and nothing said about it (a corrected typo) is not shown.
 HAVING p.role IN ('interlocutor', 'animal') OR count(l.link_id) > 0
-    OR EXISTS (SELECT 1 FROM person_fact f WHERE f.person_id = p.person_id AND f.removed_at IS NULL)
+    OR EXISTS (SELECT 1 FROM person_fact f JOIN person q ON q.person_id = f.person_id
+               WHERE p.person_id IN (q.person_id, q.merged_into) AND f.removed_at IS NULL)
     OR {said}
 ORDER BY (p.status = 'active') DESC, days DESC, lower(p.display_name), p.person_id
 LIMIT $1
@@ -102,16 +110,30 @@ LIMIT $1
 # a camera cluster can hold more than one person, so its own pictures are not used.
 _THUMB_SQL = confirmed_pictures_sql("$1::text[]")
 
-# Names she said are the same person as someone shown ("Also called ...").
+# Names she said are the same person as someone shown ("Also called ..."). 'met': somebody Orion opened and joined to them, by the name
+# Orion was told, or a road to them.
 _ALIASES_SQL = """
-SELECT merged_into, person_id, display_name FROM person WHERE merged_into = ANY($1::text[])
-ORDER BY lower(display_name), person_id
+SELECT p.merged_into, p.person_id, p.status = 'met' AS by_orion,
+  coalesce(nullif(btrim(p.display_name), ''), nullif(btrim(p.said_name), ''),
+    (SELECT min(l.source_ref) FROM person_link l WHERE l.person_id = p.person_id AND l.revoked_at IS NULL), 'somebody with no name') AS name
+FROM person p WHERE p.merged_into = ANY($1::text[]) ORDER BY lower(p.display_name), p.person_id
 """
 
+# Both tables of manual_migration_orion_someone_v1.sql, and may the Hub read them?
+_JOINS_READY_SQL = """
+SELECT bool_and(coalesce(has_table_privilege(to_regclass(t)::oid, 'SELECT'), false)) FROM (VALUES ('person_join'), ('orion_someone_event')) x(t)
+"""
+_APART_SQL = """
+SELECT event_id, person_id, action, other_person_id, road_ref, refused, because, stored_at FROM orion_someone_event
+WHERE action = 'apart' AND refused IS NULL ORDER BY stored_at, event_id
+"""
+_SAY_SQL = "INSERT INTO person_join (join_id, person_id, other_person_id, same, said_by, moved_facts) VALUES ($1, $2, $3, $4, $5, $6::text[])"
+
 _FACTS_SQL = """
-SELECT fact_id, person_id, category, value_text, voice, created_at FROM person_fact
-WHERE person_id = ANY($1::text[]) AND removed_at IS NULL
-ORDER BY person_id, created_at, fact_id
+SELECT f.fact_id, coalesce(p.merged_into, p.person_id) AS person_id, f.category, f.value_text, f.voice, f.created_at
+FROM person_fact f JOIN person p ON p.person_id = f.person_id
+WHERE coalesce(p.merged_into, p.person_id) = ANY($1::text[]) AND f.removed_at IS NULL
+ORDER BY 2, f.created_at, f.fact_id
 """
 
 _OPEN_ASK_SQL = """
@@ -186,7 +208,9 @@ async def list_people(request: Request) -> dict[str, Any]:
             aliases: dict[str, list] = {}
             for r in await conn.fetch(_ALIASES_SQL, ids):
                 aliases.setdefault(r["merged_into"], []).append(
-                    {"person_id": r["person_id"], "name": r["display_name"]})
+                    {"person_id": r["person_id"], "name": r["name"], **({"by_orion": True} if r["by_orion"] else {})})
+            joins_read = bool(await conn.fetchval(_JOINS_READY_SQL))
+            undone = await _undone_by_orion(conn) if joins_read else {}
     except Exception as exc:
         ask_routes._raise_store_http(exc)
     seen: dict[str, dict[str, Any]] = {}      # newest first
@@ -212,8 +236,34 @@ async def list_people(request: Request) -> dict[str, Any]:
             "categories": [{"key": k, "label": category_label(k)} for k in categories_for(r["role"])],
             "facts": facts.get(pid, []), "also_called": aliases.get(pid, []),
             "open_question": {"ask_id": ask["ask_id"], "question": ask["question"]} if ask else None,
+            "orion_says_two": undone.get(pid, []),
         })
-    return {"ok": True, "people": people}
+    # joins_read false: whether Orion took a join of hers apart could not be looked up. It is not "no".
+    return {"ok": True, "people": people, "joins_read": joins_read}
+
+
+async def _people(conn: Any) -> People:
+    return People([dict(r) for r in await conn.fetch(PERSONS_SQL)], [dict(r) for r in await conn.fetch(ROADS_SQL)])
+
+
+async def _undone_by_orion(conn: Any) -> dict[str, list[dict[str, Any]]]:
+    """Joins of hers that Orion's "these are two people" took apart, for the cards of both."""
+    lost = groups.standing([dict(r) for r in await conn.fetch(groups.SAYINGS_SQL)]).lost
+    if not lost:
+        return {}
+    people, out = await _people(conn), {}
+    for join, by in lost.values():
+        one, other = people.kept(join["a"]), people.kept(join["b"])
+        if one is None or other is None or one == other:
+            continue
+        facts = await conn.fetch("SELECT category, value_text FROM person_fact WHERE fact_id = ANY($1::text[]) AND removed_at IS NULL "
+                                 "ORDER BY created_at, fact_id", list(join["facts"] or ()))
+        note = {"person_id": join["a"], "name": people.name(join["a"]) or "somebody with no name", "other": people.name(join["b"]) or "somebody with no name",
+                "because": by["because"], "at": _iso(by["at"]), "facts": [f"{category_label(f['category'])}: {f['value_text']}" for f in facts],
+                "facts_known": join["said_by"] == groups.JUNIPER}
+        for pid in (one, other):
+            out.setdefault(pid, []).append(note)
+    return out
 
 
 async def _person_exists(conn: Any, person_id: str) -> None:
@@ -258,8 +308,8 @@ async def remove_fact(request: Request, person_id: str, fact_id: str) -> dict[st
     try:
         async with pool.acquire() as conn:
             moved = await conn.fetchval(
-                "UPDATE person_fact SET removed_at = now() WHERE fact_id = $1 AND person_id = $2 "
-                "AND removed_at IS NULL RETURNING fact_id", fact_id, person_id)
+                "UPDATE person_fact SET removed_at = now() WHERE fact_id = $1 "
+                "AND person_id IN (SELECT person_id FROM person WHERE $2 IN (person_id, merged_into)) AND removed_at IS NULL RETURNING fact_id", fact_id, person_id)
     except Exception as exc:
         ask_routes._raise_store_http(exc)
     if not moved:
@@ -295,6 +345,35 @@ async def set_status(request: Request, person_id: str, body: StatusBody) -> dict
     return {"ok": True, "status": body.status, "closed_asks": [r["ask_id"] for r in closed]}
 
 
+async def _say(conn: Any, a: str, b: str, same: bool, by: str = groups.JUNIPER, facts: tuple = ()) -> dict[str, Any]:
+    await conn.execute(_SAY_SQL, f"personjoin_{uuid.uuid4().hex[:12]}", a, b, same, by, list(facts))
+    return groups.said(a, b, same, by)
+
+
+async def _regroup(conn: Any, people: People, sayings: list[dict[str, Any]], *, keep: Optional[str] = None) -> dict[str, Optional[str]]:
+    changed = groups.regroup(people, groups.standing(sayings), keep=keep)
+    for pid, into in changed.items():
+        await conn.execute("UPDATE person SET merged_into = $2, updated_at = now() WHERE person_id = $1", pid, into)
+    return changed
+
+
+async def _undo_join(conn: Any, people: People, sayings: list[dict[str, Any]], person_id: str) -> None:
+    """She says that this name is its own person. Whoever was joined to this very name stays with it."""
+    kept = people.kept(person_id)
+    if kept != person_id:
+        while way := groups.standing(sayings).way(person_id, kept):
+            sayings.append(await _say(conn, person_id, next(iter(way[0] - {person_id})), False))
+        if not groups.standing(sayings).juniper_said_two({person_id}, {kept}):
+            sayings.append(await _say(conn, person_id, kept, False))
+    # And what Orion had taken apart: she has read it.
+    for join, _by in list(groups.standing(sayings).lost.values()):
+        if join["a"] == person_id:
+            sayings.append(await _say(conn, person_id, join["b"], False))
+    changed = await _regroup(conn, people, sayings)
+    for fact, home, was in groups.facts_home(sayings, people, changed):
+        await conn.execute("UPDATE person_fact SET person_id = $1 WHERE fact_id = $2 AND person_id = ANY($3::text[])", home, fact, was)
+
+
 @router.post("/api/people/{person_id}/same-as")
 async def same_as(request: Request, person_id: str, body: SameAsBody) -> dict[str, Any]:
     pool = ask_routes._pool(request)
@@ -304,21 +383,23 @@ async def same_as(request: Request, person_id: str, body: SameAsBody) -> dict[st
     try:
         async with pool.acquire() as conn:
             async with conn.transaction():
-                # Lock this row and anyone joined to it, so two joins at once cannot
-                # leave a two-step chain.
+                # One lock with orion-sql-writer, which joins and parts people by Orion's words, so two at once cannot leave a two-step chain.
+                await conn.execute(groups.LOCK_SQL)
                 me = await conn.fetchrow(
-                    "SELECT role FROM person WHERE person_id = $1 AND role <> 'self' FOR UPDATE", person_id)
+                    "SELECT role, merged_into FROM person WHERE person_id = $1 AND role <> 'self' FOR UPDATE", person_id)
                 if me is None:
                     raise HTTPException(status_code=404, detail="person_not_found")
-                await conn.execute("SELECT 1 FROM person WHERE merged_into = $1 FOR UPDATE", person_id)
+                people = await _people(conn)
+                sayings = [dict(r) for r in await conn.fetch(groups.SAYINGS_SQL)]
+                for a, b in groups.unsaid(people, groups.standing(sayings)):
+                    sayings.append(await _say(conn, a, b, True, groups.ON_RECORD))
                 if into is None:
-                    await conn.execute("UPDATE person SET merged_into = NULL, updated_at = now() WHERE person_id = $1",
-                                       person_id)
+                    await _undo_join(conn, people, sayings, person_id)
                 else:
                     if into == person_id:
                         raise HTTPException(status_code=422, detail="same_as_itself")
-                    # The interlocutor's own card is always the one kept.
-                    if me["role"] == "interlocutor":
+                    # The interlocutor's own card is always the one kept, also when it was joined to this one before that was a rule.
+                    if any(people.rows[i]["role"] == "interlocutor" for i in people.ids(person_id) | {person_id}):
                         raise HTTPException(status_code=422, detail="interlocutor_is_kept")
                     target = await conn.fetchrow(
                         "SELECT merged_into, status, role FROM person WHERE person_id = $1 AND role <> 'self' FOR UPDATE",
@@ -331,12 +412,18 @@ async def same_as(request: Request, person_id: str, body: SameAsBody) -> dict[st
                         raise HTTPException(status_code=422, detail="into_is_merged")
                     if target["status"] != "active":
                         raise HTTPException(status_code=422, detail="into_is_not_a_person")
-                    # Anyone already merged into this person follows it, so a chain stays one step.
-                    await conn.execute(
-                        "UPDATE person SET merged_into = $2, updated_at = now() WHERE person_id = $1 OR merged_into = $1",
-                        person_id, into)
-                    moved = int((await conn.execute(
-                        "UPDATE person_fact SET person_id = $2 WHERE person_id = $1", person_id, into)).split()[-1])
+                    if me["merged_into"] is not None:
+                        raise HTTPException(status_code=422, detail="is_joined_already")
+                    apart = [dict(r) for r in await conn.fetch(_APART_SQL)]
+                    if (two := two_people(apart, people, people.ids(person_id), people.ids(into))) is not None:
+                        why = next(e for e in apart if e["event_id"] == two)
+                        raise HTTPException(status_code=409, detail={"code": "orion_said_two_people", "because": why["because"], "at": _iso(why["stored_at"])})
+                    # Anyone already joined to this person follows it, so a chain stays one step.
+                    facts = [r["fact_id"] for r in await conn.fetch(
+                        "UPDATE person_fact SET person_id = $2 WHERE person_id = $1 RETURNING fact_id", person_id, into)]
+                    moved = len(facts)
+                    sayings.append(await _say(conn, person_id, into, True, facts=tuple(facts)))
+                    await _regroup(conn, people, sayings, keep=into)
                     # Its open question closes; so does one about the kept person whose
                     # category the moved facts already answer.
                     closed = list(await conn.fetch(

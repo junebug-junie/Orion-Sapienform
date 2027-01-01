@@ -401,6 +401,17 @@ jobs:
             exit 1
           fi
       # Living memory: the real migration (twice), and a use reading checked against the stored list and reply.
+      - name: Run the people Orion opened Postgres test (must not skip)
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/orion_want_test
+        run: |
+          set -o pipefail
+          PYTHONPATH=.:services/orion-sql-writer python -m pytest -q -rs -p no:cacheprovider \
+            services/orion-sql-writer/tests/test_orion_someone_pg.py | tee orion_someone_pg.out
+          if grep -q "SKIPPED" orion_someone_pg.out; then
+            echo "the people Orion opened: Postgres test skipped -- ORION_TEST_PG_URI wiring is broken" >&2
+            exit 1
+          fi
       - name: Run living memory store Postgres test (must not skip)
         env:
           ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/orion_want_test

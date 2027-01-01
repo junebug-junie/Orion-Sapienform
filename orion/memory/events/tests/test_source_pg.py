@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from orion.memory.events.source import CONVERSATIONS_SQL, load_pool, people_from_rows, pool_from_rows
+from orion.memory.events.source import CONVERSATIONS_SQL, load_pool, names_from_rows, people_from_rows, pool_from_rows
 
 ADMIN_DSN = os.environ.get("ORION_MEMORY_EPISODE_TEST_DATABASE_URL")
 SQL_DIR = Path(__file__).resolve().parents[4] / "services" / "orion-sql-db"
@@ -51,6 +51,36 @@ def test_a_chat_brings_the_people_in_it():
     assert things["referent:place:pemberlow-quay"].name == "pemberlow quay"
     assert chat.details[0].things == ["referent:wen", "referent:place:pemberlow-quay", "referent:event:the-regatta"]
     assert chat.details[0].ref == "memory_episode:m1"
+
+
+def met(pid, name, **kw):
+    return {"person_id": pid, "display_name": name, "role": "other", "merged_into": None, "pronouns": None, "told": True, **kw}
+
+
+def linked(rows, *, key=None, prompt="Nothing.", reply="Good."):
+    """(what a memory with that key is linked to, everybody the chat brings)."""
+    details = [{"memory_id": "m1", "statement": "A fact.", "voice": "juniper_said", "keys": [key] if key else []}]
+    pool = pool_from_rows([row(details, prompt, reply)], people_from_rows(rows), names_from_rows(rows))
+    return pool.conversations[0].details[0].things, {t.ref for t in pool.things["e1"]} - {"referent:juniper", "referent:orion"}
+
+
+def test_nobody_takes_a_persons_memories_by_choosing_their_name():
+    """Review 2 of PR #6116, 3."""
+    for rows in ([*PEOPLE, met("a", "Tamsin")], [met("a", "Tamsin"), *PEOPLE], [*PEOPLE, met("a", "Tamsin", merged_into="b"), met("b", "Bee")]):
+        assert linked(rows, key="person:tamsin", prompt="Tamsin came.") == (["referent:tam"], {"referent:tam"})
+    assert linked([*PEOPLE, met("a", "Juniper")], prompt="Juniper came.")[1] == set()
+    two = [*PEOPLE, met("a", "Fenwick"), met("b", "Fenwick")]
+    assert linked(two, key="person:fenwick", prompt="Fenwick came.") == (["referent:person:fenwick"], {"referent:person:fenwick"})    # the words, and nobody
+    both = [*PEOPLE, {**PEOPLE[-1], "person_id": "tam2"}]
+    assert linked(both, prompt="Tamsin came.")[1] == set()
+    assert linked([*PEOPLE, met("a", "Fenwick")], key="person:fenwick")[0] == ["referent:a"]
+
+
+def test_a_told_name_that_is_an_ordinary_word_is_not_found_in_ordinary_text():
+    """Review 2 of PR #6116, 4."""
+    rows = [*PEOPLE, met("a", "Hazel"), met("b", "Heath Marsh")]
+    assert linked(rows, prompt="Her hazel eyes, and the heath by the marsh. The Heath.")[1] == set()
+    assert linked(rows, prompt="I heard from Hazel.", reply="And from Heath Marsh.")[1] == {"referent:a", "referent:b"}
 
 
 def test_the_people_page_must_name_juniper():

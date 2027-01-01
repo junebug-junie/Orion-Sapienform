@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import subprocess
@@ -389,30 +390,23 @@ def test_format_brief_names_snapshot_built_at_and_a_missing_row():
     assert "session: missing" not in text
 
 
-def test_cli_list_label_missing_snapshot_prints_tmux(capsys, tmp_path):
-    rc = brief.main([
-        "list-label", "--session", "sid-1", "--tmux", "cc-main-6882", "--cwd", "/work/sky",
-        "--state", "ended", "--snapshot", str(tmp_path / "missing.json"),
-        "--projects-root", str(tmp_path),
-    ])
-    assert rc == 0
-    out = capsys.readouterr().out
-    assert out.strip() == "ended  cc-main-6882  (cc-main-6882 · sky)"
+def _choices(tmp_path, monkeypatch, capsys, snap, *rows):
+    monkeypatch.setattr(sys, "stdin", io.StringIO("".join(r + "\n" for r in rows)))
+    assert brief.main(["choices", "--snapshot", str(snap), "--projects-root", str(tmp_path)]) == 0
+    return capsys.readouterr().out.splitlines()
 
 
-def test_cli_list_label_uses_rename_and_indents_second_line(capsys, tmp_path):
+def test_cli_choices_missing_snapshot_prints_the_name(capsys, monkeypatch, tmp_path):
+    out = _choices(tmp_path, monkeypatch, capsys, tmp_path / "no.json", "cc-main-6882\tended\t/work/sky\tsid-1")
+    assert out == ["1", "cc-main-6882\tended\t/work/sky\tsid-1\tended  cc-main-6882  (cc-main-6882 · sky)\t"]
+
+
+def test_cli_choices_uses_the_rename_and_a_second_line(capsys, monkeypatch, tmp_path):
     _title(tmp_path / "-work-sky", "sid-1", "Sky map")
     snap = tmp_path / "snapshot.json"
     snap.write_text(json.dumps(_snapshot([_session()], _bodies())), encoding="utf-8")
-    rc = brief.main([
-        "list-label", "--session", "sid-1", "--tmux", "cc-main-6882", "--cwd", "/work/sky",
-        "--state", "ended", "--snapshot", str(snap), "--projects-root", str(tmp_path),
-    ])
-    assert rc == 0
-    assert capsys.readouterr().out == (
-        "ended  Sky map  (cc-main-6882 · sky)\n"
-        "  ship the tests  open PRs: 1\n"
-    )
+    out = _choices(tmp_path, monkeypatch, capsys, snap, "cc-main-6882\tbrief\t/work/sky\tsid-1")
+    assert out[1].split("\t")[4:] == ["ended, brief on screen  Sky map  (cc-main-6882 · sky)", "ship the tests  open PRs: 1"]
 
 
 def test_cli_write_brief_without_session_id_still_writes(tmp_path):
@@ -524,20 +518,6 @@ def test_cli_write_brief_open_pr_uses_injected_hub(tmp_path, monkeypatch):
     assert rc == 0
     text = (ended / "cc-x.brief.txt").read_text(encoding="utf-8")
     assert "Orion reviews: 1/3" in text
-
-
-def test_module_entrypoint_list_label_does_not_crash(tmp_path):
-    env = os.environ.copy()
-    env["PYTHONPATH"] = str(REPO) + os.pathsep + env.get("PYTHONPATH", "")
-    proc = subprocess.run(
-        [sys.executable, "-m", "orion.dev_universe.session_brief", "list-label",
-         "--session", "nope", "--tmux", "cc-main-1", "--state", "waiting",
-         "--cwd", "/work/sky", "--snapshot", str(tmp_path / "no.json"),
-         "--projects-root", str(tmp_path)],
-        cwd=REPO, env=env, capture_output=True, text=True, timeout=30, check=False,
-    )
-    assert proc.returncode == 0
-    assert proc.stdout.strip() == "waiting  cc-main-1  (cc-main-1 · sky)"
 
 
 def test_caps_match_the_plan():

@@ -27,6 +27,7 @@ import argparse
 import json
 import os
 import sys
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -96,8 +97,12 @@ def send_time_report(sent: list[tuple[datetime, datetime, datetime]], origins: l
     settled = [r for r in live_rows if r.get("happened") is not None and r["origin"] in happened]
     by_true = [{**r, "happened": happened[r["origin"]]} for r in settled]
     hub, hub_since, outreach = inputs[2], inputs[3], inputs[4]
-    # The Hub bar on send times (Orion's review of PR #6128): every arm on the hours the service stored p_no_hub for.
+    # The Hub bar on send times (Orion's review of PR #6128): every arm on the hours the service stored p_no_hub for,
+    # full local days only, as hub_vs_no_hub counts them: a one-hour stub would weigh as a day in service_vs_base.
+    day = lambda r: r["origin"].astimezone(R.LOCAL_TZ).date()  # noqa: E731
     paired = [r for r in settled if r.get("p_no_hub") is not None]
+    per_day = Counter(day(r) for r in paired)
+    paired = [r for r in paired if per_day[day(r)] >= R.FULL_DAY_HOURS]
     bar = {r["origin"] for r in paired}
     on_bar = lambda rows: [r for r in rows if r["origin"] in bar]  # noqa: E731
     stored_on_true = [{**r, "happened": happened[r["origin"]]} for r in stored_rows]

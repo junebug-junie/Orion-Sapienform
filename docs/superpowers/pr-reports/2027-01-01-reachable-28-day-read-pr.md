@@ -29,7 +29,7 @@ Most of those days were graded on late message times. The spec now also grades t
 
 - It does not change the forecast, the Hub inputs, or outreach timing.
 - It does not close issue #4124 until this pull request merges and the spec on main holds the read.
-- It does not claim cold-hour skill on send times. That P is 0.46 over the service's 1,175 hours, and 0.38 in the 28-day hours.
+- It does not claim cold-hour skill on send times. That P is 0.46 over the service's 1,175 hours, and 0.38 in the 28-day hours. Nearly all of that drop is one hour (2026-12-14 14:00Z), which the forecast gave 0.002 and in which she did write.
 - It does not refit both Hub arms on send times. The replay can now print that grade, but nobody has run it.
 
 ## Summary
@@ -131,6 +131,12 @@ GET :8132/reachable
 - Finding: the replay's query found no first step for any chat turn since 2026-12-24 09:00Z, because replies now run under their own id.
   - Fix: join on `coalesce(reply_turn_id, correlation_id)`.
   - Evidence: turns with a first step went from 464 to 518 of 531. No service grade changed.
+- Finding (code review): the spec said nine hidden messages lowered cold P to 0.46. One of them does nearly all of it.
+  - Fix: the spec names the hour and gives the grades without it. The grades themselves stay.
+  - Evidence: without 2026-12-14 14:00Z, cold P is 0.993 (1,175-hour window) and 0.990 (28-day window).
+- Finding (code review): part of the new `hub_bar` output counted a one-hour partial day as a full day.
+  - Fix: `hub_bar` uses full local days only, and its test now has a partial day.
+  - Evidence: `pytest -k send_time`, 4 passed. No number in the spec came from the wrong figure.
 
 ## Restart required
 

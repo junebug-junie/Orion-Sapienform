@@ -846,15 +846,15 @@ def test_send_time_replay_grades_the_hub_bar_on_the_hours_that_stored_it(monkeyp
     # Orion's review of PR #6128: the Hub bar was only ever graded on stored times, and the 60-day grade beside it
     # covers other hours. Every arm of hub_bar must cover exactly the hours that stored p_no_hub.
     from evals.run_reachable_replay_eval import send_time_report, send_times
-    monkeypatch.setattr(R, "FULL_DAY_HOURS", 1)
+    monkeypatch.setattr(R, "FULL_DAY_HOURS", 2)
     o = datetime(2026, 11, 10, 9, 0, tzinfo=timezone.utc)
     late = o + timedelta(minutes=20)                               # sent 08:50, stored 09:20
     sent = send_times([(late, "c")], {"c": (late, o - timedelta(minutes=10))})
-    hours = [o - 2 * R.WINDOW, o - R.WINDOW, o]
+    hours = [o - 3 * R.WINDOW, o - 2 * R.WINDOW, o - R.WINDOW, o]      # 06:00Z is the day before in Denver: a stub
     stored = [{**R.forecast([late], h, outreach=()), "happened": R.outcome([late], h)[0]} for h in hours]
-    live = [{**r, "settled_at": o, "p_no_hub": None if r["origin"] == hours[0] else 0.5} for r in stored]
+    live = [{**r, "settled_at": o, "p_no_hub": None if r["origin"] == hours[1] else 0.5} for r in stored]
     bar = send_time_report(sent, hours, stored, ((), None, (), None, ()), live)["hub_bar"]
-    assert (bar["flips"]["n"], bar["flips"]["first_origin"]) == (2, hours[1])        # 07:00 stored no p_no_hub
+    assert (bar["flips"]["n"], bar["flips"]["first_origin"]) == (2, hours[2])        # 07:00 stored no p_no_hub
     arms = ("service_as_settled", "service_on_true_outcomes", "replay_stored_times",
             "replay_stored_times_on_true_outcomes", "replay_send_times")
     assert [bar[a]["all"]["n_hours"] for a in arms] == [2] * 5

@@ -369,13 +369,18 @@ Live grade from `GET :8132/reachable`, read 2026-12-01 10:53Z: 482 settled hours
   | outcomes by send time | n 1,175, 228 with a message, P >0.999 | n 743, 71 with a message, P 0.46 |
 
   Why 0.994 became 0.46: 39 outcomes flipped, 19 from message to silent and 20 from silent to message. In
-  cold hours none went to silent and 9 went to message. The late save had hidden 9 messages that broke a
-  quiet stretch, and the forecast had given most of those hours a low chance. In the 672 bar hours 26
+  cold hours none went to silent and 9 went to message, and one of those 9 makes nearly the whole drop:
+  origin 2026-12-14 14:00Z. The forecast gave it 0.002, against a base rate of 0.096. She sent a message at
+  14:34Z, stored at 15:08Z. Without that hour, cold reads P 0.993 (n 742) here and 0.990 (n 397) in the
+  28-day window, and the Hub bar reads 0.60 on all hours and 0.62 cold. Without any one of the other 8, P
+  here stays between 0.45 and 0.47. The hour is real and the miss counts, so the grades stay 0.46 and 0.38;
+  the figures without it only show what they rest on. In the 672 bar hours 26
   flipped (12 and 14; cold 0 and 6), all before the fix. Of the 531 messages the replay reads, 68 were
   stored in a later hour than they were sent, 76 were not saved yet at the next forecast, and none was saved
   after its hour settled. Message hours with no Hub attention fall from 5 of 20 to 1 of 20.
 
-  Skill over all hours holds. Skill in cold hours is not shown on send times, in either window.
+  Skill over all hours holds. Skill in cold hours is not shown on send times, in either window. That rests
+  on one near-zero forecast for an hour when she did write, not on a broad loss of skill.
 
   Not run: the Hub bar with both arms *refitted* on send times. The replay now prints it
   (`hub_bar.replay_send_times`). It needs `juniper_affective_state_log` and three more columns of

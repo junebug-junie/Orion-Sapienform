@@ -219,12 +219,15 @@ Live grade from `GET :8132/reachable`, read 2026-12-01 10:53Z: 482 settled hours
   Against the state-only model: gap -0.057, SE 0.025, P 0.98. The rules add something beyond "how long
   since her last message".
 - **Cold hours** (no message in the prior 3 h; 327 hours, 26 with a message). Log loss 0.260 vs 0.288.
-  Gap -0.039, SE 0.027, P(better) 0.92. Against state: P 0.95. This is the first live cold-hour skill.
+  Gap -0.039, SE 0.027, P(better) 0.92. Against state: P 0.95. This is the first live cold-hour skill
+  on stored message times, from `GET :8132/reachable` that morning. It is a forecast-against-base-rate
+  read, labeled stored-time and descriptive. The line stays as that stored-time read of that date.
   It is small: about 0.04 nats per day.
 - **Calibration.** The top bin is right (said 0.56, saw 0.55, n 56). The middle is timid: said 0.035,
   saw 0.114 (n 79); said 0.085, saw 0.123 (n 155); said 0.31, saw 0.54 (n 39). The bottom bin said
-  0.004 and saw 0.013 (2 of 153). The model under-states her chance of messaging in the middle of its
-  range. Not refit on the replay; the decision waits for more live rows (see "Next").
+  0.004 and saw 0.013 (2 of 153). The model under-states her chance of messaging in the bottom bin
+  and in the middle of its range. Not refit on the replay; the decision waits for more live rows
+  (see "Next").
 
 ## The live Hub arm (#3945, 2026-12-01)
 
@@ -355,7 +358,8 @@ Live grade from `GET :8132/reachable`, read 2026-12-01 10:53Z: 482 settled hours
   | Forecast against base rate, cold: send times | the same 398 | 44 | +0.022 | 0.073 | 0.38 |
 
   "Cold" in this table means no message *sent* in the 3 h before, so it is 398 hours and not the 402 in the
-  first table. On send times the Hub bar is still above 0.5 and still does not show that the Hub inputs help.
+  first table. Cold rows are descriptive: no verdict, positive or negative, is taken from them. On send
+  times the Hub bar (`all`) is still above 0.5 and still does not show that the Hub inputs help.
 
   The longer window, origins 2026-11-11 05:00Z to 2026-12-30 06:00Z. This is every row the service had
   settled, 1,175 hours, not the 672-hour read and not the 2026-12-01 read. It comes from
@@ -379,12 +383,36 @@ Live grade from `GET :8132/reachable`, read 2026-12-01 10:53Z: 482 settled hours
   stored in a later hour than they were sent, 76 were not saved yet at the next forecast, and none was saved
   after its hour settled. Message hours with no Hub attention fall from 5 of 20 to 1 of 20.
 
-  Skill over all hours holds. Skill in cold hours is not shown on send times, in either window. That rests
-  on one near-zero forecast for an hour when she did write, not on a broad loss of skill.
+  Forecast against the base rate, all hours, still holds on send times (P >0.999). Cold hours are
+  descriptive: no verdict, positive or negative, is taken from them. On send times the cold
+  forecast-against-base-rate read has no power in either direction this window: P 0.38 in the 28-day
+  hours (SE 0.073) and P 0.46 in the longer window. One hour, 2026-12-14 14:00Z, moves those numbers.
+  The Hub cold rows above are the same kind of descriptive read (P 0.40 on send times).
 
-  Not run: the Hub bar with both arms *refitted* on send times. The replay now prints it
-  (`hub_bar.replay_send_times`). It needs `juniper_affective_state_log` and three more columns of
-  `chat_message`, which orion_readonly cannot read.
+  That hour is a miss at the bottom of the forecast's range. The stored row: p 0.00195, p_no_hub
+  0.00321, p_baseline 0.09634, happened false (stored times; she sent at 14:34Z). The 2026-12-01
+  calibration already showed the bottom bin under-stating her chance of messaging (said 0.004, saw
+  0.013, 2 of 153). Live on 2027-01-01 `GET :8132/reachable` still under-states that bin (mean p
+  0.0045, observed 0.021, n 327). This is under-statement of a near-zero forecast: the model said
+  0.002, and she wrote. One hour does not prove that near-zero forecasts are the only weak point.
+
+  `GET :8132/reachable` is a rolling grade on stored `happened` rows. Those rows stay on stored
+  times. Read 2027-01-01: `hub_vs_no_hub` 29 full days, 696 hours, all gap -0.0068, SE 0.0115,
+  P 0.722; cold (descriptive) P 0.815. The frozen 28-day read stays P 0.67 on stored times and
+  0.57 on send times. This pull request leaves the endpoint as it is.
+
+  The Hub bar with both arms *refitted* on send times was run on 2027-01-01 from this branch, with
+  the prediction role: `run_reachable_replay_eval.py --days 60 --until 2026-12-30T07:00:00+00:00
+  --send-times`. On the same 672 hours: all gap -0.006, SE 0.010, P 0.73. Cold (descriptive)
+  P 0.48. The gap is still smaller than its SE, so this arm still does not show that the Hub
+  inputs help. The pre-registered bar stays the stored-time service grade (P 0.67).
+  orion_readonly cannot rerun the refit. `juniper_affective_state_log` is closed. `chat_message`
+  is granted only timestamp and role
+  (`scripts/sql/2026-12-06_grant_orion_readonly_causal_geometry.sql`: a full-table SELECT would
+  expose Juniper's chat). Live check 2027-01-01: `session_id`, `correlation_id` and `metadata` are
+  all false. The message filter needs `session_id` and `correlation_id`. Outreach times need
+  `metadata`. This pull request leaves those columns closed.
+  Opening them is Juniper's call. Issue #4124 closes when this spec on main holds the 28-day read.
 
 ## Files
 
@@ -410,7 +438,8 @@ No consumer, no bus event, no outreach change, no household-arrival or turn-lane
 ## Acceptance checks
 
 - Live: one row per hour in `prediction_reachable_forecast`, settled ~70 min after its origin.
-- `GET :8132/reachable` returns the current p and the grade (gap, SE, prob_better; no pass/fail bar).
+- `GET :8132/reachable` returns the current p and the rolling grade on stored `happened` rows
+  (gap, SE, prob_better; no pass/fail bar). The frozen 28-day read lives in this spec.
 - Re-read the grade at 20 live days (~2026-12-01): cold `prob_better`, calibration. Done 12-01, above.
 - After #3945 deploys: every new row has `p_no_hub`; `/reachable` grade shows `hub_vs_no_hub`.
   Read it at 14 and 28 live days; record the 28-day read here. Done 2027-01-01, above.

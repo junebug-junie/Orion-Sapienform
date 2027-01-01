@@ -23,14 +23,14 @@ The reachable forecast is family B, item 1, of the prediction-error suite (`docs
 
 The forecast spec now holds the 28-day Hub read, dated 2027-01-01. On all hours, P(Hub better) is 0.67, so the bar is not failed. The gap is smaller than its SE, so the read does not show that the Hub inputs help. A reader of the spec can see that without rerunning the grade.
 
-Most of those days were graded on late message times. The spec now also grades the same forecasts on the times she really sent: P is 0.57, so the verdict is the same. The replay prints this grade from now on.
+Most of those days were graded on late message times. The spec now also grades the same forecasts on the times she really sent: P is 0.57, so the verdict is the same. The replay prints this grade from now on. A coding-session refit of both Hub arms on send times reads P 0.73, still with the gap inside its SE. Cold hours take no verdict.
 
 ## What this does not do
 
 - It does not change the forecast, the Hub inputs, or outreach timing.
 - It does not close issue #4124 until this pull request merges and the spec on main holds the read.
-- It does not claim cold-hour skill on send times. That P is 0.46 over the service's 1,175 hours, and 0.38 in the 28-day hours. Nearly all of that drop is one hour (2026-12-14 14:00Z), which the forecast gave 0.002 and in which she did write.
-- It does not refit both Hub arms on send times. The replay can now print that grade, but nobody has run it.
+- It takes no verdict from cold hours. On send times the cold forecast-against-base-rate read has no power in either direction this window: P 0.46 over the service's 1,175 hours, and 0.38 in the 28-day hours. Nearly all of that drop is one hour (2026-12-14 14:00Z), which the forecast gave 0.002 and in which she did write.
+- It does not open `chat_message` past timestamp and role, and it does not open `juniper_affective_state_log`. Orion still cannot rerun the send-time refit. Opening those columns is Juniper's call.
 
 ## Summary
 
@@ -80,7 +80,7 @@ The spec, and the replay script `run_reachable_replay_eval.py` with its tests. T
 ```text
 git diff --check
 pytest -q services/orion-prediction/tests/test_reachable.py
-# 54 passed
+# 54 passed (round-2 docs change; tests rerun 2027-01-01)
 ```
 
 ## Evals run
@@ -102,7 +102,11 @@ POSTGRES_URI=<prediction DSN rewritten to 127.0.0.1:55432> \
 # keep-up run, 2027-01-01, rows read through scripts/orion_sql_read.py (orion_readonly), graded with the eval's own functions
 # reproduces all six service grades above to the last digit
 # Hub bar, 672 h, stored forecasts on send-time outcomes: gap -0.002, SE 0.010, P 0.57
-# UNVERIFIED: the full replay with both arms refitted on send times (hub_bar.replay_*); orion_readonly cannot read its inputs
+
+# round-2 run, 2027-01-01, prediction role
+# send-times regenerated with scripts/orion_sql_read.py into /tmp/reachable-28-r2/send-times.json
+# service grades unchanged: stored P 0.67, send times P 0.57
+# hub_bar.replay_send_times, 672 h: gap -0.006, SE 0.010, P 0.73; cold descriptive P 0.48
 ```
 
 ## Docker/build/smoke checks
@@ -137,6 +141,18 @@ GET :8132/reachable
 - Finding (code review): part of the new `hub_bar` output counted a one-hour partial day as a full day.
   - Fix: `hub_bar` uses full local days only, and its test now has a partial day.
   - Evidence: `pytest -k send_time`, 4 passed. No number in the spec came from the wrong figure.
+- Finding (Orion review 2/3): "Skill in cold hours is not shown on send times" took a negative verdict from a descriptive subset.
+  - Fix: the spec says cold is descriptive, and that the send-time cold read has no power in either direction this window. The 2026-12-01 line stays labeled stored-time and descriptive.
+  - Evidence: spec lines around the send-time table and the 12-01 cold read.
+- Finding (Orion review 2/3): the pivotal hour was called over-confidence. The 12-01 bottom bin under-states (said 0.004, saw 0.013).
+  - Fix: the spec links the hour to that under-statement. The 12-01 calibration line now names the bottom bin as well as the middle.
+  - Evidence: live `GET :8132/reachable` bottom bin mean p 0.0045, observed 0.021, n 327.
+- Finding (Orion review 2/3): the rolling endpoint grade can be read as the frozen verdict.
+  - Fix: the spec labels `GET :8132/reachable` as rolling and stored-time. The endpoint is unchanged.
+  - Evidence: live read 29 days, 696 hours, P 0.722.
+- Finding (Orion review 2/3): the send-time refit had not been run, and a grant was asked for.
+  - Fix: the refit was run with the prediction role and recorded (P 0.73). No grant ships: `chat_message` stays timestamp and role.
+  - Evidence: `hub_bar.replay_send_times` all gap -0.006, SE 0.010, P 0.73.
 
 ## Restart required
 
@@ -151,8 +167,8 @@ No restart required.
 - Mitigation: the spec says both. Outreach timing still reads `p_no_outreach`, and still needs its own bar before it cites a number.
 
 - Severity: low
-- Concern: the Hub bar with both arms refitted on send times is UNVERIFIED.
-- Mitigation: the spec says it was not run, and names what it needs.
+- Concern: Orion cannot rerun the send-time refit. `chat_message` stays timestamp and role, and `juniper_affective_state_log` stays closed.
+- Mitigation: the spec records the coding-session number (P 0.73) and says opening those columns is Juniper's call.
 
 ## Issues opened and closed
 

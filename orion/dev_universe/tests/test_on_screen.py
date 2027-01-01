@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import subprocess
 from pathlib import Path
 
 from orion.dev_universe import on_screen
@@ -104,6 +105,61 @@ def test_restore_list_uses_last_typed_not_window_activity(tmp_path):
     text = on_screen.render(report, now=NOW)
     assert "just now" in text and "cc-new" in text
     assert "Last typed" in text
+
+
+def test_restore_list_says_unread_when_the_ledger_cannot_be_read(tmp_path):
+    run, socks = _world(tmp_path, {"cc-a": (1, 1), "cc-b": (2, 1)})
+    on_screen.tick(tmp_path, run=run, socket_dir=socks, now=NOW)
+    missing = tmp_path / "no-history.jsonl"
+    report = on_screen.restore_rows(tmp_path, history=missing, run=run, socket_dir=socks,
+                                    sessions_dir=tmp_path / "sessions", args_of=lambda pid: (), now=NOW)
+    assert report["typed_ledger"] == "UNREAD"
+    text = on_screen.render(report, now=NOW)
+    assert "unread" in text
+    assert "could not be read" in text
+    for line in text.splitlines():
+        if line.strip().startswith(("1)", "2)")):
+            assert "unread" in line
+            assert "never typed" not in line
+
+
+def test_restore_list_says_unread_when_the_ledger_has_no_readable_line(tmp_path):
+    run, socks = _world(tmp_path, {"cc-a": (1, 1)})
+    on_screen.tick(tmp_path, run=run, socket_dir=socks, now=NOW)
+    hist = tmp_path / "h"
+    hist.write_text("not a prompt line\n")
+    report = on_screen.restore_rows(tmp_path, history=hist, run=run, socket_dir=socks,
+                                    sessions_dir=tmp_path / "sessions", args_of=lambda pid: (), now=NOW)
+    assert report["typed_ledger"] == "UNREAD"
+    text = on_screen.render(report, now=NOW)
+    assert "unread" in text
+    for line in text.splitlines():
+        if line.strip().startswith("1)"):
+            assert "unread" in line
+            assert "never typed" not in line
+
+
+def test_a_timed_out_saved_server_is_not_listed_as_gone(tmp_path):
+    run, socks = _world(tmp_path, {"cc-a": (1, 1), "cc-b": (2, 1)})
+    on_screen.tick(tmp_path, run=run, socket_dir=socks, now=NOW)
+    hist = tmp_path / "h"
+    hist.write_text(json.dumps({"display": "hello", "timestamp": (NOW - 30) * 1000, "sessionId": "sid-cc-a"}) + "\n")
+
+    def run_timeout(cmd):
+        if cmd[0] != "claude" and cmd[2] == "cc-b" and cmd[3] == "list-panes":
+            raise subprocess.TimeoutExpired(cmd, 1)
+        return run(cmd)
+
+    report = on_screen.restore_rows(tmp_path, history=hist, run=run_timeout, socket_dir=socks,
+                                    sessions_dir=tmp_path / "sessions", args_of=lambda pid: (), now=NOW)
+    by = {r["tmux"]: r for r in report["sessions"]}
+    assert by["cc-b"]["alive"] is True
+    assert by["cc-b"]["failed"]
+    text = on_screen.render(report, now=NOW)
+    assert "did not answer" in text
+    line = next(ln for ln in text.splitlines() if "cc-b" in ln and ")" in ln.split("cc-b")[0])
+    assert "gone" not in line
+    assert "not answering" in line
 
 
 def test_restore_all_opens_one_laptop_window_per_living_session(tmp_path):

@@ -25,7 +25,7 @@ It must run on the host. It reads `~/.claude/projects/*Orion-Sapienform*/*.jsonl
 
 ## Sessions table
 
-`/sessions` lists the newest 100 sessions (filter by words, by Claude or Cursor, by running, by the saved on-screen set, or by ended; up to 1000). Each row has the title, source, state, last typed (the last prompt she submitted, relative and in Mountain time), start time, worktree and branch, model, prompt count, PRs (with state) and issues, Claude Code's cost estimate (not a bill, never summed), and the last prompt. Last typed is not last active: a session file can keep changing while she has not typed. A session with no typed prompt sorts on last activity. If the prompt ledger cannot be read, the table says unread, not never typed. If no on-screen set is saved, the was-on-screen filter says so. The data is `/sessions.json`, open like `/snapshot.json`.
+`/sessions` lists the newest 100 sessions (filter by words, by Claude or Cursor, by running, by saved names that still have a live tmux pane, or by ended; up to 1000). Each row has the title, source, state, last typed (the last prompt she submitted, relative and in Mountain time), start time, worktree and branch, model, prompt count, PRs (with state) and issues, Claude Code's cost estimate (not a bill, never summed), and the last prompt. Last typed is not last active: a session file can keep changing while she has not typed. A session with no typed prompt sorts on last activity. If the prompt ledger cannot be read, the table says unread, not never typed. If no on-screen set is saved, the on-screen filter says so. The data is `/sessions.json`, open like `/snapshot.json`.
 
 The last column gets you back in:
 
@@ -52,7 +52,7 @@ scripts/universe on-screen restore         # numbered list; pick one, and the li
 scripts/universe on-screen restore --all   # one carbon-x1 window per saved session still running
 ```
 
-The sessions table filter **was on screen** shows the same saved set.
+If the prompt ledger cannot be read, the restore list says unread, not never typed. A tmux server that does not answer is named on that list. The sessions table filter **on screen, still running** shows saved names that still have a live tmux pane. A saved name whose session has ended stays on the restore list as gone, and is absent from that filter. A name leaves the save when its window is closed while another window stays open, or when its tmux server is gone. A server that times out is treated as still there, so a slow scan does not drop it. Closing every window keeps the last set.
 
 ## Which terminals Juniper last typed in
 

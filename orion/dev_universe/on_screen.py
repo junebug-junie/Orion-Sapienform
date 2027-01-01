@@ -150,6 +150,7 @@ def restore_rows(state: Path, *, history: Path | None = None, run: live_mod.Runn
     by_pid = {s["pid"]: s for s in live.get("sessions") or [] if s.get("pid") is not None}
     touches: dict[str, dict[str, Any]] = {}
     ledger: dict[str, Any] = {}
+    typed_ledger = "ok"
     try:
         prompts, ledger = touched_mod.read_ledger(history, now)
         known = list(dict.fromkeys([*(p[0] for p in prompts), *(s["session_id"] for s in live.get("sessions") or [])]))
@@ -165,6 +166,8 @@ def restore_rows(state: Path, *, history: Path | None = None, run: live_mod.Runn
     except (OSError, ValueError):
         ids_of = {}
         known = []
+        typed_ledger = "UNREAD"
+        ledger = {}
     rows = []
     for name in names:
         hit = by_tmux.get(name)
@@ -173,25 +176,31 @@ def restore_rows(state: Path, *, history: Path | None = None, run: live_mod.Runn
         ids = ids_of.get(pid, ([], False))[0] if pid is not None else []
         sid = max((i for i in ids if i in touches), key=lambda i: touches[i]["at"], default=ids[0] if ids else None)
         touch = touches.get(sid or "") or {}
-        alive = pane is not None
+        silent = name in failed
+        alive = pane is not None or silent
         rows.append({
             "tmux": name,
             "alive": alive,
             "attached": int((pane or {}).get("attached") or 0),
             "title": (agent or {}).get("name"),
             "session_id": sid or (agent or {}).get("session_id"),
-            "state": ((agent or {}).get("status") or "running") if alive and agent else
-                     ("waiting" if alive else "gone"),
+            "state": "not answering" if silent and pane is None else
+                     (((agent or {}).get("status") or "running") if alive and agent else
+                      ("waiting" if alive else "gone")),
             "last_typed_at": _iso(touch.get("at")),
             "last_typed_epoch": touch.get("at"),
             "last_text": touch.get("text"),
             "failed": failed.get(name),
         })
-    rows.sort(key=lambda r: r["last_typed_epoch"] or 0, reverse=True)
+    if typed_ledger == "UNREAD":
+        rows.sort(key=lambda r: r["tmux"])
+    else:
+        rows.sort(key=lambda r: r["last_typed_epoch"] or 0, reverse=True)
     return {
         "saved_at": saved.get("saved_at") if saved else None,
         "sessions": rows,
         "ledger": ledger,
+        "typed_ledger": typed_ledger,
         "live_error": live.get("error"),
         "not_answering": failed,
     }
@@ -204,13 +213,29 @@ def render(report: dict[str, Any], *, now: float | None = None) -> str:
         return ("No on-screen set is saved. While the windows are open, the map server writes one, "
                 "or run: scripts/universe on-screen save")
     saved = report.get("saved_at") or "unknown time"
+    unread = report.get("typed_ledger") == "UNREAD"
     lines = [f"{len(rows)} terminals were on screen (saved {saved}). Last typed is the last prompt you submitted:"]
+    if unread:
+        lines.append("The prompt ledger could not be read, so last typed is unread, not never typed.")
+    saved_names = {r.get("tmux") for r in rows}
+    silent = {name: why for name, why in (report.get("not_answering") or {}).items() if name in saved_names}
+    if silent:
+        names = ", ".join(sorted(silent))
+        lines.append(f"{len(silent)} tmux server{'s' if len(silent) != 1 else ''} did not answer: {names}.")
     for i, r in enumerate(rows, 1):
-        when = touched_mod.ago(r.get("last_typed_epoch"), now) if r.get("last_typed_epoch") else "never typed"
+        if unread:
+            when = "unread"
+        else:
+            when = touched_mod.ago(r.get("last_typed_epoch"), now) if r.get("last_typed_epoch") else "never typed"
         title = touched_mod._clip(r.get("title") or "", 40)
         said = f'  "{touched_mod._clip(r["last_text"], 50)}"' if r.get("last_text") else ""
-        state = "gone" if not r.get("alive") else ("open" if r.get("attached") else "waiting")
-        lines.append(f"  {i}) {when:>10}  {state:<7}  cc {r['tmux']}  {title}{said}".rstrip())
+        if r.get("state") == "not answering":
+            state = "not answering"
+        elif not r.get("alive"):
+            state = "gone"
+        else:
+            state = "open" if r.get("attached") else "waiting"
+        lines.append(f"  {i}) {when:>10}  {state:<13}  cc {r['tmux']}  {title}{said}".rstrip())
     lines.append("Open one: cc <name>. Open the list: scripts/universe on-screen restore. "
                  "Open every still-running one in a laptop window: scripts/universe on-screen restore --all")
     return "\n".join(lines)

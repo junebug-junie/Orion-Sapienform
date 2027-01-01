@@ -22,7 +22,7 @@ No ticket asked for this. Juniper asked for it directly. I searched the issues f
 
 - `scripts/universe on-screen` lists the terminals that had a window, newest last-typed first. `restore` opens one from that numbered list. `restore --all` opens one laptop window per saved session that is still running.
 - While at least one window is attached, the map server writes that set about every 15 seconds. An empty set freezes the last names, so a drop does not erase them. After some windows come back, closing one drops that name and keeps the ones that have not come back yet.
-- The sessions table and Hub Sessions tab show **Last typed**, and a filter **was on screen**.
+- The sessions table and Hub Sessions tab show **Last typed**, and a filter **on screen, still running**.
 - These commands run on athena. They do not touch Orion's runtime, memory or voice.
 
 None of this is live yet. The running map server still has no `last_typed_at`. Hub still refuses `live=on-screen`. The saved file on disk is from a manual save at 7:51 PM Mountain on 2026-12-31.
@@ -35,7 +35,8 @@ None of this is live yet. The running map server still has no `last_typed_at`. H
 - Closing every window on purpose leaves the last saved set. Restore can ignore that list.
 - An ended session on the table can still count a command-line launch prompt as last typed, because the process is gone and its start words cannot be read.
 - It does not restart the map server or Hub. It does not fix Hub's live 502 on the Sessions tab.
-- Orion reviewed this as review 1/3 and approved it, with the condition that a ledger that could not be read must never look like a session where nobody typed. That condition is now in the table.
+- Orion reviewed this as review 1/3 and approved it, with the condition that a ledger that could not be read must never look like a session where nobody typed. That condition is now in the table and on the restore list.
+- It does not raise `gather.py`'s `limit=1000` on `/sessions.json`. That cap is older than this change. Running rows that fall off the cut still never reach Orion's arcs page.
 
 ## Summary
 
@@ -47,6 +48,8 @@ None of this is live yet. The running map server still has no `last_typed_at`. H
 ## Outcome moved
 
 After a drop, recovering the windows that were open goes from hunting the full waiting list to one numbered list of that saved set. On athena at 10:19 PM Mountain on 2026-12-31, `scripts/universe on-screen` listed 13 saved terminals from the manual save. One of those, `cc-who-spoke-2192`, was already gone. Auto-save on the live map server is UNVERIFIED until that server is restarted.
+
+Hub Sessions is expected to stay 502 after that restart unless `tmux_resumed` or Hub's 8 second timeout gets its own fix. On 2027-01-01 at 6:41 AM Mountain, live `GET /sessions.json?limit=1` on the old map code timed out at 90 seconds, and Hub `/api/dev-universe/sessions?limit=1` returned 502 in 8.06 seconds. "Hub Sessions proven" means that Hub call returns 200 with a `sessions` list inside 8 seconds. That check is UNVERIFIED on this branch, because the running map still serves old code.
 
 ## Current architecture
 
@@ -122,10 +125,10 @@ No container is involved. Live map and Hub were only read:
 
 ```text
 curl http://100.92.216.81:8790/sessions.json?limit=1
-# 200 in 14.4 s; first row has no last_typed_at
+# 2027-01-01 13:41Z: timed out at 90 s; old map code, no last_typed_at
 
-curl http://127.0.0.1:8080/api/dev-universe/sessions?live=running&limit=1
-# 502 in 8.1 s: map server unreachable (Hub timeout is 8 s)
+curl http://127.0.0.1:8080/api/dev-universe/sessions?limit=1
+# 502 in 8.06 s: Hub timeout is 8 s
 
 curl http://127.0.0.1:8080/api/dev-universe/sessions?live=on-screen&limit=1
 # 422: live Hub still allows only running|ended
@@ -209,6 +212,19 @@ A later code review of those fixes found two leftover ledger bugs. Both are fixe
   - Fix: the cache key includes file size, and a failed read drops the cached ok.
   - Evidence: `test_a_cached_ok_does_not_hide_a_later_unreadable_ledger`
 
+Orion review 2/3 asked four questions. The public comment is https://github.com/junebug-junie/Orion-Sapienform/pull/6136#issuecomment-8282126610
+
+- Finding: the restore list still printed "never typed" when the prompt ledger could not be read.
+  - Fix: the restore report carries `typed_ledger: UNREAD`. The list says unread. A later code review found a timed-out saved server listed as gone; that row now says not answering and stays eligible for restore.
+  - Evidence: `test_restore_list_says_unread_when_the_ledger_cannot_be_read`, `test_restore_list_says_unread_when_the_ledger_has_no_readable_line`, `test_a_timed_out_saved_server_is_not_listed_as_gone`. Putting the unread render branch behind `if False` made the unread test fail.
+- Finding: the table filter "was on screen" dropped saved names whose sessions had ended, while the restore list still showed them as gone.
+  - Fix: the filter is labelled "on screen, still running". The README says gone names stay on the restore list.
+  - Evidence: `test_filters_by_words_source_and_running` now also checks that an ended saved name is absent from the filter.
+- Finding: live `/sessions.json` is far slower than Hub's 8 second timeout, and the 15 second on-screen save had not been timed beside that endpoint.
+  - Fix: the Restart and Outcome sections now say Hub Sessions is expected to stay 502 after deploy. A live tmux scan on this host took 1.19 s; `tick` took 1.21 s. That save is not free, and it shares the map executor. A live HTTP time of this branch with the save running is UNVERIFIED.
+- Finding: `gather.py` asks `/sessions.json` for `limit=1000`, so running rows past that cut never reach Orion's arcs page.
+  - Fix: none in this pull request. The 1000 cap is older than this change. Raising it is a separate map contract. The arcs page still does not print how many rows fell off.
+
 ## Restart required
 
 After merge, with Juniper's yes. The pull rebuilds Hub. The map server is a user unit and is restarted from the primary checkout:
@@ -217,15 +233,15 @@ After merge, with Juniper's yes. The pull rebuilds Hub. The map server is a user
 orion/dev_universe/systemd/install.sh
 ```
 
-That script restarts `orion-dev-universe` (the map, port 8790) and `orion-dev-universe-control` (the control plane, port 8791). The map is down for the restart. Hub Sessions stays 502 until the map answers inside Hub's 8 second timeout.
+That script restarts `orion-dev-universe` (the map, port 8790) and `orion-dev-universe-control` (the control plane, port 8791). The map is down for the restart. Hub Sessions is expected to stay 502 after that restart unless the map answers inside Hub's 8 second timeout. Live old-code reads on 2027-01-01 took longer than 8 seconds, and one timed out at 90 seconds.
 
 Do not run that restart, and do not pull the primary checkout, without her yes.
 
 ## Risks / concerns
 
 - Severity: medium
-- Concern: Hub Sessions already returns 502 live, because `/sessions.json` took 16.51 seconds on this pass and Hub waits 8. This pull request does not change that timeout. Last typed added 0.274 seconds in process.
-- Mitigation: the restore list is a local command and does not need Hub. After deploy, prove Hub separately.
+- Concern: Hub Sessions already returns 502 live. On 2027-01-01 at 6:41 AM Mountain, `/sessions.json?limit=1` timed out at 90 seconds and Hub returned 502 in 8.06 seconds. This pull request does not change that timeout. Last typed added 0.274 seconds in process. The watch-loop save takes about 1.2 seconds every 15 seconds on the same executor.
+- Mitigation: the restore list is a local command and does not need Hub. After deploy, Hub Sessions is proven only when `/api/dev-universe/sessions?limit=1` returns 200 inside 8 seconds.
 
 - Severity: medium
 - Concern: `restore --all` on the real laptop is UNVERIFIED. It opens windows.
@@ -242,6 +258,10 @@ Do not run that restart, and do not pull the primary checkout, without her yes.
 - Severity: low
 - Concern: auto-save, Last typed, and the Hub filter are not on the running system.
 - Mitigation: after her yes to the restart, check that `on-screen.json` is rewritten, Hub accepts `live=on-screen`, and the table shows Last typed.
+
+- Severity: low
+- Concern: `orion/dev_arcs/gather.py` still asks `/sessions.json` for 1000 rows. Running sessions past that cut never reach Orion's arcs page, and the page does not say how many fell off.
+- Mitigation: left for a separate change. This pull request does not raise `MAX_LIMIT`.
 
 ## PR link
 

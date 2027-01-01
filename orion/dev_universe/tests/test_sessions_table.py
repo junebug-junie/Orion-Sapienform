@@ -106,6 +106,8 @@ def test_filters_by_words_source_and_running():
     assert len(st.filter_rows(rs, live="ended")) == 2
     assert len(st.filter_rows(rs, limit=1)) == 1
     assert [r["id"] for r in st.filter_rows(rs, live="on-screen", on_screen_names={"cc-main-9f40"})] == [CUR]
+    ended = rows()
+    assert st.filter_rows(ended, live="on-screen", on_screen_names={"cc-main-9f40"}) == []
 
 
 def test_payload_shape_counts_and_never_a_cost_total():

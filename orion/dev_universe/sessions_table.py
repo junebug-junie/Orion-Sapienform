@@ -281,7 +281,7 @@ def filter_rows(rows: list[dict[str, Any]], *, q: str = "", source: str = "", li
                 on_screen_names: set[str] | None = None) -> list[dict[str, Any]]:
     """q: every word must appear in the title, prompts, workstream, branch, id or PR/issue
     numbers. source: claude or cursor. live: running (live or tmux), ended, or on-screen
-    (the saved set of terminals that had a window).
+    (saved names that still have a live tmux pane).
     headless: "" hides headless runs (the default), "show" includes them, "only" shows only them."""
     words = [w for w in (q or "").lower().split() if w]
     saved = on_screen_names or set()

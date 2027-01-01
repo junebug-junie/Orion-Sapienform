@@ -73,7 +73,7 @@ Host tooling in `orion/dev_universe`, the map server watch loop, the sessions ta
 - Added: host file `~/.orion/dev-universe/on-screen.json` (`saved_at`, `sessions`, `frozen`). `/sessions.json` rows gain `last_typed_at`. The payload gains `on_screen`. Query `live=on-screen`.
 - Removed: none
 - Renamed: the table column Last active becomes Last typed
-- Behavior changed: the table sorts by last typed, then last activity
+- Behavior changed: a typed session sorts by last typed; a session with no typed prompt sorts by last activity
 - Compatibility notes: old Hub still refuses `live=on-screen` until Hub is rebuilt. Old map server ignores the new filter and still has no last typed.
 
 ## Env/config changes

@@ -106,6 +106,8 @@ def test_sessions_json_and_page(tmp_path):
         page = await c.get("/sessions")
         assert "frame-ancestors 'none'" in page.headers["Content-Security-Policy"]
         assert "sessions.js" in await page.text()
+        js = await (await c.get("/static/sessions.js")).text()
+        assert "unread" in js and "No on-screen set is saved" in js
         assert (await c.get("/static/sessions-core.js")).status == 200
         assert (await c.get("/sessions/token")).status == 403  # not paired
         live = await (await c.get("/live.json")).json()

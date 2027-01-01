@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 
 from orion.dev_universe import live as live_mod
 from orion.dev_universe import sessions_table as st
@@ -168,6 +169,40 @@ def test_an_unreadable_prompt_ledger_is_unread_not_never_typed(tmp_path):
                              folder_exists=lambda p: True, history=good)
     assert ok["typed_ledger"] == "ok"
     assert next(r["last_typed_at"] for r in ok["sessions"] if r["id"] == SID).startswith("2023-11-14")
+
+
+def test_payload_ledger_flag_comes_from_the_same_read_as_the_rows(tmp_path, monkeypatch):
+    hist = tmp_path / "history.jsonl"
+    hist.write_text(json.dumps({"display": "typed this", "timestamp": 1_700_000_000_000, "sessionId": SID}) + "\n")
+    calls = {"n": 0}
+    real = st.claude_last_typed
+
+    def flaky(history, launched=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return {}, "UNREAD"
+        return real(history, launched)
+
+    monkeypatch.setattr(st, "claude_last_typed", flaky)
+    payload = st.sessions_payload(snapshot(), {"status": "ok", "sessions": []}, {},
+                                  folder_exists=lambda p: True, history=hist)
+    assert calls["n"] == 1
+    assert payload["typed_ledger"] == "UNREAD"
+    assert next(r["last_typed_at"] for r in payload["sessions"] if r["id"] == SID) is None
+
+
+def test_a_cached_ok_does_not_hide_a_later_unreadable_ledger(tmp_path):
+    hist = tmp_path / "history.jsonl"
+    hist.write_text(json.dumps({"display": "typed this", "timestamp": 1_700_000_000_000, "sessionId": SID}) + "\n")
+    first = st.sessions_payload(snapshot(), {"status": "ok", "sessions": []}, {},
+                                folder_exists=lambda p: True, history=hist)
+    assert first["typed_ledger"] == "ok"
+    stamp = hist.stat().st_mtime
+    hist.write_text("not a prompt line\n")
+    os.utime(hist, (stamp, stamp))
+    later = st.sessions_payload(snapshot(), {"status": "ok", "sessions": []}, {},
+                                folder_exists=lambda p: True, history=hist)
+    assert later["typed_ledger"] == "UNREAD"
 
 
 def test_no_on_screen_save_is_marked_missing(tmp_path):

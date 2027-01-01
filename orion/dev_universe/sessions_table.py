@@ -140,7 +140,7 @@ def _is_headless(s: dict[str, Any]) -> bool:
             or (s.get("title_source") or "").startswith("headless"))
 
 
-_TYPED_CACHE: dict[tuple, tuple[float, tuple[dict[str, float], str]]] = {}
+_TYPED_CACHE: dict[tuple, tuple[tuple[float, int], tuple[dict[str, float], str]]] = {}
 _CURSOR_TYPED_CACHE: dict[str, tuple[float, str | None]] = {}
 
 
@@ -159,7 +159,8 @@ def claude_last_typed(history: Path | None, launched: dict[str, tuple[str, ...]]
     if history is None:
         return {}, "UNREAD"
     try:
-        stamp = history.stat().st_mtime
+        info = history.stat()
+        stamp = (info.st_mtime, info.st_size)
     except OSError:
         return {}, "UNREAD"
     launched = launched or {}
@@ -171,6 +172,7 @@ def claude_last_typed(history: Path | None, launched: dict[str, tuple[str, ...]]
         rows, counts = touched_mod.read_ledger(history)
         typed = {sid: item["at"] for sid, item in touched_mod.last_touches(rows, launched, counts).items()}
     except (OSError, ValueError):
+        _TYPED_CACHE.pop(cache_key, None)
         return {}, "UNREAD"
     _TYPED_CACHE[cache_key] = (stamp, (typed, "ok"))
     return typed, "ok"
@@ -215,7 +217,7 @@ def cursor_last_typed(path: str | None) -> str | None:
 
 def build_rows(snapshot: dict[str, Any], live: dict[str, Any], resumed: dict[str, Any], *,
                folder_exists: Callable[[str], bool] = os.path.isdir, now: float | None = None,
-               history: Path | None = None) -> list[dict[str, Any]]:
+               history: Path | None = None, ledger_out: dict[str, str] | None = None) -> list[dict[str, Any]]:
     live_by_id = {s["session_id"]: s for s in (live or {}).get("sessions") or [] if s.get("session_id")}
     live_status = (live or {}).get("status") or "unknown"
     launched = {}
@@ -224,6 +226,8 @@ def build_rows(snapshot: dict[str, Any], live: dict[str, Any], resumed: dict[str
         if isinstance(sid, str) and isinstance(pid, int):
             launched[sid] = touched_mod.launch_args(pid)
     typed, ledger = claude_last_typed(history, launched)
+    if ledger_out is not None:
+        ledger_out["typed_ledger"] = ledger
     rows = []
     for s in snapshot.get("sessions") or []:
         source = s.get("source") or "claude"
@@ -309,13 +313,10 @@ def sessions_payload(snapshot: dict[str, Any], live: dict[str, Any], resumed: di
                      paired: bool = False, folder_exists: Callable[[str], bool] = os.path.isdir,
                      headless: str = "", linger: bool | None = None,
                      history: Path | None = None, state_dir: Path | None = None) -> dict[str, Any]:
-    rows = build_rows(snapshot, live, resumed, folder_exists=folder_exists, history=history)
-    launched = {}
-    for s in (live or {}).get("sessions") or []:
-        sid, pid = s.get("session_id"), s.get("pid")
-        if isinstance(sid, str) and isinstance(pid, int):
-            launched[sid] = touched_mod.launch_args(pid)
-    _, ledger = claude_last_typed(history, launched)
+    ledger_out: dict[str, str] = {}
+    rows = build_rows(snapshot, live, resumed, folder_exists=folder_exists, history=history,
+                      ledger_out=ledger_out)
+    ledger = ledger_out.get("typed_ledger") or "UNREAD"
     saved_data = on_screen.load(state_dir) if state_dir is not None else None
     saved = {s["tmux"] for s in saved_data["sessions"]} if saved_data else set()
     shown = filter_rows(rows, q=q, source=source, live=live_filter, limit=limit, headless=headless,

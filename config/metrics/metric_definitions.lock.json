@@ -2,10 +2,12 @@
   "_comment": "Definition lock for scripts/check_definition_drift.py. Generated, never hand-edited. Regenerate with --update; the resulting diff IS the definition-change alert. Unlike the *_baseline.json ratchets this tracks current truth in both directions -- a definition change is an event, not a defect.",
   "metric_count": 794,
   "_last_change": {
-    "change_count": 1,
-    "high_severity_count": 0,
+    "change_count": 3,
+    "high_severity_count": 3,
     "changes": [
-      "medium added metric://bus_channel/orion-durable-runs/orion:dig:someone"
+      "high   routing_changed metric://bus_channel/orion-agent-council/orion:exec:request:LLMGatewayService (all_producers: \u2026c', 'orion-dream', 'orion-durable-runs', 'orion-hub', 'orio\u2026\u2026 -> \u2026c', 'orion-durable-runs', 'orion-hub', 'orion-juniper-affec\u2026\u2026)",
+      "high   routing_changed metric://bus_channel/orion-cortex-orch/orion:cortex:result* (declared_consumers: \u2026ub', 'orion-vision-counc\u2026 -> \u2026ub', 'orion-memory-consolidation', 'orion-vision-counc\u2026)",
+      "high   routing_changed metric://bus_channel/orion-llm-gateway/orion:exec:result:LLMGatewayService:* (declared_consumers: \u2026c', 'orion-dream', 'orion-durable-runs', 'orion-hub', 'orio\u2026\u2026 -> \u2026c', 'orion-durable-runs', 'orion-hub', 'orion-re\u2026)"
     ]
   },
   "definitions": {
@@ -416,11 +418,9 @@
       "all_producers": [
         "orion-agent-council",
         "orion-cortex-exec",
-        "orion-dream",
         "orion-durable-runs",
         "orion-hub",
         "orion-juniper-affective-state",
-        "orion-memory-consolidation",
         "orion-mind",
         "orion-recall",
         "orion-vision-council"
@@ -1243,6 +1243,7 @@
         "orion-dream",
         "orion-durable-runs",
         "orion-hub",
+        "orion-memory-consolidation",
         "orion-vision-council"
       ],
       "notes": "kind=result stability=experimental",
@@ -3041,10 +3042,8 @@
       ],
       "declared_consumers": [
         "orion-cortex-exec",
-        "orion-dream",
         "orion-durable-runs",
         "orion-hub",
-        "orion-memory-consolidation",
         "orion-recall"
       ],
       "notes": "kind=result stability=experimental",

@@ -1253,7 +1253,7 @@ async def startup_event():
 
                 async def _door_judge(question: str, answer: str):
                     return await _door_judge_finding(
-                        bus, intake_channel=settings.CHANNEL_LLM_INTAKE,
+                        bus, intake_channel=settings.CORTEX_ORCH_REQUEST_CHANNEL,
                         gateway_service=settings.LLM_GATEWAY_SERVICE_NAME, source_ref=_door_source,
                         route=_door_route, question=question, answer=answer)
 

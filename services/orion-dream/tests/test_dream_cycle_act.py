@@ -249,7 +249,8 @@ def test_llm_complete_uses_the_cycle_correlation_with_a_unique_reply_channel():
         error = None
 
         class envelope:
-            payload = {"content": "hello"}
+            payload = {"ok": True, "final_text": "hello",
+                       "steps": [{"result": {"LLMGatewayService": {"content": "hello", "raw": {}}}}]}
 
     class _Codec:
         def decode(self, data):

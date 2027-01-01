@@ -228,13 +228,16 @@ class _RpcBus:
         self.sent.append((channel, env, reply_channel))
         if self.raises:
             raise self.raises
-        reply = BaseEnvelope(kind="llm.chat.result", source=SRC, correlation_id=env.correlation_id,
-                             payload={"content": self.content, "model_used": self.model, "raw": self.raw})
+        reply = BaseEnvelope(kind="cortex.orch.result", source=SRC, correlation_id=env.correlation_id,
+                             payload={"ok": True, "final_text": self.content,
+                                      "metadata": {"model": self.model},
+                                      "steps": [{"result": {"LLMGatewayService": {
+                                          "content": self.content, "raw": self.raw}}}]})
         return {"data": self.codec.encode(reply)}
 
 
 def _call(bus):
-    return asyncio.run(reg.judge_finding(bus, intake_channel="orion:exec:request:LLMGatewayService",
+    return asyncio.run(reg.judge_finding(bus, intake_channel="orion:cortex:request",
                                          gateway_service="LLMGatewayService", source_ref=SRC, route="agent",
                                          question="Am I alive?", answer="Care is what I keep choosing."))
 
@@ -245,10 +248,12 @@ def test_the_judge_runs_on_the_curiosity_route_with_the_pinned_prompt():
     assert (res.register, res.reason, res.error) == ("philosophical", "about care", None)
     channel, env, _ = bus.sent[0]
     payload = env.payload
-    assert channel == "orion:exec:request:LLMGatewayService" and payload["route"] == "agent"
+    assert channel == "orion:cortex:request" and payload["verb"] == "curiosity_finding_judge"
+    assert payload["options"]["llm_route"] == "agent"
     assert payload["options"]["temperature"] == 0 and payload["options"]["max_tokens"] == reg.JUDGE_MAX_TOKENS
     assert payload["options"]["chat_template_kwargs"] == {"enable_thinking": False}
-    assert payload["messages"][0]["role"] == "system" and "FINDING: Care is what I keep choosing." in payload["messages"][1]["content"]
+    messages = payload["context"]["messages"]
+    assert messages[0]["role"] == "system" and "FINDING: Care is what I keep choosing." in messages[1]["content"]
 
 
 @pytest.mark.parametrize("model", ["/models/gguf/Ternary-Bonsai-2-27B-PQ2_0.gguf", None, "qwen3-8b"])

@@ -1,0 +1,42 @@
+name: hub_concept_relation_classify
+label: Hub concept relation classify
+description: >
+  One JSON completion that labels a typed edge between two concept nodes.
+  The caller sends its own user message (options.caller_messages_verbatim).
+  No recall, no identity injection.
+
+category: ExecutiveControl
+priority: low
+
+interruptible: true
+can_interrupt_others: false
+
+requires_gpu: true
+requires_memory: false
+recall_enabled: false
+
+timeout_ms: 15000
+max_recursion_depth: 0
+
+services:
+  - LLMGatewayService
+
+prompt_template: hub_concept_relation_classify.j2
+
+plan:
+  - name: llm_hub_concept_relation_classify
+    description: Single JSON completion. Messages come from the caller.
+    order: 0
+    prompt_template: hub_concept_relation_classify.j2
+    services:
+      - LLMGatewayService
+    requires_gpu: true
+    requires_memory: false
+
+safety_rules: []
+
+physiology:
+  tier: 1
+  family: memory.consolidation
+  lanes: [fast]
+  deferrable_window_s: 3600

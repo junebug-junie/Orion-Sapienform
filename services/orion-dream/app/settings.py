@@ -120,6 +120,7 @@ class Settings(BaseSettings):
     # The run finishes partial (keeping every hop it made) once this passes.
     DREAM_CARRY_DEADLINE_SEC: float = Field(default=14400.0, gt=0.0)
     CHANNEL_CORTEX_REQUEST: str = Field(default="orion:cortex:request")
+    CHANNEL_CORTEX_RESULT_PREFIX: str = Field(default="orion:cortex:result")
     # sql-writer reads dream.result.v1 here into the dreams table.
     CHANNEL_DREAM_LOG: str = Field(default="orion:dream:log")
 

@@ -106,7 +106,11 @@ class ConceptBirthDryRunner:
                     str(dict(r).get("concept_id") or "")
                     for r in await (await conn.execute(ACTIVE_CONCEPT_IDS_SQL)).fetchall()
                 ]
-            except Exception as exc:  # noqa: BLE001 -- missing tables before migration: log and skip
+            except Exception as exc:
+                from psycopg.errors import InsufficientPrivilege, UndefinedColumn, UndefinedTable
+
+                if not isinstance(exc, (UndefinedTable, UndefinedColumn, InsufficientPrivilege)):
+                    raise
                 logger.warning("memory_page_birth_dry_run_unreadable err=%s", type(exc).__name__)
                 try:
                     await conn.rollback()

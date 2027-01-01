@@ -149,9 +149,6 @@ def evaluate_birth_candidates(
     scratch_set = {str(s).strip().lower() for s in scratch_slugs if str(s).strip()}
     existing_set = {str(c).strip().lower() for c in existing_concept_ids if str(c).strip()}
 
-    raw_ge_min = 0
-    after_min_memories = 0
-    after_denylist = 0
     out: list[BirthCandidate] = []
 
     for row in rows:
@@ -171,13 +168,6 @@ def evaluate_birth_candidates(
         meets_memories = meets_turns and memories >= min_memories
         eligible = meets_memories and not denied and not scratch_hit and not already_exists
 
-        if meets_turns:
-            raw_ge_min += 1
-        if meets_memories:
-            after_min_memories += 1
-        if eligible:
-            after_denylist += 1
-
         out.append(BirthCandidate(
             referent_key=key,
             slug=slug,
@@ -191,6 +181,33 @@ def evaluate_birth_candidates(
             eligible=eligible,
         ))
 
+    slug_counts: dict[str, int] = {}
+    for cand in out:
+        if cand.slug:
+            slug_counts[cand.slug] = slug_counts.get(cand.slug, 0) + 1
+    collided = {slug for slug, n in slug_counts.items() if n > 1}
+    if collided:
+        out = [
+            BirthCandidate(
+                referent_key=c.referent_key,
+                slug=c.slug,
+                concept_id=c.concept_id,
+                all_hub_turns=c.all_hub_turns,
+                juniper_spoke_turns=c.juniper_spoke_turns,
+                distinct_memories=c.distinct_memories,
+                denylist_hit=c.denylist_hit,
+                scratch_collision=c.scratch_collision,
+                existing_page=c.existing_page,
+                eligible=False if c.slug in collided else c.eligible,
+            )
+            for c in out
+        ]
+
+    raw_ge_min = sum(1 for c in out if c.juniper_spoke_turns >= min_turns)
+    after_min_memories = sum(
+        1 for c in out if c.juniper_spoke_turns >= min_turns and c.distinct_memories >= min_memories
+    )
+    after_denylist = sum(1 for c in out if c.eligible)
     out.sort(key=lambda c: (-int(c.eligible), -c.juniper_spoke_turns, -c.distinct_memories, c.referent_key))
     return BirthDryRunReport(
         run_date=run_date,
@@ -375,8 +392,14 @@ juniper_spoke AS (
 ),
 lived_ok AS (
     SELECT DISTINCT r.corr_id::text AS corr_id
-    FROM recall_telemetry r, window_start w
-    WHERE r.created_at >= w.since_ts AND r.lived_status = 'ok'
+    FROM recall_telemetry r
+    CROSS JOIN window_start w
+    CROSS JOIN LATERAL jsonb_array_elements_text(
+        CASE WHEN jsonb_typeof(r.selected_ids) = 'array' THEN r.selected_ids ELSE '[]'::jsonb END
+    ) AS elem
+    WHERE r.created_at >= w.since_ts
+      AND r.lived_status = 'ok'
+      AND elem LIKE 'episode_memory:%'
 )
 SELECT
     count(DISTINCT CASE WHEN st.corr_id IS NOT NULL THEN l.corr_id END)::int AS all_hub_total_turns,
@@ -426,19 +449,13 @@ ON CONFLICT (concept_id) DO UPDATE SET
     status_reason = EXCLUDED.status_reason
 """
 
-# Concept-page archive candidates: non-core page:concept:* with no Juniper-spoke dig.page open
+# Concept-page archive candidates: non-core page:concept:* with no Orion-turn dig.page open
 # in the last $1 days. A rewrite does not reset the clock. Never-opened pages use the first write
-# as the start. dig.pages, dig.know, and prompt_slot never reset the clock.
+# as the start. A restore starts a new window. dig.pages, dig.know, and prompt_slot never reset
+# the clock. Survival matches scratch archive: a non-null turn_id, not Juniper-spoke only.
 ARCHIVE_CANDIDATES_SQL = """
 WITH cutoff AS (
     SELECT now() - make_interval(days => $1::int) AS ts
-),
-juniper_spoke AS (
-    SELECT DISTINCT c.correlation_id::text AS corr_id
-    FROM chat_history_log c
-    JOIN cockpit_turn_sighting s ON s.correlation_id::text = c.correlation_id::text
-    WHERE c.source = 'hub_orion'
-      AND coalesce(btrim(c.prompt), '') <> ''
 ),
 latest_page AS (
     SELECT concept_id, min(created_at) AS born_at
@@ -449,9 +466,9 @@ latest_page AS (
 latest_open AS (
     SELECT r.concept_id, max(r.read_at) AS last_open
     FROM memory_page_read r
-    JOIN juniper_spoke js ON js.corr_id = r.turn_id
     WHERE r.source_kind = 'dig.page'
       AND r.concept_id LIKE 'page:concept:%'
+      AND r.turn_id IS NOT NULL
     GROUP BY r.concept_id
 )
 SELECT lp.concept_id
@@ -460,7 +477,10 @@ LEFT JOIN latest_open lo ON lo.concept_id = lp.concept_id
 LEFT JOIN memory_page_status st ON st.concept_id = lp.concept_id
 CROSS JOIN cutoff c
 WHERE coalesce(st.status, 'active') <> 'archived'
-  AND coalesce(lo.last_open, lp.born_at) <= c.ts
+  AND GREATEST(
+        coalesce(lo.last_open, lp.born_at),
+        coalesce(st.restored_at, lp.born_at)
+      ) <= c.ts
 ORDER BY lp.concept_id
 """
 

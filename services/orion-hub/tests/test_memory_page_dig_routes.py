@@ -112,6 +112,16 @@ def test_dig_list_logs_one_dig_pages_row_and_does_not_restore():
     assert "drag-race" not in slugs  # archived, hidden unless include_archived
 
 
+def test_dig_open_without_a_turn_id_does_not_restore():
+    pool = FakePool()
+    out = run(mp.dig_open_page(mp.DigPageOpenRequest(slug="drag-race"), _req(pool)))
+    assert out["concept_id"] == "page:concept:drag-race"
+    assert out["restored"] is False
+    assert pool.restored == []
+    assert pool.reads[0]["turn_id"] is None
+    assert pool.status["page:concept:drag-race"] == "archived"
+
+
 def test_dig_open_unknown_page_is_404():
     pool = FakePool()
     try:

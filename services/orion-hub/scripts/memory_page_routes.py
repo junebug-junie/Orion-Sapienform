@@ -419,9 +419,12 @@ async def dig_open_page(body: DigPageOpenRequest, request: Request) -> dict[str,
             try:
                 st_row = await conn.fetchrow(_DIG_PAGE_STATUS_SQL, cid)
                 if st_row is not None and str(st_row["status"]) == "archived":
-                    await conn.execute(_DIG_RESTORE_SQL, cid)
-                    restored = True
-                    status = "active"
+                    if tid:
+                        await conn.execute(_DIG_RESTORE_SQL, cid)
+                        restored = True
+                        status = "active"
+                    else:
+                        status = "archived"
                 elif st_row is not None:
                     status = str(st_row["status"] or "active")
             except _SCHEMA_ERRORS:

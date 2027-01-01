@@ -130,10 +130,11 @@ def test_archive_sql_pins_dig_page_and_excludes_core_pages():
     assert "dig.know" not in sql
     # A rewrite must not keep a page alive. Survival is the last dig.page open,
     # or the first write when the page has never been opened.
-    assert "greatest(" not in sql
     assert "last_written" not in sql
     assert "min(created_at)" in sql
-    assert "coalesce(lo.last_open, lp.born_at)" in sql
+    assert "r.turn_id IS NOT NULL" in sql
+    assert "juniper_spoke" not in sql
+    assert "restored_at" in sql
 
 
 def test_birth_demand_sql_counts_juniper_spoke_apart_from_all_hub():
@@ -150,3 +151,16 @@ def test_birth_demand_sql_counts_juniper_spoke_apart_from_all_hub():
 
 def test_slug_from_referent_strips_the_kind_prefix():
     assert slug_from_referent("concept:Drag Race") == "drag-race"
+
+
+def test_two_referent_keys_that_share_a_slug_are_not_eligible():
+    report = evaluate_birth_candidates(
+        [
+            _row("place:office", spoke=4, memories=3),
+            _row("concept:office", spoke=5, memories=3),
+        ],
+        run_date=DAY, denylist=DENY,
+    )
+    assert report.after_denylist == 0
+    assert all(c.eligible is False for c in report.candidates)
+    assert all(c.slug == "office" for c in report.candidates)

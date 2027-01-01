@@ -47,6 +47,9 @@ class FakeConn:
     async def commit(self):
         self.db.commits += 1
 
+    async def rollback(self):
+        return None
+
 
 class FakePool:
     def __init__(self):
@@ -136,6 +139,79 @@ def test_scratch_slug_blocks_a_colliding_referent(tmp_path):
     assert report.after_denylist == 0
     assert report.candidates[0].scratch_collision is True
     assert report.candidates[0].eligible is False
+
+
+def test_demand_query_error_is_not_reported_as_an_empty_ladder(tmp_path):
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    pool = FakePool()
+
+    class BoomConn(FakeConn):
+        async def execute(self, sql, params=None):
+            raise RuntimeError("grant miss")
+
+    class BoomPool(FakePool):
+        def connection(self):
+            pool = self
+
+            class _CM:
+                async def __aenter__(self_inner):
+                    return BoomConn(pool)
+
+                async def __aexit__(self_inner, *exc):
+                    return False
+
+            return _CM()
+
+    settings = Settings.model_construct(
+        memory_page_birth_apply=False,
+        postgres_uri="postgresql://unused",
+        emergence_projector_wiki_dir=str(wiki),
+    )
+    runner = ConceptBirthDryRunner(settings=settings, pool=BoomPool(), wiki_root=wiki)
+    try:
+        asyncio.run(runner.run_once(now=datetime(2026, 12, 31, 8, 5, tzinfo=timezone.utc)))
+    except RuntimeError as exc:
+        assert "grant miss" in str(exc)
+    else:
+        raise AssertionError("a demand query error must fail the tick, not look like no demand")
+
+
+def test_missing_demand_table_skips_without_writing_a_zero_ladder(tmp_path):
+    from psycopg.errors import UndefinedTable
+
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+
+    class MissingConn(FakeConn):
+        async def execute(self, sql, params=None):
+            raise UndefinedTable("memory_page_birth_dry_run")
+
+        async def rollback(self):
+            return None
+
+    class MissingPool(FakePool):
+        def connection(self):
+            pool = self
+
+            class _CM:
+                async def __aenter__(self_inner):
+                    return MissingConn(pool)
+
+                async def __aexit__(self_inner, *exc):
+                    return False
+
+            return _CM()
+
+    settings = Settings.model_construct(
+        memory_page_birth_apply=False,
+        postgres_uri="postgresql://unused",
+        emergence_projector_wiki_dir=str(wiki),
+    )
+    runner = ConceptBirthDryRunner(settings=settings, pool=MissingPool(), wiki_root=wiki)
+    report = asyncio.run(runner.run_once(now=datetime(2026, 12, 31, 8, 5, tzinfo=timezone.utc)))
+    assert report.after_denylist == 0
+    assert report.candidates == ()
 
 
 def test_apply_true_is_still_refused_in_this_patch(tmp_path):

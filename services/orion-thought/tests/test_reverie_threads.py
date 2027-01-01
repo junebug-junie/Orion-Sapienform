@@ -257,6 +257,19 @@ def test_reoffer_holds_the_daily_focus_cap(r):
     assert "w1" not in f.routed
 
 
+def test_a_cap_waiter_is_sent_once_the_24h_count_has_room(r):
+    """The hold and the send are one life: a cap waiter stays while the count is 3, then goes when it falls."""
+    row = _waiting_row()
+    row["route_note"] = "waiting to be offered again: the daily cap is reached"
+    held = Fake(waiting=[row], routes=3)
+    asyncio.run(r.run_reverie_once(held.deps()))
+    assert "w1" not in held.routed
+    freed = Fake(waiting=[dict(row)], routes=2)
+    q = asyncio.run(r.run_reverie_once(freed.deps()))
+    assert q.question_id == "w1" and q.routed_to == "focus:f9"
+    assert freed.updates[-1][3] == "sent" and "re-offered" in freed.updates[-1][2]
+
+
 def test_a_waiting_question_older_than_the_lapse_window_lapses(r):
     f = Fake(waiting=[_waiting_row(created=NOW - timedelta(days=15))])
     asyncio.run(r.run_reverie_once(f.deps()))

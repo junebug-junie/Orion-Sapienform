@@ -24,6 +24,8 @@ No related ticket found. Searched issues for "reverie focus cap", "reverie waiti
 
 After this is merged and deployed, a reverie question that hits the daily cap of 3 waits and is offered again, instead of being kept and never sent. New focus-bound questions pause once 3 are waiting. Hub's reverie tab and the day letter already say a waiting question is waiting to be offered again. This is not verified on the running thought service.
 
+Orion's review 1/3: they approve the wait, and they do not approve landing the pause with the cap-wait until the dice interaction is measured. Comment: https://github.com/junebug-junie/Orion-Sapienform/pull/6135#issuecomment-8276315425
+
 ## What this does not do
 
 - It does not raise the daily cap of 3, or the pause of 3.
@@ -98,7 +100,7 @@ python3 scripts/sync_local_env_from_example.py --check: ok for this HEAD
 python3 scripts/check_env_template_parity.py: PASS
 
 cd services/orion-thought && PYTHONPATH=<worktree> pytest tests/test_reverie_questions.py tests/test_reverie_threads.py -q
-111 passed
+112 passed
 
 cd services/orion-thought && PYTHONPATH=<worktree> pytest tests/test_reverie_thin_import_boundary.py -q
 3 passed
@@ -147,7 +149,11 @@ No image build. Runtime change is in thought and Hub; live deploy is held until 
   - Fix: skip that one test when `aiohttp` is missing. Hub's full suite still runs it with Hub's own requirements.
   - Evidence: with `aiohttp` blocked, that test skipped and the waiting-words test passed. With `aiohttp` present, 62 Hub tests passed.
 
-Minor notes left as they are: no single test lowers the 24 h count and then sends the waiter; `focus_why` is not captured from a live Hub offer; Hub tab lapse still shows `route_note`.
+- Finding: Orion asked for a test that holds a waiter at count 3, then sends it when the count has room.
+  - Fix: `test_a_cap_waiter_is_sent_once_the_24h_count_has_room`.
+  - Evidence: that test passed; `test_reverie_questions.py` and `test_reverie_threads.py` together, 112 passed.
+
+Minor notes left as they are: `focus_why` is not captured from a live Hub offer; Hub tab lapse still shows `route_note`.
 
 ## Restart required
 
@@ -169,6 +175,10 @@ After merge, and not before 2027-01-09 04:21Z, a pull would rebuild orion-though
 - Severity: low
 - Concern: the live leak is still present. Cap hits still drop until this is deployed.
 - Mitigation: hold the deploy for the dice trial, then deploy with Juniper's yes.
+
+- Severity: low
+- Concern: `test_the_replay_matches_rows_exactly_as_the_server_does` already fails on main because `NOW_HELD_SQL` is an f-string. This pull request does not touch that eval. No ticket.
+- Mitigation: leave it for a separate fix. After deploy, prove a cap wait drains by one `question_id` moving from `waiting` to `focus:%`.
 
 ## PR link
 

@@ -20,6 +20,7 @@ import pytest
 
 from app.vision_album import (
     OUTDOOR_STREAMS,
+    _qualifier_from_components,
     capture_event_frame,
     frame_prefix,
     id_tail,
@@ -204,12 +205,38 @@ def test_join_uses_the_events_own_time_not_the_fire_moment(tmp_path):
 def test_the_call_site_hands_the_hook_the_sightings_own_clock():
     from app import vision_individuals
 
-    src = inspect.getsource(vision_individuals)
-    block = src[src.index("capture_event_frame("):][:1200]
-    assert "event_at=s.ended_at" in block, "the join must be on the sighting, not now()"
-    assert "individual_id=ind.individual_id" in block
-    assert "components=result.components" in block, "the slug must use the score components, not the narrative"
+    src = inspect.getsource(vision_individuals._score_and_maybe_event)
+    block = src[src.index("pending_keeps.append("):]
+    assert '"event_at": s.ended_at' in block, "the join must be on the sighting, not now()"
+    assert '"individual_id": ind.individual_id' in block
+    assert '"components": result.components' in block, "the slug must use the score components, not the narrative"
     assert not re.search(r"\blabel\s*=", block), "Juniper's typed name must not reach the album"
+    # Every VISION_ALBUM_* knob has to reach the hook from the call site, not
+    # just sit in the config (CallSyne's review 5/3, 2027-01-01).
+    for knob, cfg_attr in (("tolerance_ms", "album_tolerance_ms"), ("max_frames", "album_max_frames"),
+                           ("retention_days", "album_retention_days"), ("min_age_sec", "album_min_age_sec")):
+        assert f'"{knob}": cfg.{cfg_attr}' in block, f"{cfg_attr} never reaches capture_event_frame"
+
+
+def test_the_copy_runs_after_the_commit_never_inside_the_transaction():
+    """Review 3/3 (2026-12-31): the event insert is the last statement of the
+    batch's ``with engine.begin()`` block, so copying inside it means a later
+    statement raising leaves frames and album.jsonl rows on disk whose
+    ``vision_events`` row was rolled back — keeps I cannot tell are orphans.
+    So the copy must not exist inside the scoring function at all, and must run
+    after ``_one_stream``'s transaction closes. Queued, then committed, then
+    copied."""
+    from app import vision_individuals
+
+    assert "capture_event_frame" not in inspect.getsource(vision_individuals._score_and_maybe_event), \
+        "the scoring function must queue the keep, never copy it"
+    one = inspect.getsource(vision_individuals._one_stream)
+    assert "pending_keeps" in one[:one.index("with engine.begin()")], "the queue precedes the transaction"
+    assert one.index("with engine.begin()") < one.index("_run_album_keeps("), \
+        "the copy must run after the transaction block ends"
+    # The queue is a required argument: no caller can fall back to an inline copy.
+    sig = inspect.signature(vision_individuals._score_and_maybe_event)
+    assert sig.parameters["pending_keeps"].default is inspect.Parameter.empty
 
 
 @pytest.mark.parametrize("kind", ["person", "man", "woman", "child", "kid", "stroller", "bicycle"])
@@ -427,9 +454,16 @@ def test_score_and_maybe_event_exercises_the_album_hook_end_to_end(tmp_path, mon
 
     monkeypatch.setattr(vision_album, "datetime", _FixedDatetime)
 
+    pending: list = []
     fired = vision_individuals._score_and_maybe_event(
-        _FakeConn(), sighting, ind, {"walkway": 120.0}, ZoneInfo("UTC"), cfg)
+        _FakeConn(), sighting, ind, {"walkway": 120.0}, ZoneInfo("UTC"), cfg, pending)
     assert fired is True
+    # The keep is queued, not copied: inside the open transaction nothing may
+    # reach the album, because the event row can still be rolled back.
+    assert [k["event_id"] for k in pending] == ["attention-sig_e2e_1"]
+    assert pending[0]["event_at"] == sighting.ended_at
+    assert _rows(album) == [] and _files(album) == [], "the copy waits for the commit"
+    assert vision_individuals._run_album_keeps(pending) == 1
     rows = _rows(album)
     assert len(rows) == 1
     assert rows[0]["event_id"] == "attention-sig_e2e_1"
@@ -500,7 +534,7 @@ def test_score_and_maybe_event_keeps_nothing_when_the_album_is_dark(tmp_path, mo
     monkeypatch.setattr(vision_album, "datetime", _FixedDatetime)
 
     fired = vision_individuals._score_and_maybe_event(
-        _FakeConn(), sighting, ind, {"walkway": 120.0}, ZoneInfo("UTC"), cfg)
+        _FakeConn(), sighting, ind, {"walkway": 120.0}, ZoneInfo("UTC"), cfg, [])
     assert fired is True
     assert _rows(album) == [] and _files(album) == []
 
@@ -516,10 +550,160 @@ def test_the_roll_knobs_reach_the_config_from_the_env(monkeypatch):
     assert cfg.album_streams == ("walkway",)
     assert cfg.album_retention_days == 14.0
     assert cfg.album_max_frames == 500
-    monkeypatch.setenv("VISION_ALBUM_RETENTION_DAYS", "3")
-    monkeypatch.setenv("VISION_ALBUM_MAX_FRAMES", "0")
-    moved = individuals_config(Settings())
-    assert (moved.album_retention_days, moved.album_max_frames) == (3.0, 0)
+    assert cfg.album_min_age_sec == 2.0, "the half-written-frame guard is the documented default"
+    # Every knob in .env_example must actually reach the config, or the env line
+    # is decoration (CallSyne's review 5/3, 2027-01-01: min_age_sec had no path).
+    for name, env, want in (("album_retention_days", "VISION_ALBUM_RETENTION_DAYS", 3.0),
+                            ("album_max_frames", "VISION_ALBUM_MAX_FRAMES", 0),
+                            ("album_min_age_sec", "VISION_ALBUM_MIN_AGE_SEC", 0.5),
+                            ("album_tolerance_ms", "VISION_ALBUM_TOLERANCE_MS", 1500)):
+        monkeypatch.setenv(env, str(want))
+        got = getattr(individuals_config(Settings()), name)
+        assert got == want, f"{env} did not reach {name} (got {got!r})"
+
+
+def test_an_album_directory_the_writer_invented_is_declined_loudly(tmp_path, caplog):
+    """Review 3/3 (2026-12-31): the likeliest deploy mistake is
+    ``VISION_ALBUM_ENABLED=true`` landing BEFORE the ``VISION_ALBUM_DIR`` mount.
+    ``save_frame_atomic`` would makedirs the path inside the container's own
+    writable layer, log ``album_kept``, and every keep would be bytes no one
+    outside can read — gone at the next rebuild, and reported as a success. The
+    live writer has no album mount (read 2026-12-31), so the dark-path tests
+    cannot see this: they hand the hook a tmp_path that exists. It must decline,
+    name the cause, and create nothing."""
+    import logging
+
+    from app import vision_album
+
+    ring = _ring(tmp_path, offsets_ms=[2000])
+    unmounted = str(tmp_path / "album")            # never created: no mount
+    assert not os.path.isdir(unmounted)
+    with caplog.at_level(logging.WARNING, logger="sql-writer.vision_album"):
+        row = capture_event_frame(
+            album_dir=unmounted, stream_id="walkway", event_id="attention-nomount",
+            event_type="attention_worthy", narrative="a vehicle stayed 4.0 minutes where 2.0 minutes is rare",
+            entities=["vehicle"], individual_id="ind_7f2ad84f38", ring_dir=ring,
+            event_at=NOW - timedelta(milliseconds=2000), now=NOW)
+    assert row is None
+    assert not os.path.exists(unmounted), "the hook must not create the album directory itself"
+    assert os.listdir(tmp_path) == ["ring"], "no index, no frames dir, nothing anywhere"
+    assert "album_dir_absent" in caplog.text
+    assert "album_kept" not in caplog.text
+    assert vision_album.FRAMES_SUBDIR not in os.listdir(tmp_path)
+
+
+def test_only_dwell_and_offhour_can_be_named_at_the_live_threshold():
+    """Review 3/3 (2026-12-31): the live album will read ``dwell`` for
+    essentially every keep — 128 of 129 walkway ``attention_worthy`` rows in 7 d
+    carry "they stayed … where … is already rare", and since
+    ``long_dwell_component`` is ``min(1, dwell / (2*dwell_rare_sec))`` the 0.5
+    gate here is exactly ``dwell >= dwell_rare_sec``, the same condition that
+    emits that phrase. This pins WHY from the scorer's own weights, so the other
+    qualifiers are not mistaken for live categories: with ``long_dwell`` and
+    ``unusual_time`` both under 0.5 the best possible score is
+    unknown 0.25 + few_prior 0.15 + 0.4999*(0.30 + 0.30) = 0.69994, under the
+    live threshold of 0.70, so the event never fires at all. What makes a keep
+    findable is the individual-id tail and the frame stamp, not the qualifier."""
+    from app.vision_attention_score import WEIGHTS
+
+    live_threshold = 0.70                      # IndividualsConfig.attention_threshold
+    near_miss = 0.4999                         # largest 4-dp component strictly under the 0.5 gate
+    best_without_a_gate = sum(
+        WEIGHTS[k] * (near_miss if k in ("unusual_time", "long_dwell") else 1.0) for k in WEIGHTS)
+    assert best_without_a_gate < live_threshold
+
+    hist = hour_history([(9, f"2026-12-{d:02d}") for d in range(1, 8)], "individual")
+    fired: set = set()
+    below: set = set()
+    for hour, dwell_sec, prior in ((22, 400.0, 0), (22, 120.0, 0), (22, 20.0, 0),
+                                   (22, 100.0, 0), (9, 20.0, 0), (9, 100.0, 2), (9, 20.0, 12)):
+        res = score_sighting(labeled=False, local_hour=hour, dwell_sec=dwell_sec,
+                             dwell_rare_sec=120.0, prior_sightings=prior,
+                             individual_history=hist, kind_history=None)
+        qualifier = _qualifier_from_components(res.components)
+        (fired if res.score >= live_threshold else below).add(qualifier)
+    assert fired and fired <= {"dwell", "offhour"}, f"unexpected live qualifier: {fired}"
+    assert "dwell" in fired and "offhour" in fired
+    assert below - {"dwell", "offhour"}, "the other qualifiers must still exist below the threshold"
+    assert (below - {"dwell", "offhour"}) <= {"first", "rare", "unseen", "noted"}
+
+
+def test_the_name_and_the_sentence_use_the_same_dwell_boundary():
+    """CallSyne's review 6/3 (2027-01-01) claimed the frame NAME says ``dwell``
+    at ``dwell == rare`` while the NARRATIVE only says "stayed" at a STRICTLY
+    greater dwell. It does not: the clause in
+    ``vision_attention_score._reasons`` is ``dwell_sec >= dwell_rare_sec`` (the
+    same ``>=`` as the 0.5 gate here, because ``long_dwell_component`` is
+    ``dwell / (2*rare)``). Pinned here so the two cannot drift apart: at the
+    boundary both name it dwell AND say it stayed; just under, neither does."""
+    from app.vision_attention_score import attention_narrative
+
+    hist = hour_history([(9, f"2026-12-{d:02d}") for d in range(1, 8)], "individual")
+    for dwell_sec, wants_stay in ((120.0, True), (120.0001, True), (119.0, False)):
+        res = score_sighting(labeled=False, local_hour=9, dwell_sec=dwell_sec,
+                             dwell_rare_sec=120.0, prior_sightings=12,
+                             individual_history=hist, kind_history=None)
+        text = attention_narrative(kind="vehicle", zone="walkway", stream_id="walkway",
+                                   local_time=NOW, dwell_sec=dwell_sec, result=res)
+        says_stay = "is already rare" in text
+        assert says_stay is wants_stay
+        assert (_qualifier_from_components(res.components) == "dwell") is says_stay, \
+            f"name and sentence disagree at dwell={dwell_sec}: {text}"
+
+
+def test_a_keep_that_prunes_nothing_leaves_no_prune_file(tmp_path, monkeypatch):
+    """CallSyne's review 9/3 (2027-01-01), finding 12, claimed ``prune_album``
+    opens ``album_prune.jsonl`` for append on every call, so a plain keep
+    leaves a 0-byte file. It does not: the ``open(..., "a")`` is inside
+    ``if removed:`` (app/vision_album.py, the tail of ``prune_album``). Pinned
+    here, because a reader who sees a prune file where nothing was pruned
+    cannot tell a real drop from an artefact."""
+    from app import vision_album
+    from app.vision_album import PRUNE_INDEX
+
+    ring = _ring(tmp_path, offsets_ms=[2000])
+    album = _album(tmp_path)
+    monkeypatch.setattr(vision_album, "RING_DIR", ring)
+    assert capture_event_frame(album_dir=album, stream_id="walkway",
+                               event_id="attention-noop", event_type="attention_worthy",
+                               narrative="a vehicle stayed 4.0 minutes where 2.0 minutes is rare",
+                               entities=["vehicle"], individual_id="ind_7f2ad84f38",
+                               event_at=NOW - timedelta(milliseconds=2000),
+                               max_frames=0, retention_days=14.0, now=NOW) is not None
+    assert os.listdir(os.path.join(album, "frames"))
+    assert PRUNE_INDEX not in os.listdir(album), "nothing was dropped, so nothing was logged"
+
+
+def test_a_failing_keep_never_stops_the_others(tmp_path, monkeypatch):
+    """The deferred runner is best-effort in the same way the inline hook was:
+    one frame that cannot be kept (torn, vanished, unwritable) is a log line,
+    not a lost cycle and not a lost second frame."""
+    from app import vision_album, vision_individuals
+
+    ring = _ring(tmp_path, offsets_ms=[2000, 3000])
+    album = _album(tmp_path)
+    monkeypatch.setattr(vision_album, "RING_DIR", ring)
+    real = vision_album.capture_event_frame
+
+    def flaky(**kwargs):
+        if kwargs["event_id"] == "attention-bad":
+            raise OSError("simulated disk fault")
+        return real(**kwargs)
+
+    monkeypatch.setattr(vision_album, "capture_event_frame", flaky)
+    keep = [
+        dict(album_dir=album, stream_id="walkway", event_id="attention-bad",
+             event_type="attention_worthy", narrative="a vehicle stayed 4.0 minutes where 2.0 minutes is rare",
+             entities=["vehicle"], individual_id="ind_7f2ad84f38",
+             event_at=NOW - timedelta(milliseconds=2000), now=NOW),
+        dict(album_dir=album, stream_id="walkway", event_id="attention-good",
+             event_type="attention_worthy", narrative="a vehicle stayed 4.0 minutes where 2.0 minutes is rare",
+             entities=["vehicle"], individual_id="ind_99aa887766", components={"long_dwell": 1.0},
+             event_at=NOW - timedelta(milliseconds=3000), now=NOW),
+    ]
+    assert vision_individuals._run_album_keeps(keep) == 1
+    assert [r["event_id"] for r in _rows(album)] == ["attention-good"]
+    assert len(_files(album)) == 1
 
 
 def test_nearest_within_tolerance_only():

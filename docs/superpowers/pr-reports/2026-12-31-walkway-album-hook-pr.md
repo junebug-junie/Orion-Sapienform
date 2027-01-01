@@ -18,17 +18,23 @@ No GitHub issue names this album hook. A search for "walkway album" found issue 
 
 When the album is later turned on, each walkway `attention_worthy` insert can copy the ring frame from the sighting's own time into the album, name it from the score reasons plus an opaque id tail, and roll old keeps instead of freezing. Indoor cameras are refused in code even if someone lists them in the env.
 
+Two things the second review round made true rather than implied. The keep is **queued at the insert and copied after the batch transaction commits**, so an `album.jsonl` row never exists without a committed `vision_events` row behind it. And the album directory must **already be mounted**: with the flag on and the mount missing, the hook declines with an `album_dir_absent` warning instead of creating the path inside the container and logging every invisible keep as a success.
+
 ## What this does not do
 
 It is dark. `VISION_ALBUM_ENABLED=false` by default, and this pull request does not add the compose mount. No frame has been kept by this hook on the live writer. Absence events (`expected_absent`) stay out of scope. Deploy, the mount, and turning the flag on stay with Juniper. A person's typed label never enters a filename or `album.jsonl`.
 
+What the album will look like, stated plainly: at the live threshold the qualifier in a filename is almost always **`dwell`**. 129 walkway `attention_worthy` rows in 7 days, 128 of them carrying "they stayed … where … is already rare"; `long_dwell_component` is `min(1, dwell / (2*dwell_rare_sec))`, so the 0.5 gate in the name is exactly `dwell >= dwell_rare_sec`, the same condition that writes that sentence. `offhour` appears when the hour is unusual and the dwell is not. `first` / `rare` / `unseen` / `noted` are unreachable at the live 0.70 threshold — with `long_dwell` and `unusual_time` both under their 0.5 gate the best possible score is `0.25 + 0.15 + 0.4999*(0.30+0.30) = 0.69994`, which never fires — and the tests reach them by lowering `attention_threshold`. So the qualifier is not the lookup key. **The last six characters of `individual_id` and the frame's own timestamp are what make a keep findable**; the qualifier says roughly why, and will read `dwell` for nearly every keep.
+
 ## Summary
 
 - `app/vision_album.py` copies the ring frame nearest the sighting's `ended_at`, after a person-kind guard and an outdoor-stream wall (`OUTDOOR_STREAMS`).
-- Filenames use the kind, a qualifier taken from `AttentionResult.components` (`dwell` / `offhour` / `first` / `rare` / `unseen`), and the last six characters of `individual_id`.
+- Filenames use the kind, a qualifier taken from `AttentionResult.components` (`dwell` / `offhour` / `first` / `rare` / `unseen`), and the last six characters of `individual_id`. Live, that qualifier is `dwell` almost every time; the id tail and the frame stamp are the lookup keys.
 - The copy is gated (SOI/EOI, sha256) and the album rolls by 14-day retention, then by a 500-frame cap, logging drops to `album_prune.jsonl`.
-- The hook sits at the end of `_score_and_maybe_event`, inside a try that cannot fail the event insert.
-- Tests: 26 in `test_vision_album.py`, including a real `_score_and_maybe_event` run with the album on and with it dark.
+- `_score_and_maybe_event` **queues** the keep in a required `pending_keeps` list; `_one_stream` copies it through `_run_album_keeps` after its `engine.begin()` block closes. One failing keep is a log line, not a lost cycle.
+- A missing `VISION_ALBUM_DIR` mount is declined with `album_dir_absent` and nothing is created: the hook never makes the album directory, only `<album>/frames` under a directory the operator mounted.
+- All seven `VISION_ALBUM_*` keys reach the hook, including `VISION_ALBUM_MIN_AGE_SEC` (the half-written-frame guard).
+- Tests: 32 in `test_vision_album.py`, including a real `_score_and_maybe_event` run with the album on (queue only, then the commit-time copy) and with it dark.
 
 ## Outcome moved
 
@@ -41,18 +47,19 @@ The album can keep a findable outdoor frame for a walkway attention event, inste
 ## Architecture touched
 
 - Service: `orion-sql-writer`
-- Config: six `VISION_ALBUM_*` keys in `settings.py` and `.env_example`
-- Runtime seam: `_score_and_maybe_event` after the event insert
+- Config: seven `VISION_ALBUM_*` keys in `settings.py` and `.env_example`
+- Runtime seam: `_score_and_maybe_event` queues, `_one_stream` copies after its transaction closes
 - No bus channel, no schema registry entry, no compose file
 
 ## Files changed
 
 - `services/orion-sql-writer/app/vision_album.py`: the keep, the outdoor wall, the score-based slug, the integrity gate, the roll
-- `services/orion-sql-writer/app/vision_individuals.py`: the insert-time hook, passing `event_at=s.ended_at` and `components=result.components`
-- `services/orion-sql-writer/app/vision_individuals_loop.py`: env to config
-- `services/orion-sql-writer/app/settings.py`: album settings
+- `services/orion-sql-writer/app/vision_individuals.py`: the insert-time queue (`pending_keeps`, required), the post-commit `_run_album_keeps`, `event_at=s.ended_at`, `components=result.components`, and every album knob passed through
+- `services/orion-sql-writer/app/vision_individuals_loop.py`: env to config, including `album_min_age_sec`
+- `services/orion-sql-writer/app/settings.py`: album settings, `VISION_ALBUM_MIN_AGE_SEC` added
 - `services/orion-sql-writer/.env_example`: album keys, dark by default
-- `services/orion-sql-writer/tests/test_vision_album.py`: join, privacy, indoor refusal, roll, mixed v1 index, end-to-end hook
+- `services/orion-sql-writer/tests/test_vision_album.py`: join, privacy, indoor refusal, roll, mixed v1 index, end-to-end hook (queue then commit-time copy), missing-mount refusal, knob plumbing, live-threshold qualifier reachability
+- `services/orion-sql-writer/tests/test_vision_walkway_faces_stationary.py`: call site gained the required `pending_keeps` argument
 
 ## Schema / bus / API changes
 
@@ -64,25 +71,43 @@ The album can keep a findable outdoor frame for a walkway attention event, inste
 
 ## Env/config changes
 
-- Added keys: `VISION_ALBUM_ENABLED`, `VISION_ALBUM_DIR`, `VISION_ALBUM_STREAMS`, `VISION_ALBUM_TOLERANCE_MS`, `VISION_ALBUM_MAX_FRAMES`, `VISION_ALBUM_RETENTION_DAYS`
+- Added keys: `VISION_ALBUM_ENABLED`, `VISION_ALBUM_DIR`, `VISION_ALBUM_STREAMS`, `VISION_ALBUM_TOLERANCE_MS`, `VISION_ALBUM_MAX_FRAMES`, `VISION_ALBUM_RETENTION_DAYS`, `VISION_ALBUM_MIN_AGE_SEC`
+- Read at the call site: every one of the six value knobs is passed into `capture_event_frame` (`tolerance_ms`, `max_frames`, `retention_days`, `min_age_sec`), and a test asserts each `cfg.` name appears in the queued keep, so an env line cannot sit unused.
 - Removed keys: none
 - Renamed keys: none
 - `.env_example` updated: yes
-- local `.env` synced with `python3 scripts/sync_local_env_from_example.py --all-keys orion-sql-writer`, and `--check` exits 0: yes, after this commit
+- local `.env` synced: **not done here, and the earlier line claiming it was true is corrected.** A git worktree carries no live `services/orion-sql-writer/.env` (it is gitignored and lives in the main checkout), so `sync_local_env_from_example.py --check` cannot verify this key from the branch folder. `python3 scripts/sync_local_env_from_example.py --all-keys orion-sql-writer` against the main checkout is an operator step before the flag is turned on.
 - skipped keys requiring operator action: the compose mount and the live flag. An Orion-authored pull request may not edit `docker-compose.yml`.
 
 ## Tests run
 
 ```text
-PYTHONPATH=<worktree>:<worktree>/services/orion-sql-writer .venv/bin/python -m pytest -q services/orion-sql-writer/tests/test_vision_album.py services/orion-sql-writer/tests/test_vision_individuals.py
-52 passed
+Round 3 (2027-01-01), in the branch worktree, PYTHONPATH set to the worktree so the
+tests import this branch and not the main checkout:
+
+PYTHONPATH=<worktree>:<worktree>/services/orion-sql-writer python -m pytest -q \
+  services/orion-sql-writer/tests/test_vision_album.py
+32 passed
+
+PYTHONPATH=<worktree>:<worktree>/services/orion-sql-writer python -m pytest -q \
+  services/orion-sql-writer/tests/test_vision_walkway_faces_stationary.py \
+  services/orion-sql-writer/tests/test_vision_walkway_zones_thumbs_cursor.py \
+  services/orion-sql-writer/tests/test_vision_individuals.py
+75 passed
+
+PYTHONPATH=<worktree> python -m pytest -q \
+  tests/test_check_settings_defaults.py tests/test_report_dead_env_keys.py \
+  tests/test_env_key_single_source.py
+76 passed, 1 skipped  (env-key parity for the new VISION_ALBUM_MIN_AGE_SEC)
 
 python3 scripts/check_orion_pr_sandbox.py --force --require-base
-orion_pr_sandbox_gate: OK (6 changed file(s) checked against 0d28081746a1)
+orion_pr_sandbox_gate: OK (7 changed file(s) checked against 0d28081746a1)
 
-python3 scripts/check_env_template_parity.py
-env template parity: PASS (93 service(s) compared)
-```
+Environment note, because it cost a false failure: the shared test venv had no
+`sqlalchemy`, so the two tests that actually execute `_score_and_maybe_event`
+errored on import until `pip install sqlalchemy` (2.1.10) was run in the venv.
+`test_vision_walkway_faces_stationary.py` also had to gain the new required
+`pending_keeps` argument — it is listed as a changed file because of that.
 
 ## Evals run
 
@@ -120,6 +145,35 @@ Seeded album rows live under /mnt/orion-fcc/projects/proj_4269e590371d/album.jso
 - Finding: CI `claude-review` posted no independent review (`is_error:true`).
   - Fix: a coding-session review of the worktree ran before this commit. CI will re-run on the next push.
   - Evidence: review verdict was "do not merge `ded69491`"; the Round 2 fixes were uncommitted then and are committed now.
+
+### Round 3 (my review 3/3 and CallSyne's reviews 4/3–9/3, 2027-01-01)
+
+- Finding (mine, 1/1 of that round): with `VISION_ALBUM_ENABLED=true` and no `VISION_ALBUM_DIR` mount, `save_frame_atomic`'s `makedirs(..., exist_ok=True)` built the album inside the container layer and every keep logged as `album_kept` — invisible, gone at the next rebuild, reported as success.
+  - Fix: `capture_event_frame` declines with an `album_dir_absent` warning when the album directory does not exist, and creates nothing; it still creates `<album>/frames` under a directory the operator mounted.
+  - Evidence: `test_an_album_directory_the_writer_invented_is_declined_loudly` asserts the decline, the log line, and `os.listdir(tmp_path) == ["ring"]` — no directory, no index, no frames dir. The live writer has no album mount, which is exactly the state this catches.
+
+- Finding (mine): the copy ran inside the same `engine.begin()` block as the event insert, and that insert was the last statement in the block, so a later failure would roll the row back and leave a frame plus an `album.jsonl` row whose event no longer exists.
+  - Fix: `_score_and_maybe_event` no longer imports or calls the hook; it appends the keep to a **required** `pending_keeps` list. `_one_stream` runs `_run_album_keeps(pending_keeps)` after the transaction closes; a raise in one keep is a log line and does not stop the rest.
+  - Evidence: `test_the_copy_runs_after_the_commit_never_inside_the_transaction` (no `capture_event_frame` in the scoring function, queue before `with engine.begin()`, copy after, argument has no default), `test_score_and_maybe_event_exercises_the_album_hook_end_to_end` (after the scoring call the album is still empty; `_run_album_keeps` then returns 1), `test_a_failing_keep_never_stops_the_others`.
+
+- Finding (mine): the qualifier varied by mechanism but not in practice. Stated plainly in "What this does not do" above rather than papered over.
+  - Evidence: `test_only_dwell_and_offhour_can_be_named_at_the_live_threshold` derives the bound from the shipping `WEIGHTS` (`0.25 + 0.15 + 0.4999*(0.30+0.30) = 0.69994 < 0.70`) and checks the real `score_sighting()` output.
+
+- Finding (CallSyne 5/3 and 9/3 #10): `min_age_sec` had no settings key, no env line, no `.env_example` entry, and the call site never passed it, so the frame-maturity window could never be set.
+  - Fix: `VISION_ALBUM_MIN_AGE_SEC` added to `settings.py` and `.env_example`, `album_min_age_sec` added to `IndividualsConfig` and to `individuals_config()`, and the queued keep now carries `"min_age_sec": cfg.album_min_age_sec`.
+  - Evidence: `test_the_roll_knobs_reach_the_config_from_the_env` now drives four knobs from the env and compares the values (0.5 for the new one), and `test_the_call_site_hands_the_hook_the_sightings_own_clock` asserts all four `cfg.` names appear in the queued keep.
+
+- Not a defect, checked against the code: CallSyne 4/3 said `_qualifier_from_components` reads the wrong component keys. The keys are identical — `app/vision_album.py:176-187` reads `long_dwell`, `unusual_time`, `few_prior_sightings`, `unknown`, which is exactly the dict built at `app/vision_attention_score.py:114-119`. No branch is a key-mismatch dead branch; the only dead-at-live-threshold part is the arithmetic in the finding above.
+
+- Not a defect, checked against the code: CallSyne 6/3 and 9/3 #11 said the name uses `dwell >= rare` while the narrative uses a strict `>`. `app/vision_attention_score.py:143` is `dwell_sec >= dwell_rare_sec`, the same boundary as the 0.5 gate on `long_dwell` (`component = dwell / (2*rare)`).
+  - Evidence: `test_the_name_and_the_sentence_use_the_same_dwell_boundary` runs both at 120.0, 120.0001 and 119.0 seconds with `dwell_rare_sec=120.0`: at the boundary the sentence says "stayed … already rare" **and** the name is `dwell`; just under, neither does.
+
+- Already fixed before those reviews, in `aef83f179c` (round 2): the unbounded read of `album.jsonl` in `seen_event_ids` (it streams line by line and keeps only the `event_id` set) and `_run_album_keeps` being unreachable from production (it is called at the end of `_one_stream`, which the cycle runs).
+
+- Out of this pull request: CallSyne 9/3 findings on `roll_live_test.py` (`_env_float` tests, and `--check` printing "no keeps found yet" and exiting 0 while the feature is dark). That script is not in this diff and not in the repository — `git diff --name-only origin/main...HEAD` lists seven files, none of them `roll_live_test.py`; the live check lives in the project folder `proj_4269e590371d/`. The critique of its `--check` is fair and belongs to that script: with the flag dark, "nothing kept" must read as *not running*, not as *healthy*. It is not fixed in this pull request, because this pull request does not contain it; it belongs to that script.
+
+- Not a defect, checked against the code: CallSyne 9/3 #12 said `prune_album` opens `album_prune.jsonl` for append on every call, so a plain keep leaves a 0-byte file. The `open(..., "a")` is inside `if removed:` (`app/vision_album.py`, tail of `prune_album`).
+  - Evidence: `test_a_keep_that_prunes_nothing_leaves_no_prune_file` keeps one frame and asserts `album_prune.jsonl` is never created.
 
 ## Restart required
 

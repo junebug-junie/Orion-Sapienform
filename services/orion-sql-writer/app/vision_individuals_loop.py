@@ -82,6 +82,7 @@ def individuals_config(settings: Settings) -> IndividualsConfig:
         album_tolerance_ms=int(settings.vision_album_tolerance_ms),
         album_max_frames=int(settings.vision_album_max_frames),
         album_retention_days=float(settings.vision_album_retention_days),
+        album_min_age_sec=float(settings.vision_album_min_age_sec),
     )
 
 

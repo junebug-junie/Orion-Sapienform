@@ -1217,10 +1217,12 @@ class IndividualsConfig:
     split_follow_margin: float = 0.10
     split_max_move_fraction: float = 0.5
     cannot_link_margin: float = 0.10
-    # Walkway album (app/vision_album.py): at fire time, copy the ring frame
-    # behind an attention_worthy event into an album folder and index it. Off
-    # by default: the ring holds a frame only ~307 s (measured 2026-12-30), so
-    # insert time is the one moment both the decision and the image are in hand.
+    # Walkway album (app/vision_album.py): for an attention_worthy event, hand
+    # the ring frame behind it to the album and index it. Off by default: the
+    # ring holds a frame only ~307 s (measured 2026-12-30), so this cycle is the
+    # one moment both the decision and the image are in hand. The keep is
+    # queued at insert and copied once the batch transaction commits, so no
+    # album row can outlive the event row it names (see _run_album_keeps).
     album_enabled: bool = False
     album_dir: str = "/mnt/telemetry/vision/album"
     # Streams the album keeps (VISION_ALBUM_STREAMS). Indoor streams are
@@ -1230,6 +1232,9 @@ class IndividualsConfig:
     album_tolerance_ms: int = 3000
     album_max_frames: int = 500  # 0 = no cap; past it the oldest keeps are dropped
     album_retention_days: float = 14.0  # 0 = keep forever; matches vision_hourly_frames
+    # A ring frame younger than this may still be half-written by the vision
+    # host, so the hook reaches for an older one (VISION_ALBUM_MIN_AGE_SEC).
+    album_min_age_sec: float = 2.0
 
 
 # Columns manual_migration_walkway_privacy_v2.sql adds; the cycle refuses to
@@ -1529,6 +1534,10 @@ def _one_stream(engine, stream_id: str, now: datetime, tz: ZoneInfo, cfg: Indivi
 
     forbidden = {z.name for z in zones if not z.embed}
     head_count_zones = {z.name for z in zones if z.counts_presence}
+    # Album keeps are QUEUED inside the transaction and copied after it commits
+    # (see _run_album_keeps at the end of this function): an album row then
+    # always has a committed vision_events row behind it.
+    pending_keeps: List[Dict[str, Any]] = []
     with engine.begin() as conn:
         cur = conn.execute(text(
             "SELECT last_created_at FROM vision_individuals_cursor WHERE stream_id=:s"), {"s": stream_id}).fetchone()
@@ -1658,7 +1667,8 @@ def _one_stream(engine, stream_id: str, now: datetime, tz: ZoneInfo, cfg: Indivi
                     {"c": json.dumps({"_basis": "stationary"}), "i": iid, "since": since})
             zone_rare = {z.name: z.dwell_rare_sec for z in zones}
             for s in batch.sightings.values():
-                if _score_and_maybe_event(conn, s, batch.individuals[s.individual_id], zone_rare, tz, cfg):
+                if _score_and_maybe_event(conn, s, batch.individuals[s.individual_id], zone_rare, tz, cfg,
+                                          pending_keeps):
                     summary["attention_events"] += 1
 
         # Everything that landed up to `upto` has been read (unless the batch
@@ -1692,6 +1702,39 @@ def _one_stream(engine, stream_id: str, now: datetime, tz: ZoneInfo, cfg: Indivi
                 logger.warning("no_embed_presence_write_failed stream=%s zone=%s error=%s "
                                "(substrate_embodied_presence: manual_migration_embodied_presence_v1.sql)",
                                stream_id, zone_name, exc)
+
+    # The transaction is closed here, so every attention_worthy row this batch
+    # inserted is durable. Only now copy the frames: copied inside the block, a
+    # later statement raising would roll the event rows back while their frames
+    # and album.jsonl rows stayed on disk — keeps with no event behind them.
+    # The ring holds ~307 s and a commit costs seconds, and the album joins on
+    # the sighting's own time, so waiting for the commit cannot lose a frame.
+    kept = _run_album_keeps(pending_keeps)
+    if kept:
+        summary["album_kept"] = summary.get("album_kept", 0) + kept
+
+
+def _run_album_keeps(pending_keeps: List[Dict[str, Any]]) -> int:
+    """Copy the frames queued by ``_score_and_maybe_event``, after the commit.
+
+    Runs outside the batch transaction on purpose, so an album row can never
+    outlive the ``vision_events`` row it names. Best-effort by construction: a
+    failed keep is a log line, never a failed batch or cycle. Returns the number
+    of frames actually kept (``capture_event_frame`` returns None when it
+    declines: person kind, indoor stream, album dir not mounted, frame gone,
+    integrity gate, or already kept).
+    """
+    from app.vision_album import capture_event_frame
+
+    kept = 0
+    for kwargs in pending_keeps:
+        try:
+            if capture_event_frame(**kwargs) is not None:
+                kept += 1
+        except Exception as exc:  # noqa: BLE001 — album is a souvenir, not a dependency
+            logger.warning("album_capture_failed stream=%s event=%s error=%s",
+                           kwargs.get("stream_id"), kwargs.get("event_id"), exc)
+    return kept
 
 
 def _upsert_individual(conn, ind: Individual) -> None:
@@ -1783,7 +1826,16 @@ def _history(conn, sql: str, params: dict, tz: ZoneInfo, basis: str):
 
 
 def _score_and_maybe_event(conn, s: Sighting, ind: Individual, zone_rare: Dict[str, Optional[float]],
-                           tz: ZoneInfo, cfg: IndividualsConfig) -> bool:
+                           tz: ZoneInfo, cfg: IndividualsConfig,
+                           pending_keeps: List[Dict[str, Any]]) -> bool:
+    """Score one sighting, insert its event row if it crossed the threshold, and
+    QUEUE (never copy) the album keep in ``pending_keeps``.
+
+    The queue is a required argument: the caller owns the transaction, and the
+    copy must happen after it commits (``_run_album_keeps``). There is no
+    inline-capture path, so a caller cannot put the copy back inside a
+    transaction by forgetting an argument.
+    """
     from sqlalchemy import text
 
     from app.vision_attention_score import attention_narrative, score_sighting
@@ -1829,31 +1881,28 @@ def _score_and_maybe_event(conn, s: Sighting, ind: Individual, zone_rare: Dict[s
          "t": json.dumps(tags), "sc": result.score,
          "ev": json.dumps([f"sighting:{s.sighting_id}", f"individual:{ind.individual_id}"])})
     if res.rowcount and cfg.album_enabled and (cfg.album_streams is None or s.stream_id in cfg.album_streams):
-        # The frame is only in the ring ~307 s, and this is the moment both it
-        # and the decision are certainly in hand: copy it now (app/vision_album).
-        # Best-effort by construction — the event row is the durable record; an
-        # album failure must never fail the batch or the cycle.
-        try:
-            from app.vision_album import capture_event_frame
-
-            capture_event_frame(
-                album_dir=cfg.album_dir, stream_id=s.stream_id,
-                event_id=f"attention-{s.sighting_id}", event_type="attention_worthy",
-                narrative=narrative, entities=[ind.kind],
-                # The join is on the SIGHTING's own time, not on this moment: the
-                # loop scores seconds after the frame was captured, and joining on
-                # fire time would index a frame of an empty street under this
-                # event. The individual-id tail goes in the filename; ind.label
-                # (Juniper's typed name) never does, and is never read here.
-                event_at=s.ended_at, individual_id=ind.individual_id,
-                components=result.components,
-                confidence=result.score, salience=result.score,
-                evidence_refs=[f"sighting:{s.sighting_id}", f"individual:{ind.individual_id}"],
-                tolerance_ms=cfg.album_tolerance_ms, max_frames=cfg.album_max_frames,
-                retention_days=cfg.album_retention_days)
-        except Exception as exc:  # noqa: BLE001 — album is a souvenir, not a dependency
-            logger.warning("album_capture_failed stream=%s sighting=%s error=%s",
-                           s.stream_id, s.sighting_id, exc)
+        # Queued, not copied: the frame goes into the album only after this
+        # transaction commits (_run_album_keeps, at the end of _one_stream).
+        # Copied here, a later statement rolling the batch back would leave the
+        # frame and its album.jsonl row on disk with no event row behind them.
+        # The ring holds ~307 s and the commit costs seconds, so waiting loses
+        # nothing: the join below is on the sighting's own time, not on now.
+        pending_keeps.append({
+            "album_dir": cfg.album_dir, "stream_id": s.stream_id,
+            "event_id": f"attention-{s.sighting_id}", "event_type": "attention_worthy",
+            "narrative": narrative, "entities": [ind.kind],
+            # The join is on the SIGHTING's own time, not on this moment: the
+            # loop scores seconds after the frame was captured, and joining on
+            # fire time would index a frame of an empty street under this
+            # event. The individual-id tail goes in the filename; ind.label
+            # (Juniper's typed name) never does, and is never read here.
+            "event_at": s.ended_at, "individual_id": ind.individual_id,
+            "components": result.components,
+            "confidence": result.score, "salience": result.score,
+            "evidence_refs": [f"sighting:{s.sighting_id}", f"individual:{ind.individual_id}"],
+            "tolerance_ms": cfg.album_tolerance_ms, "max_frames": cfg.album_max_frames,
+            "retention_days": cfg.album_retention_days, "min_age_sec": cfg.album_min_age_sec,
+        })
     return bool(res.rowcount)
 
 

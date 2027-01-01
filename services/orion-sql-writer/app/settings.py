@@ -697,6 +697,10 @@ class Settings(BaseSettings):
     vision_album_tolerance_ms: int = Field(3000, alias="VISION_ALBUM_TOLERANCE_MS")
     vision_album_max_frames: int = Field(500, alias="VISION_ALBUM_MAX_FRAMES")  # 0 = no cap
     vision_album_retention_days: float = Field(14.0, alias="VISION_ALBUM_RETENTION_DAYS")  # 0 = forever
+    # A ring frame younger than this may still be half-written by the vision
+    # host: the hook reaches for an older one instead (the integrity gate would
+    # reject a torn JPEG anyway, this avoids trying one).
+    vision_album_min_age_sec: float = Field(2.0, alias="VISION_ALBUM_MIN_AGE_SEC")
     # Asks: an unlabeled individual seen this often, across this many local
     # days, gets one question to Juniper.
     vision_ask_min_sightings: int = Field(10, alias="VISION_ASK_MIN_SIGHTINGS")

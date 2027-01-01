@@ -8,7 +8,8 @@ Why (2026-12-31, walkway-album proj_4269e590371d): the shared ring under
 browse later therefore has to be written at the moment the event is decided.
 Polling cannot do it: 307 s against ~1 turn/81 min is ~16x too sparse. So the
 writer, which already bind-mounts the ring (``docker inspect orion-athena-sql-writer``),
-copies the frame here, at insert time, and the window becomes ~0 s.
+copies the frame here at the moment the event is decided (queued at insert,
+copied once that transaction commits), and the window stays ~0 s.
 
 Dark by default (``VISION_ALBUM_ENABLED=false``, and no mount in the compose
 file — Juniper adds the mount and the env block; an Orion-authored PR may not
@@ -17,6 +18,13 @@ edit a docker-compose file): when on it writes only under ``VISION_ALBUM_DIR``:
     <dir>/frames/<slug>-<YYYYMMDDTHHMMSSZ>.jpg
     <dir>/album.jsonl       one row per kept frame: index + dedupe key
     <dir>/album_prune.jsonl one row per frame the roll deleted (append-only)
+
+The album directory must ALREADY exist. ``VISION_ALBUM_DIR`` is a bind mount the
+operator adds; a writer that created the path itself would put every keep in its
+own container layer — unreadable from outside, gone at the next rebuild — and log
+each one as an ``album_kept`` success. So the hook declines with
+``album_dir_absent`` instead of creating it, and creates only ``<dir>/frames``
+under a directory that is really mounted.
 
 The join is on the EVENT's own time, not the fire moment. The individuals loop
 scores a sighting seconds after the frame was captured, so ``now`` (fire time)
@@ -56,8 +64,10 @@ instead of rolls"): a frame older than ``retention_days`` is deleted, and past
 Idempotent by ``event_id``: the index is read before writing, so a re-run, a
 retried batch, or two writers never keep the same frame twice. A failure here
 never fails the batch — the event row is the durable record; a kept frame is
-the souvenir. If the surrounding transaction later rolls back, the album row is
-an orphan (same sighting, same moment), not a lie.
+the souvenir. The caller copies AFTER its transaction commits, so an album row
+always has a committed ``vision_events`` row behind it: a batch that rolls back
+keeps nothing. The ring holds ~307 s and the commit costs seconds, so the
+deferral cannot lose a frame.
 
 Cost, measured live 2026-12-31 on a real ring frame (654,507 bytes, machine at
 load average 20.8): sha256 of the source 1.77 ms, copy 0.86 ms, sha256 of the
@@ -316,7 +326,12 @@ def whole_jpeg(path: str) -> bool:
 def save_frame_atomic(src: str, dest: str) -> str:
     """Copy a ring frame into the album the way the sibling does it: via ``.tmp``,
     gated, then ``os.replace``. Returns the source sha256; raises OSError if the
-    gate fails (and leaves no partial file behind)."""
+    gate fails (and leaves no partial file behind).
+
+    The only directory this creates is ``<album>/frames`` — the album directory
+    itself must already be mounted, which ``capture_event_frame`` checks first
+    (``album_dir_absent``) so a missing mount can never look like a kept frame.
+    """
     digest = sha256_file(src)
     tmp = f"{dest}.tmp"
     os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
@@ -422,9 +437,9 @@ def capture_event_frame(
     ``event_at`` is the sighting's own time and is what the frame is joined
     against; ``now`` is the fire moment, used only for the frame's minimum age
     and for the bookkeeping stamps. Returns the kept row, or None with a log
-    line saying why nothing was kept (declined / already kept / frame gone /
-    ring unreadable / integrity gate). Never raises for a normal miss; the
-    caller keeps the batch safe regardless.
+    line saying why nothing was kept (declined / already kept / album directory
+    not mounted / frame gone / ring unreadable / integrity gate). Never raises
+    for a normal miss; the caller keeps the batch safe regardless.
     """
     stream_norm = (stream_id or "").strip().lower()
     if stream_norm not in OUTDOOR_STREAMS:
@@ -442,6 +457,16 @@ def capture_event_frame(
 
     album_path = os.path.join(album_dir, ALBUM_INDEX)
     frames_dir = os.path.join(album_dir, FRAMES_SUBDIR)
+    if not os.path.isdir(album_dir):
+        # The flag is on but the mount is not: album_dir was never created by
+        # the operator. Creating it here would write keeps into whatever layer
+        # the writer can see — invisible to every reader outside the container
+        # (and, at the live default, to no album at all) — and then log them as
+        # album_kept. Refuse loudly instead; save_frame_atomic still creates the
+        # frames subdir under a directory the operator did mount.
+        logger.warning("album_dir_absent event=%s album_dir=%s "
+                       "(flag is on, mount is not — not creating it)", event_id, album_dir)
+        return None
     if event_id in seen_event_ids(album_path):
         return None  # idempotent: already kept
 

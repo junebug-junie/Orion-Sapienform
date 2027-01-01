@@ -4799,6 +4799,15 @@ async def call_step_services(
                     **lane_opts,
                     "verb": gateway_call_verb(verb_name=step.verb_name),
                 }
+                # These three omitted temperature on the direct gateway call, so the
+                # model host's own default applied. Filling 0.7 would change sampling
+                # at deploy, and llm_call_usage has no temperature column to show it.
+                if raw_temperature is None and step.verb_name in {
+                    "dream_recombine",
+                    "memory_concept_relation",
+                    "hub_concept_relation_classify",
+                }:
+                    gateway_options.pop("temperature", None)
                 for _fwd_key in _CALLER_GATEWAY_OPTION_KEYS:
                     if _fwd_key in ctx_options and ctx_options[_fwd_key] is not None:
                         gateway_options[_fwd_key] = ctx_options[_fwd_key]

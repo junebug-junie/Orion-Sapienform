@@ -1,0 +1,18 @@
+# Core memory Phase 2 birth denylist (Swing 5).
+# Edited by Juniper (or a coding session acting on her ask) when weekly dry-run rows show a noisy key.
+# Orion's own turns must not edit this file: the birth gate must not edit itself.
+# Exact referent_key strings or trailing-wildcard prefixes (e.g. "pr:*").
+
+blocked_keys:
+  - person:juniper
+  - person:orion
+  - concept:grounding-status
+  - concept:reading-status
+  - concept:meta-discussion
+  - concept:system-status
+  - concept:session-status
+  - concept:turn-status
+
+blocked_prefixes:
+  - "pr:"
+  - "file:"

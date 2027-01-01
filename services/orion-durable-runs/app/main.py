@@ -62,6 +62,7 @@ field_notes: Any = None     # app.pr_field_note_poll.FieldNotePoller while PR_FI
 _field_notes_task: asyncio.Task | None = None
 core_pages: dict[str, Any] = {}   # slug -> app.core_page_fold.CorePageFolder while ORION_CORE_PAGES_ENABLED
 _core_pages_task: asyncio.Task | None = None
+_birth_dry_run_task: asyncio.Task | None = None
 reminiscence: Any = None    # app.reminiscence_poll.ReminiscenceTicker while REMINISCENCE_ENABLED (Patch 2)
 _reminiscence_task: asyncio.Task | None = None
 look_back: Any = None    # app.look_back_poll.LookBackTicker while LOOK_BACK_ENABLED
@@ -962,7 +963,7 @@ async def lifespan(app: FastAPI):
     global pursuits, _pursuits_task, pursuit_turns, _pursuit_turns_task
     global relief_loop, _relief_task
     global checkpoint_prune, _checkpoint_prune_task
-    global core_pages, _core_pages_task, _market_refresh_task
+    global core_pages, _core_pages_task, _birth_dry_run_task, _market_refresh_task
     global rhythm_measure, _rhythm_measure_task
     global project_sessions, _project_sessions_task
     global experience_graph, _experience_graph_task
@@ -1205,6 +1206,12 @@ async def lifespan(app: FastAPI):
                     for spec in selected_specs(_settings.core_page_fold_pages)
                 }
                 _core_pages_task = asyncio.create_task(run_folders_forever(list(core_pages.values()), _stop))
+        if _checkpointer_cm is not None:
+            from app.concept_birth_dry_run import ConceptBirthDryRunner, run_birth_dry_run_forever
+
+            _birth_runner = ConceptBirthDryRunner(settings=_settings, pool=_checkpointer_cm)
+            _birth_dry_run_task = asyncio.create_task(
+                run_birth_dry_run_forever(_birth_runner, _stop), name="concept-birth-dry-run")
         if admission is not None:
             if _settings.memory_episode_writer_enabled:
                 from app.episode_distill_reconcile import run_reconcile_loop
@@ -1493,6 +1500,8 @@ async def lifespan(app: FastAPI):
             operational_self.close()
         if _core_pages_task is not None:
             _core_pages_task.cancel()
+        if _birth_dry_run_task is not None:
+            _birth_dry_run_task.cancel()
         if _cooling_act_task is not None:
             _cooling_act_task.cancel()
         if _attention_wins_task is not None:

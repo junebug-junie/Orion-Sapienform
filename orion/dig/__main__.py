@@ -95,7 +95,7 @@ path of a file with the full result; read only what you need from that file.
   day-letter <date> <part>  one part of that day's letter to Juniper; part 1 says how many there are.
   claude-grants [set <category> allow|ask|deny because <reason>]   what Claude in Hub may see.
   know <words>           your lived memories matching <words>; run it before saying you don't remember.
-  play                   your play ledger: skill chances, last misses, how the shadow is graded, with row ids.
+  play                   your play ledger: skill chances, rooms that missed, last misses, how the shadow is graded, with row ids.
   library                every document on the shelf Juniper chose. A hit is a document, not a memory.
   library <words>        passages on that shelf that share a word with <words>. No shared word: no hits.
   library open <id>      one passage and where it sits in the document.
@@ -139,6 +139,8 @@ path of a file with the full result; read only what you need from that file.
   wiki write <slug> "<title>" "<body>"   keep a new version of a scratch page.
   wiki history <slug> [<n>]   list versions, or print version n. Does not log an open or restore.
   wiki skill|way|finding|worked|find|move|about|map  skills, ways, what you found out about yourself, search, move, and your map.
+  page <slug>            open one guarded memory page (core or concept), log the open, restore if archived and this dig has a turn id.
+  pages [--include-archived]  list guarded memory page titles (core and concept). Does not restore.
   --dig <id>             before the command: group results under one dig (default: today).
 
 Label what you say from a dig by its source:
@@ -2765,7 +2767,7 @@ def cmd_days_memories(start: date, end: date, out: Out, runner=None) -> str:
 # --- play ledger (action bets) -------------------------------------------------------------
 
 def cmd_play(out: Out, runner=None, get_json=None) -> str:
-    """Writes nothing itself: skill chances, last misses, and how the shadow is graded against the served chance."""
+    """Writes nothing itself: skill chances, rooms that missed, last misses, and how the shadow is graded."""
     from orion.body_atlas.sources import psql_rows
     from orion.dig import play
     from orion.evals.model_replay.sandbox import ReadOnlyPsql
@@ -2781,7 +2783,7 @@ def cmd_play(out: Out, runner=None, get_json=None) -> str:
         except RuntimeError as exc:
             unread[part] = str(exc)
             if not rows and "permission denied" in str(exc):
-                break  # the whole table is closed: one answer, not four
+                break  # the whole table is closed: one answer, not one per read
     if not rows:  # say it once, with the grant that would open it; the live page may still answer
         unread = {"the ledger's rows": play.rows_error(next(iter(unread.values())))}
     try:
@@ -2791,7 +2793,8 @@ def cmd_play(out: Out, runner=None, get_json=None) -> str:
             raise DigError(f"play: could not look ({next(iter(unread.values()))}). The live page did not answer either ({exc})") from exc
         unread["graded numbers"] = str(exc)
     path = out.write("play", {**rows, "live": live, "unread": unread})
-    return capped(play.render(rows, live, unread), tail=f"full play ledger: {path}")
+    body, grade = play.print_parts(play.render(rows, live, unread))
+    return capped(body, tail="\n".join([*grade, f"full play ledger: {path}"]))
 
 
 # --- consults (Orion + Claude -> Juniper) --------------------------------------------------
@@ -3199,6 +3202,41 @@ def cmd_wiki(args: list[str], out: Out) -> str:
     except wiki.WikiError as exc:
         raise DigError(f"wiki: {exc}") from exc
     path = out.write(slug, full)
+    return capped(lines, tail=f"full: {path}")
+
+
+def cmd_page(args: list[str], out: Out) -> str:
+    """`page <slug>`: open one guarded memory page (orion/dig/page.py)."""
+    from orion.dig import page as page_mod
+
+    if not args or args in (["help"], ["--help"], ["-h"]):
+        return page_mod.USAGE
+    if len(args) != 1:
+        raise DigError(f"page: {page_mod.USAGE}")
+    try:
+        lines, full = page_mod.open_page(args[0])
+    except page_mod.PageError as exc:
+        raise DigError(f"page: {exc}") from exc
+    path = out.write(f"page-{args[0].replace('/', '-')}", full)
+    return capped(lines, tail=f"full: {path}")
+
+
+def cmd_pages(args: list[str], out: Out) -> str:
+    """`pages [--include-archived]`: list guarded memory page titles (orion/dig/page.py)."""
+    from orion.dig import page as page_mod
+
+    if args in (["help"], ["--help"], ["-h"]):
+        return page_mod.USAGE
+    include_archived = False
+    if args == ["--include-archived"]:
+        include_archived = True
+    elif args:
+        raise DigError(f"pages: {page_mod.USAGE}")
+    try:
+        lines, full = page_mod.list_pages(include_archived=include_archived)
+    except page_mod.PageError as exc:
+        raise DigError(f"pages: {exc}") from exc
+    path = out.write("pages", full)
     return capped(lines, tail=f"full: {path}")
 
 
@@ -3789,6 +3827,10 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_notes(" ".join(a[1:]) if a else None, out)
         elif ns.command == "wiki":
             text = cmd_wiki(a, out)
+        elif ns.command == "page":
+            text = cmd_page(a, out)
+        elif ns.command == "pages":
+            text = cmd_pages(a, out)
         else:
             print(f"unknown or malformed: {' '.join([ns.command, *a])}\n\n{HELP}", file=sys.stderr)
             return 2

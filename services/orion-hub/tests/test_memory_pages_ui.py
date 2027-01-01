@@ -41,7 +41,8 @@ def test_routes_are_mounted_on_the_hub_app() -> None:
     assert "app.include_router(memory_page_router)" in main
     assert {r.path for r in mp.router.routes} == {
         "/api/memory-pages", "/api/memory-pages/{slug}", "/api/memory-pages/{slug}/versions/{version}/review",
-        "/api/memory-pages/{slug}/versions/{version}/veto", "/api/memory-pages/{slug}/vetoes/{veto_id}/revoke"}
+        "/api/memory-pages/{slug}/versions/{version}/veto", "/api/memory-pages/{slug}/vetoes/{veto_id}/revoke",
+        "/api/memory-pages/dig/open", "/api/memory-pages/dig/list"}
 
 
 def test_template_mounts_the_card_after_people_and_loads_the_script() -> None:

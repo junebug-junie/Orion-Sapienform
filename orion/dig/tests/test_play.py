@@ -16,8 +16,8 @@ from orion.dig.brief import DIG_BRIEF_LINE
 
 BET = "retro:zelda:6721c530-e74a-4704-aaa9-4348d050a188:8:26"
 SKILLS = [
-    {"skill": "hold", "successes": "76", "failures": "0", "newest_bet_id": "retro:zelda:aaa:1:1"},
-    {"skill": "traverse", "successes": "2372", "failures": "119", "newest_bet_id": BET},
+    {"skill": "hold", "successes": "76", "failures": "0", "placed": "0", "newest_bet_id": "retro:zelda:aaa:1:1"},
+    {"skill": "traverse", "successes": "2372", "failures": "119", "placed": "2058", "newest_bet_id": BET},
 ]
 MISSES = [
     {"bet_id": BET, "skill": "traverse", "place": "", "p": "0.42261562", "shadow_p": "2.4e-05",
@@ -28,8 +28,8 @@ SHADOW = [{"recent": "100", "recent_with": "97", "newest_bet_id": BET, "newest_a
 STATUS = [{"n": "2567", "open": "0", "never_settled": "0", "void": "0", "settled": "2567",
            "last_placed": "2026-12-13 03:04:00+00"}]
 ROOMS = [
-    {"place": "", "skill": "enter", "successes": "69", "failures": "168", "newest_bet_id": "retro:zelda:enter:1"},
-    {"place": "zelda:0:118:E", "skill": "traverse", "successes": "0", "failures": "1", "newest_bet_id": BET},
+    {"place": "zelda:0:73:N", "skill": "traverse", "successes": "3", "failures": "41", "newest_bet_id": "retro:zelda:n:1", "groups": "68"},
+    {"place": "zelda:0:118:E", "skill": "traverse", "successes": "0", "failures": "1", "newest_bet_id": BET, "groups": "68"},
 ]
 NO_SHADOW = [{"recent": "0", "recent_with": "0", "newest_bet_id": "", "newest_at": "", "newest_tag": ""}]
 PARTS = {play.STATUS_SQL: "status", play.SKILLS_SQL: "skills", play.MISSES_SQL: "misses", play.SHADOW_SQL: "shadow",
@@ -91,60 +91,61 @@ def test_play_prints_the_live_pages_chance_beside_the_raw_count():
     assert "The chance is the live page's number, and the one to quote" in text
 
 
+def _rooms_block(text):
+    return text.split("Rooms that missed", 1)[1].split("Last misses", 1)[0]
+
+
 def test_play_prints_the_rooms_that_missed_as_worked_counts():
-    text = _play()
-    assert "Rooms that missed (worked counts; the chance to quote is still the skill line):" in text
-    rooms = text.split("Rooms that missed", 1)[1].split("Last misses:", 1)[0]
-    assert rooms.index("enter at no place named: worked 69 of 237 settled tries.") < rooms.index("traverse at zelda:0:118:E: worked 0 of 1 settled tries.")
-    assert f"traverse at zelda:0:118:E: worked 0 of 1 settled tries. [newest of these: prediction_action_bet:{BET}]" in text
-    assert "enter at no place named: worked 69 of 237 settled tries. [newest of these: prediction_action_bet:retro:zelda:enter:1]" in text
-    room_block = text.split("Rooms that missed", 1)[1].split("Last misses:", 1)[0]
-    assert "chance about" not in room_block
+    block = _rooms_block(_play())
+    assert "raw all-time counts, not the chance a bet there was served" in block
+    assert "The 2 with the most misses, of 68 places that missed." in block
+    assert block.index("traverse at zelda:0:73:N: worked 3 of 44 settled tries. [prediction_action_bet:retro:zelda:n:1]") \
+        < block.index(f"traverse at zelda:0:118:E: worked 0 of 1 settled tries. [prediction_action_bet:{BET}]")
+    assert "chance about" not in block and "no place named" not in block
+
+
+def test_the_room_list_says_how_much_of_the_play_it_can_see():
+    # 76 + 2491 settled tries; hold never records a place (Orion's review of PR #6134, question 1).
+    assert "2058 of 2567 settled tries name a place; the rest cannot be in this list. Never with a place: hold." in _rooms_block(_play())
+    unread = _play(Runner(fail="ERROR:  timeout", fail_parts=("skills",)))
+    assert "How many tries name a place is UNREAD" in _rooms_block(unread) and "0 of 0" not in unread
 
 
 def test_no_room_miss_is_said_plainly():
-    text = _play(Runner(rooms=[]))
-    assert "Rooms that missed" in text and "  none." in text.split("Rooms that missed", 1)[1]
+    assert "none of the tries that name a place missed." in _rooms_block(_play(Runner(rooms=[])))
 
 
-def test_a_long_print_still_shows_the_rooms_and_the_shadow_grade():
-    """Eight room lines push the live ledger past the 4,000-char dig cap. The grade must still print."""
+def test_tonights_ledger_prints_whole_rooms_misses_and_grade():
+    """The live ledger of 2027-01-01. Eight rooms and eight misses went past the 4,000-char cap, and six of the eight
+    misses were lost (Orion's review of PR #6134, question 5)."""
     rooms = [
-        {"place": "", "skill": "enter", "successes": "69", "failures": "168",
-         "newest_bet_id": "retro:zelda:fc9b4e07-20c6-4352-aad1-f378ca4fdb72:2:8"},
-        {"place": "", "skill": "traverse", "successes": "2253", "failures": "109",
-         "newest_bet_id": "retro:zelda:fc9b4e07-20c6-4352-aad1-f378ca4fdb72:2:7"},
-        {"place": "", "skill": "engage", "successes": "88", "failures": "87",
-         "newest_bet_id": "retro:zelda:fc9b4e07-20c6-4352-aad1-f378ca4fdb72:2:10"},
-        {"place": "zelda:0:73:N", "skill": "traverse", "successes": "3", "failures": "41",
-         "newest_bet_id": "retro:zelda:09c7b90c-2b5f-4e32-9852-2b9d267b779f:2:11"},
-        {"place": "", "skill": "acquire", "successes": "38", "failures": "35",
-         "newest_bet_id": "retro:zelda:fc9b4e07-20c6-4352-aad1-f378ca4fdb72:2:1"},
-        {"place": "zelda:0:88:E", "skill": "traverse", "successes": "7", "failures": "6",
-         "newest_bet_id": "retro:zelda:7c4d9708-ee7d-44cb-ad3f-8fb619a6891a:2:15"},
-        {"place": "zelda:0:43:E", "skill": "traverse", "successes": "5", "failures": "5",
-         "newest_bet_id": "retro:zelda:ed3a6301-bba1-49ce-aa35-8cb1d5ea6ab1:2:89"},
-        {"place": "zelda:0:104:E", "skill": "traverse", "successes": "8", "failures": "4",
-         "newest_bet_id": "retro:zelda:4fe10bc8-1cfa-459b-be06-b751fe7c0a60:2:43"},
+        {"place": place, "skill": "traverse", "successes": won, "failures": lost, "newest_bet_id": bet, "groups": "68"}
+        for place, won, lost, bet in (
+            ("zelda:0:73:N", "3", "41", "retro:zelda:09c7b90c-2b5f-4e32-9852-2b9d267b779f:2:11"),
+            ("zelda:0:88:E", "7", "6", "retro:zelda:7c4d9708-ee7d-44cb-ad3f-8fb619a6891a:2:15"),
+            ("zelda:0:43:E", "5", "5", "retro:zelda:ed3a6301-bba1-49ce-aa35-8cb1d5ea6ab1:2:89"),
+            ("zelda:0:104:E", "8", "4", "retro:zelda:4fe10bc8-1cfa-459b-be06-b751fe7c0a60:2:43"),
+            ("zelda:0:102:W", "10", "4", "retro:zelda:fc9b4e07-20c6-4352-aad1-f378ca4fdb72:2:11"))
     ]
+    assert len(rooms) == play.ROOM_LIMIT
     misses = [
-        {"bet_id": f"retro:zelda:fc9b4e07-20c6-4352-aad1-f378ca4fdb72:2:{n}", "skill": "enter", "place": "",
-         "p": "0.29", "shadow_p": "", "settled_at": "2026-12-27 17:55:34.915104+00",
+        {"bet_id": f"retro:zelda:fc9b4e07-20c6-4352-aad1-f378ca4fdb72:2:{n}", "skill": "traverse", "place": "",
+         "p": "0.40", "shadow_p": "2e-05", "settled_at": "2026-12-27 17:55:34.915104+00",
          "session_id": "fc9b4e07-20c6-4352-aad1-f378ca4fdb72"}
         for n in range(8, 0, -1)
     ]
     skills = [
-        {"skill": "acquire", "successes": "38", "failures": "35",
+        {"skill": "acquire", "placed": "0", "successes": "38", "failures": "35",
          "newest_bet_id": "retro:zelda:fc9b4e07-20c6-4352-aad1-f378ca4fdb72:2:1"},
-        {"skill": "engage", "successes": "88", "failures": "87",
+        {"skill": "engage", "placed": "0", "successes": "88", "failures": "87",
          "newest_bet_id": "retro:zelda:fc9b4e07-20c6-4352-aad1-f378ca4fdb72:2:10"},
-        {"skill": "enter", "successes": "69", "failures": "168",
+        {"skill": "enter", "placed": "0", "successes": "69", "failures": "168",
          "newest_bet_id": "retro:zelda:fc9b4e07-20c6-4352-aad1-f378ca4fdb72:2:8"},
-        {"skill": "hold", "successes": "76", "failures": "0",
+        {"skill": "hold", "placed": "0", "successes": "76", "failures": "0",
          "newest_bet_id": "retro:zelda:e17c02c5-e897-4d97-89f8-f5fc1e09552a:8:20"},
-        {"skill": "traverse", "successes": "4160", "failures": "260",
+        {"skill": "traverse", "placed": "2058", "successes": "4160", "failures": "260",
          "newest_bet_id": "retro:zelda:fc9b4e07-20c6-4352-aad1-f378ca4fdb72:2:16"},
-        {"skill": "withdraw", "successes": "233", "failures": "3",
+        {"skill": "withdraw", "placed": "0", "successes": "233", "failures": "3",
          "newest_bet_id": "retro:zelda:fc9b4e07-20c6-4352-aad1-f378ca4fdb72:2:9"},
     ]
     page = {
@@ -159,12 +160,11 @@ def test_a_long_print_still_shows_the_rooms_and_the_shadow_grade():
         "last_bets": [],
     }
     text = _play(Runner(skills=skills, rooms=rooms, misses=misses), page)
-    assert len(text) <= dig.MAX_CHARS
-    assert "cut at 4000 chars" in text
-    assert "enter at no place named: worked 69 of 237 settled tries." in text
-    assert "traverse at zelda:0:104:E: worked 8 of 12 settled tries." in text
-    printed_misses = [row["bet_id"] for row in misses if f"prediction_action_bet:{row['bet_id']}" in text.split("Last misses:", 1)[1].split("cut at 4000", 1)[0]]
-    assert 0 < len(printed_misses) < len(misses)
+    assert len(text) <= dig.MAX_CHARS and "(cut at" not in text and "(showing" not in text
+    assert all(f"prediction_action_bet:{row['newest_bet_id']}]" in text for row in rooms)
+    assert f"Last misses (newest {play.MISS_SHOWN}; the file has the newest 8):" in text
+    block = text.split("Last misses", 1)[1].split("World-model shadow", 1)[0]
+    assert [row["bet_id"] for row in misses if f"prediction_action_bet:{row['bet_id']}]" in block] == [row["bet_id"] for row in misses[:play.MISS_SHOWN]]
     saved = json.loads(Path(text.rsplit(": ", 1)[1].strip()).read_text())
     assert [row["bet_id"] for row in saved["misses"]] == [row["bet_id"] for row in misses]
     assert "worse than the served chance" in text
@@ -323,7 +323,7 @@ def test_the_saved_file_keeps_the_rows_and_drops_what_the_grant_leaves_closed():
     saved = Path(text.rsplit(": ", 1)[1].strip()).read_text()
     payload = json.loads(saved)
     assert payload["skills"][0]["skill"] == "hold" and payload["misses"][0]["bet_id"] == BET
-    assert payload["rooms"][0]["skill"] == "enter" and payload["rooms"][0]["failures"] == "168"
+    assert payload["rooms"][0]["place"] == "zelda:0:73:N" and payload["rooms"][0]["failures"] == "41"
     assert payload["live"]["shadow_verdict"]["verdict"] == "worse"
     assert "SECRET" not in saved and "last_bets" not in saved
 

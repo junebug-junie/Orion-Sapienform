@@ -22,8 +22,9 @@ import urllib.request
 from typing import Any, Callable
 
 GRANT_FILE = "scripts/sql/2026-12-25_grant_orion_readonly_prediction_action_bet.sql"
-MISS_LIMIT = 8
-ROOM_LIMIT = 8
+MISS_LIMIT = 8  # read, and kept in the file
+MISS_SHOWN = 3  # printed: what fits under the dig's 4,000 characters beside the rooms, and the print says so when it is fewer
+ROOM_LIMIT = 5
 RECENT = 100
 # The skills the world model has a chance for (orion/embodiment/transition.py:success_p; a test holds the two together).
 SHADOW_SKILLS = ("acquire", "hold", "traverse")
@@ -36,12 +37,14 @@ LIVE_KEYS = ("skills", "shadow_verdict", "world_model_shadow")
 _SETTLED = "result IN ('success', 'failure')"
 _PLAY_BODY = "body NOT IN ('mind', 'car')"
 _NEWEST = "ORDER BY settled_at DESC NULLS LAST, bet_id DESC"
+_PLACED = "coalesce(place, '') <> ''"
 _HAS_SHADOW = "jsonb_typeof(shadow->'p') = 'number'"
 
 SKILLS_SQL = (
     "SELECT skill, "
     "count(*) FILTER (WHERE result = 'success') AS successes, "
     "count(*) FILTER (WHERE result = 'failure') AS failures, "
+    f"count(*) FILTER (WHERE {_PLACED}) AS placed, "
     f"(array_agg(bet_id {_NEWEST}))[1] AS newest_bet_id "
     f"FROM prediction_action_bet WHERE {_SETTLED} AND {_PLAY_BODY} "
     "GROUP BY skill ORDER BY skill"
@@ -51,17 +54,20 @@ MISSES_SQL = (
     f"FROM prediction_action_bet WHERE result = 'failure' AND {_PLAY_BODY} "
     f"{_NEWEST} LIMIT {MISS_LIMIT}"
 )
-# Rooms that missed. Counts only: the chance to quote stays the skill line (Juniper, 2026-12-31).
+# Rooms that missed. Counts only: the chance to quote stays the skill line (Juniper, 2026-12-31). A bet with no place is
+# not a room, so it is left out here and counted in the print (Orion's review of PR #6134, question 1).
+# ``groups`` is counted before the LIMIT: how many places have a miss at all.
 ROOMS_SQL = (
-    "SELECT coalesce(place, '') AS place, skill, "
+    "SELECT place, skill, "
     "count(*) FILTER (WHERE result = 'success') AS successes, "
     "count(*) FILTER (WHERE result = 'failure') AS failures, "
-    f"(array_agg(bet_id {_NEWEST}))[1] AS newest_bet_id "
-    f"FROM prediction_action_bet WHERE {_SETTLED} AND {_PLAY_BODY} "
+    f"(array_agg(bet_id {_NEWEST}))[1] AS newest_bet_id, "
+    "count(*) OVER () AS groups "
+    f"FROM prediction_action_bet WHERE {_SETTLED} AND {_PLAY_BODY} AND {_PLACED} "
     "GROUP BY place, skill "
     "HAVING count(*) FILTER (WHERE result = 'failure') > 0 "
     "ORDER BY count(*) FILTER (WHERE result = 'failure') DESC, "
-    "(count(*) FILTER (WHERE result = 'failure'))::float / count(*) DESC, place NULLS LAST, skill "
+    "(count(*) FILTER (WHERE result = 'failure'))::float / count(*) DESC, place, skill "
     f"LIMIT {ROOM_LIMIT}"
 )
 # Is the shadow still being written? The grade alone cannot say: it would stay on old rows if the shadow went dark.
@@ -190,25 +196,38 @@ def _skill_lines(skills: list[dict[str, Any]] | None, live: dict[str, Any] | Non
     return lines
 
 
-def _room_lines(rooms: list[dict[str, Any]]) -> list[str]:
-    lines = ["Rooms that missed (worked counts; the chance to quote is still the skill line):"]
+def _coverage_line(skills: list[dict[str, Any]] | None) -> str:
+    """How much of the play the room list can see at all."""
+    if skills is None:
+        return "  How many tries name a place is UNREAD, so this list may miss most of the play."
+    tries = {str(r.get("skill")): _int(r.get("successes")) + _int(r.get("failures")) for r in skills}
+    placed = {str(r.get("skill")): _int(r.get("placed")) for r in skills}
+    line = f"  {sum(placed.values())} of {sum(tries.values())} settled tries name a place; the rest cannot be in this list."
+    if never := sorted(s for s, n in placed.items() if not n):
+        line += f" Never with a place: {', '.join(never)}."
+    return line
+
+
+def _room_lines(rooms: list[dict[str, Any]], skills: list[dict[str, Any]] | None) -> list[str]:
+    lines = ["Rooms that missed (raw all-time counts, not the chance a bet there was served; quote the skill line's chance):",
+             _coverage_line(skills)]
     if not rooms:
-        lines.append("  none.")
-        return lines
+        return [*lines, "  none of the tries that name a place missed."]
+    lines.append(f"  The {len(rooms)} with the most misses, of {_int(rooms[0].get('groups'))} places that missed. "
+                 "A place tried a few times can be worse and not show. A place is zelda:map:room:side; [its newest bet].")
     for row in rooms:
-        place = (row.get("place") or "").strip() or "no place named"
-        cite = ""
-        if newest := (row.get("newest_bet_id") or "").strip():
-            cite = f" [newest of these: {_ref(newest)}]"
-        lines.append(f"  {row.get('skill')} at {place}: {_raw_rate(row)}.{cite}")
+        cite = f" [{_ref(newest)}]" if (newest := (row.get("newest_bet_id") or "").strip()) else ""
+        lines.append(f"  {row.get('skill')} at {(row.get('place') or '').strip()}: {_raw_rate(row)}.{cite}")
     return lines
 
 
 def _miss_lines(misses: list[dict[str, Any]]) -> list[str]:
-    lines = ["Last misses:"]
+    shown = misses[:MISS_SHOWN]
+    lines = ["Last misses:" if len(shown) == len(misses)
+             else f"Last misses (newest {len(shown)}; the file has the newest {len(misses)}):"]
     if not misses:
         lines.append("  none.")
-    for row in misses:
+    for row in shown:
         place = (row.get("place") or "").strip() or "no place named"
         served, shadow_p = _float(row.get("p")), _float(row.get("shadow_p"))
         chance = f"served chance {_fmt_p(served)}" if served is not None else "served chance unread"
@@ -277,7 +296,7 @@ def render(rows: dict[str, list[dict[str, Any]]], live: dict[str, Any] | None, u
     if "skills" in rows or live:
         lines += _skill_lines(rows.get("skills"), live)
     if "rooms" in rows:
-        lines += _room_lines(rows["rooms"])
+        lines += _room_lines(rows["rooms"], rows.get("skills"))
     if "misses" in rows:
         lines += _miss_lines(rows["misses"])
     lines += _grade_lines(live) if live else ["World-model shadow: the grade is UNREAD, so do not call it better or worse."]

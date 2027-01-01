@@ -19,14 +19,16 @@ No related ticket turned up. Searched open issues for play ledger, `dig play`, `
 
 ## What this changes
 
-After merge and deploy, Orion can run `dig play` and see up to eight rooms that missed, as worked X of Y at that place, with a row id. The chance to quote stays the skill line. The shadow grade still prints even when the short page is cut.
+After merge and deploy, Orion can run `dig play` and see the five places with the most misses, as worked X of Y, with a row id. A place is one side of one room, like `zelda:0:73:N`. The page also says how many tries name a place at all, and how many places missed. The chance to quote stays the skill line. The shadow grade still prints even when the short page is cut.
 
 This print was checked from the branch against the live ledger. It is not verified on Orion's deployed copy.
 
 ## What this does not do
 
 - It does not invent a second chance for a room. Rooms are worked counts only.
-- It does not print every room. It prints the eight with the most misses. The rest stay off this short page.
+- It does not print every room. It prints the five with the most misses, and how many missed in all (68 on 2027-01-01).
+- It does not say which rooms are worst. A place tried once that missed ranks low.
+- It says nothing about rooms for `enter`, `engage`, `acquire`, `hold` and `withdraw`. Those bets never record a place.
 - It does not write a bet, settle one, or change play.
 - It does not apply a grant. The play-ledger grant is already live.
 - It takes no time window. The counts are all-time.
@@ -35,7 +37,8 @@ This print was checked from the branch against the live ledger. It is not verifi
 ## Summary
 
 - `dig play` reads settled play rows, groups them by place and skill, and keeps rooms with at least one miss.
-- Rooms are ordered by miss count, then miss rate. Empty place prints as "no place named".
+- Rooms are ordered by miss count, then miss rate. A bet with no place is left out of the list and counted in a line above it.
+- The short page prints the newest three misses and says the file has eight, so nothing is lost silently.
 - The print names each room as worked X of Y, with `prediction_action_bet:<bet_id>`.
 - The shadow grade is the dig tail, so the 4,000-character cut cannot hide it.
 - Help, README, and the Ask Orion catalog name the rooms.
@@ -57,9 +60,9 @@ Dig kit only. No bus channel, schema, grant, or env key change.
 - `orion/dig/play.py`: room read, room lines, and the shadow-grade tail split
 - `orion/dig/__main__.py`: `play` keeps the grade in the dig tail; help names the rooms
 - `orion/dig/README.md`: the play line names the room counts
-- `orion/dig/tests/test_play.py`: room print, empty rooms, failed rooms read, long-print cut
+- `orion/dig/tests/test_play.py`: room print, share covered, empty rooms, failed reads, the live ledger fits the page
 - `orion/dig/tests/test_dig.py`: help cap raised after rebase onto `someone`
-- `tests/test_play_ledger_pg.py`: room SQL on real Postgres, eight-room cap, car and mind left out
+- `tests/test_play_ledger_pg.py`: room SQL on real Postgres, room cap, count of all rooms that missed, no-place bets, car and mind left out
 - `services/orion-hub/static/catalog/orion-abilities.json`: Ask Orion text names the rooms
 - `docs/superpowers/pr-reports/2026-12-31-play-rooms-pr.md`: this report
 
@@ -83,9 +86,9 @@ Dig kit only. No bus channel, schema, grant, or env key change.
 ## Tests run
 
 ```text
-After rebase onto origin/main:
+After merging origin/main on 2027-01-01:
 PYTHONPATH=/mnt/scripts/Orion-Sapienform-play-rooms /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest -q -p no:cacheprovider orion/dig/tests tests/test_play_ledger_pg.py tests/test_orion_readonly_prediction_action_bet_grant_sql.py services/orion-hub/tests/test_orion_abilities_catalog.py tests/test_agents_wiki.py
-1260 passed, 5 skipped
+1262 passed, 5 skipped
 
 python3 scripts/sync_local_env_from_example.py --check
 exit 0
@@ -106,9 +109,11 @@ No play-ledger eval harness. Unit tests use a fake reader. tests/test_play_ledge
 From the branch, against the live ledger and live page:
 PYTHONPATH="$PWD" ORION_DIG_HOME=/tmp/orion-dig-play-rooms7 ORION_PREDICTION_URL=http://localhost:8132 /mnt/scripts/Orion-Sapienform/.venv/bin/python -P -m orion.dig play
 
-First room: enter at no place named, worked 69 of 237 settled tries.
-Eight rooms printed. Shadow grade: worse than the served chance.
-The short page cut some last misses. Those lines are in the file.
+2027-01-01, after Orion's first review:
+2058 of 5217 settled tries name a place.
+First room: traverse at zelda:0:73:N, worked 3 of 44 settled tries. Five rooms printed, of 68 places that missed.
+Three misses printed, eight in the file. About 3,770 characters: nothing was cut.
+Shadow grade: worse than the served chance.
 Orion's deployed copy still has the old play print.
 ```
 
@@ -136,6 +141,16 @@ Orion's deployed copy still has the old play print.
   - Fix: name rooms in both
   - Evidence: catalog description and play header
 
+- Finding (Orion's review 1/3, questions 1 and 6): bets with no place were printed as rooms, and repeated the skill lines
+  - Fix: leave them out of the room list, and print how many tries name a place and which skills never do
+  - Evidence: `test_the_room_list_says_how_much_of_the_play_it_can_see`; Postgres test with NULL and empty places
+- Finding (Orion's review 1/3, questions 3 and 4): the block did not say it was a raw count, or how many rooms it left out
+  - Fix: say both in the print
+  - Evidence: `test_play_prints_the_rooms_that_missed_as_worked_counts`; Postgres test counts eight rooms behind a limit of five
+- Finding (Orion's review 1/3, question 5): the short page lost six of the eight last misses
+  - Fix: print five rooms and three misses, and say the file has eight
+  - Evidence: `test_tonights_ledger_prints_whole_rooms_misses_and_grade`
+
 ## Restart required
 
 ```text
@@ -146,8 +161,11 @@ After merge, the pull rebuilds what the new commits touch. Orion's dig code is l
 ## Risks / concerns
 
 - Severity: low
-- Concern: the short print still cuts some last misses
-- Mitigation: the file keeps every miss the read returned; the grade stays in the tail
+- Concern: five of the six skills never record a place, so this list can speak for 39% of the play. The writer could name a room for them, but the same place key feeds the chance each bet is served, so that changes play and needs its own design
+- Mitigation: the print names the gap
+- Severity: low
+- Concern: a longer ledger or a longer error can still push the last misses past 4,000 characters
+- Mitigation: the cut is said, the file keeps every miss the read returned, and the grade stays in the tail
 - Severity: low
 - Concern: an empty ledger still returns before the live grade
 - Mitigation: that early return was already on main; this change does not make it worse

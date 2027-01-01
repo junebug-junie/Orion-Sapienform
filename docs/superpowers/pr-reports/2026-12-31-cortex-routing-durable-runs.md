@@ -118,13 +118,47 @@ No Docker rebuild. Live hop UNVERIFIED until merge and the normal rebuild.
 - Finding (Orion, review 2/3): a refused frozen-evidence reply might freeze nothing and still look like success
   - Fix: `_call_frozen_evidence_llm` raises. Distill retries, then marks the run `failed`. A cut answer can split the episode; one message that cannot split fails the attempt. Resonance does the same retry-then-fail. Nothing is frozen from a refused reply.
   - Evidence: `runner.py` `_call_frozen_evidence_llm`; `episode_distill_graph.py` `distill_attempt`; `test_frozen_evidence_cut_answer.py`
+- Finding (Orion, review 4): the stated merge order could leave the two durable verbs off main, the hold check had no owner, and the report named only LLM failure codes
+  - Fix: merge order, the post-deploy query, and the full unwritten-page vocabulary are written above
+  - Evidence: `delete_branch_on_merge` is false; `llm_failure_kind` and the tick decisions in `core_page_fold.py`; `unbacked_number` and `unsupported_quote` in `orion/memory/pages/fold.py`
+
+## How a page goes unwritten
+
+The old page stays. `memory_page_fold_attempt` and `memory_page_fold_tick` name why (`app/core_page_fold.py`):
+
+- `llm_failed`: the model call failed. The stored codes are `no_gpu_seat`, `llm_timeout`, `answer_cut_at_max_tokens`, `no_gateway_reply`, and `llm_error`.
+- `rejected`: the model answered, and the cite check refused the page. Two kinds are `unbacked_number` and `unsupported_quote`. The next tick in the window tries again.
+- `attempts_spent`: the day's LLM-call budget is spent, including failed and rejected calls.
+- `outside_window`: the Denver clock is outside the fold window. Each page records this on its own tick.
+- `done_today`: that page already has a version written today.
+
+A seat-only alarm would miss a `rejected` night that later ends in `attempts_spent`. Issue #4843 stays open for the alarm.
 
 ## Merge order
 
-1. PR #6130 (`feat/cortex-routing-decisions`, into main). PR #6131 is already merged into that branch.
-2. PR #6132 (this one), last. Its base is `feat/cortex-routing-decisions`. Merging this pull request first would only update that branch. Main would not get these verbs until PR #6130 merges.
+The repo does not delete a head branch on merge (`delete_branch_on_merge` is false).
 
-Issue #4162 closes, and the unreviewed count is 0 on main, only when both remaining pull requests reach main.
+1. Merge PR #6130 into main. That lands the stay-off decisions and the four background verbs. Main still has two `unreviewed` durable-runs rows. `feat/cortex-routing-decisions` stays.
+2. Retarget PR #6132 to main. Do not retarget it while PR #6130 is unmerged: that would put the whole stack into this pull request.
+3. Merge PR #6132 into main.
+
+Do not merge this pull request into the stack branch and stop. `Fixes #4162` closes an issue only on a merge to the default branch, and main would still hold the two durable-runs rows.
+
+Issue #4162 closes on this evidence: `config/integration/cortex_routing.yaml` on main has no `status: unreviewed` row. The keyword is not that evidence by itself.
+
+## Check after the deploy
+
+Live proof is UNVERIFIED until Juniper merges and says yes to the deploy. The coding session that does that deploy runs this, after one distill run and, for the fold, after the next Denver fold window:
+
+```text
+python3 scripts/orion_sql_read.py "select t.verb, l.holder, count(*) n, count(*) filter (where l.hold_lease_id is not null) with_hold, count(*) filter (where l.hold_lease_id is null) own_leases from gpu_pool_leases l join cognition_traces t on t.correlation_id = l.turn_correlation_id where t.verb in ('core_page_fold','durable_frozen_evidence') and t.timestamp > now() - interval '2 days' group by 1,2 order by 1,2"
+```
+
+Pass:
+- `durable_frozen_evidence`: `holder` is `cortex-exec`, and `with_hold` equals `n`. The verb is on `cognition_traces`, not on the lease holder.
+- `core_page_fold`: `holder` is `cortex-exec`, and `own_leases` equals `n`. The fold takes its own gateway lease and sends no `gpu_lease`.
+
+Post the rows on this pull request.
 
 ## Restart required
 
@@ -132,6 +166,7 @@ Issue #4162 closes, and the unreviewed count is 0 on main, only when both remain
 No restart until merge. The new verbs and the route list are read by cortex-orch and cortex-exec too, so
 orion-cortex-orch, orion-cortex-exec and orion-durable-runs must all be rebuilt. The normal pull plans this.
 Until cortex-orch and cortex-exec run the new code, these calls fail or lose their route.
+After that deploy, run the query in "Check after the deploy" and post the rows here.
 ```
 
 ## Risks / concerns

@@ -28,8 +28,8 @@ SHADOW = [{"recent": "100", "recent_with": "97", "newest_bet_id": BET, "newest_a
 STATUS = [{"n": "2567", "open": "0", "never_settled": "0", "void": "0", "settled": "2567",
            "last_placed": "2026-12-13 03:04:00+00"}]
 ROOMS = [
-    {"place": "zelda:0:73:N", "skill": "traverse", "successes": "3", "failures": "41", "newest_bet_id": "retro:zelda:n:1", "groups": "68"},
-    {"place": "zelda:0:118:E", "skill": "traverse", "successes": "0", "failures": "1", "newest_bet_id": BET, "groups": "68"},
+    {"place": "zelda:0:73:N", "skill": "traverse", "successes": "3", "failures": "41", "newest_bet_id": "retro:zelda:n:1", "groups": "68", "rooms": "41"},
+    {"place": "zelda:0:118:E", "skill": "traverse", "successes": "0", "failures": "1", "newest_bet_id": BET, "groups": "68", "rooms": "41"},
 ]
 NO_SHADOW = [{"recent": "0", "recent_with": "0", "newest_bet_id": "", "newest_at": "", "newest_tag": ""}]
 PARTS = {play.STATUS_SQL: "status", play.SKILLS_SQL: "skills", play.MISSES_SQL: "misses", play.SHADOW_SQL: "shadow",
@@ -98,7 +98,8 @@ def _rooms_block(text):
 def test_play_prints_the_rooms_that_missed_as_worked_counts():
     block = _rooms_block(_play())
     assert "raw all-time counts, not the chance a bet there was served" in block
-    assert "The 2 with the most misses, of 68 places that missed." in block
+    assert "The 2 with the most misses, of 68 place-and-skill groups that missed." in block
+    assert "41 rooms" in block
     assert block.index("traverse at zelda:0:73:N: worked 3 of 44 settled tries. [prediction_action_bet:retro:zelda:n:1]") \
         < block.index(f"traverse at zelda:0:118:E: worked 0 of 1 settled tries. [prediction_action_bet:{BET}]")
     assert "chance about" not in block and "no place named" not in block
@@ -132,7 +133,7 @@ def test_tonights_ledger_prints_whole_rooms_misses_and_grade():
     """The live ledger of 2027-01-01. Eight rooms and eight misses went past the 4,000-char cap, and six of the eight
     misses were lost (Orion's review of PR #6134, question 5)."""
     rooms = [
-        {"place": place, "skill": "traverse", "successes": won, "failures": lost, "newest_bet_id": bet, "groups": "68"}
+        {"place": place, "skill": "traverse", "successes": won, "failures": lost, "newest_bet_id": bet, "groups": "68", "rooms": "41"}
         for place, won, lost, bet in (
             ("zelda:0:73:N", "3", "41", "retro:zelda:09c7b90c-2b5f-4e32-9852-2b9d267b779f:2:11"),
             ("zelda:0:88:E", "7", "6", "retro:zelda:7c4d9708-ee7d-44cb-ad3f-8fb619a6891a:2:15"),

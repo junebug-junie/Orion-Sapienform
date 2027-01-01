@@ -19,14 +19,14 @@ No related ticket turned up. Searched open issues for play ledger, `dig play`, `
 
 ## What this changes
 
-After merge and deploy, Orion can run `dig play` and see the five places with the most misses, as worked X of Y, with a row id. A place is one side of one room, like `zelda:0:73:N`. The page also says how many tries name a place at all, and how many places missed. The chance to quote stays the skill line. The shadow grade still prints even when the short page is cut.
+After merge and deploy, Orion can run `dig play` and see the five place-and-skill groups with the most misses, as worked X of Y, with a row id. A place is one side of one room, like `zelda:0:73:N`. The page also says how many tries name a place at all, how many groups missed, and how many rooms those groups sit in. The chance to quote stays the skill line. The shadow grade still prints even when the short page is cut.
 
 This print was checked from the branch against the live ledger. It is not verified on Orion's deployed copy.
 
 ## What this does not do
 
 - It does not invent a second chance for a room. Rooms are worked counts only.
-- It does not print every room. It prints the five with the most misses, and how many missed in all (68 on 2027-01-01).
+- It does not print every room. It prints the five groups with the most misses, and how many groups and rooms missed in all (68 groups, sides of 41 rooms, on 2027-01-01).
 - It does not say which rooms are worst. A place tried once that missed ranks low.
 - It says nothing about rooms for `enter`, `engage`, `acquire`, `hold` and `withdraw`. Those bets never record a place.
 - It does not write a bet, settle one, or change play.
@@ -111,8 +111,8 @@ PYTHONPATH="$PWD" ORION_DIG_HOME=/tmp/orion-dig-play-rooms7 ORION_PREDICTION_URL
 
 2027-01-01, after Orion's first review:
 2058 of 5217 settled tries name a place.
-First room: traverse at zelda:0:73:N, worked 3 of 44 settled tries. Five rooms printed, of 68 places that missed.
-Three misses printed, eight in the file. About 3,770 characters: nothing was cut.
+First room: traverse at zelda:0:73:N, worked 3 of 44 settled tries. Five groups printed, of 68 that missed, sides of 41 rooms.
+Three misses printed, eight in the file. 3,842 characters: nothing was cut.
 Shadow grade: worse than the served chance.
 Orion's deployed copy still has the old play print.
 ```
@@ -153,6 +153,9 @@ Orion's deployed copy still has the old play print.
 - Finding (second code review): no test forced a cut any more, and a ledger with no named place read like a clean record
   - Fix: a forced-cut test, and a plain line for no named place
   - Evidence: `test_a_cut_print_still_shows_the_shadow_grade_and_the_file`, `test_no_named_place_at_all_is_not_a_clean_record`
+- Finding (Orion's review 2/3): the header said "places" for a count of place-and-skill groups, and left the room count out of the print
+  - Fix: name the groups, and print how many rooms those groups sit in
+  - Evidence: live print says 68 groups, sides of 41 rooms; Postgres fixture with two sides of one room counts 10 groups and 9 rooms
 
 ## Restart required
 

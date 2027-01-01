@@ -56,13 +56,20 @@ MISSES_SQL = (
 )
 # Rooms that missed. Counts only: the chance to quote stays the skill line (Juniper, 2026-12-31). A bet with no place is
 # not a room, so it is left out here and counted in the print (Orion's review of PR #6134, question 1).
-# ``groups`` is counted before the LIMIT: how many places have a miss at all.
+# ``groups`` is counted before the LIMIT: how many place-and-skill groups have a miss.
+# ``rooms`` is the distinct rooms those groups sit in: a place is one side, so two sides of one room count once
+# (Orion's review of PR #6134, round 2).
+_MISSED_GROUPS = (
+    f"SELECT place, skill FROM prediction_action_bet WHERE {_SETTLED} AND {_PLAY_BODY} AND {_PLACED} "
+    "GROUP BY place, skill HAVING count(*) FILTER (WHERE result = 'failure') > 0"
+)
 ROOMS_SQL = (
     "SELECT place, skill, "
     "count(*) FILTER (WHERE result = 'success') AS successes, "
     "count(*) FILTER (WHERE result = 'failure') AS failures, "
     f"(array_agg(bet_id {_NEWEST}))[1] AS newest_bet_id, "
-    "count(*) OVER () AS groups "
+    "count(*) OVER () AS groups, "
+    f"(SELECT count(DISTINCT regexp_replace(place, ':[^:]+$', '')) FROM ({_MISSED_GROUPS}) missed) AS rooms "
     f"FROM prediction_action_bet WHERE {_SETTLED} AND {_PLAY_BODY} AND {_PLACED} "
     "GROUP BY place, skill "
     "HAVING count(*) FILTER (WHERE result = 'failure') > 0 "
@@ -215,7 +222,8 @@ def _room_lines(rooms: list[dict[str, Any]], skills: list[dict[str, Any]] | None
         if skills is not None and not any(_int(r.get("placed")) for r in skills):
             return [lines[0], "  no settled try names a place yet, so there is nothing to list."]
         return [*lines, "  no try that names a place missed."]
-    lines.append(f"  The {len(rooms)} with the most misses, of {_int(rooms[0].get('groups'))} places that missed. "
+    lines.append(f"  The {len(rooms)} with the most misses, of {_int(rooms[0].get('groups'))} place-and-skill groups that missed. "
+                 f"Those groups are sides of {_int(rooms[0].get('rooms'))} rooms. "
                  "A place tried a few times can be worse and not show. A place is zelda:map:room:side; [its newest bet].")
     for row in rooms:
         cite = f" [{_ref(newest)}]" if (newest := (row.get("newest_bet_id") or "").strip()) else ""

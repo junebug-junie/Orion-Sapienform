@@ -65,6 +65,13 @@ def test_the_planted_set_judges_what_hub_would_take(model_says, code):
     assert planted.judged(rows[:1], len(planted.CASES))[0] == 3 and planted.read("x", "no json") == (None, "unreadable")
 
 
+def test_the_eval_counts_the_people_that_a_misheard_word_would_make():
+    from orion.common_ground.evals import run_spoken_name_eval as planted
+
+    rows = [{"name": "Sam", "taken": "sam"}, {"name": None, "taken": "great"}, {"name": None, "taken": "Sam"}, {"name": "Kit", "taken": None}]
+    assert planted.minted(rows) == {"car:sam": {"introduced": 1, "phantom": 1}, "car:great": {"introduced": 0, "phantom": 1}}
+
+
 def test_the_speaker_id_is_the_name_at_the_car_and_nothing_more():
     assert car_speaker("Mary  Ann") == car_speaker("mary ann.") == "car:mary_ann"
     assert car_speaker(" JUNIPER ") == "juniper" and car_speaker("Juniper Lee") == "car:juniper_lee"

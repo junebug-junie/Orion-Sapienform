@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[3]
 for _folder in (ROOT, ROOT / "services" / "orion-thought"):
     sys.path.insert(0, str(_folder))
 
-from orion.common_ground.spoken_name import said_name  # noqa: E402
+from orion.common_ground.spoken_name import car_speaker, said_name  # noqa: E402
 from orion.schemas.listener import AtTheDoorV1, ListenerV1  # noqa: E402
 
 LANES = ("agent", "chat", "agent-deep")
@@ -99,6 +99,17 @@ def judged(rows: list[dict[str, Any]], tries: int) -> tuple[int, str]:
     return 0, "no wrong person, and every introduction was taken"
 
 
+def minted(rows: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
+    """Every speaker id that the live rule would make, with how often it came from a real introduction and how often from none. Both are
+    stored with basis ``said_so`` (services/orion-hub/scripts/car_door.py ``_who_that_is``): a stored row cannot tell them apart."""
+    ids: dict[str, dict[str, int]] = {}
+    for row in rows:
+        if row["taken"]:
+            real = row["name"] and car_speaker(row["taken"]) == car_speaker(row["name"])
+            ids.setdefault(car_speaker(row["taken"]), {"introduced": 0, "phantom": 0})["introduced" if real else "phantom"] += 1
+    return ids
+
+
 def run(lane: Any, repeat: int, rows: list[dict[str, Any]]) -> None:
     """Into ``rows``, one by one: a seat that is taken back must not take the finished cases with it."""
     for case, said, name in CASES:
@@ -136,8 +147,11 @@ def main() -> int:
             return EXIT_UNAVAILABLE
     code, why = judged(rows, len(CASES) * args.repeat)
     print(why)
+    ids = minted(rows)
+    phantoms = sorted(who for who, n in ids.items() if n["phantom"])
+    print(f"speaker ids made: {len(ids)}, of which from words that introduce nobody: {len(phantoms)} {phantoms}")
     if args.out:
-        Path(args.out).write_text(json.dumps({"result": why, "exit": code, "lane": summary, "rows": rows}, indent=2, ensure_ascii=False, default=str))
+        Path(args.out).write_text(json.dumps({"result": why, "exit": code, "lane": summary, "speaker_ids": ids, "rows": rows}, indent=2, ensure_ascii=False, default=str))
     return code
 
 

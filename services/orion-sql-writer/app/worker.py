@@ -1794,8 +1794,9 @@ def _ensure_chat_history_from_message(
         response_identity = str(model or speaker or "").strip()
         if response_identity:
             values["response_identity"] = response_identity
-        # Orion's outreach has no turn event, so its speaker is set here. Any other message leaves it to the turn.
-        if isinstance(client_meta, dict) and str(client_meta.get("unsolicited")).lower() == "true":
+        # Orion's outreach and the notice of a finished painting have no turn event, so their speaker is set here. Any other message
+        # leaves it to the turn.
+        if isinstance(client_meta, dict) and (str(client_meta.get("unsolicited")).lower() == "true" or client_meta.get("source") == "orion_paint"):
             said = said_at_door(source=None, prompt=None, client_meta=client_meta)
             values.update(speaker=said.speaker, speaker_basis=said.speaker_basis, door=said.door)
     else:

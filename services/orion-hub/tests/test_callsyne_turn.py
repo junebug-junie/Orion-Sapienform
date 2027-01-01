@@ -39,7 +39,7 @@ def payload(**over):
 
 
 async def turn(monkeypatch, *, final_text="A lamp is a small promise.", look='{"verdict": "post", "kinds": []}', body=None,
-               disposition="proceed", stance_failed=False, degraded=False, finalize_ran=True, again=False, no_write=False, dead=()):
+               disposition="proceed", stance_failed=False, degraded=False, finalize_ran=True, again=False, no_write=False, dead=(), guard=None):
     """The answer to the bridge, and what the turn was given, stored and asked."""
     import scripts.api_routes as api
     import scripts.callsyne_turn as callsyne_turn
@@ -92,7 +92,7 @@ async def turn(monkeypatch, *, final_text="A lamp is a small promise.", look='{"
     monkeypatch.setattr(api.settings, "ORION_HARNESS_GOVERNOR_ENABLED", True)
     monkeypatch.setattr(claim, "handle_pr_review_claim_chat", seen.claims)
     monkeypatch.setattr(gate, "cortex_asker", asker)
-    monkeypatch.setattr(gate, "load_guard", lambda: MeshEdgeGuard.from_texts([("page:juniper", PRIVATE)], shingle_n=8))
+    monkeypatch.setattr(gate, "load_guard", guard or (lambda: MeshEdgeGuard.from_texts([("page:juniper", PRIVATE)], shingle_n=8)))
     monkeypatch.setattr(chat_history, "publish_chat_history", rows)
     monkeypatch.setattr(chat_history, "publish_chat_turn", turns)
     situation = {"compact_text": None, "status": "empty", "provider_status": {}, "source_summary": {}, "perception_enabled": False,

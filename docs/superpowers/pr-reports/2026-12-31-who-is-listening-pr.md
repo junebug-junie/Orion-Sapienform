@@ -39,7 +39,7 @@ With it off, the car and the chat work as today. Three small fixes hold either w
 - It does not turn the switch on. **It must not go on yet.** That needs seven services deployed in order, the car's own program among them, and Juniper's yes.
 - It does not check a voice or a face. Somebody who says "I am Juniper" is somebody unknown.
 - A name at the car is only a name for that drive. It is not joined to a person record, a camera name or an earlier drive. That is for a later pull request.
-- An unknown person, and a drive that is not kept, have no memory from one message to the next.
+- An unknown person, and a drive that is not kept, have no memory from one message to the next. Orion can promise them something and have nothing to read back one message later. Somebody who gave a name, in a drive that is kept, does get that drive's earlier exchanges under that name: their words and Orion's answers. What was said before the name was given stays out.
 - A guest at the game page does not get the game's pictures: reading a picture needs a tool, and a fenced turn has none.
 - When nobody told the game page who plays, it stays as it was: Juniper plays there too, and she must lose nothing. So a guest who is not stated there is still answered with her context.
 - It adds no login to the panel.
@@ -271,12 +271,16 @@ The code review skill was not run: this session may not start subagents. The coo
   - Fix: they are listed as `words_juniper_brought`, for Juniper alone. A turn somebody else hears gets none of them: not beside the message, not in the history, not on its stored row. The quick reply never reads them. A relayed room that sends such words is refused, and the car's clip loses them.
   - Evidence: a planted word at each place: `test_listener_fence_hub.py`, `test_markers_motor_and_finalize.py`, `test_listener_fence_stance.py`, `test_listener_fence_exec.py` (a memory of them, by recall), `test_car_door_socket.py`, `test_callsyne_turn.py`.
 
+- Finding (Orion's third review): the chat row of a finished painting has no speaker, and a blank speaker reads as Juniper.
+  - Fix: orion-sql-writer stores it as Orion's own line (`orion`, `none`, `hub`). Rows from before stay as they are. They have no prompt, and the readers of "Juniper said" ask for one.
+  - Evidence: `test_orions_outreach_has_only_a_message_event_and_still_says_orion`
+
 ## Restart required
 
 Nothing until the switch goes on. The merge itself deploys on the next pull:
 
 ```text
-orion-recall, orion-llm-gateway, orion-cortex-exec, orion-thought, orion-harness-governor, then orion-hub. In that order before the switch.
+orion-sql-writer (the painting's speaker; it does not belong to the switch), orion-recall, orion-llm-gateway, orion-cortex-exec, orion-thought, orion-harness-governor, then orion-hub. In that order before the switch.
 orion-body-runtime on the car's own computer, also before the switch. It can go at any time: a new Hub works with an old one, and a new one with an old Hub.
 Then HUB_LISTENER_FENCE_ENABLED=true in services/orion-hub/.env, and a restart of Hub. Each needs Juniper's yes.
 ```
@@ -308,7 +312,7 @@ Then HUB_LISTENER_FENCE_ENABLED=true in services/orion-hub/.env, and a restart o
 - Mitigation: the planted set above. A wrong name opens nothing; it stores words under a name that nobody gave.
 
 - Severity: medium
-- Concern: a promise Orion makes to a guest is remembered nowhere but in the chat row.
+- Concern: a promise Orion makes to a guest is remembered nowhere but in the chat row. For somebody without a name, Orion does not see it again even within the same drive.
 - Mitigation: none here. It needs a place for what is between Orion and a person, which is a later pull request.
 
 - Severity: low
@@ -336,8 +340,8 @@ Then HUB_LISTENER_FENCE_ENABLED=true in services/orion-hub/.env, and a restart o
 - Mitigation: none here.
 
 - Severity: low
-- Concern: if the model takes "this is great" for a name, a speaker `car:great` can appear. Nothing opens for them.
-- Mitigation: the eval below the tests must be run on the real model before the switch.
+- Concern: if the model takes "this is great" for a name, a speaker `car:great` can appear. Nothing opens for them. Its rows carry basis `said_so`, the same as a real introduction and the same as a name Juniper typed on the panel. A stored row cannot tell them apart.
+- Mitigation: the eval counts the ids it would make and how many come from words that introduce nobody. It must be run on the real model before the switch. A later pull request must not join a `car:` speaker to a person by `said_so` alone.
 
 - Severity: low
 - Concern: two people with the same name, with no press and nobody else speaking between them, still count as one.
@@ -345,7 +349,7 @@ Then HUB_LISTENER_FENCE_ENABLED=true in services/orion-hub/.env, and a restart o
 
 - Severity: low
 - Concern: a CallSyne turn has Orion's memory open, so a memory of words that Juniper brought (PR #6115) can be recalled there. Her history, and the words themselves, are not passed to it.
-- Mitigation: the turn is told to keep out what belongs to other people, and every reply goes through the check before it is posted.
+- Mitigation: the turn is told to keep out what belongs to other people, and every reply goes through the check before it is posted. Code holds a reply that repeats eight words in a row of them (`test_callsyne_brought_words_pg.py`, on a real Postgres). It does not catch a shorter line or other words for the same thing. For those there is only the instruction and the look of a model.
 
 - Severity: low
 - Concern: CallSyne turns are never fenced, by Juniper's decision. Whoever may write in an allowed room is answered with her full context.

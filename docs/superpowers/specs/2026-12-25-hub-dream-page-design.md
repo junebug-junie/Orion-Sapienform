@@ -43,7 +43,7 @@ Hub reads Postgres with its own URI. That login can see arms. Orion’s `orion_r
 
 **What the page does not show.** The day dream. Whether last night’s tray was all alarms. A failed scorecard as a first-class night fact, beyond “Scorecard unavailable.” Whether carry started from a claim. Whether a held claim was tested.
 
-**Live, 2026-12-31.** Last seven sleeps: 12 replayed, 0 links, 4 no-link. Newest sleep tray: 6 metacog, 4 arcs, 2 walkway. Scorecard unavailable, graph up, query type mismatch. Day dream written for 2026-12-25. Failed for 2026-12-24 and for 2026-12-26 through 2026-12-30. Newest carry stopped at hop 1.
+**Live, 2026-12-31 evening, re-read 2027-01-01 12:32 AM Denver.** Last seven sleeps: 12 replayed, 0 links, 4 no-link. Newest sleep tray: 6 metacog, 4 arcs, 2 walkway. Newest sleep is still `dc-d2fbbe45939d`. Scorecard unavailable, graph up, query type mismatch. Day dream written for 2026-12-25. Failed for 2026-12-24 and for 2026-12-26 through 2026-12-30. Denver day 2026-12-31 has closed; its day-dream window had not started at the re-read. Newest carry stopped at hop 1. After midnight, the page default “Denver day that just ended” is 2026-12-31, a day with no sleep. The newest sleep belongs to Denver evening 2026-12-30.
 
 **Existing eval.** `services/orion-hub/evals/dream_browser.cjs` checks deep link, gates, pair answers, XSS escape, carry strip, empty and unavailable states, GET only.
 

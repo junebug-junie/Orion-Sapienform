@@ -229,6 +229,13 @@ POSTGRES_DUMP_MIN_BYTES = 1024 * 1024 * 1024
 # format the other copies were written in.
 POSTGRES_DUMP_LEGACY_GLOB = "pg_dumpall.sql*"
 POSTGRES_DUMP_COLLAPSE_OK_ENV = "ORION_BACKUP_ALLOW_DUMP_COLLAPSE"
+# The nightly postgres dump is expected to land one copy per night. check_postgres_copy_age
+# fails the run when the newest copy is older than this, so a job that quietly stops
+# producing postgres copies is caught even though the capture itself can only report what it
+# tried. One day of slack matches TOWN_COPY_MAX_AGE_HOURS; the newest copy's age is measured
+# from the run start stamped in its folder name, so this fires on the second straight missed
+# night, not the first.
+POSTGRES_COPY_MAX_AGE_HOURS = 24
 
 ORION_FILES_ROOT = Path("/mnt/orion-fcc")
 # Folders on Orion's own disk that hold the only copy of something Orion made
@@ -507,7 +514,7 @@ def _dump_collapse_error(dest_file: Path, *, snapshots_dir: Path, log: list[str]
             if unreadable
             else "no earlier dump beside this one to weigh it against"
         )
-        log.append(f"dump size {size} bytes not compared: {why}, so this night is not judged on size")
+        log.append(f"WARNING: dump size {size} bytes not compared: {why}, so this night is not judged on size")
         return DumpWeighing(size_bytes=size, baseline_bytes=None, baseline_note=why)
     biggest = max(sizes)
     note = (
@@ -1124,6 +1131,43 @@ def check_town_copy_age(
     )
 
 
+def check_postgres_copy_age(
+    *, disk: Path = DEFAULT_STORAGE_WARM, node_name: str | None = None, now: dt.datetime | None = None,
+    require_mount: bool = True,
+) -> TargetOutcome:
+    """Fail when the newest Postgres copy is missing or over 24 hours old.
+
+    The capture itself fails the night the dump is refused, but it cannot notice a job that
+    quietly stops producing postgres copies at all: this reads the snapshot folders directly,
+    the same way check_town_copy_age does, so a postgres target that writes nothing for more
+    than a day is caught here instead of being visible only as an absence in the pool. The
+    check measures age, not size -- a fresh empty dump is the job of the collapse guard in
+    capture_postgres, which needs a copy beside it to weigh against; an age check cannot see
+    an empty copy that is nonetheless the newest one."""
+    snapshots = _target_root(disk, node_name or socket.gethostname(), "postgres") / "snapshots"
+    newest = error = None
+    try:
+        if require_mount and not disk.is_mount():
+            error = f"{disk} is not mounted, so the postgres copies cannot be read; this says nothing about the backup job"
+        else:
+            newest = _last_good_utc(snapshots)
+    except (OSError, ValueError) as exc:  # a broken storage disk must not lose the record of the databases just saved
+        error = f"could not read the newest copy under {snapshots}: {exc!r}"
+    if newest is None:
+        error = error or f"no postgres copy under {snapshots}"
+    else:
+        age = (now or dt.datetime.now(dt.timezone.utc)) - dt.datetime.fromisoformat(newest.replace("Z", "+00:00"))
+        if age > dt.timedelta(hours=POSTGRES_COPY_MAX_AGE_HOURS):
+            error = (
+                f"the newest postgres copy is {age.total_seconds() / 3600:.0f} hours old; "
+                "the nightly postgres dump is not producing copies -- check scripts/backup/orion_backup_databases.py"
+            )
+    return TargetOutcome(
+        name="postgres-age", status="failure" if error else "success", snapshot_path=None,
+        error_summary=error, retention_actions=[], last_good_utc=newest,
+    )
+
+
 def _disk_is_tight(path: Path) -> bool:
     usage = shutil.disk_usage(path)
     return usage.free < usage.total * MIN_FREE_FRACTION
@@ -1343,7 +1387,7 @@ def main(argv: list[str] | None = None) -> int:
             notify_url=args.notify_url,
             notify_token=args.notify_token,
             require_mount=not args.no_require_mount,
-            age_checks=() if args.only or args.no_require_mount else (check_town_copy_age,),
+            age_checks=() if args.only or args.no_require_mount else (check_town_copy_age, check_postgres_copy_age),
         )
     except Exception as exc:  # noqa: BLE001 - alert, then fail exactly as before
         send_crash_notification(

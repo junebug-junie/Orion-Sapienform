@@ -33,6 +33,7 @@ from scripts.backup.orion_backup_databases import (
     capture_orion_memory,
     capture_postgres,
     capture_stopped_container_tree,
+    check_postgres_copy_age,
     container_mount_source,
     default_targets,
     main as databases_main,
@@ -560,7 +561,51 @@ def test_capture_postgres_cannot_judge_a_dump_with_no_earlier_copy(tmp_path: Pat
     capture_postgres(dest, container="orion-athena-sql-db", pg_user="postgres", log=log)
 
     assert (dest / POSTGRES_DUMP_NAME).stat().st_size == 10
-    assert any("not compared" in line for line in log)
+    # The not-compared night must be loud, not just recorded: the line carries the
+    # WARNING prefix so the warnings filter picks it up and the notification goes out.
+    assert any(line.startswith("WARNING:") and "not compared" in line for line in log)
+
+
+def test_check_postgres_copy_age_passes_when_the_newest_copy_is_fresh(tmp_path: Path) -> None:
+    # A copy made this morning is well within the 24 hour window, so the age check passes
+    # and the run is not failed for the postgres target.
+    snapshots = backup_mod._target_root(tmp_path, "test-node", "postgres") / "snapshots"
+    _prior_dump(snapshots, "2026-12-31T03-45-01Z-9999", 100)
+    outcome = check_postgres_copy_age(
+        disk=tmp_path, node_name="test-node",
+        now=dt.datetime(2026, 12, 31, 4, 0, 1, tzinfo=dt.timezone.utc),
+        require_mount=False,
+    )
+    assert outcome.status == "success"
+    assert outcome.error_summary is None
+    assert outcome.last_good_utc == "2026-12-31T03:45:01Z"
+
+
+def test_check_postgres_copy_age_fails_when_the_newest_copy_is_stale(tmp_path: Path) -> None:
+    # A copy more than 24 hours old means the nightly postgres dump has stopped producing
+    # copies; the age check fails the run even though the capture itself could not have
+    # noticed it, because it only judges a dump it has just made.
+    snapshots = backup_mod._target_root(tmp_path, "test-node", "postgres") / "snapshots"
+    _prior_dump(snapshots, "2026-12-31T03-45-01Z-9999", 100)
+    outcome = check_postgres_copy_age(
+        disk=tmp_path, node_name="test-node",
+        now=dt.datetime(2027, 1, 1, 5, 0, 1, tzinfo=dt.timezone.utc),
+        require_mount=False,
+    )
+    assert outcome.status == "failure"
+    assert "25 hours old" in (outcome.error_summary or "")
+    assert outcome.last_good_utc == "2026-12-31T03:45:01Z"
+
+
+def test_check_postgres_copy_age_fails_when_the_snapshots_folder_is_empty(tmp_path: Path) -> None:
+    # A wiped snapshots folder has no copy to measure: the check fails with a message that
+    # says what it could not find, instead of passing a silently dead job as fresh.
+    snapshots = backup_mod._target_root(tmp_path, "test-node", "postgres") / "snapshots"
+    snapshots.mkdir(parents=True)
+    outcome = check_postgres_copy_age(disk=tmp_path, node_name="test-node", require_mount=False)
+    assert outcome.status == "failure"
+    assert "no postgres copy under" in (outcome.error_summary or "")
+    assert outcome.last_good_utc is None
 
 
 def test_a_dump_under_the_floor_is_refused_even_when_its_ratio_looks_fine(

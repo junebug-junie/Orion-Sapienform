@@ -15,14 +15,73 @@ from orion.dig.wiki import (
     LINK_RE,
     WikiError,
     _current_pages,
+    _denylist,
+    _hit_lines,
     _parse_page_full,
     _slug_from_path,
+    _slug_hits,
     _statuses,
 )
 
 APPLY_ENV = "ORION_WIKI_GRADUATE_APPLY"
 WINDOW_DAYS = 14
 MIN_SPOKE_OPENS = 3
+
+# Juniper-spoke: hub_orion + non-empty prompt + cockpit_turn_sighting.
+SPOKE_TURN_IDS_SQL = """
+WITH window_start AS (
+    SELECT now() - make_interval(days => $1::int) AS since_ts
+)
+SELECT DISTINCT c.correlation_id::text AS spoke_turn_id
+FROM chat_history_log c
+JOIN cockpit_turn_sighting s ON s.correlation_id::text = c.correlation_id::text
+CROSS JOIN window_start w
+WHERE c.created_at >= w.since_ts
+  AND c.source = 'hub_orion'
+  AND coalesce(btrim(c.prompt), '') <> ''
+"""
+
+SPOKE_JOIN_TOTALS_SQL = """
+WITH window_start AS (
+    SELECT now() - make_interval(days => $1::int) AS since_ts
+),
+prompted AS (
+    SELECT DISTINCT c.correlation_id::text AS corr_id
+    FROM chat_history_log c, window_start w
+    WHERE c.created_at >= w.since_ts
+      AND c.source = 'hub_orion'
+      AND coalesce(btrim(c.prompt), '') <> ''
+      AND c.correlation_id IS NOT NULL
+),
+sighting AS (
+    SELECT DISTINCT correlation_id::text AS corr_id
+    FROM cockpit_turn_sighting, window_start
+    WHERE created_at >= since_ts AND correlation_id IS NOT NULL
+)
+SELECT
+    count(*) FILTER (WHERE s.corr_id IS NOT NULL)::int AS joined,
+    count(*)::int AS hub_orion_with_prompt
+FROM prompted p
+LEFT JOIN sighting s ON s.corr_id = p.corr_id
+"""
+
+DRY_RUN_UPSERT_SQL = """
+INSERT INTO wiki_graduate_dry_run (
+    run_date, slug, status, spoke_opens, turn_ids, missing_links, lint_ok, eligible,
+    joined, hub_orion_with_prompt, computed_at
+)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now())
+ON CONFLICT (run_date, slug) DO UPDATE SET
+    status = EXCLUDED.status,
+    spoke_opens = EXCLUDED.spoke_opens,
+    turn_ids = EXCLUDED.turn_ids,
+    missing_links = EXCLUDED.missing_links,
+    lint_ok = EXCLUDED.lint_ok,
+    eligible = EXCLUDED.eligible,
+    joined = EXCLUDED.joined,
+    hub_orion_with_prompt = EXCLUDED.hub_orion_with_prompt,
+    computed_at = EXCLUDED.computed_at
+"""
 
 
 @dataclass
@@ -107,7 +166,17 @@ def evaluate_graduation_candidates(
 ) -> GraduationDryRunReport:
     at = now or datetime.now(timezone.utc)
     apply_refused = _apply_requested(environ)
-    hits = personal_hit_slugs or set()
+    hits = set(personal_hit_slugs) if personal_hit_slugs is not None else None
+    denylist_unreadable = False
+    if hits is None:
+        hashes = _denylist(environ)
+        if hashes is None:
+            denylist_unreadable = True
+            hits = set()
+        else:
+            hits = set()
+    else:
+        hashes = None
     report = GraduationDryRunReport(
         spoke_turns=len(spoke_turn_ids),
         joined=joined,
@@ -143,7 +212,17 @@ def evaluate_graduation_candidates(
             link for link in LINK_RE.findall(f"{title}\n{body}")
             if link not in present
         })
-        lint_ok = bool(title.strip()) and bool(body.strip()) and slug not in hits
+        personal_hit = slug in hits
+        if hashes is not None:
+            personal_hit = personal_hit or _slug_hits(slug, hashes) or bool(
+                _hit_lines(f"{title}\n{body}", hashes)
+            )
+        lint_ok = (
+            bool(title.strip())
+            and bool(body.strip())
+            and not personal_hit
+            and not denylist_unreadable
+        )
         eligible = (
             status == "draft"
             and len(spoke_ids) >= MIN_SPOKE_OPENS

@@ -25,6 +25,9 @@ on:
       - "services/orion-cortex-exec/app/grounding_capsule.py"
       - "services/orion-cortex-exec/tests/test_core_page_grounding.py"
       - "services/orion-durable-runs/app/core_page_fold.py"
+      - "services/orion-durable-runs/app/wiki_graduate_dry_run.py"
+      - "services/orion-durable-runs/app/main.py"
+      - "services/orion-durable-runs/tests/test_wiki_graduate_dry_run.py"
       - "services/orion-durable-runs/app/settings.py"
       - "services/orion-durable-runs/tests/test_core_page_fold.py"
       - "services/orion-durable-runs/tests/test_core_page_fold_postgres.py"
@@ -62,6 +65,9 @@ on:
       - "services/orion-cortex-exec/app/grounding_capsule.py"
       - "services/orion-cortex-exec/tests/test_core_page_grounding.py"
       - "services/orion-durable-runs/app/core_page_fold.py"
+      - "services/orion-durable-runs/app/wiki_graduate_dry_run.py"
+      - "services/orion-durable-runs/app/main.py"
+      - "services/orion-durable-runs/tests/test_wiki_graduate_dry_run.py"
       - "services/orion-durable-runs/app/settings.py"
       - "services/orion-durable-runs/tests/test_core_page_fold.py"
       - "services/orion-durable-runs/tests/test_core_page_fold_postgres.py"
@@ -124,7 +130,7 @@ jobs:
             orion/memory/episode/tests/test_name_aliases.py
       - name: orion-durable-runs nightly fold tick
         working-directory: services/orion-durable-runs
-        run: python -m pytest -q -p no:cacheprovider tests/test_core_page_fold.py tests/test_core_page_fold_referents.py tests/test_core_page_fold_removed_facts.py
+        run: python -m pytest -q -p no:cacheprovider tests/test_core_page_fold.py tests/test_core_page_fold_referents.py tests/test_core_page_fold_removed_facts.py tests/test_wiki_graduate_dry_run.py
 
   cortex-exec:
     name: page:juniper on the grounding capsule (orion-cortex-exec)

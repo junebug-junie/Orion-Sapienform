@@ -127,6 +127,41 @@ def test_personal_terms_hit_fails_lint(tmp_path: Path) -> None:
     assert report.candidates[0].eligible is False
 
 
+def test_personal_terms_in_the_body_fail_lint_without_a_passed_slug_set(tmp_path: Path) -> None:
+    import hashlib
+
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    secret = "zzprivateword"
+    _page(wiki, "cats", "Cats", f"The office cat sat near {secret}.")
+    for tid in ("turn-a", "turn-b", "turn-c"):
+        _open(wiki, "cats", tid)
+    repo = tmp_path / "repo"
+    deny = repo / "config" / "privacy" / "personal_terms.sha256"
+    deny.parent.mkdir(parents=True)
+    deny.write_text(hashlib.sha256(secret.encode("utf-8")).hexdigest() + "\n", encoding="utf-8")
+    report = evaluate_graduation_candidates(
+        wiki, spoke_turn_ids=SPOKE, now=NOW, environ={"ORION_DIG_NOW_ROOT": str(repo)},
+    )
+    assert report.candidates[0].lint_ok is False
+    assert report.candidates[0].eligible is False
+
+
+def test_unreadable_personal_terms_list_fails_lint(tmp_path: Path) -> None:
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    _page(wiki, "cats", "Cats", "The office cat sat on the sill.")
+    for tid in ("turn-a", "turn-b", "turn-c"):
+        _open(wiki, "cats", tid)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    report = evaluate_graduation_candidates(
+        wiki, spoke_turn_ids=SPOKE, now=NOW, environ={"ORION_DIG_NOW_ROOT": str(repo)},
+    )
+    assert report.candidates[0].lint_ok is False
+    assert report.candidates[0].eligible is False
+
+
 def test_missing_links_are_listed_and_do_not_block_dry_run(tmp_path: Path) -> None:
     wiki = tmp_path / "wiki"
     wiki.mkdir()

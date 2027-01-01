@@ -1,0 +1,146 @@
+"""Nightly graduation dry-run writes the candidate ladder and never a concept page."""
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+SERVICE_DIR = Path(__file__).resolve().parents[1]
+REPO_ROOT = SERVICE_DIR.parents[1]
+for p in (str(REPO_ROOT), str(SERVICE_DIR)):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+from app.settings import Settings  # noqa: E402
+from app.wiki_graduate_dry_run import WikiGraduateDryRunner, _psycopg_sql  # noqa: E402
+from orion.memory.pages.graduate import SPOKE_TURN_IDS_SQL  # noqa: E402
+
+NOW = datetime(2026, 12, 31, 8, 5, tzinfo=timezone.utc)
+
+
+class FakeCursor:
+    def __init__(self, rows):
+        self._rows = rows
+
+    async def fetchall(self):
+        return list(self._rows)
+
+    async def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+
+class FakeConn:
+    def __init__(self, db):
+        self.db = db
+
+    async def execute(self, sql, params=None):
+        self.db.calls.append((sql, params))
+        if "hub_orion_with_prompt" in sql:
+            return FakeCursor([self.db.totals])
+        if "spoke_turn_id" in sql:
+            return FakeCursor([{"spoke_turn_id": t} for t in self.db.spoke])
+        return FakeCursor([])
+
+    async def commit(self):
+        self.db.commits += 1
+
+
+class FakePool:
+    def __init__(self):
+        self.calls: list[tuple[str, Any]] = []
+        self.commits = 0
+        self.spoke = ["turn-a", "turn-b", "turn-c"]
+        self.totals = {"joined": 3, "hub_orion_with_prompt": 4}
+
+    def connection(self):
+        pool = self
+
+        class _CM:
+            async def __aenter__(self_inner):
+                return FakeConn(pool)
+
+            async def __aexit__(self_inner, *exc):
+                return False
+
+        return _CM()
+
+
+def _wiki(tmp_path: Path) -> Path:
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    (wiki / "cats.md").write_text(
+        "wiki:cats v1 turn:turn-a written:2026-12-20T00:00:00Z\nCats\nThe office cat sat on the sill.\n",
+        encoding="utf-8",
+    )
+    opened = (NOW - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    lines = [
+        json.dumps({"slug": "cats", "version": 1, "turn_id": tid, "opened_at": opened})
+        for tid in ("turn-a", "turn-b", "turn-c")
+    ]
+    (wiki / ".opens.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return wiki
+
+
+def test_apply_flag_ships_false():
+    assert Settings.model_fields["orion_wiki_graduate_apply"].default is False
+
+
+def test_psycopg_sql_swaps_placeholders():
+    sql = _psycopg_sql(SPOKE_TURN_IDS_SQL)
+    assert "%s" in sql
+    assert "$1" not in sql
+
+
+def test_dry_run_writes_pending_and_no_concept_page(tmp_path):
+    wiki = _wiki(tmp_path)
+    pool = FakePool()
+    settings = Settings.model_construct(
+        orion_wiki_graduate_apply=False,
+        postgres_uri="postgresql://unused",
+        emergence_projector_wiki_dir=str(wiki),
+    )
+    runner = WikiGraduateDryRunner(settings=settings, pool=pool, wiki_root=wiki)
+    report = asyncio.run(runner.run_once(now=NOW))
+    assert report.candidate_count == 1
+    assert (wiki / "pending" / "cats.md").is_file()
+    sqls = " ".join(sql for sql, _ in pool.calls)
+    assert "wiki_graduate_dry_run" in sqls
+    assert "INSERT INTO self_concept_history" not in sqls
+
+
+def test_unwritable_pending_still_writes_the_dry_run_table(tmp_path, monkeypatch):
+    wiki = _wiki(tmp_path)
+    pool = FakePool()
+    settings = Settings.model_construct(
+        orion_wiki_graduate_apply=False,
+        postgres_uri="postgresql://unused",
+        emergence_projector_wiki_dir=str(wiki),
+    )
+
+    def boom(*_a, **_k):
+        raise OSError("read-only wiki mount")
+
+    monkeypatch.setattr("app.wiki_graduate_dry_run.write_pending_reviews", boom)
+    runner = WikiGraduateDryRunner(settings=settings, pool=pool, wiki_root=wiki)
+    report = asyncio.run(runner.run_once(now=NOW))
+    assert report.candidate_count == 1
+    sqls = " ".join(sql for sql, _ in pool.calls)
+    assert "wiki_graduate_dry_run" in sqls
+    assert not (wiki / "pending" / "cats.md").exists()
+
+
+def test_apply_true_is_still_refused_in_this_patch(tmp_path):
+    wiki = _wiki(tmp_path)
+    pool = FakePool()
+    settings = Settings.model_construct(
+        orion_wiki_graduate_apply=True,
+        postgres_uri="postgresql://unused",
+        emergence_projector_wiki_dir=str(wiki),
+    )
+    runner = WikiGraduateDryRunner(settings=settings, pool=pool, wiki_root=wiki)
+    asyncio.run(runner.run_once(now=NOW))
+    sqls = " ".join(sql for sql, _ in pool.calls)
+    assert "INSERT INTO self_concept_history" not in sqls

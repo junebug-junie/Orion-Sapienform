@@ -36,7 +36,8 @@ def _snapshot(tmp_path):
     }
 
 
-def _app(tmp_path, *, live_sessions=(), launches=None, events=None, watch=None, builder=None):
+def _app(tmp_path, *, live_sessions=(), launches=None, events=None, watch=None, builder=None,
+         save_on_screen=lambda: None):
     snap = _snapshot(tmp_path)
 
     def default_builder(*, state_dir, window_days):
@@ -51,7 +52,8 @@ def _app(tmp_path, *, live_sessions=(), launches=None, events=None, watch=None, 
     lives = serve.LiveCache(source=lambda: live)
     return serve.make_app(snapshots=snaps, lives=lives, key=KEY, allowed_hosts={"127.0.0.1", "localhost"},
                           allowed_origins={ORIGIN}, attach_log=(events.append if events is not None else None),
-                          resumed=lambda: {}, launcher=launcher if launches is not None else None, watch=watch)
+                          resumed=lambda: {}, launcher=launcher if launches is not None else None, watch=watch,
+                          save_on_screen=save_on_screen)
 
 
 def _run(app, fn):
@@ -65,6 +67,34 @@ def _run(app, fn):
     return asyncio.run(go())
 
 
+def test_sessions_json_filters_to_the_saved_on_screen_set(tmp_path):
+    (tmp_path / "on-screen.json").write_text(json.dumps({
+        "saved_at": "2026-12-08T03:00:00+00:00",
+        "sessions": [{"tmux": "cc-sky-1a2b", "attached": 0}],
+        "frozen": True,
+    }))
+
+    async def fn(c):
+        body = await (await c.get("/sessions.json?live=on-screen")).json()
+        assert [s["id"] for s in body["sessions"]] == [SID]
+        assert body["on_screen"] == ["cc-sky-1a2b"]
+        assert body["on_screen_saved"] is True
+        assert "last_typed_at" in body["sessions"][0]
+    _run(_app(tmp_path, live_sessions=[{
+        "session_id": SID, "kind": "interactive", "status": "idle",
+        "open": {"tmux": "cc-sky-1a2b", "attached": 0},
+    }]), fn)
+
+
+def test_sessions_json_says_when_no_on_screen_set_is_saved(tmp_path):
+    async def fn(c):
+        body = await (await c.get("/sessions.json?live=on-screen")).json()
+        assert body["sessions"] == []
+        assert body["on_screen"] == []
+        assert body["on_screen_saved"] is False
+    _run(_app(tmp_path), fn)
+
+
 def test_sessions_json_and_page(tmp_path):
     async def fn(c):
         r = await c.get("/sessions.json")
@@ -76,6 +106,8 @@ def test_sessions_json_and_page(tmp_path):
         page = await c.get("/sessions")
         assert "frame-ancestors 'none'" in page.headers["Content-Security-Policy"]
         assert "sessions.js" in await page.text()
+        js = await (await c.get("/static/sessions.js")).text()
+        assert "unread" in js and "No on-screen set is saved" in js
         assert (await c.get("/static/sessions-core.js")).status == 200
         assert (await c.get("/sessions/token")).status == 403  # not paired
         live = await (await c.get("/live.json")).json()
@@ -167,6 +199,22 @@ def test_freshness_watch_rebuilds_after_a_poke(tmp_path, monkeypatch):
                 break
         assert len(builds) == before + 1
     _run(_app(tmp_path, watch=watch, builder=builder), fn)
+
+
+def test_freshness_watch_saves_the_on_screen_set(tmp_path, monkeypatch):
+    monkeypatch.setattr(serve, "WATCH_SECONDS", 0.05)
+    monkeypatch.setattr(serve, "ON_SCREEN_SAVE_SECONDS", 0.0)
+    saves = []
+    watch = serve.FreshnessWatch(tmp_path / "poke", lambda: [])
+
+    async def fn(c):
+        await c.get("/snapshot.json")
+        for _ in range(40):
+            await asyncio.sleep(0.05)
+            if saves:
+                break
+        assert saves
+    _run(_app(tmp_path, watch=watch, save_on_screen=lambda: saves.append(1)), fn)
 
 
 def test_poke_hook_touches_the_state_file(tmp_path):

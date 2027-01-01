@@ -21,6 +21,7 @@ UNIFIED_TURN_CHANNELS: dict[str, str] = {
     # (see orion.hub.turn_orchestrator, harness_governor_client.py). Same
     # schema as the chat channel above -- only the queue differs.
     "orion:harness:run:request:agent": "HarnessRunRequestV1",
+    "orion:harness:run:request:fenced": "HarnessRunRequestV1",
     "orion:harness:run:result:*": "HarnessRunV1",
     "orion:harness:run:artifact": "HarnessRunV1",
     "orion:harness:run:step": "HarnessRunStepV1",

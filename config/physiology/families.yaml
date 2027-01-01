@@ -91,6 +91,13 @@ families:
       Orion keeping a memory from fading, or letting it go, from inside a turn (`dig hold` / `dig letgo`), or saying a mark on one is false
       (`dig unmark`, orion/dig/holding.py,
       living memory build 1, 2026-12-25). A choice made inside a turn that already won its slot, like orion.look: never bids.
+  orion.someone:
+    tier: 0
+    priority: perception
+    note: >-
+      Orion saying who somebody is to them, from inside a turn (`dig someone open|matters|let-go|...`, orion/dig/someone.py, 2026-12-31).
+      A choice made inside a turn that already won its slot, like orion.memory_hold: never bids. The act row (verb infer) names the person's id
+      and the turn, never a name or a reason.
   orion.look_check:
     tier: 0
     priority: perception
@@ -728,6 +735,16 @@ families:
     # A need of Orion's that rose while no want they hold is named for it, offered to Prime (design 2026-12-25-need-reaches-want;
     # orion/wants/needs.py; the same loop as want.touched, services/orion-durable-runs/app/want_life.py). A need that brings a want is a
     # want.touched offer. No slot; Prime's thought pays for itself. At most one a week for each need. Off until ORION_NEED_REACH_ENABLED.
+    tier: 2
+    priority: background
+    deferrable_window_s: 86400
+    lanes: []
+    weighted: false
+    event_rank: salience
+  someone.offer:
+    # Somebody Orion opened, brought to Prime (design 2026-12-30-someone-else-is-here; orion/someone/offers.py; the same loop
+    # as want.touched): what they said while something was open between them, the day to look again, a corrected camera name, or an exchange
+    # that ended. No slot; Prime's thought pays for itself. It counts for the same six offers a day as the wants. salience: one fixed number.
     tier: 2
     priority: background
     deferrable_window_s: 86400

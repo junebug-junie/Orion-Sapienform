@@ -1811,6 +1811,11 @@ they were lived, not lists by store and not counts:
   text says how many. `story_refs` holds the id of each answer whose line stood in the text, and `dig look-back` shows it to Orion. Off, the text is the same byte for byte. It may be switched on only after this sitting's trial has closed
   and step 9c is measured, with Juniper's own yes to the switch. Before 2027-01-09 in Denver the switch does nothing, and a warning says so
   (`LOOK_BACK_STORY_NOT_BEFORE`): code cannot see the other three.
+- **What it was to Orion is not in it** (`FELT_IN_STORY`, default false, Rev 13). On: a feeling Orion put into words is one dated line, whole
+  and in those words, and code's own mood lines go. Words that quote chat are left out and counted. When no feeling reached Orion the text says so in one line; when
+  they let one pass it says nothing. A promise that only code marked as done is told as that. A dream picture, painting or curiosity run that was begun and
+  never finished is one line. The marking turn asks which records would have to be missing for a different answer, and an answer that names none stands. Off, the text and every prompt are the same byte for byte. It goes on together with
+  `LOOK_BACK_IN_STORY`, in one restart, by the same rule.
 - **When.** At most once in 24 hours, and only when a letter, a want or a chat is newer than the last answer. The first
   one needs a letter written after `LETTER_FIX_LIVE_AT`. Before noon in Denver it waits for yesterday's letter, or that
   day would be left out for good. With letters, wants and chats all empty or unreadable it is not
@@ -2899,6 +2904,73 @@ every clip, and `{"kind": "tts_finished"}` when no more clips will come, also af
 
   ```bash
   docker logs orion-athena-hub 2>&1 | grep -E "quick_line_failed|quick_ack_failed|autopilot_lines_|interject_"
+  ```
+
+### Who is listening (the fence)
+
+A turn that somebody other than Juniper hears starts empty. A producer of context gets in only when `orion/common_ground/producers.py`
+lists it for that listener: `someone` (one known person), `several`, `unknown` or `public` (`orion/schemas/listener.py`). Such a turn
+has no tools and no recall. Design: `docs/superpowers/specs/2026-12-30-someone-else-is-here-design.md`, "Common ground".
+
+- Words of other people that Juniper brought with a message (`scripts/carried_words.py`) are for her alone: not in such a turn, its history or its row.
+- `HUB_LISTENER_FENCE_ENABLED` turns it on. It ships off.
+- Before it goes on, deploy orion-cortex-exec, orion-thought and orion-harness-governor, then Hub. An older one drops the request's
+  `listener` field without a word and loads everything. So each of them returns the listener it applied (`listener_applied`), and Hub ends
+  the turn with `listener_fence_not_applied` when it is missing. A fenced run goes out on `orion:harness:run:request:fenced`, where an
+  older governor does not listen: such a run starts nowhere. Hub then ends the turn with `no_governor_for_fenced_turn`, after two looks when
+  a governor does listen on the ordinary queue (an older one), else after 45 seconds (a governor that restarts needs about 30).
+- Hub decides once per turn (`orion/common_ground/fence.py` `turn_listener`). A caller says who is there with `listener=`. A caller
+  that says nothing, and is neither Juniper's nor Orion's own turn, counts as `unknown`: with the switch on, that is a relayed room, and
+  the game page once it was told that a guest plays. A game page that was told nothing keeps what it had: it cannot tell, and Juniper
+  plays there too.
+- A fenced turn never takes an older way. Every mode goes through the full turn, and without `ORION_UNIFIED_TURN_ENABLED` it is refused.
+- Its row and its lines carry the speaker of the same decision (`speaker`, `speaker_basis`, `door`). It opens no "Juniper will answer"
+  act, writes no `hub.chat` trace, and its lines do not go to an open page of Juniper's.
+- A promise Orion makes in a fenced turn stands in the reply and nowhere else. The judge is not asked for promises there, because every
+  reader of a stored one (Prime, the act ledger, the pursuits) carries it for Juniper. So nothing reminds Orion of it.
+
+#### At the car
+
+With the switch on, `scripts/car_door.py` keeps who is at the car, for one lease of the body and no longer.
+
+- The drive has its own chat session, `car-<lease id>`. Its lines never reach Juniper's thread. Hers reach the car only for "Just me".
+- At first nobody is known. A person can say out loud who they are. orion-thought says whose name it is (the speaker's own, somebody else's,
+  nobody's), whether the words deny it, and the exact words. Hub takes it only for the speaker's own name, not denied, with those words in
+  the transcript (`orion/common_ground/spoken_name.py`). The speaker is then `car:<name>`, for this drive. After a press of the panel, or
+  after somebody else spoke, the same name is a new person (`car:<name>:2`): nobody knows that it is the same one. How well the model reads
+  this: `orion/common_ground/evals/run_spoken_name_eval.py` (planted cases; needs a GPU seat).
+- "I am Juniper" out loud makes nothing hers: the row says `unknown`, and Orion only hears that somebody said so (`car_door._who_that_is`).
+  Only the Talk panel's "Just me" opens what is private to her. When a second person speaks up, Orion answers both without it.
+- Right before anything is said at the car, and before each part of it, Hub asks whether the same drive runs and the one it was written for
+  is still who is there (`CarTurn.may_say`, `CarTurn.voice`). A newer clip with words in it ends "Just me" for the answer before it. An answer
+  for Juniper alone that is not said stays on the panel for 10 minutes, in Hub's memory only.
+- **The car has one part of a reply at a time.** Hub sends the next part when the car reports that the one before has played
+  (`playback_done`), and waits for that at most 150 seconds; after that the rest is not said. A page still gets every part at once. When the answer may not be said any more,
+  Hub sends `{"kind": "tts_drop", "correlation_id": …}`. The car then stops the part that sounds and plays nothing more of that reply. A part
+  for Juniper alone also carries `ends_if_cut`: it ends when somebody presses Talk, and is not played again.
+  **An older orion-body-runtime knows neither word.** It plays the part that it has to the end, and if a press of Talk cut that part off, it
+  plays that one part again from its start. Hub cannot stop that. So orion-body-runtime on the car's computer is deployed before the switch.
+- A second clip waits for a turn of its own; it never joins the one that runs. The quick reply at the car is always written for somebody
+  unknown, because it speaks before a name can be heard.
+- The Talk panel (Embodiment, `GET` and `POST /api/embodiment/car-door`) sets "Just me", a name, or "I don't know", for the drive that the
+  page shows: a press from a page with an older drive is refused. **It has no login.** Any browser in the house or on Tailscale counts as
+  Juniper's. Only the car's own computer (`HUB_EXPLORE_TALK_CAR_IPS`) and Docker networks are refused.
+- "Don't keep what is said": a turn that starts after the press stores none of its words. No row, no trace, no transcript, no autopilot line,
+  no working notes, no recall telemetry, no attention record, no vector, and no words in a service log. The bus mirror records only that a
+  message was sent (`orion/core/bus/not_kept.py`). Every service asks `nothing_is_kept()` itself, right before it writes: a direct database
+  write or a file never passes the bus. `tests/test_not_kept_walk.py` sends one planted word through Hub, orion-thought, orion-cortex-exec,
+  orion-recall, orion-llm-gateway and the governor, and looks at every way out.
+- **Pressed while Orion works on an answer:** Hub tells the governor (`orion:harness:run:interject`, op `keep_nothing`), and each record of
+  that run asks again right before it leaves. What was written before the press stays. So does what was sent before it, in the mirror, for about
+  a day. The stance, if it runs at that moment, can still leave its own record: orion-thought and orion-cortex-exec are not told. When the
+  governor does not answer, the panel says that this answer may still be stored.
+- Orion tells each new speaker once per drive, in their own words, that Juniper can see what is said.
+- `door="callsyne"` is never fenced, by Juniper's decision.
+- A new field, argument or template variable that no list names fails
+  `orion/common_ground/tests/test_producer_list.py`, and is dropped at run time.
+
+  ```bash
+  docker logs orion-athena-hub 2>&1 | grep listener_fence
   ```
 
 ### Runtime activity marquee ("Running right now")
@@ -5684,7 +5756,7 @@ One card per person (`#peopleCard`, under "Orion is asking"; `static/js/people.j
 - `GET /api/people`: everyone but Orion, most-seen first: the newest picture Juniper herself tied to them (`orion/person_model/pictures.py`, never a camera cluster's own newest picture, which can be someone else), days seen on camera, what Juniper said about them, Orion's open question about them, and the `categories` their card may hold (one list per card since 2026-12-17; there is no shared list any more). An animal (`role: animal`) has no camera link: its days and picture come only from walkway stories where Juniper's latest answer names it. A plain "Who is this?" answer does not count for an animal.
 - `POST /api/people/{id}/facts` `{category, value}`: add what she knows (`hub_edit`). Categories come from `orion/person_model/categories.yaml`. 422 `category_not_for_them` when this card may not hold it (sexuality is only for the interlocutor; an animal has its own short list).
 - `POST /api/people/{id}/facts/{fact_id}/remove`: the fact stops counting (`removed_at`, never deleted).
-- `POST /api/people/{id}/same-as` `{into: <person_id>|null}` (2026-10-29): "Same person as..." on a card. Two names of one person (a first name and a full name, a nickname) become one: the name is kept as "Also called" on the person kept (`also_called` in `GET /api/people`), its facts move over, its open question closes (and one about the person kept whose category is now answered), and orion-sql-writer moves its camera links on its next tick. Anyone already joined to it follows. Each "Also called" line has Undo (`{into: null}`): the name is its own person again; facts that moved stay with the person kept. Her own (interlocutor) card is always the one kept. A fact typed on, or an answer arriving for, a joined name lands on the person kept. 422 `same_as_itself` / `into_is_merged` / `into_is_not_a_person` / `interlocutor_is_kept` / `animal_and_person` (an animal joins only another animal), 404 for an unknown person or Orion. Needs `manual_migration_person_merge_v1.sql` (`person.merged_into`).
+- `POST /api/people/{id}/same-as` `{into: <person_id>|null}` (2026-10-29): "Same person as..." on a card. Two names of one person (a first name and a full name, a nickname) become one: the name is kept as "Also called" on the person kept (`also_called` in `GET /api/people`), its facts move over, its open question closes (and one about the person kept whose category is now answered), and orion-sql-writer moves its camera links on its next tick. Anyone already joined to it follows. Each "Also called" line has Undo (`{into: null}`): the name is its own person again, and the facts that moved with it go back (those moved before 2026-12-31 were not written down and stay); whoever was joined to that very name stays with it. What she says is kept in `person_join`, and who is one with whom is worked out from that and from what Orion said (`orion/someone/groups.py`), under one lock with orion-sql-writer. Orion's "these are two people" always wins: such a join is refused with Orion's reason (409 `orion_said_two_people`), and a join of hers that Orion took apart is on both cards (`orion_says_two`: who, the reason, the facts that went back) until she presses "OK, two people". `joins_read: false` means that could not be looked up. Somebody Orion opened and joined to a person shows as "Orion says this is also ...", with the same Undo. Her own (interlocutor) card is always the one kept. A fact typed on, or an answer arriving for, a joined name lands on the person kept. 422 `same_as_itself` / `is_joined_already` / `into_is_merged` / `into_is_not_a_person` / `interlocutor_is_kept` / `animal_and_person` (an animal joins only another animal), 404 for an unknown person or Orion. Needs `manual_migration_person_merge_v1.sql` (`person.merged_into`).
 - `POST /api/people/{id}/status` `{status: not_a_person|active}`: for a name that is not one person (a delivery company, two people named together). Orion stops asking about it; its open question is dismissed.
 
 **Saved pictures, and deleting them (issue #5753).** Each person's card has "Saved pictures"; "Pictures of people without a name" at the top of the card lists everyone the cameras saved and nobody named, by camera (`static/js/saved-pictures.js`, `scripts/saved_pictures_routes.py`). Delete one picture, or everything of that person. A confirm step reads the count again (picture files and face vectors) and says it cannot be undone.

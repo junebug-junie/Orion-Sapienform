@@ -109,7 +109,9 @@ RESOLVE_SQL: dict[str, str] = {
     "experience": (
         "SELECT e.event_id AS id, coalesce(e.source_kind, '') || ': ' || coalesce(e.label, '') "
         "|| coalesce(' [' || e.verdict || ']', '') AS text, left(concat_ws(' ', "
-        "'at ' || " + _DENVER_AT.format(col="e.occurred_at") + " || ';', coalesce((CASE WHEN jsonb_typeof(e.payload_json) = 'object' THEN e.payload_json - ARRAY['wake_also', 'wake_also_cut', 'wake_dropped'] ELSE e.payload_json END)::text, ''), "
+        "'at ' || " + _DENVER_AT.format(col="e.occurred_at") + " || ';', coalesce((CASE WHEN jsonb_typeof(e.payload_json) = 'object' THEN e.payload_json - ARRAY['wake_also', 'wake_also_cut', 'wake_dropped'] "
+        # Words Orion took back, and always the older labels, which quote what stood before (orion/feeling/noticed.py without_taken_back).
+        "- CASE WHEN e.source_kind <> 'feeling_noticed' THEN ARRAY[]::text[] WHEN e.payload_json->>'withdrawn_at' IS NULL THEN ARRAY['supersedes'] ELSE ARRAY['words', 'supersedes'] END ELSE e.payload_json END)::text, ''), "
         "CASE e.source_kind "
         "WHEN 'curiosity_run' THEN (SELECT 'what the run found: ' || (s.detail->>'finding_text') "
         "FROM substrate_durable_run_state s WHERE s.run_id = e.source_ref AND s.workflow = 'curiosity.investigate' "

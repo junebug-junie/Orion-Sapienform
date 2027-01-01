@@ -792,6 +792,7 @@ GENERIC_OK: dict[str, str] = {
     "name_correction": _GENERIC,
     "who_told": _GENERIC,
     "autopilot_turn": "source rows are chat_autopilot_line by message_id (one per line, with the words); the corr: hop opens the turn",
+    "someone_moment": _GENERIC,  # one act on somebody Orion opened
     "orion_want": _GENERIC,  # issue #4693: one act on one of Orion's wants
     "replica_thought": _GENERIC,
     "exploration_finding": "source row is exploration_finding by finding_id (things, evidence_refs, measure); its look is orion_scope.scout_look",
@@ -801,7 +802,7 @@ GENERIC_OK: dict[str, str] = {
     "camera_answer": "the row itself (temporal_self_event) holds the camera, the time of the picture, the question, the answer and the thought that asked",
     "feeling_transition": "the row itself (temporal_self_event) holds the FeelingTransitionV1 coordinates, causes, evidence_refs, and arousal freshness audit",
     "integration_measure": _GENERIC,
-    "feeling_noticed": "the row itself (temporal_self_event) holds the change's id, the run or chat it reached, and Orion's own words",
+    "feeling_noticed": "the row itself (temporal_self_event) holds the change's id, the run or chat it reached, and Orion's own words. withdrawn_at: Orion took those words back, so do not quote them",
     "look_back_day": "the row itself (temporal_self_event) holds the day and the act ids; what Orion said is in dig look-back alone",
     "wonder_sitting": "the row itself (temporal_self_event) holds the sitting outcome; turns, stands, and meetings stay closed to orion_readonly until test 2 is read",
     "understanding_version": "source row is understanding_version by version_id; its claims are in understanding_claim, each with the events it cites",

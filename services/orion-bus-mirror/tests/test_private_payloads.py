@@ -13,6 +13,7 @@ from app.settings import settings
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.core.bus.bus_service_chassis import HeartbeatOnly
 from orion.core.bus.codec import OrionCodec
+from orion.core.bus.not_kept import keeping_nothing, marked
 from orion.schemas.physical_body_roam import BodyPlaceReplyV1, BodyPlaceRequestV1, BodyRoamDecisionV1
 from tests.test_mirror_resubscribe import _DropsFirstSubscribeBus, _until
 
@@ -80,3 +81,18 @@ def test_every_field_that_is_kept_exists_and_none_can_name_a_place() -> None:
 def test_another_message_is_recorded_as_it_came() -> None:
     decoded = OrionCodec().decode(OrionCodec().encode(_env({"text": "hello"})))
     assert for_the_log("orion:chat", decoded) is decoded and "hello" in _serialize_envelope(decoded)
+
+
+@pytest.mark.parametrize("channel", ["orion:stt:intake", "orion:stt:result:1", "orion:tts:intake", "orion:tts:result:1", "orion:thought:request",
+                                     "orion:harness:run:request:fenced", "orion:exec:request", "orion:spark:introspect:candidate"])
+def test_of_a_turn_that_is_not_kept_only_the_fact_is_recorded(channel) -> None:
+    """"Don't keep what is said": the clip, the words, the spoken reply and every model request of that turn."""
+    words = {"audio_b64": "CLIP", "text": "WORDS", "context": {"user_message": "WORDS"}}
+    with keeping_nothing():
+        sent = OrionCodec().encode(marked(_env(words, kind="tts.synthesize.request")))
+    row = _serialize_envelope(for_the_log(channel, OrionCodec().decode(sent)))
+    assert "CLIP" not in row and "WORDS" not in row and "tts.synthesize.request" in row and "not_kept" in row
+    broken = sent.replace(b'"kind"', b'"no_such_field":1,"kind"')
+    row = _serialize_envelope(for_the_log(channel, OrionCodec().decode(broken)))
+    assert "CLIP" not in row and "WORDS" not in row, "also when it cannot be read"
+    assert "WORDS" in _serialize_envelope(for_the_log(channel, OrionCodec().decode(OrionCodec().encode(_env(words)))))

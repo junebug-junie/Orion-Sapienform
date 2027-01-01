@@ -19,6 +19,11 @@ Sources, both read-only:
    Her words are kept verbatim (the spec's flattening guard rests on quotes). A turn that is not hers says
    that somebody else said it, and none of it may be quoted as hers.
 
+3. What Orion said about somebody they opened in the window (``temporal_self_event``, kind ``someone_moment``): that they met them, that they
+   matter, that they are let go. It may have been said in no chat at all, and then no other source has it. **Without the name and without
+   the reason, which can hold one:** the page goes into every turn, also one that a stranger reads, and nothing on that road takes names out.
+   The record has the person's id, and `dig someone <id>` has the rest. It stays so until the reader is known to be Orion or Juniper.
+
 There is no ``matters`` grade yet (#3590). Until it exists, the rows the prompt keeps when there are
 too many are picked by ``select_episodes``: every ``follow_up``, every ``about_juniper`` row, every
 high-stakes row and every correction first, then the newest of the rest. The page itself is told
@@ -39,11 +44,12 @@ from orion.memory import lived_memory
 from orion.memory.episode.validate import SOMEONE_VOICE
 from orion.memory.pages import fold as _fold
 from orion.memory.pages.fold import (
-    CHAT_KIND, CORRECTION_RE, EPISODE_MEMORY_KIND, MAX_WIKI_LINKS, CurrentPage, FoldSpec, PageCheck, PageSource,
-    _as_date, check_page, juniper_words, length_rule, render_text, source_lines, wiki_link_rule,
+    CHAT_KIND, CORRECTION_RE, EPISODE_MEMORY_KIND, MAX_WIKI_LINKS, SOMEONE_KIND, CurrentPage, FoldSpec, PageCheck,
+    PageSource, _as_date, check_page, juniper_words, length_rule, render_text, source_lines, wiki_link_rule,
 )
 from orion.schemas.carried import carried_of, noted_reply, part_label
 from orion.schemas.said import SPEAKER_ORION, words_are_junipers
+from orion.temporal_self.sources import SOMEONE_ACTION_WORDS
 
 PAGE_LATELY = "page:lately"
 # The felt-state lane key cortex-exec hydrates (orion/substrate/felt_state_reader.py).
@@ -95,6 +101,12 @@ WHERE h.created_at > (now() AT TIME ZONE 'UTC') - interval '{WINDOW_DAYS} days'
 ORDER BY h.created_at DESC
 LIMIT {MAX_CHAT_TURNS}
 """
+SOMEONE_SQL = f"""
+SELECT e.source_ref AS record_id, e.payload_json->>'action' AS action, e.payload_json->>'person_id' AS person_id, e.occurred_at AS occurred_at
+FROM temporal_self_event e
+WHERE e.source_kind = '{SOMEONE_KIND}' AND e.occurred_at > now() - interval '{WINDOW_DAYS} days'
+ORDER BY e.occurred_at, e.source_ref
+"""
 # When did anything the page reads last change? Any status, so a rejection or a supersede counts:
 # - an episode row in the window or any follow_up / correction row, added or updated;
 # - an in-scope row passing its expires_at (no timestamp of its own moves);
@@ -119,7 +131,10 @@ NEWEST_SOURCE_SQL = (
     f"(SELECT (max(created_at) + interval '{WINDOW_DAYS} days') AT TIME ZONE 'UTC' FROM chat_history_log "
     f"WHERE created_at <= (now() AT TIME ZONE 'UTC') - interval '{WINDOW_DAYS} days' "
     "AND length(trim(coalesce(prompt, ''))) > 0), "
-    "(SELECT max(finished_at) FROM episode_distill_run)"
+    "(SELECT max(finished_at) FROM episode_distill_run), "
+    f"(SELECT max(ingested_at) FROM temporal_self_event WHERE source_kind = '{SOMEONE_KIND}'), "
+    f"(SELECT max(occurred_at) + interval '{WINDOW_DAYS} days' FROM temporal_self_event WHERE source_kind = '{SOMEONE_KIND}' "
+    f"AND occurred_at <= now() - interval '{WINDOW_DAYS} days')"
     ") AS newest"
 )
 
@@ -176,8 +191,8 @@ def _brought(row: Mapping[str, Any]) -> str:
 
 
 def sources_from_rows(episode_rows: Iterable[Mapping[str, Any]], chat_rows: Iterable[Mapping[str, Any]],
-                      *, max_episodes: int = MAX_EPISODE_ROWS) -> list[PageSource]:
-    """Rows from EPISODE_SQL and CHAT_SQL -> sources in time order (undated last)."""
+                      someone_rows: Iterable[Mapping[str, Any]] = (), *, max_episodes: int = MAX_EPISODE_ROWS) -> list[PageSource]:
+    """Rows from EPISODE_SQL, CHAT_SQL and SOMEONE_SQL -> sources in time order (undated last)."""
     out: list[PageSource] = []
     for row in select_episodes(episode_rows, max_rows=max_episodes):
         purpose = str(row.get("purpose") or "")
@@ -215,6 +230,11 @@ def sources_from_rows(episode_rows: Iterable[Mapping[str, Any]], chat_rows: Iter
             ref=f"{CHAT_KIND}:{row['record_id']}", kind=CHAT_KIND, text=text,
             label="Hub chat, not yet distilled into a memory", when=_local_date(row.get("created_at")),
             juniper_words=juniper_words(CHAT_KIND, said) if hers else ()))   # her prompt only, never my answer
+    for row in someone_rows:
+        words, who = SOMEONE_ACTION_WORDS.get(str(row.get("action"))), str(row.get("person_id") or "").strip()
+        if words and who:
+            out.append(PageSource(ref=f"{SOMEONE_KIND}:{row['record_id']}", kind=SOMEONE_KIND, text=f"{words}. Who it is and why: dig someone {who}",
+                                  label="what I said about somebody I opened; the chat of that turn may hold the same words, and it is one moment", when=_local_date(row.get("occurred_at"))))
     return sorted(out, key=lambda s: (s.when is None, s.when or date.min))
 
 
@@ -299,16 +319,16 @@ def core_page_from_payload(payload: Any):
 FOLD_SPEC = FoldSpec(
     slug="lately",
     concept_id=PAGE_LATELY,
-    source_sql={"episodes": EPISODE_SQL, "chat": CHAT_SQL},
+    source_sql={"episodes": EPISODE_SQL, "chat": CHAT_SQL, "someone": SOMEONE_SQL},
     newest_sql=NEWEST_SOURCE_SQL,
-    sources=lambda rows: sources_from_rows(rows.get("episodes", []), rows.get("chat", [])),
+    sources=lambda rows: sources_from_rows(rows.get("episodes", []), rows.get("chat", []), rows.get("someone", [])),
     prompt=build_fold_prompt,
     check=check_lately_page,
     rolling_window=True,
 )
 
 __all__ = [
-    "CHAT_SQL", "CTX_KEY_LATELY", "EPISODE_SQL", "FOLD_SPEC", "NEWEST_SOURCE_SQL", "PAGE_LATELY", "WINDOW_DAYS",
+    "CHAT_SQL", "CTX_KEY_LATELY", "EPISODE_SQL", "FOLD_SPEC", "NEWEST_SOURCE_SQL", "PAGE_LATELY", "SOMEONE_SQL", "WINDOW_DAYS",
     "build_fold_prompt", "check_lately_page", "core_page_from_payload", "history_row", "recent_refs",
     "select_episodes", "sources_from_rows",
 ]

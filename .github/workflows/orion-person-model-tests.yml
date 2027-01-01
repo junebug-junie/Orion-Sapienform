@@ -9,6 +9,9 @@ on:
   pull_request:
     paths:
       - "orion/person_model/**"
+      - "orion/someone/**"
+      - "scripts/check_someone_used.py"
+      - "tests/test_check_someone_used.py"
       - "orion/graph/compact_reply.py"
       - "orion/schemas/person_model.py"
       - "orion/schemas/registry.py"
@@ -30,6 +33,9 @@ on:
     branches: [main]
     paths:
       - "orion/person_model/**"
+      - "orion/someone/**"
+      - "scripts/check_someone_used.py"
+      - "tests/test_check_someone_used.py"
       - "orion/graph/compact_reply.py"
       - "orion/schemas/person_model.py"
       - "config/person_model/**"
@@ -74,7 +80,7 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: |
-          python -m pytest -q -p no:cacheprovider orion/person_model/tests \
+          python -m pytest -q -p no:cacheprovider orion/person_model/tests orion/someone/tests tests/test_check_someone_used.py \
             tests/test_interlocutor_pronouns_in_prompts.py tests/test_person_model_schemas_registered.py \
             tests/test_check_lived_block_health.py
       - name: Dry-run CLI imports without the extractor stack

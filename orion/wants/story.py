@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping, Optional
 
+from orion.schemas.orion_someone import person_of_ref
 from orion.schemas.orion_want import WAIT_AT_PREFIX, WAIT_JUNIPER_CHAT, WAIT_NEXT_TOUCH, WANT_NEEDS
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -254,6 +255,8 @@ def wait_words(wait_for: Any) -> str:
         return "Juniper's next chat turn"
     if v.startswith(WAIT_AT_PREFIX):
         return stamp(v[len(WAIT_AT_PREFIX):])
+    if person_of_ref(v) is not None:
+        return f"words from {v}"
     return v or "?"
 
 

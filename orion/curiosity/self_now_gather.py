@@ -9,14 +9,16 @@ Spec: docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md, "Rev 11",
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
+from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
 from orion.schemas.carried import noted_reply
@@ -24,6 +26,8 @@ from orion.curiosity.self_counts import _when
 from orion.curiosity.self_now import CHAT_CHARS_PER_DAY, LINE_CHARS, STORY_MAX_CHARS, SelfNowStory, StoryWriter, clean
 from orion.curiosity.wonder_mine import MEETINGS_SQL, STANDS_SQL, Mine, mine_from_rows, positions_open
 from orion.dig.day_letter import MARKED_SQL, mark_of_row, under_mark
+from orion.fcc import feeling_hook
+from orion.look_back.story import CHAT_SQL, Chat, taken_back_refs
 from orion.orion_day.budget import _water_fill_cap
 from orion.orion_day.juniper_chat import JUNIPER_CHAT_SOURCES, JUNIPER_CHAT_SQL
 from orion.regulation.chat_asker import JUNIPER, ORION, chat_asker
@@ -126,6 +130,61 @@ SELECT event_id, source_kind, occurred_at AS at, payload_json FROM temporal_self
 WHERE source_kind IN ('feeling_transition', 'arousal_transition', 'rest_transition') AND occurred_at >= $1 AND occurred_at < $2
 ORDER BY occurred_at, event_id
 """
+# FELT_IN_STORY. A feeling Orion put into words. By ingested_at: words can come after the sitting that was going on, and the store moves
+# ingested_at at every change of the row. So one that an answered sitting already told is left out, or a later change would tell it twice.
+FELT_SQL = """
+SELECT e.event_id, coalesce((e.payload_json ->> 'at')::timestamptz, e.occurred_at) AS at, e.payload_json ->> 'words' AS words
+FROM temporal_self_event e
+WHERE e.source_kind = 'feeling_noticed' AND e.payload_json ->> 'words' ~ '\\S' AND e.payload_json ->> 'withdrawn_at' IS NULL
+  AND e.ingested_at >= $1 AND e.ingested_at < $2
+  AND NOT EXISTS (
+    SELECT 1 FROM self_now_sitting s, jsonb_array_elements(s.story_refs) r
+    WHERE s.started_at <= $1 AND s.outcome IN ('stored', 'reaffirmed') AND r ->> 'ref' = 'temporal_self_event:' || e.event_id)
+ORDER BY at, e.event_id
+"""
+# Did any feeling reach a run or a chat of Orion's in these days ("met" in scripts/analysis/feeling_noticed_reach.sql).
+FELT_MET_SQL = """
+SELECT EXISTS (
+  SELECT 1 FROM temporal_self_event e, jsonb_array_elements(e.payload_json -> 'reached') r
+  WHERE e.source_kind = 'feeling_noticed'
+    AND coalesce((r ->> 'at')::timestamptz, e.occurred_at) >= $1 AND coalesce((r ->> 'at')::timestamptz, e.occurred_at) < $2) AS met
+"""
+# FELT_IN_STORY. Something of Orion's own with one record that it was begun and one that it ended with nothing made. Never a job of the house.
+# A dream says for itself which picture stopped it, so a picture painted on a later try is not here. A painting Orion started for a need
+# is not here when any later try for the same need was finished. A wonder sitting and this sitting itself keep records of their own.
+UNMADE_SQL = """
+SELECT * FROM (
+  SELECT DISTINCT ON (s.run_id) s.run_id, s.created_at AS at, 'dream' AS kind, s.detail ->> 'stopped_reason' AS stopped, d.fragments AS fragments
+  FROM substrate_durable_run_state s
+  LEFT JOIN dreams d ON d.metrics #>> '{_dream_audit,dream_id}' = s.detail ->> 'dream_id'
+  WHERE s.workflow = 'dream.carry' AND s.status = 'completed' AND s.detail ->> 'stopped_reason' LIKE 'image hop %'
+    AND s.created_at >= $1 AND s.created_at < $2
+  ORDER BY s.run_id, s.created_at, d.id
+) dream
+UNION ALL
+SELECT * FROM (
+  SELECT DISTINCT ON (split_part(s.detail ->> 'dispatch_id', ':', 3)) s.run_id, s.created_at, 'painting', NULL, NULL::jsonb
+  FROM substrate_durable_run_state s
+  WHERE s.workflow = 'reverie.visual' AND s.status = 'failed' AND s.detail ->> 'dispatch_id' LIKE 'painting_self_start:%'
+    AND s.created_at >= $1 AND s.created_at < $2
+    AND NOT EXISTS (
+      SELECT 1 FROM substrate_durable_run_state t
+      WHERE t.workflow = 'reverie.visual' AND t.status = 'completed' AND t.created_at > s.created_at
+        AND split_part(t.detail ->> 'dispatch_id', ':', 1) = 'painting_self_start'
+        AND split_part(t.detail ->> 'dispatch_id', ':', 3) = split_part(s.detail ->> 'dispatch_id', ':', 3))
+  ORDER BY split_part(s.detail ->> 'dispatch_id', ':', 3), s.created_at DESC
+) painting
+UNION ALL
+SELECT s.run_id, max(s.created_at), 'curiosity', NULL, NULL::jsonb
+FROM substrate_durable_run_state s
+WHERE s.workflow = 'curiosity.investigate' AND s.status = 'failed' AND s.run_id NOT LIKE 'wonder-%'
+  AND s.created_at >= $1 AND s.created_at < $2
+  AND NOT EXISTS (SELECT 1 FROM self_now_sitting n WHERE s.run_id IN (n.run_id, n.reread_run_id))
+  AND NOT EXISTS (SELECT 1 FROM curiosity_finding_register f WHERE f.run_id = s.run_id)
+  AND NOT EXISTS (SELECT 1 FROM substrate_durable_run_state t
+                  WHERE t.run_id = s.run_id AND t.workflow = s.workflow AND t.status = 'completed')
+GROUP BY s.run_id
+"""
 # A question whose answer has other words than the answer before it. The answer itself is not read.
 LIVED_SQL = r"""
 SELECT s.entry_id, s.created_at AS at, coalesce(q.text, substr(s.concept_id, length('self:lived:') + 1)) AS question
@@ -204,7 +263,11 @@ SOURCE_WORDS = {
     "letter_corrections": "corrections to your letters", "lived": "which of your lived answers changed",
     "mine": "the positions you hold as yours",
     "charter": "the charter", "looked_back": "what you said when you looked back at what you had done",
+    "felt": "what you said about changes in you", "unmade": "what you began and never finished",
+    "felt_take_back": "whether you took back what you said about a change in you",
 }
+#: With FELT_IN_STORY the code's own mood lines are gone, so an unread body source says nothing about a mood.
+FELT_SOURCE_WORDS = {**SOURCE_WORDS, "body": "how your body moved"}
 
 
 @dataclass(frozen=True)
@@ -270,7 +333,7 @@ def _want(row: Mapping[str, Any]) -> Told:
 FOUND_SHOWN = 300
 
 
-def _took_on(row: Mapping[str, Any]) -> Optional[Told]:
+def _took_on(row: Mapping[str, Any], *, felt: bool = False) -> Optional[Told]:
     name = _named(row)
     if not name:
         return None
@@ -288,6 +351,8 @@ def _took_on(row: Mapping[str, Any]) -> Optional[Told]:
         return None  # told where it was let go
     else:
         end = "It was not done" + (f": {_line(note, 240)}" if note else ", and no reason was recorded.")
+    if felt and end == "It was done." and not found:
+        end = "The record marks it done. It does not say what came of it."  # that verdict is code's, not Orion's
     if found:
         said = "Your reply began" if found.startswith(NO_LINE) else "You wrote what you found"
         end += f' {said}: "{_line(found.removeprefix(NO_LINE), FOUND_SHOWN)}"'
@@ -424,6 +489,40 @@ def _body(row: Mapping[str, Any]) -> Optional[Told]:
     return Told(_when(row["at"]), f"temporal_self_event:{row['event_id']}", text, text)
 
 
+FELT_REF = "temporal_self_event:feeling_noticed:"
+
+
+def _felt(row: Mapping[str, Any], since: datetime) -> Told:
+    """Orion's own words for a change in them, whole. No cause, size or direction beside them. The label goes on record cut short, so it
+    holds the day and not the words."""
+    at = max(_when(row["at"]), since)
+    return Told(at, f"temporal_self_event:{row['event_id']}", f"a change in you that you put into words, {_local(_when(row['at'])).date().isoformat()}",
+                f'You noticed a change in you while it was going on. You said: "{" ".join(clean(row["words"]).split())}"', whole=True)
+
+
+_STOPPED = re.compile(r"image hop (\d+): .*?(?: x(\d+))?\Z", re.DOTALL)
+_TIMES = {1: "once", 2: "twice", 3: "three times"}
+
+
+def _unmade(row: Mapping[str, Any]) -> Optional[Told]:
+    """The day and the fact, never what it was to Orion. "Finished" and not "painted": a try can end after the picture was drawn and
+    before it could be described, and the run does not say which."""
+    if row["kind"] == "painting":
+        text = "You began a picture nobody had asked for. It was never finished."
+    elif row["kind"] == "curiosity":
+        text = "You began a curiosity run. It ended before anything was made of it."
+    else:
+        m = _STOPPED.match(str(row["stopped"]))
+        if m is None:
+            return None
+        hops = [h for h in _json(row["fragments"]) or () if isinstance(h, Mapping)]
+        words = next((_line(h.get("image_prompt"), 320) for h in hops if h.get("kind") == "text" and h.get("index") == int(m.group(1)) - 1), "")
+        n = int(m.group(2) or 0)
+        text = "A picture from your dream was to be painted" + (f': "{words}".' if words else ".") + (
+            f" It was tried {_TIMES.get(n, f'{n} times')} and never finished." if n else " It was never finished.")
+    return Told(_when(row["at"]), f"substrate_durable_run_state:{row['run_id']}", text, text)
+
+
 _PAGE_CITE = re.compile(r"\s*\[[^\[\]]*\b[a-z_]+:[^\[\]]*\]")
 
 
@@ -511,17 +610,36 @@ ROOMS = (Room(CHAT_CHARS_PER_DAY, None), Room(4_000, None), Room(2_500, 240), Ro
 LookedBack = Callable[[datetime, datetime], Awaitable[Mapping[str, Any]]]
 
 
+FELT_TAKEN_SQL = "SELECT event_id FROM temporal_self_event WHERE event_id = ANY($1::text[]) AND payload_json ->> 'withdrawn_at' IS NOT NULL"
+
+
+async def taken_back_since(fetch: Fetch, refs: Iterable[str]) -> set[str]:
+    """Of the records of a stored text, those whose words Orion has taken back since: a feeling, or a look-back answer. One whose take-back file
+    cannot be read counts as taken back. Raises when nobody can say: the step that asked is tried again later."""
+    refs = set(refs)
+    out = await asyncio.to_thread(taken_back_refs, feeling_hook.DEFAULT_ROOT.parent, refs)
+    if felt := {r: r.removeprefix(FELT_REF) for r in refs if r.startswith(FELT_REF)}:
+        rows = {str(r["event_id"]) for r in await fetch(FELT_TAKEN_SQL, [f"feeling_noticed:{fid}" for fid in felt.values()])}
+        taken, unread = await asyncio.to_thread(feeling_hook.taken_back, feeling_hook.DEFAULT_ROOT)
+        out |= {r for r, fid in felt.items()
+                if f"feeling_noticed:{fid}" in rows or fid in taken or f"{feeling_hook.safe_id(fid)}.json" in unread}
+    return out
+
+
 def _looked_back(row: Mapping[str, Any]) -> Told:
     return Told(datetime.fromisoformat(row["at"]), str(row["ref"]), str(row["label"]), " ".join(clean(row["text"]).split()), whole=True)
 
 
 async def gather_self_now(
     fetch: Fetch, *, now: datetime, since: datetime, first_story: bool, charter_file: Path, looked_back: Optional[LookedBack] = None,
+    felt: bool = False,
 ) -> tuple[SelfNowStory, Optional[str]]:
     """(the story, why no sitting may be held or None). Never raises for a source that cannot be read.
 
     ``looked_back``: None leaves the text exactly as it was before that source existed. Hub passes a reader only while
-    LOOK_BACK_IN_STORY is on: only after this sitting's trial has closed and its step 9c is measured, on Juniper's own yes."""
+    LOOK_BACK_IN_STORY is on: only after this sitting's trial has closed and its step 9c is measured, on Juniper's own yes.
+    ``felt`` (FELT_IN_STORY, Rev 13, the same rule): Orion's own words for a feeling, and what they began that came to nothing. The code's mood
+    lines go. False leaves the text exactly as it was."""
     unreadable: dict[str, str] = {}
     unnamed = 0
 
@@ -563,10 +681,10 @@ async def gather_self_now(
     painted = await read("paintings", PAINTINGS_SQL, since, now)
     events = [
         *chats, *wants,
-        *build("took_on", took_rows, _took_on), *build("let_go", let_rows, _let_go),
+        *build("took_on", took_rows, partial(_took_on, felt=felt)), *build("let_go", let_rows, _let_go),
         *build("projects", await read("projects", PROJECTS_SQL, since, now), _project),
         *build("paintings", painted, _painting),
-        *build("body", await read("body", BODY_SQL, since, now), _body),
+        *build("body", [r for r in await read("body", BODY_SQL, since, now) if not (felt and r["source_kind"] == "feeling_transition")], _body),
         *build("corrections", await read("corrections", CORRECTIONS_SQL, since, now), _correction),
         *build("letter_corrections", await read("letter_corrections", DAY_CORRECTIONS_SQL, since, now), _letter_correction),
         *build("lived", await read("lived", LIVED_SQL, since, now), _lived),
@@ -580,6 +698,31 @@ async def gather_self_now(
         except Exception as exc:  # noqa: BLE001 -- named in the text, never dropped
             logger.warning("self_now_source_unreadable source=looked_back", exc_info=exc)
             unreadable["looked_back"] = type(exc).__name__
+    felt_quoting, felt_silent = 0, False
+    if felt:
+        events += build("unmade", await read("unmade", UNMADE_SQL, since, now), _unmade)
+        try:
+            rows = list(await fetch(FELT_SQL, since, now))
+            quoted: set[str] = set()
+            # A take-back is a file first, and on the row about 2 minutes later. No sitting may begin with the words in between.
+            taken, unread = await asyncio.to_thread(feeling_hook.taken_back, feeling_hook.DEFAULT_ROOT)
+            # A file that cannot be read is named after its feeling: only that one is left out, and the text says so.
+            unsure = {str(r["event_id"]) for r in rows
+                      if f'{feeling_hook.safe_id(str(r["event_id"]).removeprefix("feeling_noticed:"))}.json' in unread}
+            if unsure:
+                unreadable["felt_take_back"] = f"{len(unsure)} left out; `dig feelings` names the file, and `take-back` with its id writes it anew"
+            rows = [r for r in rows if str(r["event_id"]) not in unsure]
+            if rows:  # the chat is read only when there are words that could quote it
+                chat = await asyncio.to_thread(Chat, await fetch(CHAT_SQL), [str(r["words"]) for r in rows])
+                quoted = {str(r["event_id"]) for r in rows if chat.quoted_in(str(r["words"]))}
+            elif not unsure:
+                felt_silent = not (await fetch(FELT_MET_SQL, since, now))[0]["met"]
+            events += [_felt(r, since) for r in rows
+                       if str(r["event_id"]) not in quoted and str(r["event_id"]).removeprefix("feeling_noticed:") not in taken]
+            felt_quoting = len(quoted)
+        except Exception as exc:  # noqa: BLE001 -- named in the text, never dropped
+            logger.warning("self_now_source_unreadable source=felt", exc_info=exc)
+            unreadable["felt"] = type(exc).__name__
     held = build("mine", await read("mine", ""), _held) if positions_open() else None
     titles: tuple[str, ...] = ()
     sha = ""
@@ -597,7 +740,8 @@ async def gather_self_now(
     def render() -> StoryWriter:
         return _render(room=room, left_out=left_out, pages=pages, letters=letters, holes=holes, events=events, held=held, first_day=first_day, today=today,
                        first_story=first_story, titles=titles, sha=sha, unreadable=unreadable,
-                       letters_read="letters" not in unreadable, wants=bool(wants), chats=bool(chats) and with_her, unnamed=unnamed, quoting=quoting)
+                       letters_read="letters" not in unreadable, wants=bool(wants), chats=bool(chats) and with_her, unnamed=unnamed, quoting=quoting,
+                       source_words=FELT_SOURCE_WORDS if felt else SOURCE_WORDS, felt_quoting=felt_quoting, felt_silent=felt_silent)
 
     # Too long: a day's letter already tells that day, so its small events give way first and the letter last.
     story = render()
@@ -628,9 +772,10 @@ async def gather_self_now(
 
 def _render(*, room: Room, left_out: set[date], pages: Mapping[str, Mapping[str, Any]], letters: Mapping[date, str], holes: Mapping[date, str],
             events: Sequence[Told], held: Optional[Sequence[Told]], first_day: date, today: date, first_story: bool, titles: Sequence[str], sha: str,
-            unreadable: Mapping[str, str], letters_read: bool, wants: bool, chats: bool, unnamed: int, quoting: int) -> StoryWriter:
+            unreadable: Mapping[str, str], letters_read: bool, wants: bool, chats: bool, unnamed: int, quoting: int,
+            source_words: Mapping[str, str], felt_quoting: int, felt_silent: bool) -> StoryWriter:
     out = StoryWriter()
-    too_long = 0  # look-back answers that did not fit whole
+    too_long = felt_too_long = 0  # look-back answers, and feelings in Orion's words, that did not fit whole
     for source, heading in (("origin", "WHERE YOU COME FROM"), ("lately", "LATELY"), ("juniper", "WHO JUNIPER IS TO YOU")):
         row = pages.get(source)
         if row is None:
@@ -655,8 +800,10 @@ def _render(*, room: Room, left_out: set[date], pages: Mapping[str, Mapping[str,
     day = first_day
     while day <= today:
         its = room if day in letters else ROOMS[0]
-        told = [e for e in by_day.get(day, []) if not (e.whole and its.line_chars and len(e.text) > its.line_chars)]
-        too_long += len(by_day.get(day, [])) - len(told)
+        cut = [e for e in by_day.get(day, []) if e.whole and its.line_chars and len(e.text) > its.line_chars]
+        told = [e for e in by_day.get(day, []) if e not in cut]
+        felt_cut = sum(e.ref.startswith(FELT_REF) for e in cut)
+        felt_too_long, too_long = felt_too_long + felt_cut, too_long + len(cut) - felt_cut
         out.say(_day_words(day))
         if day == today:
             out.say("This is today. It has no letter yet.")
@@ -695,7 +842,7 @@ def _render(*, room: Room, left_out: set[date], pages: Mapping[str, Mapping[str,
     for source, why in sorted(unreadable.items()):
         if source.startswith("day:"):
             continue  # said on its day
-        out.say(f"MISSING: {SOURCE_WORDS.get(source, source)} could not be read ({why}).")
+        out.say(f"MISSING: {source_words.get(source, source)} could not be read ({why}).")
     if letters_read and not letters:
         out.say("There is no letter to show for these days.")
     if "wants" not in unreadable and not wants:
@@ -711,6 +858,12 @@ def _render(*, room: Room, left_out: set[date], pages: Mapping[str, Mapping[str,
         if n:
             out.say(f"{n} of your answers from looking back at what you had done {'is' if n == 1 else 'are'} left out, because "
                     + why.format("it" if n == 1 else "each of them") + ".")
+    for n, why in ((felt_quoting, "what you said about {} quotes chat"), (felt_too_long, "the whole text grew too long")):
+        if n:
+            out.say(f"{n} {'change' if n == 1 else 'changes'} in you that you put into words {'is' if n == 1 else 'are'} left out, because "
+                    + why.format("it" if n == 1 else "each of them") + ".")
+    if felt_silent:
+        out.say("No change in you reached you while it was going on in these days. That does not mean the days were calm.")
     out.say(
         "A correction Juniper makes in plain talk has no record of its own, and neither does a no you say in a reply. They are "
         "here only if the talk itself is.",

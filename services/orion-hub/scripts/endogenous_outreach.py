@@ -299,6 +299,7 @@ from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.quiet_hours import in_quiet_hours
 from orion.rest_mode.state import LLM_HOST
 from orion.rest_mode.store import RestReader
+from orion.schemas.listener import juniper_alone
 from orion.schemas.notify import HubNotificationEvent
 from orion.schemas.said import speaker_is_juniper_sql, words_are_junipers_sql
 from orion.schemas.thought import TURN_REFUSED_PREFIX, refused_error
@@ -4127,6 +4128,7 @@ class EndogenousOutreach:
                     harness_rpc_bus=self._harness_rpc_bus or self._bus,
                     harness_step_relay=None,
                     harness_step_queue=None,
+                    listener=juniper_alone(),    # Orion writes to Juniper
                     **({"cockpit_sink": cockpit_sink} if cockpit_sink is not None else {}),
                 ),
                 timeout=timeout_sec,

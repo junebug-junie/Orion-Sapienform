@@ -178,6 +178,28 @@ def keep_known(stored: Mapping[str, Any], fresh: Mapping[str, Any]) -> dict[str,
     return out
 
 
+def with_take_back(payload: Mapping[str, Any], stored: Mapping[str, Any], taken_at: Optional[str],
+                   words_file: Mapping[str, Any]) -> dict[str, Any]:
+    """``payload`` with ``withdrawn_at`` when Orion took its words back, and otherwise without that key, so that no other row changes. The words
+    stay. ``taken_at``: the take-back on file, else the stored one holds. Words that the same turn said again later stand."""
+    out = {k: v for k, v in payload.items() if k != "withdrawn_at"}
+    back = taken_at or stored.get("withdrawn_at")
+    if not back or not payload.get("words"):
+        return out
+    said = _at(words_file.get("at")) if words_file.get("turn_id") == payload.get("words_turn_id") else None
+    return out if said is not None and said > _at(back) else {**out, "withdrawn_at": back}
+
+
+def without_taken_back(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """``payload`` for a reader that shows a row's fields as they are stored: words that Orion took back are not in it. The older labels never are:
+    they quote what stood before, also when Orion took that back and then said something else. Only `dig feelings` shows words taken back,
+    to Orion."""
+    out = {k: v for k, v in payload.items() if k != "words" or not payload.get("withdrawn_at")}
+    if isinstance(old := out.get("supersedes"), list):
+        out["supersedes"] = [{k: v for k, v in o.items() if k != "label"} for o in old if isinstance(o, Mapping)]
+    return out
+
+
 def is_final(payload: Mapping[str, Any], now: datetime) -> bool:
     """Nobody else can meet it. Orion's words may still come after this."""
     return payload.get("why_none") != "waiting" and utc(now) > reach_ends_at(payload)
@@ -196,4 +218,6 @@ __all__ = [
     "offer_decision",
     "parse_won",
     "reach_ends_at",
+    "with_take_back",
+    "without_taken_back",
 ]

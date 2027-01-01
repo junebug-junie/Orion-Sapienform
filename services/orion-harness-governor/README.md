@@ -94,6 +94,7 @@ Hop key conventions: `orion/core/bus/rpc_health.py` module docstring.
 ```text
 LISTEN orion:harness:run:request          (chat lane, one loop)
 LISTEN orion:harness:run:request:agent    (agent lane, another loop — same code)
+LISTEN orion:harness:run:request:fenced   (a turn that somebody other than Juniper hears — same code, no tools)
   → validate HarnessRunRequestV1 + thought disposition
   → HarnessRunner.run() — fcc motor + grammar receipts + draft_text
   → run_harness_finalize_chain() — 5a substrate / 5b reflect / 5c voice / 6b outcome
@@ -217,6 +218,27 @@ the reply settled them (`settles_earlier_lines`).
 
 ```bash
 docker logs orion-athena-harness-governor 2>&1 | grep "interject "
+```
+
+The same channel carries op `keep_nothing`: "Don't keep what is said" was pressed at the car while the turn runs
+(`app/not_kept_turns.py`, in memory only). From then on the run sends its answer and no record: no `orion:harness:run:artifact`
+(`harness_turn_trace`), no grammar events, no words in the step messages, and its working notes go to no later turn. A failed run and one that
+a restart cut ask the same. What left before the press stays.
+
+```bash
+docker logs orion-athena-harness-governor 2>&1 | grep "artifact=not_kept"
+```
+
+## A turn that somebody other than Juniper hears
+
+`HarnessRunRequestV1.listener` says who hears the reply. When that is not Juniper alone, the governor empties every field that
+`orion/common_ground/producers.py` does not list for them, the motor's prompt is built from nothing (`orion/common_ground/prompt.py`),
+and the `claude` process starts with no tools, no MCP servers, no settings files, no database credentials and no earlier session.
+It opens no mailbox, offers no feeling and writes no turn-end record. The judge and the repair read the same short list, and the judge
+cannot ask for a camera look. No `listener`: everything is as before.
+
+```bash
+docker logs orion-athena-harness-governor 2>&1 | grep listener_fence
 ```
 
 ## A feeling that Orion notices

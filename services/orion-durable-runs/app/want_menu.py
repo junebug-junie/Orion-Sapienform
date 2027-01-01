@@ -17,7 +17,7 @@ from typing import Any, Callable, Optional
 from fastapi import APIRouter, HTTPException
 from psycopg import Error as PgError
 
-from orion.memory.mesh_edge import PERSON_NAMES_SQL
+from orion.memory.mesh_edge import PERSON_NAMES_SQL, TOLD_NAMES_MAY_SQL, TOLD_NAMES_SQL
 from orion.prime.wants_menu import LIST_PATH, WantsToTakeUpV1, block_of, draw, names_somebody, only_graded
 from orion.privacy.public_text import PUBLIC_NAMES, load_hashes, name_hashes
 from orion.schemas.orion_pursuit import LIVE_STATES
@@ -64,6 +64,9 @@ async def _people(conn: Any) -> tuple[Optional[frozenset[str]], int]:
         async with conn.transaction():
             await conn.execute(f"SET LOCAL statement_timeout = {PEOPLE_TIMEOUT_MS}")
             labels = [str(r["text"] or "") for r in await _rows(conn, PERSON_NAMES_SQL)]
+            told = (await _rows(conn, TOLD_NAMES_MAY_SQL))[0]   # a name somebody told Orion and later replaced or took back is still theirs
+            if told["there"] and told["may"]:
+                labels += [str(r["text"]) for r in await _rows(conn, TOLD_NAMES_SQL)]
             await conn.execute(f"SET LOCAL statement_timeout = {STATEMENT_TIMEOUT_MS}")
     except PgError as exc:
         logger.warning("want_menu_people_unread err=%s", type(exc).__name__)

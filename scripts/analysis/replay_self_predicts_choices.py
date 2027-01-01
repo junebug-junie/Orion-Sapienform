@@ -55,6 +55,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import sys
 import time
 import uuid
@@ -70,6 +71,7 @@ for p in (str(REPO), str(REPO / "scripts"), str(REPO / "scripts" / "analysis")):
         sys.path.insert(0, p)
 
 import benchmark_understanding_prompt as bench  # noqa: E402
+import check_self_now_gate as gate  # noqa: E402
 from orion.core.llm_json import parse_json_object  # noqa: E402
 from orion.understanding.self_context import borrowed  # noqa: E402
 from replay_expecting import ALPHA, DENVER, _day_test  # noqa: E402
@@ -342,6 +344,18 @@ def ask_all(choices: Sequence[Choice], ask: Callable[[str, str], Mapping[str, An
             say(f"{i} of {len(choices)} choices, {sum('error' in n for n in notes)} failed calls")  # never a score on the way
 
 
+def read_rows(query: str) -> list[dict[str, Any]]:
+    """The rows of one query, as orion_readonly. The gate's own reader: it also works in Orion's container, which has the
+    read-only DSN and psycopg2, and neither a service .env nor psycopg."""
+    rows = json.loads(gate._read(f"SELECT coalesce(json_agg(r), '[]')::text FROM ({query}) r"))
+    for r in rows:
+        for key in ("occurred_at", "created_at"):
+            if key in r:
+                # Python 3.10, in that container, reads a fraction of a second only when it has all six digits.
+                r[key] = datetime.fromisoformat(re.sub(r"\.(\d+)", lambda f: f".{f[1]:0<6}", r[key]))
+    return rows
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--since", help="only choices from this moment on (after the first story: its created_at)")
@@ -355,10 +369,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--queue-wait", type=float, default=1800.0, help="how long one call keeps asking for a busy seat")
     ap.add_argument("--out", help="save everything as JSON (mode 600)")
     args = ap.parse_args(argv)
-    call_gateway, default_dsn = bench._live_tools()
-    with bench.connect(default_dsn()) as conn:
-        everything = read_choices(conn.execute(CHOICES_SQL).fetchall())
-        choices = prepare(everything, conn.execute(WORDS_SQL).fetchall())
+    everything = read_choices(read_rows(CHOICES_SQL))
+    choices = prepare(everything, read_rows(WORDS_SQL))
     if args.since:
         since = datetime.fromisoformat(args.since)
         choices = [c for c in choices if c.at >= since]
@@ -373,6 +385,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                       "answers_each": dict(sorted(Counter(len(c.answers) for c in choices).items()))}, indent=2), flush=True)
     if args.no_model:
         return 0
+    call_gateway, _ = bench._live_tools()
     result: dict[str, Any] = {"at": datetime.now(timezone.utc).isoformat(), "route": args.route}
 
     def save() -> None:

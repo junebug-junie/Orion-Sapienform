@@ -20,6 +20,8 @@ SHARED = re.compile(r"\b(chat_asker|speaker_is_juniper|words_are_junipers|junipe
 ANY_SPEAKER = {
     "orion/prime/agenda_view.py": "shows the turn as 'chat: ...', with no name",
     "orion/substrate/causal_geometry_channels.py": "counts messages reaching Orion, whoever sent them",
+    "orion/dig/someone.py": "looks up whose words one named row is; what follows asks orion/someone/joins.py, which uses the rule",
+    "orion/someone/someone.py": "the words of whoever a person id stands for, read by the stored speaker",
     "orion/understanding/sql.py": "asks the timeline's own speaker, which orion/temporal_self/sources.py sets by the rule",
     "services/orion-durable-runs/app/experience_graph.py": "the turn Orion is in now, whoever speaks",
     "services/orion-graphiti-adapter/scripts/graphiti_trial2_inputs.py": "one-off trial input, over old rows",
@@ -40,6 +42,7 @@ EVERYBODYS_WORDS = {
     "orion/schemas/carried.py": "the parts she brought, each with its own speaker, never as hers",
     "orion/introspect/daydream_pictures.py": "pictures Orion put on a reply, whoever got it",
     "orion/look_back/story.py": "looks for a quote in any message, whoever's",
+    "orion/someone/someone.py": "each row keeps its speaker, and every reader of it asks for one person's speakers or leaves Juniper out",
     "orion/substrate/integration_rung_load.py": "counts what Orion said unasked",
     "services/orion-graphiti-adapter/scripts/graphiti_trial2_inputs.py": "one-off trial input, over old rows",
     "services/orion-hub/scripts/juniper_guess.py": "every reply that could have given an answer away: one too many is safe",

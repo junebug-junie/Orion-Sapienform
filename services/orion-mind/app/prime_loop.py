@@ -288,6 +288,7 @@ from orion.prime.thought import (
     shows_now,
     shows_organ_replies,
     shows_needs,
+    shows_someone_line,
     shows_want,
     summary_note,
     woke_note,
@@ -2715,6 +2716,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Want
                                                     to_juniper=self._gate_on(),
                                                     decide_in=self._decide_rule().words if self._decide_on() else None,
                                                     wants=shows_want(self.state, inputs), **shows_needs(self.state, inputs),
+                                                    someone=shows_someone_line(self.state, inputs),
                                                     work_moves=self._work_moves(), pursuits=bool(self._pursuit_moves()),
                                                     wants_menu=bool(self._wants_moves()),
                                                     run_now=inputs.run_now is not None and not inputs.run_now.closed)), frame)

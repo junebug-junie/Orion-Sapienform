@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
+from orion.schemas.orion_someone import person_of_ref
 from orion.schemas.orion_want import WAIT_AT_PREFIX, WAIT_JUNIPER_CHAT, WAIT_NEXT_TOUCH
 from orion.wants.story import HeldWant, as_list, as_time, newest_marks, wait_words
 
@@ -31,6 +32,7 @@ REF_PREFIX = "want:"
 PRODUCER = "orion-durable-runs.want_touch"
 OFFERS_A_DAY = 6  # over all wants together: a quarter of Prime's 24 thoughts (acceptance check 3). What is over it waits, and is not lost
 PLAN_PATIENCE = timedelta(days=7)  # a plan whose moment never came is brought back, so it can not sit armed and unseen
+SOMEONE_PATIENCE = timedelta(days=28)  # somebody else has their own life: a week of silence from them is no news
 OFFER_LIFE = timedelta(hours=24)  # also the least time between two offers of one want, unless Orion's own plan says sooner
 PLAN_OFFERS_A_DAY = 3  # a plan for Juniper's next chat or a clock time keeps its moment; this stops wait, offer, wait from looping
 LABEL_CHARS = 200
@@ -139,10 +141,13 @@ def clip(text: Any, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
-def offer_label(words: str, touches: Sequence[Mapping[str, Any]], wait_for: Optional[str] = None, *, in_vain: bool = False) -> str:
-    """The want's words, then the plan that came due or the newest thing that touched it. At most LABEL_CHARS."""
+def offer_label(words: str, touches: Sequence[Mapping[str, Any]], wait_for: Optional[str] = None, *, in_vain: bool = False,
+                ended: Optional[str] = None, read: bool = True) -> str:
+    """The want's words, then the plan that came due or the newest thing that touched it. At most LABEL_CHARS. ``ended``: why nobody is
+    waited for any more."""
     head = clip(words, WORDS_CHARS)
-    parts = [f"your plan came due: {'a week passed without ' if in_vain else ''}{wait_words(wait_for)}"] if wait_for else []
+    passed = "it could not be read whether you got " if not read else "28 days passed without " if person_of_ref(wait_for) else "a week passed without "
+    parts = [f"your plan came due: {clip(ended, 70) if ended else (passed if in_vain else '') + wait_words(wait_for)}"] if wait_for else []
     if touches:
         more = f" (and {len(touches) - 1} more)" if len(touches) > 1 else ""
         said = "; touched by " if parts else "touched by "
@@ -152,14 +157,24 @@ def offer_label(words: str, touches: Sequence[Mapping[str, Any]], wait_for: Opti
     return clip(f"{head} | {''.join(parts)}", LABEL_CHARS)
 
 
-def plan_is_due(want: HeldWant, new_touches: Sequence[Mapping[str, Any]], juniper_chat_at: Optional[datetime], now: datetime) -> bool:
-    """Its moment came, or it has waited PLAN_PATIENCE for one that did not. A clock time always comes."""
-    return _moment_came(want, new_touches, juniper_chat_at, now) or (
-        want.wait_for in (WAIT_NEXT_TOUCH, WAIT_JUNIPER_CHAT) and now - want.plan_at >= PLAN_PATIENCE)
+def plan_is_due(want: HeldWant, new_touches: Sequence[Mapping[str, Any]], juniper_chat_at: Optional[datetime], now: datetime, *,
+                someone_at: Optional[datetime] = None, someone_ended: Optional[str] = None, someone_read: bool = True) -> bool:
+    """Its moment came, or it has waited PLAN_PATIENCE (SOMEONE_PATIENCE for somebody) for one that did not. A clock time always comes.
+    ``someone_ended``: Orion let the one it waits for go, or said it did not survive. The want is brought once, with that, and Orion decides.
+    Not ``someone_read``: what they said could not be read on this pass (the switch is off, or it failed), so nobody can say that they said
+    nothing. It waits a week more, and is then brought with exactly that."""
+    patience = SOMEONE_PATIENCE if someone_read else SOMEONE_PATIENCE + PLAN_PATIENCE
+    return _moment_came(want, new_touches, juniper_chat_at, now, someone_at) or (
+        want.wait_for in (WAIT_NEXT_TOUCH, WAIT_JUNIPER_CHAT) and now - want.plan_at >= PLAN_PATIENCE) or (
+        person_of_ref(want.wait_for) is not None and (bool(someone_ended) or now - want.plan_at >= patience))
 
 
-def _moment_came(want: HeldWant, new_touches: Sequence[Mapping[str, Any]], juniper_chat_at: Optional[datetime], now: datetime) -> bool:
-    """``new_touches``: those that may start an offer. ``juniper_chat_at``: her first chat turn after the plan's own turn."""
+def _moment_came(want: HeldWant, new_touches: Sequence[Mapping[str, Any]], juniper_chat_at: Optional[datetime], now: datetime,
+                 someone_at: Optional[datetime] = None) -> bool:
+    """``new_touches``: those that may start an offer. ``juniper_chat_at``: her first chat turn after the plan's own turn. ``someone_at``:
+    the first words after it of the somebody the plan names."""
+    if person_of_ref(want.wait_for) is not None:
+        return someone_at is not None and someone_at > want.plan_at
     if want.wait_for == WAIT_NEXT_TOUCH:
         return any(as_time(t["touched_at"]) > want.plan_at for t in new_touches)
     if want.wait_for == WAIT_JUNIPER_CHAT:
@@ -172,11 +187,12 @@ def _moment_came(want: HeldWant, new_touches: Sequence[Mapping[str, Any]], junip
 
 def has_a_moment(want: HeldWant) -> bool:
     """Its plan is for a moment Orion chose, so an offer of the last day does not hold it back."""
-    return want.wait_for == WAIT_JUNIPER_CHAT or (want.wait_for or "").startswith(WAIT_AT_PREFIX)
+    return want.wait_for == WAIT_JUNIPER_CHAT or (want.wait_for or "").startswith(WAIT_AT_PREFIX) or person_of_ref(want.wait_for) is not None
 
 
 def due_offer(want: HeldWant, *, touches: Iterable[Mapping[str, Any]], marks: Iterable[Mapping[str, Any]],
-              offers: Iterable[Mapping[str, Any]], juniper_chat_at: Optional[datetime], now: datetime) -> Optional[Offer]:
+              offers: Iterable[Mapping[str, Any]], juniper_chat_at: Optional[datetime], now: datetime,
+              someone_at: Optional[datetime] = None, someone_ended: Optional[str] = None, someone_read: bool = True) -> Optional[Offer]:
     """The offer to make for one held want now, or None. ``want`` comes from ``held_wants(events, offers)``, so a plan an earlier
     offer answered is already gone. The id is the same until the offer is made, so a bid the market defers is the same want again."""
     mine = [o for o in offers if o["want_id"] == want.want_id]
@@ -194,10 +210,10 @@ def due_offer(want: HeldWant, *, touches: Iterable[Mapping[str, Any]], marks: It
                     key=lambda t: (as_time(t["touched_at"]), str(t["touch_id"])))
     new = [t for t in unread if not self_made(t)]
     if want.wait_for:
-        if not plan_is_due(want, new, juniper_chat_at, now):
+        if not plan_is_due(want, new, juniper_chat_at, now, someone_at=someone_at, someone_ended=someone_ended, someone_read=someone_read):
             return None
         reason, cause = "plan", want.plan_event_id
-        came = _moment_came(want, new, juniper_chat_at, now)
+        came = _moment_came(want, new, juniper_chat_at, now, someone_at)
     elif new:
         reason, cause = "touch", min(new, key=lambda t: (as_time(t.get("written_at") or t["touched_at"]), str(t["touch_id"])))["touch_id"]
     else:
@@ -205,7 +221,7 @@ def due_offer(want: HeldWant, *, touches: Iterable[Mapping[str, Any]], marks: It
     return Offer(offer_id=_short_id("wantoffer_", want.want_id, str(cause)), want_id=want.want_id, reason=reason,
                  touch_ids=tuple(str(t["touch_id"]) for t in unread),
                  label=offer_label(want.words, new or unread, want.wait_for if reason == "plan" else None,
-                                   in_vain=reason == "plan" and not came))
+                                   in_vain=reason == "plan" and not came, ended=someone_ended if reason == "plan" and not came else None, read=someone_read))
 
 
 __all__ = ["FAMILY", "LABEL_CHARS", "OFFER_LIFE", "OUTSIDE_KINDS", "PRODUCER", "REF_PREFIX", "SALIENCE", "Offer", "Touch", "clip", "due_offer",

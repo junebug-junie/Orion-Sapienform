@@ -165,6 +165,9 @@ The restart drops the map page and session list for a few seconds. Claude sessio
 - Severity: medium
 - Concern: 1899 leftover `cc-*` sockets still make every session-list read ask tmux about dead servers
 - Mitigation: the scan is parallel now; closing old terminals is PR #6114, already on main, and is not run from this pull request
+- Severity: medium
+- Concern: draft PR #6136 also edits `orion/dev_universe/serve.py`, the README, and Hub's sessions route
+- Mitigation: merge order needs a look before either lands; this pull request does not include that restore work
 
 ## PR link
 

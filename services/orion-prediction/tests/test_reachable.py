@@ -828,6 +828,20 @@ def test_send_time_replay_moves_a_late_row_and_hides_an_unsaved_message():
     assert rep["service_rows"]["flips"]["cold"] == {"message_to_silent": 0, "silent_to_message": 1}
 
 
+def test_send_times_sql_finds_the_steps_of_a_reply_that_runs_under_its_own_id():
+    # Live 2026-12-24 to 12-31: none of the 65 newest chat turns had a step under their own correlation id.
+    import sqlite3
+    from evals.run_reachable_replay_eval import SEND_TIMES_SQL
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE chat_history_log (correlation_id, reply_turn_id, created_at, prompt)")
+    db.execute("CREATE TABLE cockpit_turn_sighting (correlation_id, ts)")
+    db.executemany("INSERT INTO chat_history_log VALUES (?, ?, ?, 'hi')", [("old", None, 20), ("new", "run", 40)])
+    db.executemany("INSERT INTO cockpit_turn_sighting VALUES (?, ?)", [("old", 10), ("run", 30), ("run", 35)])
+    inner = SEND_TIMES_SQL[SEND_TIMES_SQL.index(" FROM "):]
+    got = db.execute("SELECT x.correlation_id, x.saved_at, x.t" + inner + " ORDER BY 1").fetchall()
+    assert got == [("new", 40, 30), ("old", 20, 10)]
+
+
 def test_send_time_replay_grades_the_hub_bar_on_the_hours_that_stored_it(monkeypatch):
     # Orion's review of PR #6128: the Hub bar was only ever graded on stored times, and the 60-day grade beside it
     # covers other hours. Every arm of hub_bar must cover exactly the hours that stored p_no_hub.

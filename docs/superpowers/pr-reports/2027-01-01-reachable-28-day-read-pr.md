@@ -23,11 +23,14 @@ The reachable forecast is family B, item 1, of the prediction-error suite (`docs
 
 The forecast spec now holds the 28-day Hub read, dated 2027-01-01. On all hours, P(Hub better) is 0.67, so the bar is not failed. The gap is smaller than its SE, so the read does not show that the Hub inputs help. A reader of the spec can see that without rerunning the grade.
 
+Most of those days were graded on late message times. The spec now also grades the same forecasts on the times she really sent: P is 0.57, so the verdict is the same. The replay prints this grade from now on.
+
 ## What this does not do
 
 - It does not change the forecast, the Hub inputs, or outreach timing.
 - It does not close issue #4124 until this pull request merges and the spec on main holds the read.
-- It does not claim cold-hour skill on send times. That P is 0.46.
+- It does not claim cold-hour skill on send times. That P is 0.46 over the service's 1,175 hours, and 0.38 in the 28-day hours.
+- It does not refit both Hub arms on send times. The replay can now print that grade, but nobody has run it.
 
 ## Summary
 
@@ -46,11 +49,13 @@ orion-prediction stores one reachable row per hour, with `p` and `p_no_hub`. `GE
 
 ## Architecture touched
 
-Docs only. No service, schema, bus, or env change.
+The spec, and the replay script `run_reachable_replay_eval.py` with its tests. The running service's code, schema, bus and env do not change.
 
 ## Files changed
 
 - `docs/superpowers/specs/2026-11-10-juniper-reachable-forecast-design.md`: the 28-day read, and the acceptance line that asked for it.
+- `services/orion-prediction/evals/run_reachable_replay_eval.py`: grades the Hub bar on send times, counts which way outcomes flipped, and finds the first step of replies that run under their own id.
+- `services/orion-prediction/tests/test_reachable.py`: tests for those three.
 - `docs/superpowers/pr-reports/2027-01-01-reachable-28-day-read-pr.md`: this report.
 
 ## Schema / bus / API changes
@@ -74,7 +79,8 @@ Docs only. No service, schema, bus, or env change.
 
 ```text
 git diff --check
-# docs only; no service tests apply
+pytest -q services/orion-prediction/tests/test_reachable.py
+# 54 passed
 ```
 
 ## Evals run
@@ -92,6 +98,11 @@ POSTGRES_URI=<prediction DSN rewritten to 127.0.0.1:55432> \
 # exit 0
 # service rows 1175; as stored: all P >0.999, cold P 0.994
 # on true send times: 39 outcomes flipped; all P >0.999, cold P 0.46
+
+# keep-up run, 2027-01-01, rows read through scripts/orion_sql_read.py (orion_readonly), graded with the eval's own functions
+# reproduces all six service grades above to the last digit
+# Hub bar, 672 h, stored forecasts on send-time outcomes: gap -0.002, SE 0.010, P 0.57
+# UNVERIFIED: the full replay with both arms refitted on send times (hub_bar.replay_*); orion_readonly cannot read its inputs
 ```
 
 ## Docker/build/smoke checks
@@ -111,6 +122,16 @@ GET :8132/reachable
   - Fix: the span now names 672 settled hours, and names the dropped 06:00Z stub beside them.
   - Evidence: 342 + 330 = 672 under the new filter.
 
+- Finding (Orion's review): the send-time grade covered other hours than the 28-day read, and the bar had never been graded on send times.
+  - Fix: the spec grades the same 672 hours on send times and labels both windows; the replay prints it as `hub_bar`.
+  - Evidence: P 0.57 on 672 hours, 28 days.
+- Finding (Orion's review): 0.46 had no counts beside it.
+  - Fix: the spec gives the flips by direction, and the replay prints them.
+  - Evidence: 19 to silent, 20 to message; in cold hours 0 and 9.
+- Finding: the replay's query found no first step for any chat turn since 2026-12-24 09:00Z, because replies now run under their own id.
+  - Fix: join on `coalesce(reply_turn_id, correlation_id)`.
+  - Evidence: turns with a first step went from 464 to 518 of 531. No service grade changed.
+
 ## Restart required
 
 ```text
@@ -122,6 +143,10 @@ No restart required.
 - Severity: low
 - Concern: the 28-day gap on all hours is -0.005 with SE 0.012. The bar is not failed, and the read does not show that the Hub inputs help.
 - Mitigation: the spec says both. Outreach timing still reads `p_no_outreach`, and still needs its own bar before it cites a number.
+
+- Severity: low
+- Concern: the Hub bar with both arms refitted on send times is UNVERIFIED.
+- Mitigation: the spec says it was not run, and names what it needs.
 
 ## Issues opened and closed
 

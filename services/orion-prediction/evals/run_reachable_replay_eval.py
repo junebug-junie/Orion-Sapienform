@@ -40,11 +40,13 @@ from app.store import JUNIPER_MESSAGE_SQL, PostgresStore  # noqa: E402
 # One entry per turn, at its first save: a turn that was tried again has more than one row.
 # created_at is when the row was saved (the database's now()), before and after the fix. It is never the send time,
 # so rows saved after the fix are in the file too, and their save time is what hides them from earlier forecasts.
+# Since 2026-12-24 a reply runs under an id of its own (reply_turn_id), and its steps are stored under that one.
 SEND_TIMES_SQL = (
-    "SELECT json_agg(json_build_array(l.correlation_id, l.saved_at, c.t) ORDER BY l.saved_at, l.correlation_id) FROM "
-    "(SELECT correlation_id, min(created_at) AS saved_at FROM chat_history_log WHERE coalesce(prompt, '') <> '' GROUP BY 1) l "
-    "JOIN (SELECT correlation_id, min(ts) AS t FROM cockpit_turn_sighting GROUP BY 1) c ON c.correlation_id = l.correlation_id "
-    "WHERE c.t < l.saved_at")
+    "SELECT json_agg(json_build_array(x.correlation_id, x.saved_at, x.t) ORDER BY x.saved_at, x.correlation_id) FROM "
+    "(SELECT l.correlation_id, min(l.created_at) AS saved_at, min(c.t) AS t FROM chat_history_log l "
+    "LEFT JOIN (SELECT correlation_id, min(ts) AS t FROM cockpit_turn_sighting GROUP BY 1) c "
+    "ON c.correlation_id = coalesce(l.reply_turn_id, l.correlation_id) WHERE coalesce(l.prompt, '') <> '' GROUP BY 1) x "
+    "WHERE x.t < x.saved_at")
 
 
 def send_times(msgs: list[tuple[datetime, str]], turns: dict[str, tuple[datetime, datetime]]

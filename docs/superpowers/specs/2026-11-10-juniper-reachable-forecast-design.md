@@ -340,12 +340,46 @@ Live grade from `GET :8132/reachable`, read 2026-12-01 10:53Z: 482 settled hours
   `fit.n_outreach_read` ranged 979 to 1007, and the highest `fit.hours_since_outreach` was 11.33.
   `grade.missing_hours` still 3, last 2026-11-24 18:00Z.
 
-  Send times (issue #5797), beside the stored grade. Replay
-  `run_reachable_replay_eval.py --days 60 --until 2026-12-30T07:00:00+00:00 --send-times`, 1,175
-  stored rows the service had settled by that clock. As the service grades them: all hours n 1,175,
-  P(better than base) >0.999; cold hours n 745, P 0.994. On true send times: 39 outcomes flipped;
-  all hours n 1,175, P >0.999; cold hours n 743, P 0.46. Skill over all hours holds. Skill in cold
-  hours is not shown once the late save times are taken out.
+  Send times (issue #5797), beside the stored grade. Before PR #5806 (live 2026-12-23 17:36Z) a message
+  was stored when the reply ended, not when she sent it. The bar above is graded on those stored times,
+  because that is what was pre-registered and what the service settled: about 21 of its 28 days. So the
+  same stored forecasts are also graded here on the outcomes by send time. No forecast is changed.
+
+  | Stored forecasts, graded on | Hours | message hours | gap/day | SE | P |
+  |---|---|---|---|---|---|
+  | Hub against no Hub, all (the bar): stored times | the 672 bar hours | 142 | -0.005 | 0.012 | 0.67 |
+  | Hub against no Hub, all: send times | the same 672 | 144 | -0.002 | 0.010 | 0.57 |
+  | Hub against no Hub, cold: stored times | 398 of the 672 | 38 | -0.005 | 0.018 | 0.60 |
+  | Hub against no Hub, cold: send times | the same 398 | 44 | +0.004 | 0.015 | 0.40 |
+  | Forecast against base rate, cold: stored times | the same 398 | 38 | -0.047 | 0.020 | 0.98 |
+  | Forecast against base rate, cold: send times | the same 398 | 44 | +0.022 | 0.073 | 0.38 |
+
+  "Cold" in this table means no message *sent* in the 3 h before, so it is 398 hours and not the 402 in the
+  first table. On send times the Hub bar is still above 0.5 and still does not show that the Hub inputs help.
+
+  The longer window, origins 2026-11-11 05:00Z to 2026-12-30 06:00Z. This is every row the service had
+  settled, 1,175 hours, not the 672-hour read and not the 2026-12-01 read. It comes from
+  `run_reachable_replay_eval.py --days 60 --until 2026-12-30T07:00:00+00:00 --send-times`, forecast against
+  base rate:
+
+  | Graded on | all hours | cold hours |
+  |---|---|---|
+  | as the service grades them | n 1,175, 227 with a message, P >0.999 | n 745, 73 with a message, P 0.994 |
+  | stored outcomes, cold by send time | the same | n 743, 62 with a message, P 0.986 |
+  | outcomes by send time | n 1,175, 228 with a message, P >0.999 | n 743, 71 with a message, P 0.46 |
+
+  Why 0.994 became 0.46: 39 outcomes flipped, 19 from message to silent and 20 from silent to message. In
+  cold hours none went to silent and 9 went to message. The late save had hidden 9 messages that broke a
+  quiet stretch, and the forecast had given most of those hours a low chance. In the 672 bar hours 26
+  flipped (12 and 14; cold 0 and 6), all before the fix. Of the 531 messages the replay reads, 68 were
+  stored in a later hour than they were sent, 76 were not saved yet at the next forecast, and none was saved
+  after its hour settled. Message hours with no Hub attention fall from 5 of 20 to 1 of 20.
+
+  Skill over all hours holds. Skill in cold hours is not shown on send times, in either window.
+
+  Not run: the Hub bar with both arms *refitted* on send times. The replay now prints it
+  (`hub_bar.replay_send_times`). It needs `juniper_affective_state_log` and three more columns of
+  `chat_message`, which orion_readonly cannot read.
 
 ## Files
 

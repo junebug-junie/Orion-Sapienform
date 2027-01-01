@@ -2907,6 +2907,7 @@ A turn that somebody other than Juniper hears starts empty. A producer of contex
 lists it for that listener: `someone` (one known person), `several`, `unknown` or `public` (`orion/schemas/listener.py`). Such a turn
 has no tools and no recall. Design: `docs/superpowers/specs/2026-12-30-someone-else-is-here-design.md`, "Common ground".
 
+- Words of other people that Juniper brought with a message (`scripts/carried_words.py`) are for her alone: not in such a turn, its history or its row.
 - `HUB_LISTENER_FENCE_ENABLED` turns it on. It ships off.
 - Before it goes on, deploy orion-cortex-exec, orion-thought and orion-harness-governor, then Hub. An older one drops the request's
   `listener` field without a word and loads everything. So each of them returns the listener it applied (`listener_applied`), and Hub ends

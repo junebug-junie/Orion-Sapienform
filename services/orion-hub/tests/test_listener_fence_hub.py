@@ -220,4 +220,3 @@ async def test_nobody_else_hears_the_words_she_brought(monkeypatch, caplog, list
         assert mark("words_juniper_brought") not in where and "pear_fan" not in where
     assert out.run.user_message == "THE MESSAGE" and "words_juniper_brought:1" in next(
         r.getMessage() for r in caplog.records if " gate=hub " in r.getMessage())
-

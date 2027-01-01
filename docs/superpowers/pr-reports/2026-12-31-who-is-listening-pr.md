@@ -115,20 +115,18 @@ One path built every turn, and assumed that Juniper hears the answer. The car sp
 ## Tests run
 
 ```text
-With main merged at c94f3d55bf, on 2027-01-01. "Same on main" was checked there before.
-  orion/common_ground, harness, thought, hub, schemas, regulation, cognition   2055 passed
+With main merged at 6ac7f9a62d (PR #6115 in it), on 2027-01-01. "Same on main" was checked there on the earlier merge.
+  orion/common_ground, harness, thought, hub, schemas, regulation, cognition   2087 passed
   orion-thought               802 passed, 1 failed, 36 skipped (test_reverie_question_cite_replay; same on main)
-  orion-harness-governor      255 passed
-  orion-hub                   8038 passed, 2 failed, 1054 skipped (same 2 on main: test_check_async_routes_not_blocking, test_energy_bill_routes)
-                              Two lines were taken out after that run. The car, quick reply, speech and lane files again: 174 passed.
-                              orion/harness and orion/common_ground again: 1442 passed.
-  orion-cortex-exec           the fence file 15 passed, alone and with the whole folder. The folder: 188 failed, 1283 passed, 16 errors.
-                              Without this pull request it has the same 188 and 16
+  orion-harness-governor      256 passed
+  orion-hub                   8079 passed, 2 failed, 1056 skipped (same 2 on main: test_check_async_routes_not_blocking, test_energy_bill_routes)
+  orion-cortex-exec           1283 passed, 188 failed, 16 errors; no fence test among them. Without this pull request it had the same 188 and 16
   orion-llm-gateway 839, orion-whisper-tts 15, bus mirror private payloads 11: all passed, before the last commits, which do not touch them
-  embodiment panel page       37 passed, with a page (jsdom)
+  embodiment panel page       37 passed, with a page (jsdom), before the last merge, which does not touch it
   repo gates                  70 steps of orion-static-gates.yml passed here. Not run here: the watchdog step, the safe-sandbox step and the Hub page step, which install packages or need the CI's values
 Breaking the code on purpose: 60 changes in the first round (54 caught, the rest answered with a test or taken out).
 17 more for the fixes after the reviews: 14 caught. The other three showed a check that was there twice. One of the two is gone, and the change is caught now.
+4 more for the words Juniper brings: all 4 caught.
 For Juniper's turns, the four changed templates rendered the same text as on main, in 92 renders, before the last round.
 That round changed them only inside the part for a fenced turn or for the car.
 ```
@@ -231,6 +229,10 @@ Orion's two review rounds showed more. Fixed:
 
 The code review skill was not run: this session may not start subagents.
 
+- Finding: PR #6115 (words of other people that Juniper brings) merged while this was open. Its words were not on the producer list.
+  - Fix: they are listed as `words_juniper_brought`, for Juniper alone. A turn somebody else hears gets none of them: not beside the message, not in the history, not on its stored row. The quick reply never reads them. A relayed room that sends such words is refused, and the car's clip loses them.
+  - Evidence: a planted word at each place: `test_listener_fence_hub.py`, `test_markers_motor_and_finalize.py`, `test_listener_fence_stance.py`, `test_listener_fence_exec.py` (a memory of them, by recall), `test_car_door_socket.py`, `test_callsyne_turn.py`.
+
 ## Restart required
 
 Nothing until the switch goes on. The merge itself deploys on the next pull:
@@ -281,6 +283,10 @@ Then HUB_LISTENER_FENCE_ENABLED=true in services/orion-hub/.env, and a restart o
 - Severity: low
 - Concern: two people with the same name, with no press and nobody else speaking between them, still count as one.
 - Mitigation: none without a voice.
+
+- Severity: low
+- Concern: a CallSyne turn has Orion's memory open, so a memory of words that Juniper brought (PR #6115) can be recalled there. Her history, and the words themselves, are not passed to it.
+- Mitigation: the turn is told to keep out what belongs to other people, and every reply goes through the check before it is posted.
 
 - Severity: low
 - Concern: CallSyne turns are never fenced, by Juniper's decision. Whoever may write in an allowed room is answered with her full context.

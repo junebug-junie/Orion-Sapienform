@@ -16,7 +16,12 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from orion.memory.pages.graduate import (
+    DRY_RUN_DELETE_STALE_SQL,
     DRY_RUN_UPSERT_SQL,
+    NIGHT_GRANT_MISS,
+    NIGHT_SLUG,
+    NIGHT_SPOKE_UNREADABLE,
+    NIGHT_STATUS,
     SPOKE_JOIN_TOTALS_SQL,
     SPOKE_TURN_IDS_SQL,
     WINDOW_DAYS,
@@ -62,6 +67,10 @@ class WikiGraduateDryRunner:
         spoke: set[str] = set()
         joined = 0
         total = 0
+        night_status = NIGHT_STATUS
+        write_slugs = True
+        spoke_skip = False
+        grant_miss = None
         async with self.pool.connection() as conn:
             try:
                 spoke = {
@@ -79,16 +88,25 @@ class WikiGraduateDryRunner:
                     joined = int(row.get("joined") or 0)
                     total = int(row.get("hub_orion_with_prompt") or 0)
             except Exception as exc:
-                from psycopg.errors import UndefinedTable
+                from psycopg.errors import InsufficientPrivilege, UndefinedTable
 
-                if not isinstance(exc, UndefinedTable):
-                    raise
-                logger.warning("wiki_graduate_dry_run_unreadable err=%s", type(exc).__name__)
                 try:
                     await conn.rollback()
                 except Exception:  # noqa: BLE001
                     pass
-                return GraduationDryRunReport()
+                if isinstance(exc, InsufficientPrivilege):
+                    logger.warning("wiki_graduate_grant_miss err=%s", type(exc).__name__)
+                    grant_miss = exc
+                    night_status = NIGHT_GRANT_MISS
+                    write_slugs = False
+                    spoke_skip = True
+                elif isinstance(exc, UndefinedTable):
+                    logger.warning("wiki_graduate_dry_run_unreadable err=%s", type(exc).__name__)
+                    night_status = NIGHT_SPOKE_UNREADABLE
+                    write_slugs = False
+                    spoke_skip = True
+                else:
+                    raise
 
             report = evaluate_graduation_candidates(
                 self.wiki_root,
@@ -99,18 +117,29 @@ class WikiGraduateDryRunner:
             )
             if report.denylist_unreadable:
                 logger.warning("wiki_graduate_denylist_unreadable")
-            upsert = _psycopg_sql(DRY_RUN_UPSERT_SQL)
-            for cand in report.candidates:
-                await conn.execute(upsert, (
-                    run_date, cand.slug, cand.status, cand.spoke_opens, cand.opens,
-                    ",".join(cand.turn_ids), ",".join(cand.missing_links),
-                    cand.lint_ok, cand.eligible, joined, total,
-                    report.wiki_opens, report.wiki_opens_not_spoke,
-                ))
             try:
-                await conn.commit()
-            except Exception:  # noqa: BLE001 -- autocommit pools have no commit
-                pass
+                await self._write_ladder(
+                    conn, run_date, report, joined, total,
+                    night_status=night_status, write_slugs=write_slugs,
+                )
+            except Exception as write_exc:
+                from psycopg.errors import InsufficientPrivilege, UndefinedTable
+
+                if isinstance(write_exc, InsufficientPrivilege):
+                    logger.warning("wiki_graduate_grant_miss err=%s", type(write_exc).__name__)
+                    raise
+                if spoke_skip and isinstance(write_exc, UndefinedTable):
+                    logger.warning(
+                        "wiki_graduate_dry_run_unreadable err=%s", type(write_exc).__name__
+                    )
+                    return GraduationDryRunReport()
+                raise
+            if grant_miss is not None:
+                raise grant_miss
+
+        if spoke_skip:
+            logger.info(report.summary_line())
+            return report
 
         try:
             write_pending_reviews(self.wiki_root, report)
@@ -123,6 +152,43 @@ class WikiGraduateDryRunner:
         logger.info(report.summary_line())
         self._done_on = run_date
         return report
+
+    async def _write_ladder(
+        self,
+        conn: Any,
+        run_date: date,
+        report: GraduationDryRunReport,
+        joined: int,
+        total: int,
+        *,
+        night_status: str,
+        write_slugs: bool,
+    ) -> None:
+        upsert = _psycopg_sql(DRY_RUN_UPSERT_SQL)
+        night = (
+            run_date, NIGHT_SLUG, night_status, 0, 0, "", "",
+            False, False, joined, total,
+            report.wiki_opens, report.wiki_opens_not_spoke,
+            report.wiki_unreadable, report.denylist_unreadable,
+        )
+        slugs = [
+            cand for cand in report.candidates
+            if write_slugs and cand.slug != NIGHT_SLUG
+        ]
+        kept = [NIGHT_SLUG, *[cand.slug for cand in slugs]]
+        async with conn.transaction():
+            await conn.execute(upsert, night)
+            for cand in slugs:
+                await conn.execute(upsert, (
+                    run_date, cand.slug, cand.status, cand.spoke_opens, cand.opens,
+                    ",".join(cand.turn_ids), ",".join(cand.missing_links),
+                    cand.lint_ok, cand.eligible, joined, total,
+                    report.wiki_opens, report.wiki_opens_not_spoke,
+                    report.wiki_unreadable, report.denylist_unreadable,
+                ))
+            await conn.execute(
+                _psycopg_sql(DRY_RUN_DELETE_STALE_SQL), (run_date, kept)
+            )
 
 
 async def run_graduate_dry_run_forever(runner: WikiGraduateDryRunner, stop: asyncio.Event) -> None:

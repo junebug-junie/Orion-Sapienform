@@ -6,6 +6,6 @@
 -- Then: python3 scripts/check_orion_readonly_blind_live.py --grants
 BEGIN;
 SET LOCAL lock_timeout = '10s';
-GRANT SELECT (run_date, slug, status, spoke_opens, opens, turn_ids, missing_links, lint_ok, eligible, joined, hub_orion_with_prompt, wiki_opens, wiki_opens_not_spoke, computed_at) ON public.wiki_graduate_dry_run TO orion_readonly;
+GRANT SELECT (run_date, slug, status, spoke_opens, opens, turn_ids, missing_links, lint_ok, eligible, joined, hub_orion_with_prompt, wiki_opens, wiki_opens_not_spoke, wiki_unreadable, denylist_unreadable, computed_at) ON public.wiki_graduate_dry_run TO orion_readonly;
 COMMIT;
 -- Undo: REVOKE ALL ON public.wiki_graduate_dry_run FROM orion_readonly;

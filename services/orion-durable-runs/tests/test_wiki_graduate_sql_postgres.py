@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import sys
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
 import pytest
@@ -23,8 +24,14 @@ pytestmark = pytest.mark.skipif(not DSN, reason="isolated ORION_ADMISSION_TEST_D
 psycopg = pytest.importorskip("psycopg")
 from psycopg.rows import dict_row  # noqa: E402
 
-from app.wiki_graduate_dry_run import _psycopg_sql  # noqa: E402
-from orion.memory.pages.graduate import SPOKE_JOIN_TOTALS_SQL, SPOKE_TURN_IDS_SQL  # noqa: E402
+from app.wiki_graduate_dry_run import WikiGraduateDryRunner, _psycopg_sql  # noqa: E402
+from app.settings import Settings  # noqa: E402
+from orion.memory.pages.graduate import (  # noqa: E402
+    DRY_RUN_UPSERT_SQL,
+    NIGHT_SLUG,
+    SPOKE_JOIN_TOTALS_SQL,
+    SPOKE_TURN_IDS_SQL,
+)
 
 NOW = datetime.now(timezone.utc)
 
@@ -115,3 +122,70 @@ def test_spoke_sql_counts_an_open_id_stored_as_reply_turn_id():
     assert ids == {"chat-1", "motor-1"}
     assert totals["joined"] == 1
     assert totals["hub_orion_with_prompt"] == 1
+
+
+def test_unreadable_wiki_rewrite_keeps_only_the_night_row(tmp_path):
+    """A restart rewrite must drop first-attempt slug rows and keep the night sentinel."""
+    import asyncio
+    import json
+    from datetime import date
+
+    from psycopg.rows import dict_row
+    from psycopg_pool import AsyncConnectionPool
+
+    migration = (
+        REPO_ROOT / "services/orion-sql-db/manual_migration_wiki_graduate_dry_run_v1.sql"
+    ).read_text(encoding="utf-8")
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    (wiki / "cats.md").write_text(
+        "wiki:cats v1 turn:turn-a written:2026-12-20T00:00:00Z\nCats\nThe office cat sat on the sill.\n",
+        encoding="utf-8",
+    )
+    opened = (NOW - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    (wiki / ".opens.jsonl").write_text(
+        json.dumps({"slug": "cats", "version": 1, "turn_id": "turn-a", "opened_at": opened}) + "\n",
+        encoding="utf-8",
+    )
+
+    with _connect() as conn:
+        conn.execute("DROP TABLE IF EXISTS wiki_graduate_dry_run")
+        conn.execute(migration)
+        conn.commit()
+        _setup(conn)
+        _spoke(conn, "turn-a")
+        conn.commit()
+
+    async def _run(wiki_root):
+        pool = AsyncConnectionPool(
+            conninfo=DSN, min_size=1, max_size=2, open=False,
+            kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
+        )
+        await pool.open()
+        try:
+            settings = Settings.model_construct(
+                orion_wiki_graduate_apply=False,
+                postgres_uri=DSN,
+                emergence_projector_wiki_dir=str(wiki_root),
+            )
+            runner = WikiGraduateDryRunner(settings=settings, pool=pool, wiki_root=wiki_root)
+            await runner.run_once(now=NOW)
+        finally:
+            await pool.close()
+
+    asyncio.run(_run(wiki))
+    missing = tmp_path / "no-wiki"
+    asyncio.run(_run(missing))
+
+    run_date = NOW.astimezone(ZoneInfo("America/Denver")).date()
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT slug, status, wiki_unreadable FROM wiki_graduate_dry_run WHERE run_date = %s ORDER BY slug",
+            (run_date,),
+        ).fetchall()
+        conn.execute("DROP TABLE IF EXISTS wiki_graduate_dry_run")
+        _drop(conn)
+        conn.commit()
+    assert [r["slug"] for r in rows] == [NIGHT_SLUG]
+    assert rows[0]["wiki_unreadable"] is True
+    assert rows[0]["status"] == "night"

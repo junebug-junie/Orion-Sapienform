@@ -22,7 +22,7 @@ This is Swing 6 of the scratch-wiki design (`docs/superpowers/specs/2026-12-25-o
 
 ## What this changes
 
-After merge, migrate, grant, and deploy, a nightly dry-run can list scratch pages that meet the graduation bar: draft status, at least 3 distinct Juniper-spoke opens in 14 days, a title, a body, and no personal-terms hit. Missing `[[links]]` are listed and do not block the dry-run. Juniper can read the counts in `wiki_graduate_dry_run`, including wiki opens that were not Juniper-spoke. None of this is verified on the running system.
+After merge, migrate, grant, and deploy, a nightly dry-run can list scratch pages that meet the graduation bar: draft status, at least 3 distinct Juniper-spoke opens in 14 days, a title, a body, and no personal-terms hit. Missing `[[links]]` are listed and do not block the dry-run. Juniper can read the counts in `wiki_graduate_dry_run`, including a `__night__` row with wiki opens that were not Juniper-spoke, and flags for an unreadable wiki or denylist. None of this is verified on the running system.
 
 ## What this does not do
 
@@ -36,10 +36,12 @@ Orion review 1/3: they approve the dry-run existing, and they do not approve the
 
 Orion review 2/3: they approve, with the condition that `candidates=0` is never read as "nobody uses the wiki." [Review 2/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6142#issuecomment-8284028832).
 
+Orion review 3/3: they approve, with apply staying off, and they asked that a night that cannot read the wiki still leave a table row. [Review 3/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6142#issuecomment-8286253499).
+
 ## Summary
 
 - Adds candidate rules and pending-review file shape in `orion/memory/pages/graduate.py`.
-- Adds a nightly durable-runs dry-run that joins Juniper-spoke turns and writes `wiki_graduate_dry_run`.
+- Adds a nightly durable-runs dry-run that joins Juniper-spoke turns and writes `wiki_graduate_dry_run`, including a `__night__` row.
 - Keeps `ORION_WIKI_GRADUATE_APPLY=false` and refuses apply even if flipped.
 - Adds a named-column `orion_readonly` grant file, not applied in this session.
 - Lint fails closed when the personal-terms list cannot be read.
@@ -90,9 +92,11 @@ ORION_DIG_NOW_ROOT=/tmp/orion-ci-missing-now-root
   -> 24 passed
 PYTHONPATH=<worktree> pytest orion/memory/pages/tests -> 262 passed
 (cd services/orion-durable-runs) pytest tests/test_wiki_graduate_dry_run.py
-  -> 10 passed
+  -> 13 passed
 (cd services/orion-durable-runs) ORION_ADMISSION_TEST_DSN=<throwaway>
-  pytest tests/test_wiki_graduate_sql_postgres.py -> 2 passed
+  pytest tests/test_wiki_graduate_sql_postgres.py -> 3 passed
+PYTHONPATH=<worktree> pytest tests/test_d1_swing1_role_sql.py
+  tests/test_sql_grant_scan.py -> 108 passed
 PYTHONPATH=<worktree> pytest tests/test_sql_grant_scan.py
   tests/test_who_spoke_no_second_copy.py -> 103 passed
 python3 scripts/check_postgres_table_writers.py --require-base -> ok
@@ -117,7 +121,7 @@ Not run. No deploy. Live dry-run UNVERIFIED.
 
 - Finding: `_psycopg_sql` turned `$10` into `%s0`, so the dry-run upsert could not bind.
   - Fix: swap every `$n` with a regex.
-  - Evidence: `test_psycopg_sql_swaps_placeholders` failed on `%s0` before the change. After the later open-count columns, the converted upsert has 13 `%s` placeholders.
+  - Evidence: `test_psycopg_sql_swaps_placeholders` failed on `%s0` before the change. After the later flag columns, the converted upsert has 15 `%s` placeholders.
 - Finding: a grant miss looked like no candidates.
   - Fix: skip only `UndefinedTable`.
   - Evidence: `test_grant_miss_is_not_reported_as_no_candidates` failed before the change.
@@ -144,12 +148,20 @@ Not run. No deploy. Live dry-run UNVERIFIED.
 - Finding: Orion review 2/3. `candidates=0` stored `spoke_opens` and `joined/total`, and did not store wiki opens that were not Juniper-spoke. Live, 12 distinct open ids in 14 days, 5 in the spoke set, 7 not.
   - Fix: each slug row stores `opens`. The night stores `wiki_opens` and `wiki_opens_not_spoke`. The log line prints those counts. Read the night totals from one row.
   - Evidence: `test_orion_own_opens_stay_visible_when_no_page_clears_the_bar` failed with `AttributeError` for `opens` before the change, then passed. `test_zero_candidate_tick_writes_wiki_open_counts` checks the upsert tuple. Live replay: `wiki_opens=12`, `wiki_opens_not_spoke=7`, `joined=131/131`.
+- Finding: Orion review 3/3. An unreadable wiki wrote no table row, so a missing `run_date` also meant a night that never ran. A restart in the fold window could leave the first attempt's slug rows.
+  - Fix: each night writes a `__night__` row with join totals, wiki-open totals, and `wiki_unreadable` / `denylist_unreadable`. The runner upserts that row and the slug rows, then deletes stale slugs for the date. Writes happen before the delete because the pool is autocommit. A permission miss logs `wiki_graduate_grant_miss`.
+  - Evidence: `test_missing_wiki_logs_unreadable_and_does_not_look_quiet` now expects one `__night__` upsert. `test_missing_wiki_writes_the_night_before_clearing_stale_slugs` failed while the delete ran first (`assert 1 < 0`), then passed. `test_unreadable_wiki_rewrite_keeps_only_the_night_row` ran the rewrite on throwaway Postgres: after a second pass with a missing wiki, only `__night__` remained with `wiki_unreadable=true`.
+- Finding: code review. A missing spoke table or a spoke grant miss still wrote no row. The rewrite was not atomic on the autocommit pool.
+  - Fix: those skips now write a `__night__` row with status `spoke_unreadable` or `grant_miss`. The night upsert, slug upserts, and stale delete run in one transaction. A write grant miss still logs `wiki_graduate_grant_miss` and cannot store a row.
+  - Evidence: `test_missing_spoke_table_skips_without_writing_candidates` and `test_grant_miss_is_not_reported_as_no_candidates` failed with `assert 0 == 1` before the night write, then passed. `test_write_grant_miss_logs_its_own_marker` covers the INSERT path.
 
 ## Restart required
 
 ```text
-No restart in this session. After merge, the normal rebuild of orion-durable-runs,
-plus the migration and the readonly grant. That deploy needs Juniper's yes.
+No restart in this session. After merge, the normal pull rebuilds orion-durable-runs,
+applies the additive migration, and grants durable-runs the table rights from the
+writer registry, including DELETE. The readonly grant waits until this file is on
+main. That deploy needs Juniper's yes.
 ```
 
 ## Risks / concerns
@@ -173,6 +185,10 @@ plus the migration and the readonly grant. That deploy needs Juniper's yes.
 - Severity: low
 - Concern: the dry-run loop starts whenever the checkpointer is up, the same way the birth dry-run does. There is no separate enable flag. Apply stays off.
 - Mitigation: stopping the dry-run is a rebuild, or turning the fold window off. Apply is the switch that would write a page.
+
+- Severity: low
+- Concern: if `wiki_graduate_dry_run` is missing, or INSERT on it is denied, the tick cannot write a night row.
+- Mitigation: those cases log `wiki_graduate_dry_run_unreadable` or `wiki_graduate_grant_miss`. After the migration and the pull grants, a missing `run_date` means the pass did not write. Live proof stays UNVERIFIED until deploy.
 
 ## PR link
 

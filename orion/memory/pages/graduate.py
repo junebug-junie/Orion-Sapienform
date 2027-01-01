@@ -98,12 +98,22 @@ WHERE c.created_at >= w.since_ts
   AND {words_are_junipers_sql("c")}
 """
 
+NIGHT_SLUG = "__night__"  # wiki slugs are [a-z0-9][a-z0-9-], so this cannot be a page
+NIGHT_STATUS = "night"
+NIGHT_SPOKE_UNREADABLE = "spoke_unreadable"
+NIGHT_GRANT_MISS = "grant_miss"
+DRY_RUN_DELETE_STALE_SQL = """
+DELETE FROM wiki_graduate_dry_run
+WHERE run_date = $1
+  AND NOT (slug = ANY($2))
+"""
 DRY_RUN_UPSERT_SQL = """
 INSERT INTO wiki_graduate_dry_run (
     run_date, slug, status, spoke_opens, opens, turn_ids, missing_links, lint_ok, eligible,
-    joined, hub_orion_with_prompt, wiki_opens, wiki_opens_not_spoke, computed_at
+    joined, hub_orion_with_prompt, wiki_opens, wiki_opens_not_spoke,
+    wiki_unreadable, denylist_unreadable, computed_at
 )
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, now())
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, now())
 ON CONFLICT (run_date, slug) DO UPDATE SET
     status = EXCLUDED.status,
     spoke_opens = EXCLUDED.spoke_opens,
@@ -116,6 +126,8 @@ ON CONFLICT (run_date, slug) DO UPDATE SET
     hub_orion_with_prompt = EXCLUDED.hub_orion_with_prompt,
     wiki_opens = EXCLUDED.wiki_opens,
     wiki_opens_not_spoke = EXCLUDED.wiki_opens_not_spoke,
+    wiki_unreadable = EXCLUDED.wiki_unreadable,
+    denylist_unreadable = EXCLUDED.denylist_unreadable,
     computed_at = EXCLUDED.computed_at
 """
 

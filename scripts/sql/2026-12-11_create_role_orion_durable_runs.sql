@@ -273,7 +273,7 @@ GRANT SELECT ON public.vision_scene_inventory TO orion_durable_runs;
 GRANT SELECT ON public.vision_visit_belief TO orion_durable_runs;
 GRANT SELECT ON public.vision_who_told TO orion_durable_runs;
 GRANT SELECT ON public.want_ledger TO orion_durable_runs;
-GRANT SELECT, INSERT, UPDATE ON public.wiki_graduate_dry_run TO orion_durable_runs;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.wiki_graduate_dry_run TO orion_durable_runs;
 GRANT SELECT ON public.wonder_meeting TO orion_durable_runs;
 GRANT SELECT ON public.wonder_sitting TO orion_durable_runs;
 GRANT SELECT ON public.wonder_stand TO orion_durable_runs;

@@ -725,7 +725,7 @@ test('who is at the car is said in plain words, and a spoken Juniper is not take
   assert.equal(P.doorWords(atTheDoor({who: 'name', name: 'Sam'})), 'You said Sam is there. Orion answers with nothing that is private to you.');
   assert.match(P.doorWords(atTheDoor({who: 'name', name: 'Sam', said_out_loud: true})), /^Somebody said out loud that they are Sam\./);
   assert.match(P.doorWords(atTheDoor({name: 'Juniper', said_out_loud: true})), /That opens nothing.*Choose Just me if you are there alone/);
-  assert.match(P.doorWords(atTheDoor({keep: false})), /from now on is not stored\. What was sent .* before you chose this stays .* about a day/);
+  assert.match(P.doorWords(atTheDoor({keep: false})), /from now on is not stored\. What was sent .* before you chose this stays .* about a day\. If Orion is working on an answer right now, the records written before you chose this stay/);
   assert.equal(P.doorWho({role: 'assistant', who: 'orion'}), 'Orion');
   assert.equal(P.doorWho({role: 'user', who: 'car:sam', name: 'Sam'}), 'Sam');
   assert.equal(P.doorWho({role: 'user', who: 'unknown', name: 'Juniper'}), 'Somebody who said they are Juniper');
@@ -739,8 +739,9 @@ test('the Talk panel says who is at the car, and shows what was said there', {sk
     if (!body) return door;
     pressed.push(body);
     door = {...door, ...(body.who ? {who: body.who, name: body.name || null} : {}), ...('keep' in body ? {keep: body.keep} : {})};
-    return {...door, saved: true};
+    return {...door, saved: true, told: body.keep === undefined ? true : toldOfKeep};
   };
+  let toldOfKeep = true;
   await P.mount().open();
   await page.tick();
   assert.equal(page.q('door').hidden, false);
@@ -760,6 +761,11 @@ test('the Talk panel says who is at the car, and shows what was said there', {sk
   await page.tick();
   assert.deepEqual(pressed.slice(1), [{drive: 'lease-1', who: 'name', name: 'Sam'}, {drive: 'lease-1', keep: false}]);
   assert.match(page.q('door-note').textContent, /You said Sam is there.*not stored/);
+  assert.doesNotMatch(page.q('door-note').textContent, /did not confirm/);
+  toldOfKeep = false;
+  change('door-dont-keep');
+  await page.tick();
+  assert.match(page.q('door-note').textContent, /may still be stored: the service that runs it did not confirm/);
   assert.equal(page.calls.find((c) => c.body && c.path === '/api/embodiment/car-door').headers['X-Requested-With'], 'orion-hub');
 });
 

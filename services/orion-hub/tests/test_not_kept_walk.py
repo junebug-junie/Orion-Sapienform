@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[3]
 WORD = "quillfeather"
 MESSAGE = f"My sister Ada has a {WORD} on her arm and I am scared. Is that something to worry about?"
 FOLDER = {"thought": "orion-thought", "cortex": "orion-cortex-exec", "recall": "orion-recall", "gateway": "orion-llm-gateway",
-          "governor": "orion-harness-governor"}
+          "governor": "orion-harness-governor", "governor_pressed": "orion-harness-governor"}
 
 
 def _kinds():
@@ -93,10 +93,13 @@ async def walk(monkeypatch, drive, tmp_path, caplog, capsys, *, keep):  # noqa: 
     calls = asked(outs["cortex"], "llm")    # the small "what did she share" call, and the stance
     assert len(calls) == 2
     outs["gateway"] = stage("gateway", calls, tmp_path)
-    outs["governor"] = stage("governor", sent("harness.run.request.v1", hub.run.model_copy(update={"workspace": None})), tmp_path)
+    ask = sent("harness.run.request.v1", hub.run.model_copy(update={"workspace": None}))
+    outs["governor"] = stage("governor", ask, tmp_path)
+    if keep:
+        outs["governor_pressed"] = stage("governor_pressed", ask, tmp_path)
     for name, out in outs.items():
         for channel, body, marked in out["asked"]:
-            if marked is not None:
+            if marked is not None and name != "governor_pressed":
                 assert marked is not keep and is_marked(json.loads(body)["trace"]) is not keep, f"{name} -> {channel}"
     return {**found, **{name: leaves(out) for name, out in outs.items()}}, outs
 
@@ -109,9 +112,13 @@ async def test_nothing_that_outlives_the_turn_holds_the_word(monkeypatch, drive,
 
 @pytest.mark.asyncio
 async def test_the_same_walk_finds_it_when_the_words_are_kept(monkeypatch, drive, tmp_path, caplog, capsys):  # noqa: F811
-    found, _outs = await walk(monkeypatch, drive, tmp_path, caplog, capsys, keep=True)
+    found, outs = await walk(monkeypatch, drive, tmp_path, caplog, capsys, keep=True)
     everywhere = " ".join(f"{name} {where}" for name, places in found.items() for where in places)
     for record in ("hub bus: orion:chat:history:turn", "recall sql: INSERT INTO recall_telemetry", "cortex sql: INSERT INTO attention_salience_trace",
                    "cortex bus: orion:attention:schema", "gateway bus: orion:embedding:generate", "gateway bus: orion:spark:introspect:candidate",
-                   "gateway log: print", "governor bus: orion:harness:run:artifact"):
+                   "gateway log: print", "governor bus: orion:harness:run:artifact", "governor bus: orion:harness:run:step",
+                   "governor redis: setex"):
         assert record in everywhere, record
+    # "Don't keep" pressed while the motor ran: the answer still goes out, and no record after that holds the word.
+    assert found["governor_pressed"] == set()
+    assert any(channel == "back:1" and WORD in data for channel, data in outs["governor_pressed"]["bus"])

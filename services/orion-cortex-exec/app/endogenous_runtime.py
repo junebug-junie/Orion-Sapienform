@@ -848,7 +848,7 @@ class EndogenousRuntimeAdoptionService:
                 if persisted:
                     record.audit_events.append("bus_publish_failed_fallback_store")
 
-            status = "ok" if (published_record or persisted) else "persist_failed"
+            status = "ok" if (published_record or persisted or nothing_is_kept()) else "persist_failed"
             audit = EndogenousRuntimeAuditV1(
                 enabled=True,
                 invocation_surface=invocation_surface,
@@ -908,7 +908,7 @@ class EndogenousRuntimeAdoptionService:
                 persisted = self._persist_record(failure_record)
             elif not published_record:
                 persisted = self._persist_record(failure_record)
-            status = "failed" if (published_record or persisted) else "persist_failed"
+            status = "failed" if (published_record or persisted or nothing_is_kept()) else "persist_failed"
             audit = EndogenousRuntimeAuditV1(
                 enabled=True,
                 invocation_surface=invocation_surface,

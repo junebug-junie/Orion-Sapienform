@@ -10,6 +10,7 @@ from orion.schemas.listener import ListenerV1, juniper_alone
 from test_harness_governor_rpc import _motor_result
 from orion.harness.finalize import HarnessFinalizeChainResult, emit_turn_outcome_molecule, emit_verdict_molecule
 from orion.harness.tests.fixtures import make_appraisal, make_grounding_capsule, make_reflection, make_thought
+from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.schemas.cognition.answer_contract import AnswerContract
 from orion.schemas.context_exec import ContextExecPermissionV1
 from orion.schemas.cortex.schemas import PlanExecutionRequest
@@ -189,3 +190,62 @@ async def test_the_service_reads_all_three_queues():
 
     source = inspect.getsource(main)
     assert all(f'lane="{lane}"' in source for lane in bl._LANE_DEFAULT_CHANNELS)
+
+
+def _press(chat="c-1"):
+    from app.interject_listener import apply_interject
+    from orion.schemas.harness_finalize import HarnessRunInterjectV1
+
+    return apply_interject(HarnessRunInterjectV1(chat_correlation_id=chat, op="keep_nothing", message_id=chat))
+
+
+@pytest.fixture
+def nobody_pressed():
+    from app import not_kept_turns
+
+    not_kept_turns._told.clear()
+    yield
+    not_kept_turns._told.clear()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("when", ["before", "motor", "never"])
+@pytest.mark.parametrize("ends", ["well", "failed"])
+async def test_do_not_keep_pressed_while_the_run_works_keeps_its_record_back(monkeypatch, nobody_pressed, when, ends):
+    """The reply still goes to Hub. The whole run record (harness_turn_trace) does not, however the run ends."""
+    from app import bus_listener as bl
+
+    artifact = bl.settings.channel_harness_run_artifact
+    bus, runner = AsyncMock(), AsyncMock()
+
+    async def motor(req, **_k):
+        if when == "motor":
+            assert _press().accepted
+        if ends == "failed":
+            raise RuntimeError("the motor broke")
+        return _motor_result(req.thought_event)
+
+    async def finalize(**_k):
+        raise RuntimeError("not under test")
+
+    runner.run = motor
+    monkeypatch.setattr(bl, "HarnessRunner", lambda *_a, **_k: runner)
+    monkeypatch.setattr(bl, "run_harness_finalize_chain", finalize)
+    if when == "before":
+        assert _press().accepted    # Hub's word can be quicker than the run request
+    _press("another-turn")
+    request = HarnessRunRequestV1(
+        correlation_id="c-1", thought_event=make_thought(), user_message="hello", permissions=ContextExecPermissionV1(),
+        answer_contract=AnswerContract(), utterance_origin="juniper", workflow="chat", listener=juniper_alone())
+    await bl._handle_envelope(bus, BaseEnvelope(kind="harness.run.request.v1", source=ServiceRef(name="hub"), reply_to="back",
+                                                correlation_id="00000000-0000-4000-8000-0000000000c1", payload=request.model_dump(mode="json")))
+    channels = [c.args[0] for c in bus.publish.await_args_list]
+    assert "back" in channels and (artifact in channels) is (when == "never")
+
+
+def test_the_governor_forgets_the_oldest_of_many_presses(nobody_pressed):
+    from app import not_kept_turns
+
+    for n in range(not_kept_turns._KEPT_IN_MIND + 1):
+        not_kept_turns.stop_keeping(f"t-{n}")
+    assert not not_kept_turns.was_told("t-0") and not_kept_turns.was_told("t-1") and not not_kept_turns.was_told("")

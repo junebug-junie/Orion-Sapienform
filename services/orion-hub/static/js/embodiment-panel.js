@@ -233,7 +233,7 @@
   }
 
   // Who is at the car on this drive, in words (car_door.py).
-  const NOT_KEPT = 'What is said from now on is not stored. What was sent between Orion\'s services before you chose this stays in their message copy for about a day, and an answer that was already being worked on can leave its working notes. If Orion uses a tool, what the tool does stays.';
+  const NOT_KEPT = 'What is said from now on is not stored. What was sent between Orion\'s services before you chose this stays in their message copy for about a day. If Orion is working on an answer right now, the records written before you chose this stay, and the step that is running can still leave its own. If Orion uses a tool, what the tool does stays.';
   function doorWords(door) {
     if (!door.live) return 'No drive is running. You can choose after you open a window.';
     let text;
@@ -1323,6 +1323,7 @@
         if (turn !== doorTurn) return;
         drawDoor(door);
         if (door.saved === false) doorNote.textContent += ' It holds until the Hub restarts.';
+        if (door.told === false) doorNote.textContent += ' The answer that Orion is working on now may still be stored: the service that runs it did not confirm.';
       } catch (err) {
         if (turn !== doorTurn) return;
         await doorTick();

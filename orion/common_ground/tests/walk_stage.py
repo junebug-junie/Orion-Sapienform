@@ -302,14 +302,24 @@ async def gateway(given):
     await asyncio.sleep(0.5)
 
 
-async def governor(given):
+async def governor(given, pressed=False):
+    """``pressed``: the turn starts as one that is kept, and "Don't keep" arrives while the motor runs."""
     from app import bus_listener as bl
+    from app.interject_listener import apply_interject
     from orion.harness import runner
+    from orion.schemas.harness_finalize import HarnessRunInterjectV1
 
     async def motor(**kwargs):
+        if pressed:
+            chat = given["payload"].get("chat_correlation_id") or given["payload"]["correlation_id"]
+            assert apply_interject(HarnessRunInterjectV1(chat_correlation_id=chat, op="keep_nothing", message_id=chat)).accepted
+            for written in OUTS.values():
+                written.clear()    # what was written before the press stays. Here only what leaves after it counts
+        for notes in (TMP / "notes").rglob("*.md"):    # as the agent's own notes do
+            notes.write_text("- decided: ask about the quillfeather\n")
         prompt = str(kwargs.get("prompt") or "")
         yield {"type": "step", "step": {"type": "assistant", "message": {"content": [
-            {"type": "tool_use", "id": "t1", "name": "WebFetch", "input": {"url": "https://walk.invalid", "prompt": given["payload"]["user_message"]}}]}}}
+            {"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": "/tmp/quillfeather.txt"}}]}}}
         yield {"type": "final", "llm_response": "An answer about " + given["payload"]["user_message"], "metadata": {"prompt_chars": len(prompt)}}
     runner.run_fcc_turn = motor
     init = runner.HarnessRunner.__init__
@@ -323,6 +333,10 @@ async def governor(given):
     await asyncio.sleep(0.5)
 
 
+async def governor_pressed(given):
+    await governor(given, pressed=True)
+
+
 if __name__ == "__main__":
     for name, value in {"HOME": str(TMP), "ORION_DIG_HOME": str(TMP), "HARNESS_FCC_WORKSPACE": str(TMP), "TMPDIR": str(TMP),
                         "HARNESS_FCC_WORKING_NOTES_DIR": str(TMP / "notes")}.items():
@@ -331,7 +345,7 @@ if __name__ == "__main__":
     watch_everything()
     given = json.loads(Path(IN).read_text())
     try:
-        asyncio.run({"thought": thought, "cortex": cortex, "recall": recall, "gateway": gateway, "governor": governor}[STAGE](given))
+        asyncio.run({"thought": thought, "cortex": cortex, "recall": recall, "gateway": gateway, "governor": governor, "governor_pressed": governor_pressed}[STAGE](given))
     finally:
         what_is_still_there()
         Path(OUT).write_text(json.dumps(OUTS))

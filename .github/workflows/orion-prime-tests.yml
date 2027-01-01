@@ -299,6 +299,8 @@ jobs:
         run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider orion/dig/tests/test_refs_contract.py
       - name: Frame eval on live inputs (grounded, bounded, honest gaps, settles)
         run: PYTHONPATH=${{ github.workspace }} python orion/prime/evals/run_prime_frame_eval.py
+      - name: Rotation of the wants list (87% of the open wants within 14 days, by the real places on the ring)
+        run: PYTHONPATH=${{ github.workspace }} python orion/prime/evals/run_wants_menu_rotation.py
       - name: Prime block eval on live state (grounded refs, 1600-char cap, stale renders absent)
         run: PYTHONPATH=${{ github.workspace }} python orion/prime/evals/run_prime_block_eval.py
       - name: Hunger replay on live data (needs replace the quiet floor; budget, damping, planted never-falling need)

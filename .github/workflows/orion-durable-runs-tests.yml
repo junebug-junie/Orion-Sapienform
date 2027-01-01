@@ -118,6 +118,7 @@ on:
       - "orion/schemas/orion_want.py"
       - "orion/prime/wants.py"
       - "orion/prime/wants_menu.py"
+      - "orion/privacy/public_text.py"
       - "orion/prime/thought.py"
       - "orion/prime/state.py"
       - "orion/prime/intention.py"
@@ -128,6 +129,9 @@ on:
       - "services/orion-sql-writer/app/models/want_ledger.py"
       - "services/orion-sql-writer/app/models/grammar_trace.py"
       - "services/orion-sql-db/manual_migration_orion_want*.sql"
+      - "scripts/sql/2026-12-31_grant_orion_readonly_orion_want_draw.sql"   # applied for real in test_want_menu_postgres.py
+      - "tests/test_orion_readonly_orion_want_draw_grant_sql.py"
+      - "orion/prime/evals/run_wants_menu_rotation.py"
       - "services/orion-sql-db/manual_migration_orion_need_reach_v1*.sql"
       - "services/orion-sql-db/manual_migration_orion_need_refusal_v1*.sql"
       - "services/orion-sql-db/manual_migration_prime_choice_value_v1*.sql"
@@ -462,6 +466,7 @@ on:
       - "orion/schemas/orion_want.py"
       - "orion/prime/wants.py"
       - "orion/prime/wants_menu.py"
+      - "orion/privacy/public_text.py"
       - "orion/prime/thought.py"
       - "orion/prime/state.py"
       - "orion/prime/intention.py"
@@ -472,6 +477,9 @@ on:
       - "services/orion-sql-writer/app/models/want_ledger.py"
       - "services/orion-sql-writer/app/models/grammar_trace.py"
       - "services/orion-sql-db/manual_migration_orion_want*.sql"
+      - "scripts/sql/2026-12-31_grant_orion_readonly_orion_want_draw.sql"   # applied for real in test_want_menu_postgres.py
+      - "tests/test_orion_readonly_orion_want_draw_grant_sql.py"
+      - "orion/prime/evals/run_wants_menu_rotation.py"
       - "services/orion-sql-db/manual_migration_orion_need_reach_v1*.sql"
       - "services/orion-sql-db/manual_migration_orion_need_refusal_v1*.sql"
       - "services/orion-sql-db/manual_migration_prime_choice_value_v1*.sql"
@@ -572,7 +580,7 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: |
-          python -m pytest -q -p no:cacheprovider orion/pursuit/tests orion/fcc/tests/test_helper_pursuit_refusal.py
+          python -m pytest -q -p no:cacheprovider tests/test_orion_readonly_orion_want_draw_grant_sql.py orion/pursuit/tests orion/fcc/tests/test_helper_pursuit_refusal.py
           cd services/orion-hub && python -m pytest -q -p no:cacheprovider tests/test_pursuit_turn_end.py tests/test_pursuit_routes.py
       - name: The working context's formula and its replay (pure)
         env:

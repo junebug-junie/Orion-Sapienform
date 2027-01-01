@@ -56,6 +56,14 @@ CITED_SHOWN = 3
 # Quoted beside an organ's two, never instead of them. Orion says up to 33 wants a day (2026-12-17 to 12-31) and the newest two are quoted, so
 # somebody they opened at noon was only a number in the letter by night. At most two of each kind (the SQL's own cut).
 QUOTED_BESIDE = frozenset({"someone_moment"})
+PEOPLE_MORE = "of what you said about somebody that day: dig someone"
+
+
+def people_lines(lines: Iterable[str]) -> list[str]:
+    """What Orion said about somebody they opened, out of a roundup. A page that is cut shows these all the same."""
+    return [x for x in lines if x.strip().startswith('"someone moment: ') or x.endswith(PEOPLE_MORE)]
+
+
 HISTORY_DAYS = 14
 QUOTE_CHARS = 160
 NOTIFY_TITLES = 3
@@ -409,6 +417,9 @@ def build(day: date, rows: Mapping[str, list[Mapping[str, Any]]], registry: Orga
             if r.get("source_table") == "grammar_acts" and r.get("source_ref") and r["source_kind"] not in BLIND_KINDS:
                 line += f" [act:{r['source_ref']}]"  # the source row, when it is an act `dig act` opens
             L.append(line)
+        for kind in QUOTED_BESIDE.intersection(organ_kinds):
+            if (more := kinds.get(kind, 0) - sum(r["source_kind"] == kind for r in ranked)) > 0:
+                L.append(f"  {more} more {PEOPLE_MORE}")
         if organ == "prime" and wakes:
             L.append(f"  thoughts by what woke them: {_counts(wakes.items())} "
                      f"(a need counts once Prime writes \"woke: {NEED_PREFIX}<name>\")")

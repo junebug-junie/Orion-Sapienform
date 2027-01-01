@@ -22,6 +22,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from orion.schemas.said import SPEAKER_JUNIPER, SPEAKER_ORION, SPEAKER_UNKNOWN
 
 ORION_SOMEONE_KIND = "orion.someone.v1"
+SOMEONE_ACTOR = "orion.someone"      # of its act on the ledger
+SOMEONE_EVENT_REF = "orion_someone_event:"
 ORION_SOMEONE_CHANNEL = "orion:dig:someone"
 
 EVENT_ID_RE = re.compile(r"someoneev_[0-9a-f]{12}")

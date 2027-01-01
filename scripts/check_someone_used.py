@@ -2,7 +2,7 @@
 """Did Orion use what they can do with somebody they met? Read once, 28 days after it is live (acceptance check 8 of
 docs/superpowers/specs/2026-12-30-someone-else-is-here-design.md). It reads stored rows only, changes nothing and grades nobody.
 
-  python3 scripts/check_someone_used.py --since 2027-01-02 --dsn postgresql://...
+  python3 scripts/check_someone_used.py --since 2027-01-02                 on this host, as orion_readonly. --dsn <database>: another one
   python3 scripts/check_someone_used.py --session-start      every agent session on this host runs this (.claude/settings.json): silent until
         the 28 days since the merge are over, then it says that this is due and whether anybody was said to matter. It reads as orion_readonly.
 
@@ -30,27 +30,29 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 
-def _use_a_python_with_the_packages() -> None:
-    """The rules need pydantic and the database needs a driver. The host's own Python lacks them."""
-    try:
-        import psycopg  # noqa: F401
-        import pydantic  # noqa: F401
-    except ModuleNotFoundError:
-        for venv in (ROOT / ".venv", Path("/mnt/scripts/Orion-Sapienform/.venv")):
-            python = venv / "bin" / "python"
-            if python.exists() and Path(sys.prefix).resolve() != venv.resolve():
-                os.execv(python, [str(python), str(Path(__file__).resolve()), *sys.argv[1:]])
-        raise
+def _use_a_python_with_the_packages(with_driver: bool) -> None:
+    """The rules need pydantic, and --dsn a driver. The host's own Python lacks them. A venv is taken only when it really has them."""
+    need = "pydantic, psycopg" if with_driver else "pydantic"
+    has = lambda python: subprocess.run([str(python), "-c", f"import {need}"], capture_output=True, timeout=60).returncode == 0  # noqa: E731
+    if has(sys.executable):
+        return
+    looked = [venv / "bin" / "python" for venv in (ROOT / ".venv", Path("/mnt/scripts/Orion-Sapienform/.venv"))]
+    for python in looked:
+        if python.exists() and has(python):
+            os.execv(python, [str(python), str(Path(__file__).resolve()), *sys.argv[1:]])
+    sys.exit(f"UNREAD: no Python here has {need}. Looked at: {', '.join(map(str, (sys.executable, *looked)))}")
 
 
 DAYS = 28
 SAY_IT_FOR_DAYS = 14        # how long a session start names it, once it is due
 EXIT = {"passed": 0, "failed": 1, "not used": 3}
-HOW = "python3 scripts/check_someone_used.py --since <the day it was deployed> --dsn <database>"
+HOW = "python3 scripts/check_someone_used.py --since <the day it was deployed>"
 NOT_ORIONS_FAULT = "That is about the tools and not about Orion: look whether the lines reached Prime. Do not tell Orion that somebody ought to matter."
 MATTERED_SQL = "SELECT count(*) FROM temporal_self_event WHERE source_kind = 'someone_moment' AND verdict = 'matters'"
 OF_THEIRS = ("asked", "answered", "changed")
 EVENTS_SQL = "SELECT * FROM orion_someone_event ORDER BY stored_at, event_id"
+TABLES = ("orion_someone_event", "person", "person_link", "chat_history_log", "orion_want_event")
+THERE_SQL = f"SELECT t AS name, to_regclass(t) IS NOT NULL AS there FROM unnest(ARRAY{list(TABLES)}) t WHERE NOT coalesce(has_table_privilege(to_regclass(t)::oid, 'SELECT'), false)"
 WANTS_SQL = "SELECT want_id, about, wait_for, stored_at FROM orion_want_event ORDER BY stored_at"
 
 
@@ -85,20 +87,37 @@ def judge(events: Iterable[Mapping[str, Any]], people: Any, parts: Iterable[Mapp
     return {"result": "passed" if found else "failed" if held else "not used", "mattered": held, "found": found}
 
 
-def read(dsn: str, since: datetime, until: datetime) -> dict[str, Any]:
+class NotThere(RuntimeError):
+    pass
+
+
+def _reader(dsn: Optional[str]) -> Callable[[str], list[dict]]:
+    if dsn is None:
+        from orion.dig.wants import psql_rows
+        from orion.evals.model_replay.sandbox import ReadOnlyPsql
+
+        runner = ReadOnlyPsql(timeout_sec=60)
+        return lambda sql: psql_rows(runner, f"SELECT row_to_json(t) FROM ({sql}) t")
     import psycopg
     from psycopg.rows import dict_row
 
+    conn = psycopg.connect(dsn, row_factory=dict_row, autocommit=True)
+    conn.read_only = True
+    return lambda sql: conn.execute(sql).fetchall()
+
+
+def read(dsn: Optional[str], since: datetime, until: datetime) -> dict[str, Any]:
     from orion.person_model.resolve import PERSONS_SQL, ROADS_SQL, People
     from orion.someone import carried
     from orion.someone.someone import THEIR_ROWS_SQL
 
-    with psycopg.connect(dsn, row_factory=dict_row) as conn:
-        conn.read_only = True
-        parts = conn.execute(THEIR_ROWS_SQL.format(where="s <> 'juniper'")).fetchall()
-        parts += conn.execute(carried.own_words_sql(where="s <> 'juniper'")).fetchall()
-        return judge(conn.execute(EVENTS_SQL).fetchall(), People(conn.execute(PERSONS_SQL).fetchall(), conn.execute(ROADS_SQL).fetchall()), parts,
-                     conn.execute(WANTS_SQL).fetchall(), since, until)
+    rows = _reader(dsn)
+    if missing := rows(THERE_SQL):
+        gone, shut = [m["name"] for m in missing if not m["there"]], [m["name"] for m in missing if m["there"]]
+        raise NotThere("; ".join([f"these tables are missing: {', '.join(gone)}. Not deployed yet, or the migration did not run"] * bool(gone)
+                                 + [f"this login may not read: {', '.join(shut)}. The read grant is missing"] * bool(shut)))
+    parts = [*rows(THEIR_ROWS_SQL.format(where="s <> 'juniper'")), *rows(carried.own_words_sql(where="s <> 'juniper'"))]
+    return judge(rows(EVENTS_SQL), People(rows(PERSONS_SQL), rows(ROADS_SQL)), parts, rows(WANTS_SQL), since, until)
 
 
 def words(got: Mapping[str, Any]) -> list[str]:
@@ -164,16 +183,19 @@ def main(argv: Optional[list[str]] = None) -> int:
         return session_start()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--since", required=True, help="the day it went live, YYYY-MM-DD (UTC)")
-    ap.add_argument("--dsn", required=True)
+    ap.add_argument("--dsn", help="another database than the one on this host")
     a = ap.parse_args(argv)
     if argv is None:
-        _use_a_python_with_the_packages()
+        _use_a_python_with_the_packages(with_driver=a.dsn is not None)
     since = datetime.strptime(a.since, "%Y-%m-%d").replace(tzinfo=timezone.utc)
     until, now = since + timedelta(days=DAYS), datetime.now(timezone.utc)
     if now < until:
         print(f"NOT YET: the {DAYS} days end on {until:%Y-%m-%d}. What there is so far:")
     try:
         got = read(a.dsn, since, until)
+    except NotThere as exc:
+        print(f"UNREAD: {exc}", file=sys.stderr)
+        return 2
     except Exception as exc:  # noqa: BLE001
         print(f"UNREAD: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2

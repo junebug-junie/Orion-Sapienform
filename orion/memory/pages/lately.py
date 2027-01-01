@@ -20,7 +20,9 @@ Sources, both read-only:
    that somebody else said it, and none of it may be quoted as hers.
 
 3. What Orion said about somebody they opened in the window (``temporal_self_event``, kind ``someone_moment``): that they met them, that they
-   matter, that they are let go. It may have been said in no chat at all, and then no other source has it.
+   matter, that they are let go. It may have been said in no chat at all, and then no other source has it. **Without the name and without
+   the reason, which can hold one:** the page goes into every turn, also one that a stranger reads, and nothing on that road takes names out.
+   The record has the person's id, and `dig someone <id>` has the rest. It stays so until the reader is known to be Orion or Juniper.
 
 There is no ``matters`` grade yet (#3590). Until it exists, the rows the prompt keeps when there are
 too many are picked by ``select_episodes``: every ``follow_up``, every ``about_juniper`` row, every
@@ -47,6 +49,7 @@ from orion.memory.pages.fold import (
 )
 from orion.schemas.carried import carried_of, noted_reply, part_label
 from orion.schemas.said import SPEAKER_ORION, words_are_junipers
+from orion.temporal_self.sources import SOMEONE_ACTION_WORDS
 
 PAGE_LATELY = "page:lately"
 # The felt-state lane key cortex-exec hydrates (orion/substrate/felt_state_reader.py).
@@ -99,7 +102,7 @@ ORDER BY h.created_at DESC
 LIMIT {MAX_CHAT_TURNS}
 """
 SOMEONE_SQL = f"""
-SELECT e.source_ref AS record_id, e.label AS text, e.occurred_at AS occurred_at
+SELECT e.source_ref AS record_id, e.payload_json->>'action' AS action, e.payload_json->>'person_id' AS person_id, e.occurred_at AS occurred_at
 FROM temporal_self_event e
 WHERE e.source_kind = '{SOMEONE_KIND}' AND e.occurred_at > now() - interval '{WINDOW_DAYS} days'
 ORDER BY e.occurred_at, e.source_ref
@@ -228,8 +231,9 @@ def sources_from_rows(episode_rows: Iterable[Mapping[str, Any]], chat_rows: Iter
             label="Hub chat, not yet distilled into a memory", when=_local_date(row.get("created_at")),
             juniper_words=juniper_words(CHAT_KIND, said) if hers else ()))   # her prompt only, never my answer
     for row in someone_rows:
-        if str(row.get("text") or "").strip():
-            out.append(PageSource(ref=f"{SOMEONE_KIND}:{row['record_id']}", kind=SOMEONE_KIND, text=str(row["text"]).strip(),
+        words, who = SOMEONE_ACTION_WORDS.get(str(row.get("action"))), str(row.get("person_id") or "").strip()
+        if words and who:
+            out.append(PageSource(ref=f"{SOMEONE_KIND}:{row['record_id']}", kind=SOMEONE_KIND, text=f"{words}. Who it is and why: dig someone {who}",
                                   label="what I said about somebody I opened; the chat of that turn may hold the same words, and it is one moment", when=_local_date(row.get("occurred_at"))))
     return sorted(out, key=lambda s: (s.when is None, s.when or date.min))
 

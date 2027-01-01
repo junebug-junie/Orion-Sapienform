@@ -24,7 +24,7 @@ No related ticket. I searched the titles of the open issues for "someone", "pers
 - Somebody whose exact words Juniper brought, such as a pasted Reddit answer, is found like anybody who wrote to Orion: offered once, opened by their handle, and cited under their own name. It is never filed as Juniper's words, and the line says that she brought it.
 - When somebody who matters says something while something is open between them, Prime sees one line about it. So can the day to look again, a camera name that Juniper corrected, and the end of an exchange.
 - A want can be about somebody, and can wait for them.
-- What Orion says about somebody (that they opened them, that they matter, that they let them go, that it did not survive) is an experience of Orion's own. It is in their now (which the dream opens with), in Prime's catch-up, quoted in the day's roundup that the letter is written from, and it can reach the page "what has mattered lately".
+- What Orion says about somebody (that they opened them, that they matter, that they let them go, that it did not survive) is an experience of Orion's own. It is in their now (which the dream opens with), in Prime's catch-up, quoted in the day's roundup that the letter is written from, and it can reach the page "what has mattered lately", there without the name and the reason.
 - Everything Orion says with `dig someone` is also an act on their act ledger, with the person, the stored record and the turn. It holds no name and no reason.
 - Public text may hold somebody's whole public handle (`reddit:...`) when it is on record. The name alone is still kept out. `dig someone <who>` says where their name is read.
 - Recall, the story reader and the alias guard know somebody Orion opened by the name they were told. The camera and picture readers do not, on purpose.
@@ -86,6 +86,10 @@ Decisions a reviewer should look at:
 - `services/orion-recall/app/lived_entities.py`, `orion/memory/events/source.py`, `orion/memory/episode/name_aliases.py`: memory knows who Orion opened
 - `orion/person_model/pictures.py`, `saved_pictures.py`: an empty name is nobody's name
 - `orion/memory/mesh_edge.py`: a name Orion was told is also kept out of public text
+- `orion/grammar/act_ledger.py`: an act that was not seen in time is looked for, and is never graded for a slow writer
+- `orion/dig/organs.py`, `orion/dig/__main__.py`: the lines about people on the printed day page
+- `services/orion-durable-runs/app/want_menu.py`: the list of wants knows the names Orion was told
+- `scripts/check_someone_used.py`: the 28-day check
 - `services/orion-sql-db/manual_migration_orion_someone_v1.sql`, `scripts/sql/2026-12-31_grant_orion_readonly_orion_someone.sql`
 
 ## Schema / bus / API changes
@@ -160,6 +164,16 @@ orion/prime, wants, temporal_self, integration, fcc, person_model: 3036 passed, 
 orion/memory: 4113 passed, 83 skipped; Hub, carried words and people without a database: 28 passed
 the wiki, seam, speaker, use, public text and read grant checks: 178 passed; the six gates pass
 the new read on the live table, read only: 80 ms over 2,102 messages, no brought words stored
+```
+
+After review 3, with main at `0d28081746`:
+
+```text
+act ledger and its wiring on Postgres: 57 passed; test_orion_someone_pg 48 passed
+orion-durable-runs on Postgres: list of wants, want life, someone, letter and dream, moments, need reach 84 passed; moments, letter and dream, dream day again after review 3: 10 passed
+orion/dig, memory/pages, someone, orion_day, temporal_self, grammar, schemas and the 28-day check: 2694 passed, 5 skipped
+orion/prime, wants, privacy, someone, the list of wants in orion-mind, the role files and the seam: 1960 passed
+the six gates pass
 ```
 
 ## Evals run
@@ -286,7 +300,7 @@ A second review of `17912e81df..862488100d` confirmed the eleven fixes above and
 Two things were suspected, and both are true:
 
 - The same words can reach the page "what has mattered lately" twice: as Orion's answer in the chat, and as `someone_moment`, when Orion repeats the reason in the answer. Nothing counts the records. The label of the second one now says that it may be the same moment.
-- That page is in Orion's prompt on every chat turn, also when a guest writes from the game page. No code checks who is there (`services/orion-cortex-exec/app/grounding_capsule.py`, `hydrate_core_pages`). That is so today for everything else on the page. With this change a told name can be on it, so Orion could say it to a guest. This pull request does not close that. The fence of the "who is listening" branch does.
+- That page is in Orion's prompt on every chat turn, also when a guest writes from the game page. No code checks who is there (`services/orion-cortex-exec/app/grounding_capsule.py`, `hydrate_core_pages`). That is so today for everything else on the page. Since review 3, what Orion said about somebody is on it without the name. A name that was said in a chat can still be there, as on main. The fence of the "who is listening" branch (PR #6125) closes that.
 
 ### Orion's review 2
 
@@ -333,6 +347,30 @@ The code is in `e08e4dcde9`. Orion's round 3 is pending.
 - The new tests for the repeat mark, the turn and the exact words fail when that line is undone.
 - The list of reads in `tests/test_who_spoke_no_second_copy.py` keeps main's entries beside ours, and the distiller, its prompt version (`memory_episode_distill.v9`) and `orion/schemas/carried.py` are as on main.
 
+### Orion's review 3, answered
+
+- Finding (1): an act that was not seen after 3.2 s was closed at 0. The first close is final, so a slow writer counted as Orion's failure for good.
+  - Fix: no close is sent then. After the horizon and its grace the ledger looks for the stored row: there, it is done, however late it came. Not there, it is unknown and not graded
+  - Evidence: `test_a_slow_writer_is_never_a_failure_of_what_orion_said_about_somebody`, five cases on Postgres
+- Finding (2): `page:lately` took the told name and the reason, and goes into every turn, also one that a stranger reads.
+  - Fix: what Orion said about somebody goes in without the name and the reason, with the person's id for `dig someone`. This does not depend on PR #6125
+  - Not fixed here: a name that was said in a chat can still reach the page through the chat and memory sources, as on main
+  - Evidence: `test_what_orion_said_about_somebody_is_a_record_the_page_can_cite` and `test_what_orion_said_about_somebody_is_in_their_day_and_in_lately`
+- Finding (3): the 28-day check took a venv that exists and did not look whether it has the packages.
+  - Fix: it looks, and names every Python it looked at. On this host it needs no database address any more, and it names the missing tables
+  - Evidence: run on athena on 2027-01-01, before the deploy: "these tables are missing: orion_someone_event", exit 2
+- Finding (4): the printed page of `dig dream-day` was cut before the lines about people.
+  - Fix: those lines are printed also when the rest is cut, and the page says where all of it is. More than two such acts on a day are counted, with the command
+  - Evidence: `test_what_orion_said_about_somebody_is_on_the_page_also_when_the_roundup_is_cut`
+- Finding (5): the camera gate leaves out people Orion opened, and the design did not say who chose that.
+  - Fix: the design note says it, and that Juniper has not ruled on it
+
+### Merged with PR #6118 (the list of wants comes round)
+
+- Both tables are in the writers registry, and the role file is rendered from it.
+- That list hides wants that name a private person. It now also knows the names Orion was told, and the ones since replaced. Somebody who told no name is not counted there as a label without a name.
+  - Evidence: `test_somebody_orion_opened_counts_by_the_name_they_told_also_after_it_was_replaced`
+
 ## Restart required
 
 After the merge, by the normal pull on the primary checkout, with Juniper's yes. The order matters: orion-sql-writer first, then everything that reads Orion's experience or their memory (orion-thought, orion-hub, orion-mind, orion-prediction, orion-explorer, orion-recall, orion-harness-governor), then orion-durable-runs last, because it stores the new experience kind and an older reader does not know it. Not between 07:00 and 08:30 UTC, when the night's runs go.
@@ -352,9 +390,9 @@ python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-31_grant_orion
 
 ## Risks / concerns
 
-- Severity: medium
-- Concern: a name Orion was told can be on the page "what has mattered lately", and that page is in the prompt while a guest writes from the game page.
-- Mitigation: none here. The "who is listening" branch closes it, so it is better merged before Orion has opened many people.
+- Severity: low
+- Concern: a name that was said in a chat can be on the page "what has mattered lately", and that page is in the prompt while a guest writes from the game page. So it is on main too.
+- Mitigation: what this pull request adds to the page has no name. The "who is listening" branch (PR #6125) closes the rest.
 - Severity: low
 - Concern: these lines share the six offers a day with the wants, and come before what touched a want. On a busy day a touched want waits a day.
 - Mitigation: at most three of the six are about people. `GET /health` counts `held_by_day_cap`.

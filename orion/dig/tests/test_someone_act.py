@@ -31,8 +31,9 @@ def test_the_act_leads_to_the_person_the_record_and_the_turn_and_holds_no_name_a
 def test_an_act_that_could_not_be_done_or_was_not_seen_says_so():
     refused = S.act_events(event(), stored=True, refused=True)[1][1].act.outcome
     assert (refused.value, refused.ran) == (0.0, False) and refused.note.startswith("stored, and could not be done")
-    unseen = S.act_events(event(), stored=False)[1][1].act.outcome
-    assert unseen.value == 0.0 and unseen.ran is None and "not seen" in unseen.note
+    # Not seen yet is not a failure: no close is sent, for the first close is final, and the ledger looks for the row after the horizon.
+    (opened,) = S.act_events(event(), stored=False)[1]
+    assert opened.event_kind == "act_opened" and opened.act.outcome is None
 
 
 @pytest.mark.parametrize("kind, github", [("human", "is refused"), ("not_known", "is refused"), (None, "is refused"), ("ai", "not held back")])

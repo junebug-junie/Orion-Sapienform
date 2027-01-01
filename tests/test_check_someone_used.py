@@ -66,6 +66,33 @@ def test_not_used_is_loud_with_a_code_of_its_own_and_only_when_the_days_are_over
     assert check.main(["--since", soon, "--dsn", "x"]) == 0
 
 
+def test_before_the_deploy_it_says_that_the_tables_are_missing(monkeypatch, capsys):
+    """Seen live on 2027-01-01, before the deploy."""
+    monkeypatch.setattr(check, "_reader", lambda dsn: lambda sql: [{"name": "orion_someone_event", "there": False}, {"name": "person_link", "there": True}])
+    assert check.main(["--since", "2026-01-01"]) == 2
+    said = capsys.readouterr().err
+    assert "tables are missing: orion_someone_event" in said and "may not read: person_link" in said
+
+
+def test_a_venv_without_the_packages_is_not_taken(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    python = tmp_path / ".venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text("")
+    monkeypatch.setattr(check, "ROOT", tmp_path)
+    took = []
+    monkeypatch.setattr(check.os, "execv", lambda python, args: took.append(python))
+    monkeypatch.setattr(check.subprocess, "run", lambda args, **_: SimpleNamespace(returncode=1))
+    with pytest.raises(SystemExit, match="no Python here has pydantic, psycopg. Looked at: .*venv"):
+        check._use_a_python_with_the_packages(with_driver=True)
+    assert took == []
+    monkeypatch.setattr(check.subprocess, "run", lambda args, **_: SimpleNamespace(returncode=0 if args[0] == str(python) else 1))
+    with pytest.raises(SystemExit):           # execv would not come back; here it does
+        check._use_a_python_with_the_packages(with_driver=False)
+    assert took[0] == python
+
+
 def test_a_session_start_says_it_is_due_and_is_silent_before_and_long_after():
     say = lambda days, n=lambda: 0: check.due(None if days is None else T, T + timedelta(days=days or 0), n)  # noqa: E731
     assert say(None) is say(27) is say(28 + check.SAY_IT_FOR_DAYS) is None

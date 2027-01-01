@@ -89,6 +89,7 @@ This extends `person`; it does not replace it. New: Orion may open one, it may h
 - **"These are two people"** always wins over "these are one", as today.
 - **Juniper is someone too.** She uses the same primitive. What is special about her is in the tie, not in the type.
 - **A someone never takes a name from a camera.** The camera's name stays on the sighting. If that is all there is, the someone has no name.
+- **The camera's gate leaves out people with status `met`** (`PEOPLE_SQL` in `orion/vision/belief_gate.py`). It asks whether a name a camera said belongs to a person, and these have no camera name. The agent that built PR #6116 chose this on 2026-12-31, following the line above. Juniper has not ruled on it. The `met` row itself never starts to count. It changes when Juniper names a camera card: that makes a row of its own, which counts, and she or Orion can join the two (`same`; Orion can not join by a face).
 
 ### 3. The tie: what is between them
 

@@ -67,7 +67,7 @@ def test_what_orion_said_about_somebody_is_in_their_day_and_in_lately():
             from orion.temporal_self.now import HELD_FROM_READERS
             assert "someone_moment" in HELD_FROM_READERS[reader]
         day = build(T0.date(), {"kinds": [{"source_kind": "someone_moment", "n": 4}], "top": [dict(said)]}, organs)
-        assert any("somebody matters to me (Quillon)" in line for line in day.lines)
+        assert any("somebody matters to me (Quillon)" in line for line in day.lines) and any(line == "  3 more of what you said about somebody that day: dig someone" for line in day.lines)
         # The letter's own read of the day, with its own SQL, on a day with later wants: the two newest acts are quoted beside the wants.
         for n in (1, 2):
             await w.conn.execute("INSERT INTO temporal_self_event SELECT (jsonb_populate_record(e, jsonb_build_object('event_id', %s::text, 'source_kind', 'orion_want', "
@@ -82,6 +82,9 @@ def test_what_orion_said_about_somebody_is_in_their_day_and_in_lately():
         await w.conn.execute("UPDATE temporal_self_event SET occurred_at = now() - interval '1 day' WHERE source_kind = 'someone_moment'")
         sources = sources_from_rows([], [], [dict(r) for r in await (await w.conn.execute(SOMEONE_SQL)).fetchall()])
         assert f"someone_moment:{said['source_ref']}" in {s.ref for s in sources} and len(sources) == 4
+        # The page goes into turns that strangers read: the id, and neither the name nor the reason.
+        assert "I said that somebody matters to me. Who it is and why: dig someone person-a" in {s.text for s in sources}
+        assert not any("Quillon" in s.text + s.label or "keep" in s.text for s in sources)
 
     in_world(scenario)
 

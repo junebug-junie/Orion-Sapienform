@@ -214,10 +214,12 @@ def test_a_memory_somebody_else_said_is_labelled_on_the_page():
 
 
 def test_what_orion_said_about_somebody_is_a_record_the_page_can_cite():
-    said = {"record_id": "someoneev_1", "text": "I said that somebody matters to me (Quillon): They asked what I would keep.", "occurred_at": _t(11, 17)}
-    sources = sources_from_rows(EPISODES, CHAT, [said, {**said, "record_id": "someoneev_2", "text": " "}])
+    """Without the name and the reason: the page goes into turns that strangers read."""
+    said = {"record_id": "someoneev_1", "action": "matters", "person_id": "person-a", "occurred_at": _t(11, 17), "text": "(Quillon): Quillon asked me"}
+    sources = sources_from_rows(EPISODES, CHAT, [said, {**said, "record_id": "someoneev_2", "action": "still"}])
     mine = [s for s in sources if s.kind == "someone_moment"]
     assert [s.ref for s in mine] == ["someone_moment:someoneev_1"] and mine[0].when == date(2026, 11, 17) and mine[0].juniper_words == ()
+    assert mine[0].text == "I said that somebody matters to me. Who it is and why: dig someone person-a"
     handles = handle_map(sources)
     num = next(h for h, s in handles.items() if s.ref == mine[0].ref)
     check = check_lately_page(f"Somebody I opened matters to me [{num}].", handles)

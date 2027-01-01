@@ -31,7 +31,7 @@ from orion.privacy.public_text import public_handles
 from orion.someone.sightings import Sighting, beliefs_sql, judge
 from orion.someone.someone import THEIR_ROWS_SQL, Exchange, Someone, TieLine, as_time, cite_words, exchanges, fold, not_theirs, roads_left, tie
 from orion.schemas.orion_someone import (
-    HANDLE_RE, LOOK_AGAIN, MAX_CITES, MAX_TEXT_CHARS, NO_ROAD, ORION_SOMEONE_CHANNEL, ORION_SOMEONE_KIND, OrionSomeoneEventV1, new_event_id, someone_ref,
+    HANDLE_RE, LOOK_AGAIN, MAX_CITES, MAX_TEXT_CHARS, NO_ROAD, ORION_SOMEONE_CHANNEL, ORION_SOMEONE_KIND, SOMEONE_ACTOR, SOMEONE_EVENT_REF, OrionSomeoneEventV1, new_event_id, someone_ref,
 )
 from orion.schemas.said import SPEAKER_JUNIPER, SPEAKER_ORION, SPEAKER_UNKNOWN
 
@@ -58,7 +58,7 @@ TAKES = {"open": {"--kind", "--name", "--handle", "--login", "--memory-name"}, "
          "apart": {*ROAD_FLAGS, "--name", "--said-by"}, "asked": {"--owes", "--what", "--words"}, "answered": set()}
 ACTIONS = {"let-go": "let_go", "did-not-survive": "did_not_survive"}
 NO_NAME = "somebody with no name"
-ACTOR = "orion.someone"
+ACTOR = SOMEONE_ACTOR
 ACT_VERB = "infer"      # each is a decision about somebody, as a choice in a pursuit is
 ACT_HORIZON_SEC = 60.0
 ACT_BASIS = ("artifact_produced = what Orion said about somebody was seen in orion_someone_event. Only a receipt for the act: it says nothing about "
@@ -273,17 +273,22 @@ PublishFn = Callable[[Any], None]
 
 def act_events(event: OrionSomeoneEventV1, *, stored: bool, refused: bool = False) -> tuple[str, list[Any]]:
     """The two events of the act on the ledger. No ``correlation_id``: the ledger would charge the whole turn's GPU time to each act that carries
-    it, and one turn can hold several. The turn is the act's session, as for a hold, and it is in the note."""
+    it, and one turn can hold several. The turn is the act's session, as for a hold, and it is in the note.
+    Not seen in the table yet: no close is sent. A slow writer is no failure of Orion's, and the first close of an act is final. The act stays open,
+    and after its horizon the ledger looks for the row itself (orion/grammar/act_ledger.py ``_someone_outcome``)."""
     from orion.dig.look import ACT_SOURCE_SERVICE
     from orion.grammar.acts import act_closed_event, act_opened_event, build_act
     from orion.grammar.output_used_families import act_signal_for
 
     filed = build_act(actor=ACTOR, verb=ACT_VERB, key=event.event_id, **act_signal_for(ACT_VERB, ACTOR, horizon_sec=ACT_HORIZON_SEC, basis=ACT_BASIS),
-                      object_ref=someone_ref(event.person_id), test_before=f"orion_someone_event:{event.event_id}")
+                      object_ref=someone_ref(event.person_id), test_before=f"{SOMEONE_EVENT_REF}{event.event_id}")
     common = {"source_service": ACT_SOURCE_SERVICE, "source_component": "dig.someone", "session_id": event.turn_corr, "at": event.at}
-    how = "stored, and could not be done" if refused else "stored" if stored else "sent, and not seen in the table yet"
-    return filed.act_id, [act_opened_event(filed, **common), act_closed_event(
-        filed, produced=stored and not refused, ran=False if refused else None, note=f"{how}: {event.action.replace('_', ' ')}, in turn {event.turn_corr}", **common)]
+    opened = act_opened_event(filed, **common)
+    if not stored:
+        return filed.act_id, [opened]
+    how = "stored, and could not be done" if refused else "stored"
+    return filed.act_id, [opened, act_closed_event(
+        filed, produced=not refused, ran=False if refused else None, note=f"{how}: {event.action.replace('_', ' ')}, in turn {event.turn_corr}", **common)]
 
 
 def act(args: list[str], runner: PsqlRunner, *, publish: Optional[PublishFn] = None, publish_act: Optional[Callable[[Sequence[Any]], None]] = None,

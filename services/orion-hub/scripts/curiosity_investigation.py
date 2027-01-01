@@ -1344,6 +1344,8 @@ class CuriosityInvestigation:
         self_now_enabled: bool = False,
         # LOOK_BACK_IN_STORY: the look-back answers in the self.now text. Off until its trial has closed and step 9c is measured.
         look_back_in_story: bool = False,
+        # FELT_IN_STORY (Rev 13): Orion's own words for a feeling in that text, and the sharper marking question. Off by the same rule.
+        felt_in_story: bool = False,
         wonder_enabled: bool = False,
         wonder_daily_cap: int = 3,
         wonder_min_cooldown_sec: float = 14400.0,
@@ -1591,6 +1593,7 @@ class CuriosityInvestigation:
         self.voice_mirror_enabled = bool(voice_mirror_enabled)
         self.self_now_enabled = bool(self_now_enabled)
         self.look_back_in_story = bool(look_back_in_story)
+        self.felt_in_story = bool(felt_in_story)
         self.wonder_enabled = bool(wonder_enabled)
         self.wonder_daily_cap = int(wonder_daily_cap)
         self.wonder_min_cooldown_sec = float(wonder_min_cooldown_sec)
@@ -5260,7 +5263,7 @@ class CuriosityInvestigation:
                     logger.warning("curiosity_self_now_look_back_too_early run=%s: LOOK_BACK_IN_STORY is on before its day, so no answer enters", run_id)
                 story, not_held = await gather_self_now(
                     conn.fetch, now=now, since=since, first_story=last is None, charter_file=self._charter_file_path(),
-                    looked_back=looked_back)
+                    looked_back=looked_back, felt=self.felt_in_story)
                 if not_held is None:
                     await conn.execute(INSERT_SITTING_START_SQL, *start_args(run_id=run_id, started_at=now, story=story))
         except Exception as exc:  # noqa: BLE001 -- a crash here must not block the family
@@ -5627,7 +5630,7 @@ class CuriosityInvestigation:
             return await self._self_now_ask(
                 step, prompt, run_id=request.run_id, timeout_sec=min(left, SELF_NOW_ASK_TIMEOUT_SEC), gpu_lease=request.gpu_lease)
 
-        sittings = SelfNowSittings(pool=pool, publish=self._publish_self_now_answer, ask=ask)
+        sittings = SelfNowSittings(pool=pool, publish=self._publish_self_now_answer, ask=ask, felt=self.felt_in_story)
         return await (sittings.sit if request.prompt == SITTING_PROMPT else sittings.reread)(request.run_id)
 
     async def _self_now_reread_hold(self, now: datetime) -> Optional[str]:

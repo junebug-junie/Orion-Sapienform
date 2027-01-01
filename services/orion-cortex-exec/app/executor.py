@@ -30,6 +30,7 @@ from orion.llm.routes import (
 )
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import AttachmentRefV1, BaseEnvelope, ChatRequestPayload, LLMMessage, ServiceRef
+from orion.core.bus.not_kept import nothing_is_kept
 from orion.core.bus.rpc_degraded import note_degraded
 from orion.schemas.llm_inference_projection import REFUSAL_CLASSES, REQUEST_INVALID_CLASSES
 from orion.core.contracts.recall import RecallQueryV1
@@ -395,7 +396,7 @@ def _log_grounding_snapshot(
     payload_text: str,
     recall_included: bool,
 ) -> None:
-    snippet = _truncate_text(payload_text or "", 220) or ""
+    snippet = "" if nothing_is_kept() else _truncate_text(payload_text or "", 220) or ""
     scaffolding_markers = _detect_internal_scaffolding_markers(payload_text or "")
     logger.info(
         "grounding_snapshot component=%s corr_id=%s trace_id=%s session_id=%s text_source=%s text_head=%r prior_step_results_count=%s recall_included=%s scaffolding_markers=%s",
@@ -1920,6 +1921,14 @@ _CALLER_GATEWAY_OPTION_KEYS = (
     # The caller's act id for the GPU lease (orion-llm-gateway pool_placement.LEASE_TURN_OPTION, issue #4740).
     "gateway_lease_turn_id",
 )
+
+
+def _no_copy_of_the_words(ctx: Any) -> Dict[str, bool]:
+    """orion-llm-gateway sends the prompt and the answer of a call on once more, for the spark reader and for the vector store. Not for a
+    turn that is not kept, nor for one that somebody other than Juniper hears: either copy would come back in her own turns."""
+    if ctx.get("keep_nothing") is True or ctx.get("listener_applied"):
+        return {"skip_spark_candidate_publish": True, "skip_embedding_publish": True}
+    return {}
 
 
 def town_speech_surface(ctx: Any) -> bool:
@@ -4814,6 +4823,7 @@ async def call_step_services(
                     elif _fwd_key in ctx and ctx.get(_fwd_key) is not None:
                         gateway_options[_fwd_key] = ctx[_fwd_key]
 
+                gateway_options.update(_no_copy_of_the_words(ctx))
                 if GPU_LEASE_OPTION in gateway_options:
                     normalized_lease = normalize_gpu_lease_ref(gateway_options[GPU_LEASE_OPTION])
                     if normalized_lease is not None:

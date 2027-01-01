@@ -569,6 +569,33 @@ def test_flag_off_judge_is_not_asked_and_gate_clears(monkeypatch: pytest.MonkeyP
     assert gated.promises_made == []
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ledger, kept", [(None, [FIRM]), (False, [])])
+async def test_a_promise_to_somebody_else_is_not_asked_for_and_not_kept(ledger, kept) -> None:
+    """Every reader of a stored promise carries it for Juniper: Prime, the act ledger, the pursuits. The governor says False for a fenced turn."""
+    from orion.harness.finalize import run_harness_finalize_chain
+    from orion.harness.runner import build_coalition_snapshot, build_draft_molecule
+
+    thought, asked = make_thought(), []
+
+    async def cortex_client(req):
+        asked.append("promises_made" in json.dumps(req.context["structured_output_schema"]))
+        return {"final_text": json.dumps({**JUDGEMENT, "promises_made": [
+            {"quote": FIRM, "offer": False, "force": "commits", "doer": "orion", "act": ACT, "done_when": DONE_WHEN}]}), "trace_id": "t"}
+
+    async def substrate_client(_mol):
+        return make_appraisal(surprise_level=0.5)
+
+    chain = await run_harness_finalize_chain(
+        correlation_id="c-fenced", draft_text=REPLY, thought=thought, grammar_receipts=[], repair_overlay=make_repair_overlay(), user_message=USER,
+        draft_molecule=build_draft_molecule(
+            correlation_id="c-fenced", thought=thought, draft_text=REPLY, grammar_receipts=[], coalition_snapshot=build_coalition_snapshot(thought),
+            repair_overlay=make_repair_overlay()),
+        voice_contract=None, cortex_client=cortex_client, substrate_client=substrate_client, promise_ledger=ledger)
+    assert asked == [ledger is None]
+    assert [p.quote for p in chain.reflection.promises_made] == [p.quote for p in chain.verdict_molecule.reflection.promises_made] == kept
+
+
 # --- acceptance check 5: open-promise text never reaches the motor prompt -----------------
 
 def test_open_promise_text_is_in_the_judge_prompt_but_never_the_motor_prompt() -> None:

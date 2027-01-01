@@ -748,3 +748,108 @@ def test_a_quick_line_cut_by_the_talk_button_is_not_played_again(monkeypatch):
 
     (report,) = asyncio.run(_main())
     assert tries == ["LINE0"] and report["reason"] == "mic_open"
+
+
+def _part(index, total=3, corr="corr-1", **more):
+    return {"audio_response": f"PART{index}", "correlation_id": corr, "chunk_index": index, "chunk_total": total, **more}
+
+
+DROP = {"kind": "tts_drop", "correlation_id": "corr-1"}
+
+
+def _reports(frames, *, clip_sec, gaps, count, press_at=None):
+    """Like _pump, with fewer reports than frames, and a clip that stops as aplay does. Returns (what began, what ended, reports, what the
+    client was told of each reply)."""
+    import threading
+
+    from app import talk_client
+
+    began, ended, sent, told = [], [], [], []
+
+    class _WS:
+        left = list(zip(gaps, frames))
+
+        async def send(self, raw):
+            sent.append(json.loads(raw))
+
+        async def recv(self):
+            if not self.left:
+                await asyncio.sleep(3600)
+            gap, frame = self.left.pop(0)
+            await asyncio.sleep(gap)
+            return json.dumps(frame)
+
+    def _play(b64):
+        began.append(b64)
+        until = time.monotonic() + clip_sec
+        while time.monotonic() < until:
+            if talk_client.mic_open.is_set() or talk_client._silence.is_set():
+                raise talk_client.CutOff()
+            time.sleep(0.01)
+        ended.append(b64)
+
+    async def _main():
+        task = asyncio.create_task(pump_replies(_WS(), _play, asyncio.Event(), on_played=lambda msg, ok: told.append((msg.get("audio_response"), ok))))
+        for _ in range(300):
+            await asyncio.sleep(0.01)
+            if len(sent) >= count:
+                break
+        await asyncio.sleep(0.1)
+        task.cancel()
+
+    if press_at is not None:
+        threading.Timer(press_at, talk_client.mic_open.set).start()
+        threading.Timer(press_at + 0.2, talk_client.mic_open.clear).start()
+    try:
+        asyncio.run(_main())
+    finally:
+        talk_client.mic_open.clear()
+    return began, ended, sent, told
+
+
+def test_a_reply_that_hub_drops_stops_and_its_parts_that_wait_are_not_heard():
+    began, ended, sent, told = _reports([_part(0), _part(1), DROP, _part(2), _reply("corr-2")], clip_sec=0.3, gaps=[0, 0, 0.1, 0, 0], count=4)
+    assert began == ["PART0", "REPLY"] and ended == ["REPLY"], "the next answer is heard as usual"
+    assert [(r["correlation_id"], r["ok"], r.get("reason")) for r in sent] == [
+        ("corr-1", False, "dropped"), ("corr-1", False, "dropped"), ("corr-1", False, "dropped"), ("corr-2", True, None)]
+    assert told == [(None, True)] * 3 + [("REPLY", True)], "a dropped part is no fault of the speaker, and was not played to its end"
+
+
+def test_a_part_for_juniper_alone_ends_when_somebody_presses_talk():
+    """Who speaks next can be somebody else. The part before it, cut in the same way, plays again when it may be heard by anybody."""
+    began, ended, sent, _ = _reports([_part(0, ends_if_cut=True), _part(1, ends_if_cut=True)], clip_sec=0.3, gaps=[0, 0], count=2, press_at=0.1)
+    assert (began, ended) == (["PART0"], []) and [r.get("reason") for r in sent] == ["dropped", "dropped"]
+    began, ended, sent, _ = _reports([_part(0, total=1)], clip_sec=0.3, gaps=[0], count=1, press_at=0.1)
+    assert (began, ended) == (["PART0", "PART0"], ["PART0"]) and sent[0]["ok"] is True
+
+
+def test_a_private_part_that_waits_for_her_clip_to_end_is_not_heard_after_it():
+    from app.talk_client import mic_open
+
+    mic_open.set()
+    began, _, sent, _ = _reports([_part(0, ends_if_cut=True)], clip_sec=0.0, gaps=[0], count=1)
+    assert began == [] and sent[0]["reason"] == "dropped"
+
+
+def test_aplay_is_cut_off_when_hub_drops_the_reply(monkeypatch, tmp_path):
+    import threading
+
+    from app import talk_client
+
+    monkeypatch.setenv("ORION_BODY_PROC_ASOUND", str(_fake_asound(tmp_path)))
+    monkeypatch.setenv("ORION_BODY_AUDIO_CARD", "4")
+    fake = tmp_path / "bin" / "aplay"
+    fake.parent.mkdir()
+    fake.write_text("#!/bin/sh\ncat > /dev/null\nexec sleep 5\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}:/usr/bin:/bin")
+    monkeypatch.setattr(talk_client, "MIC_LOCK", str(tmp_path / "mic.lock"))
+    threading.Timer(0.3, talk_client._silence.set).start()
+    began = time.monotonic()
+    try:
+        talk_client._aplay_b64("QUFB" * 100_000)
+        assert False, "it played to its end"
+    except talk_client.CutOff:
+        assert time.monotonic() - began < 2
+    finally:
+        talk_client._silence.clear()

@@ -438,7 +438,11 @@ def _build_social_epistemic_phrase_hint(
 
 
 def is_third_party_room(payload: Dict[str, Any], social_room: bool | None = None) -> bool:
-    """A social-room turn relayed from an external room, not the Hub UI's own hub_direct room."""
+    """A social-room turn relayed from an external room, not the Hub UI's own hub_direct room. A room that names a platform other than
+    Hub is one whatever else the payload left out: what is missing must never make its words Juniper's."""
+    named = payload.get("external_room")
+    if isinstance(named, dict) and str(named.get("platform") or "").strip().lower() not in ("", "hub"):
+        return True
     if social_room is None:
         social_room = is_social_room_payload(payload)
     if not social_room:

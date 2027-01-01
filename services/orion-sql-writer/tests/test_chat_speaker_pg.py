@@ -104,6 +104,8 @@ def test_orions_outreach_has_only_a_message_event_and_still_says_orion(chat):
     chat.message("out", "assistant", "I was thinking.", {"unsolicited": True})
     assert chat.row("out", SAID) == ("orion", "none", "hub")
     assert chat.opened_by("out") == "orion"
+    chat.message("painting", "assistant", "The little car at the door.", {"source": "orion_paint", "run_id": "r", "turn_correlation_id": "t"})
+    assert chat.row("painting", SAID) == ("orion", "none", "hub"), "a blank speaker reads as Juniper"
     chat.message("plain", "assistant", "hello", {"mode": "orion"})
     assert chat.row("plain", SAID) == (None, None, None)
 

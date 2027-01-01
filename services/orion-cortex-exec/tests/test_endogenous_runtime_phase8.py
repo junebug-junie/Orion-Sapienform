@@ -644,3 +644,16 @@ def test_inspection_surfaces_are_read_only_no_hidden_mutation(monkeypatch) -> No
     inspect_endogenous_operator_debug_surface(runtime_limit=5)
     after = service.inspect_calibration_profiles(include_rolled_back=True)
     assert before == after
+
+
+def test_a_turn_that_is_not_kept_leaves_no_line_in_the_file(tmp_path) -> None:
+    from orion.core.bus.not_kept import keeping_nothing
+
+    for kept in (True, False):
+        path = tmp_path / f"{kept}.jsonl"
+        service = EndogenousRuntimeAdoptionService(config=_config(store_backend="jsonl", store_path=str(path)))
+        ctx, reasoning, reflective, autonomy, concept = _payload()
+        with keeping_nothing(lambda: not kept):
+            done = service.maybe_invoke(ctx=ctx, reasoning_summary=reasoning, reflective=reflective, autonomy=autonomy, concept=concept)
+        assert _audit(done)["status"] == "ok"
+        assert (path.exists() and bool(path.read_text())) is kept

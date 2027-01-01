@@ -6,6 +6,7 @@ from typing import Any, Dict, Optional
 
 from pydantic import ValidationError
 from orion.core.bus.async_service import OrionBusAsync
+from orion.core.bus.not_kept import nothing_is_kept
 from orion.core.bus.bus_schemas import (
     BaseEnvelope,
     ChatRequestPayload,
@@ -24,7 +25,7 @@ logger = logging.getLogger("orion.cortex.exec.clients")
 
 
 def _preview_text(value: str | None, limit: int = 220) -> str:
-    if not value:
+    if not value or nothing_is_kept():
         return ""
     return repr(value[:limit])
 

@@ -212,7 +212,9 @@ def _room_lines(rooms: list[dict[str, Any]], skills: list[dict[str, Any]] | None
     lines = ["Rooms that missed (raw all-time counts, not the chance a bet there was served; quote the skill line's chance):",
              _coverage_line(skills)]
     if not rooms:
-        return [*lines, "  none of the tries that name a place missed."]
+        if skills is not None and not any(_int(r.get("placed")) for r in skills):
+            return [lines[0], "  no settled try names a place yet, so there is nothing to list."]
+        return [*lines, "  no try that names a place missed."]
     lines.append(f"  The {len(rooms)} with the most misses, of {_int(rooms[0].get('groups'))} places that missed. "
                  "A place tried a few times can be worse and not show. A place is zelda:map:room:side; [its newest bet].")
     for row in rooms:

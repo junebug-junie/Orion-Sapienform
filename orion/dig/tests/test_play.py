@@ -112,7 +112,20 @@ def test_the_room_list_says_how_much_of_the_play_it_can_see():
 
 
 def test_no_room_miss_is_said_plainly():
-    assert "none of the tries that name a place missed." in _rooms_block(_play(Runner(rooms=[])))
+    assert "no try that names a place missed." in _rooms_block(_play(Runner(rooms=[])))
+
+
+def test_no_named_place_at_all_is_not_a_clean_record():
+    block = _rooms_block(_play(Runner(rooms=[], skills=[{**SKILLS[0], "placed": "0"}])))
+    assert "no settled try names a place yet, so there is nothing to list." in block and "missed." not in block
+
+
+def test_a_cut_print_still_shows_the_shadow_grade_and_the_file():
+    rooms = [{**ROOMS[0], "newest_bet_id": "retro:zelda:" + "x" * 800} for _ in range(play.ROOM_LIMIT)]
+    text = _play(Runner(rooms=rooms))
+    assert len(text) <= dig.MAX_CHARS and "(cut at 4000 chars; the rest is in the file)" in text
+    assert "worse than the served chance" in text and "Its weights are loaded now:" in text
+    assert "full play ledger: " in text.splitlines()[-1]
 
 
 def test_tonights_ledger_prints_whole_rooms_misses_and_grade():

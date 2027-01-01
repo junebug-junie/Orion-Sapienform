@@ -147,17 +147,19 @@ def test_the_room_list_stops_at_its_limit_counts_every_room_and_skips_car_and_mi
     # Two misses in three tries: more misses first, so it leads every room that missed its only try.
     for i, result in enumerate(("failure", "failure", "success")):
         _insert_settled(admin, f"m{i}", "retro", "traverse", "zelda:0:210:N", 40 + i, result)
+    for i in range(2):  # two misses in two tries: on equal misses the worse rate leads, though its name sorts later
+        _insert_settled(admin, f"w{i}", "retro", "traverse", "zelda:0:211:N", 45 + i)
     _insert_settled(admin, "blank", "retro", "traverse", "", 50)  # an empty place is no place, like NULL
     rooms = psql_rows(runner, play.ROOMS_SQL)
     places = [row["place"] for row in rooms]
-    assert len(rooms) == play.ROOM_LIMIT and places[0] == "zelda:0:210:N"
-    assert {row["groups"] for row in rooms} == {"8"}  # 118:E, six one-try rooms and 210:N, counted before the limit
+    assert len(rooms) == play.ROOM_LIMIT and places[:2] == ["zelda:0:211:N", "zelda:0:210:N"]
+    assert {row["groups"] for row in rooms} == {"9"}  # 118:E, six one-try rooms, 210:N and 211:N, counted before the limit
     assert "" not in places and "zelda:0:205:N" not in places
     assert "car:dock" not in places and "mind:room" not in places
     skills = {row["skill"]: row for row in psql_rows(runner, play.SKILLS_SQL)}
     misses = {row["bet_id"] for row in psql_rows(runner, play.MISSES_SQL)}
     assert "car1" not in misses and "mind1" not in misses
-    assert skills["traverse"]["failures"] == "12"  # 3 original + 9 extra retro; car and mind stay out
+    assert skills["traverse"]["failures"] == "14"  # 3 original + 11 extra retro; car and mind stay out
 
 
 def test_the_grant_leaves_the_raw_command_closed(orion):

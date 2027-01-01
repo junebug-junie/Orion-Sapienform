@@ -656,7 +656,7 @@ def run(engine: str = "chromium") -> int:
 
         # A picture has no height until it loads. Chat stays at the bottom after it does.
         page.evaluate("() => { const c = document.getElementById('conversation'); c.scrollTop = c.scrollHeight; }")
-        frame({"kind": "orion_paint", "correlation_id": "p1", "llm_response": "Painted.\n\n![painted](/api/chat/attachments/smoke-late)"})
+        frame({"kind": "orion_paint", "correlation_id": "p1", "llm_response": "![painted](/api/chat/attachments/smoke-late)\n\nPainted."})
         page.wait_for_function("() => Array.from(document.querySelectorAll('#conversation img')).some(i => i.complete && i.naturalHeight > 0)")
         wait(200)
         check(page.evaluate(gap) <= 1, f"at the bottom: a picture that loads late is followed (gap {page.evaluate(gap)})")
@@ -784,7 +784,7 @@ def run(engine: str = "chromium") -> int:
             wait(500)
             top = page.evaluate(scroll_top)
             if name == "a late picture":
-                frame({"kind": "orion_paint", "correlation_id": "p2", "llm_response": "Painted.\n\n![painted](/api/chat/attachments/smoke-late)"})
+                frame({"kind": "orion_paint", "correlation_id": "p2", "llm_response": "![painted](/api/chat/attachments/smoke-late)\n\nPainted."})
                 page.wait_for_function("() => Array.from(document.querySelectorAll('#conversation img')).some(i => i.complete && i.naturalHeight > 0)")
             else:
                 page.evaluate("() => { location.hash = '#service-logs'; }")
@@ -811,7 +811,7 @@ def run(engine: str = "chromium") -> int:
         # Something happens while a picture is halfway: it has its height but has not loaded.
         for name in ("a live harness step", "a click in the chat"):
             fresh()
-            frame({"kind": "orion_paint", "correlation_id": "p3", "llm_response": "Painted.\n\n![painted](/api/chat/attachments/smoke-slow)"})
+            frame({"kind": "orion_paint", "correlation_id": "p3", "llm_response": "![painted](/api/chat/attachments/smoke-slow)\n\nPainted."})
             page.wait_for_function("() => { window.pic = document.querySelector('#conversation img'); return window.pic && window.pic.naturalHeight === 500; }")
             # Off the bottom, because the picture took its height, and not by her doing.
             halfway = page.evaluate("() => !window.pic.complete") and page.evaluate(gap) > 40

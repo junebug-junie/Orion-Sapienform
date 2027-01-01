@@ -227,7 +227,7 @@ def sources_from_rows(stance_rows: Iterable[Mapping[str, Any]],
         purpose = str(row.get("purpose") or "")
         confirmed = ", Juniper confirmed it" if row.get("confirmed") else ""
         if row.get("voice") == SOMEONE_VOICE:
-            confirmed = f", {lived_memory.SOMEONE_SAID_LABEL}"
+            confirmed = f", {lived_memory.someone_label(row)}"
         out.append(PageSource(
             ref=f"{EPISODE_MEMORY_KIND}:{row['record_id']}", kind=EPISODE_MEMORY_KIND,
             text=str(row["text"]).strip(), label=f"my memory ({purpose}{confirmed})",

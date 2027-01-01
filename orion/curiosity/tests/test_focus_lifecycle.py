@@ -335,8 +335,14 @@ def test_the_kickoff_section_shows_the_question_and_asks_for_a_disposition():
     assert cf.FOCUS_HEADER in text and "why does the bus spike?" in text and "it bit us" in text
     assert 'focus_disposition: "explored"' in text and "set_aside" in text
     assert "recorded as unknown, not as explored" in text and "offer, not an order" in text
-    jun = "\n".join(cf.format_focus_section(cf.FocusRow(**{**row.__dict__, "origin": "juniper"})))
-    assert "Juniper asked you" in jun
+    jun = "\n".join(cf.format_focus_section(cf.FocusRow(**{**row.__dict__, "origin": "juniper", "chat_correlation_id": "c1"})))
+    assert "During a chat turn you queued this and marked it as coming from Juniper" in jun
+    no_chat = "\n".join(cf.format_focus_section(cf.FocusRow(**{**row.__dict__, "origin": "juniper"})))  # no chat on record
+    assert "You queued this and marked it as coming from Juniper" in no_chat and "chat turn" not in no_chat
+    assert "does not prove that she raised it or asked for it" in jun and "in your words:" not in jun
+    assert "Juniper asked" not in jun
+    story = cf.focus_story(cf.FocusRow(**{**row.__dict__, "origin": "juniper"}))
+    assert "you marked it as coming from Juniper" in story and "Juniper asked" not in story
     assert cf.format_focus_section(None) == []
 
 

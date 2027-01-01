@@ -42,6 +42,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, List, Optional, Sequence
 from uuid import uuid4
 
+from orion.schemas.carried import noted_reply
 from orion.regulation.chat_asker import JUNIPER, ORION, chat_asker
 
 MAX_QUERIES = 3
@@ -186,7 +187,7 @@ def parse_queries(text: str) -> List[str]:
 
 
 CONTEXT_SQL = """
-SELECT prompt, response, correlation_id, speaker, speaker_basis, door
+SELECT prompt, response, correlation_id, speaker, speaker_basis, door, client_meta->'carried' AS carried
 FROM chat_history_log
 WHERE session_id = $1 AND created_at < $2 AND created_at >= $3
   AND length(trim(coalesce(prompt, ''))) > 0
@@ -216,7 +217,7 @@ async def fetch_context(pool: Any, session_id: Optional[str], *, before: datetim
         if skip_text and " ".join(str(r.get("prompt") or "").split()) == skip_text:
             continue
         asker = chat_asker(r)
-        turns.append(ContextTurn(user="" if asker == ORION else str(r.get("prompt") or ""), orion=str(r.get("response") or ""), asker=asker))
+        turns.append(ContextTurn(user="" if asker == ORION else str(r.get("prompt") or ""), orion=noted_reply(r), asker=asker))
         if len(turns) >= limit:
             break
     return list(reversed(turns))

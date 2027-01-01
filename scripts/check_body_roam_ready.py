@@ -5,8 +5,9 @@
 
     python3 scripts/check_body_roam_ready.py --sensors
 
---sensors asks one thing: may the car's runtime and its v2.2 firmware be touched? They send fields that older readers
-refuse, and a refused segment is lost (issue #4947). The column, Orion's read right on it, and the code inside the running
+--sensors asks one thing: may the car's runtime and its v2.2 firmware be touched? They send fields and words that
+older readers refuse, and the car does not send a refused segment again (issue #4947). It is then missing from the roam. Its
+message stays in bus_fallback_log, and `python -m app.roam_segment_replay` in the new sql-writer puts it back. The column, Orion's read right on it, and the code inside the running
 containers must all be there. It prints one line each, and exit 0 is the only yes.
 
 Exit 0: every part is there. Exit 1: a part is missing, and its line names the step. Exit 2: nothing is known to be
@@ -160,7 +161,8 @@ def sensors(run: Callable[[list[str]], str] = _run) -> list[Line]:
     except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         lines = [(None, f"database not read: {exc}")]
     ask = ("import orion.schemas.physical_body_roam as m; "
-           "print('stuck_decision_ids' in m.PhysicalBodyRoamStatusV1.model_fields and hasattr(m, 'ROAM_SENSE_COLUMNS'))")
+           "print('stuck_decision_ids' in m.PhysicalBodyRoamStatusV1.model_fields and hasattr(m, 'ROAM_SENSE_COLUMNS') "
+           "and 'eyes_lost' in m.RoamEndReason.__args__)")
     for name in SENSOR_READERS:
         try:
             new = run(["docker", "exec", name, "python3", "-c", ask]).split()[-1:] == ["True"]

@@ -98,7 +98,7 @@ CORE_PAGES_SQL = (
 # Bare table names on purpose (issue #3567): the governor reads as orion_readonly, whose search_path
 # is (orion_scope, public), so memory_crystallizations resolves to the AI-Town-filtered view
 # (scripts/sql/scope_orion_readonly_off_aitown.sql). AI Town stances are therefore not guarded there.
-# Stance rows go through ``strip_carried_text`` when they are indexed (``MeshEdgeGuard.from_texts``):
+# Stance rows go through ``strip_markdown_headings`` when they are indexed (``MeshEdgeGuard.from_texts``):
 # a summary that pastes in another author's report carries that report's titles, which are not speech.
 GUARD_MEMORY_SQL = (
     "SELECT 'episode_memory:' || memory_id::text AS source, statement AS text FROM episode_memory "
@@ -140,7 +140,11 @@ PERSON_NAMES_SQL = ("SELECT display_name AS text FROM person WHERE role IS DISTI
 # A rest note is Hub's own fixed text, sent when she presses a button. Rows without a source stay in: some are hers.
 # Somebody else's messages are as private as hers: they stay in too, under their own label.
 CHAT_MESSAGES_SQL = (f"SELECT prompt AS text, {words_are_junipers_sql()} AS hers FROM chat_history_log WHERE prompt IS NOT NULL "
-                     "AND source IS DISTINCT FROM 'hub_rest_note'")
+                     "AND source IS DISTINCT FROM 'hub_rest_note' "
+                     # Words she brought from other people (orion/schemas/carried.py) are kept apart from her prompt. As private.
+                     "UNION ALL SELECT part ->> 'text', false FROM chat_history_log, jsonb_array_elements("
+                     "CASE WHEN jsonb_typeof(client_meta -> 'carried' -> 'parts') = 'array' "
+                     "THEN client_meta -> 'carried' -> 'parts' ELSE '[]'::jsonb END) AS part")
 REVIEW_ASKS_SQL = ("SELECT substring(body from 'Her words: \"(.*)\"') AS text FROM orion_session_turn "
                    "WHERE strpos(body, 'Juniper asked in Hub chat at ') = 1 AND strpos(body, 'Her words: \"') > 0")
 # The short topics the turn read out of her messages ("a trip to X"), which Orion's timeline shows by name. Same rule as
@@ -258,7 +262,7 @@ _POINTER_TOKEN = re.compile(r"://|^www\.|/[^/\s]*/|\\|`|\w_\w|[A-Za-z0-9]\.[A-Za
 _MARKDOWN_HEADING = re.compile(r"^[ \t]*#{1,6}[ \t]+[^\n]*", re.MULTILINE)
 
 
-def strip_carried_text(text: str) -> str:
+def strip_markdown_headings(text: str) -> str:
     """A ``stance`` row's text without its markdown heading lines. Everything else is unchanged."""
     return _MARKDOWN_HEADING.sub(" ", str(text or ""))
 
@@ -437,7 +441,7 @@ class MeshEdgeGuard:
         for source, text in items:
             rows += 1
             if source.startswith("stance:"):
-                text = strip_carried_text(text)
+                text = strip_markdown_headings(text)
             for sent in sentences(text):
                 norm = normalize(sent)
                 words = norm.split()
@@ -498,6 +502,29 @@ class MeshEdgeGuard:
         if self.chat_unread:
             raise MeshEdgeUnavailable(self.chat_unread)
         return self.find(text) + (self.chat.find(text) if self.chat else [])
+
+    def room_hits(self, text: str, room: Iterable[str]) -> List[LeakHit]:
+        """``public_hits`` for a reply to a room of strangers. A chat match counts only when the matched words were not said in
+        that room: the room's own lines are in the chat log too, and Orion may quote them back. The matched run itself must
+        stand in one line of the room, so half a private sentence said there does not free the other half. Core pages,
+        memories, her card answers and what she took back get no such exception."""
+        if self.chat_unread:
+            raise MeshEdgeUnavailable(self.chat_unread)
+        hits = self.find(text)
+        if self.chat:
+            lines = [f" {' '.join(fold_words(normalize(line)))} " for line in room]
+            folded = fold_words(normalize(text))
+            hay = f" {' '.join(folded)} "
+
+            def outside(run: str) -> bool:
+                return not any(f" {run} " in line for line in lines)
+
+            n = self.chat.shingle_n
+            hits += [LeakHit(source=src, words=len(p.split())) for p, src in self.chat.phrases.items()
+                     if f" {p} " in hay and outside(p)]
+            hits += [LeakHit(source=src, words=n, kind="shingle") for i, src in self.chat._shingle_positions(folded)
+                     if outside(" ".join(folded[i:i + n]))]
+        return hits
 
     def redact_public(self, text: str, *, marker: str = REDACTION_MARKER) -> tuple[str, List[LeakHit]]:
         """``redact`` for GitHub: Juniper's chat words go too. Check ``public_hits`` on the result."""
@@ -677,6 +704,27 @@ def _load_sync(dsn: str) -> MeshEdgeGuard:
     if not guard.names:   # like an empty hashed list: a check that knows nobody checks nothing (a view or grant that hides rows)
         raise MeshEdgeUnavailable(f"the person table gave no names ({len(labels)} rows)")
     return guard
+
+
+OWN_WRITING_SQL = (
+    "SELECT 'letter' AS source, note_md AS text FROM orion_day_letter WHERE coalesce(note_md, '') <> '' "
+    "UNION ALL SELECT 'dream', narrative FROM dreams WHERE coalesce(narrative, '') <> '' "
+    "UNION ALL SELECT 'want', words FROM orion_want_event WHERE coalesce(words, '') <> '' "
+    "UNION ALL SELECT 'wonder_page', words FROM wonder_page")
+
+
+def own_writing_guard(dsn: Optional[str] = None) -> MeshEdgeGuard:
+    """Orion's letters, dreams, wants and wonder pages, by run of words. Only the push check of a coding session reads it: a line of a
+    real letter was pasted into a test (PR #6110, 2026-12-31), and the other checks look for names there, not for prose."""
+    try:
+        with _reader(dsn if dsn is not None else resolve_dsn()) as cur:
+            cur.execute(OWN_WRITING_SQL)
+            rows = [(str(r["source"]), str(r["text"])) for r in cur.fetchall()]
+    except Exception as exc:  # noqa: BLE001
+        raise MeshEdgeUnavailable(f"Orion's letters were not read: {why_not(exc)}") from exc
+    if not rows:
+        raise MeshEdgeUnavailable("Orion's letters gave no rows")
+    return MeshEdgeGuard.from_texts(rows, min_words=SHINGLE_WORDS)
 
 
 _cache_lock = threading.Lock()
@@ -904,5 +952,5 @@ __all__ = [
     "CARD_WORDS_SQL", "CORE_PAGES_SQL", "LeakHit", "MIN_WORDS", "MeshEdgeGuard", "MeshEdgeLeak", "MeshEdgeUnavailable",
     "REDACTION_MARKER", "SHINGLE_WORDS", "SHINGLE_WORDS_ENV_KEY", "check_outbound", "fold_words",
     "guard_texts_from_rows", "load_guard", "normalize", "prose_segments", "resolve_dsn", "sentences",
-    "shingle_words", "strip_carried_text",
+    "shingle_words", "strip_markdown_headings",
 ]

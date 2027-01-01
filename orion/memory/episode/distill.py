@@ -9,14 +9,16 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Mapping, Optional
 from zoneinfo import ZoneInfo
 
 from orion.memory.episode.validate import DEFAULT_TZ, EpisodeTurn
+from orion.schemas.carried import carried_of, part_id, part_label, quoted_lines
 from orion.schemas.memory_episode import EpisodeDistillationV1
-from orion.schemas.said import SPEAKER_ORION, SPEAKER_UNKNOWN
+from orion.schemas.said import CALLSYNE_PLATFORM, SPEAKER_ORION, SPEAKER_UNKNOWN, room_got_it_sql
 
 PROMPT_PATH = Path(__file__).resolve().parents[2] / "cognition" / "prompts" / "memory_episode_distill.j2"
 # The template states its own version in its first line. Templates from before the marker existed
@@ -43,11 +45,25 @@ def template_prompt_version(path: Path | None = None) -> str:
 _WORKFLOW_REPLY = re.compile(r"^\s*Workflow\b")
 
 LOAD_TURNS_SQL = """
-SELECT correlation_id, prompt, response, created_at, speaker, speaker_basis, door
+SELECT correlation_id, prompt, response, created_at, speaker, speaker_basis, door, client_meta->'carried' AS carried
 FROM chat_history_log
 WHERE correlation_id = ANY(%s)
 ORDER BY created_at ASC
 """
+
+
+# Asked by itself, and only when a turn of the episode came from a CallSyne room.
+ROOM_NOTES_SQL = (f"SELECT c.correlation_id, {room_got_it_sql('c')} AS note FROM chat_history_log c "
+                  "WHERE c.correlation_id = ANY(%s)")
+
+
+def from_a_room(turns: Iterable[EpisodeTurn]) -> list[str]:
+    return [t.correlation_id for t in turns if str(t.speaker or "").startswith(f"{CALLSYNE_PLATFORM}:")]
+
+
+def with_room_notes(turns: Iterable[EpisodeTurn], notes: Mapping[str, str]) -> list[EpisodeTurn]:
+    """A reply that never reached its room must not become a memory of having said it there."""
+    return [replace(t, room_note=(notes.get(t.correlation_id) or "").strip().removeprefix("(").removesuffix(")")) for t in turns]
 
 
 def is_workflow_command_reply(response: str | None) -> bool:
@@ -67,10 +83,12 @@ def _utc(value: Any) -> Optional[datetime]:
 
 
 def turns_from_rows(rows: Iterable[dict[str, Any]]) -> list[EpisodeTurn]:
-    """Rows of LOAD_TURNS_SQL -> labelled turns t1..tN in time order."""
+    """Rows of LOAD_TURNS_SQL -> labelled turns t1..tN in time order. Words Juniper brought with message t3 follow it as
+    t3.1, t3.2, one per person: they are never part of her own prompt."""
     ordered = sorted(rows, key=lambda r: (_utc(r.get("created_at")) or datetime.min.replace(tzinfo=timezone.utc)))
-    return [
-        EpisodeTurn(
+    out: list[EpisodeTurn] = []
+    for i, r in enumerate(ordered, start=1):
+        turn = EpisodeTurn(
             label=f"t{i}",
             correlation_id=str(r["correlation_id"]),
             prompt=str(r.get("prompt") or ""),
@@ -79,8 +97,17 @@ def turns_from_rows(rows: Iterable[dict[str, Any]]) -> list[EpisodeTurn]:
             is_command=is_workflow_command_reply(r.get("response")),
             speaker=r.get("speaker"), speaker_basis=r.get("speaker_basis"), door=r.get("door"),
         )
-        for i, r in enumerate(ordered, start=1)
-    ]
+        out.append(turn)
+        bundle = carried_of(r)
+        for part in bundle.parts if bundle else ():
+            # Only exact words are that person's. A summary, or words she did not describe, are nobody's for certain.
+            who = part.speaker if part.words == "own" else SPEAKER_UNKNOWN
+            out.append(EpisodeTurn(
+                label=f"{turn.label}.{part.n}", correlation_id=turn.correlation_id, prompt=part.text, response="",
+                created_at=turn.created_at, speaker=who, speaker_basis="carrier_said" if who != SPEAKER_UNKNOWN else "none",
+                door=turn.door, carried=part_label(part),
+                carried_from=part.speaker if part.speaker != SPEAKER_UNKNOWN else part_id(turn.correlation_id, part.n)))
+    return out
 
 
 def turns_to_state(turns: list[EpisodeTurn]) -> list[dict[str, Any]]:
@@ -95,6 +122,8 @@ def turns_to_state(turns: list[EpisodeTurn]) -> list[dict[str, Any]]:
             "speaker": t.speaker,
             "speaker_basis": t.speaker_basis,
             "door": t.door,
+            **({"carried": t.carried, "carried_from": t.carried_from} if t.carried else {}),
+            **({"room_note": t.room_note} if t.room_note else {}),
         }
         for t in turns
     ]
@@ -109,7 +138,9 @@ def turns_from_state(items: list[dict[str, Any]]) -> list[EpisodeTurn]:
             response=str(i.get("response") or ""),
             created_at=_utc(i.get("created_at")),
             is_command=bool(i.get("is_command")),
-            speaker=i.get("speaker"), speaker_basis=i.get("speaker_basis"), door=i.get("door"),
+            speaker=i.get("speaker"), speaker_basis=i.get("speaker_basis"), door=i.get("door"), carried=i.get("carried"),
+            carried_from=i.get("carried_from"),
+            room_note=str(i.get("room_note") or ""),
         )
         for i in items
     ]
@@ -117,6 +148,8 @@ def turns_from_state(items: list[dict[str, Any]]) -> list[EpisodeTurn]:
 
 def _speaker_label(turn: EpisodeTurn) -> str:
     who = turn.said_by
+    if turn.carried:
+        return f"Somebody else, {turn.carried}"
     if who is None:
         return "Juniper"
     if who == SPEAKER_UNKNOWN:
@@ -130,7 +163,10 @@ def render_prompt(
     turns: list[EpisodeTurn],
     candidate_referents: Iterable[str] = (),
     tz_name: str = DEFAULT_TZ,
+    whole: Optional[list[EpisodeTurn]] = None,
 ) -> str:
+    """``whole``: the episode, when ``turns`` is one piece of it. Whether she brought words is a fact about the episode: a later
+    piece can speak of them too, so it gets the same rules."""
     from jinja2 import Environment, StrictUndefined
 
     tz = ZoneInfo(tz_name)
@@ -140,6 +176,7 @@ def render_prompt(
 
     env = Environment(undefined=StrictUndefined, autoescape=False, keep_trailing_newline=True)
     template = env.from_string(PROMPT_PATH.read_text(encoding="utf-8"))
+    brought = {t.correlation_id for t in whole or turns if t.carried}
     times = [t.created_at for t in turns if t.created_at]
     return template.render(
         episode_id=episode_id,
@@ -153,13 +190,18 @@ def render_prompt(
                 "local_time": local(t.created_at),
                 "is_command": t.is_command,
                 # A prompt nobody spoke (the car's timer) is not shown: the turn reads as Orion speaking first.
-                "prompt": "" if t.said_by == SPEAKER_ORION else t.prompt,
+                "prompt": "" if t.said_by == SPEAKER_ORION else quoted_lines(t.prompt) if t.carried else t.prompt,
                 "speaker_label": _speaker_label(t),
-                "response": t.response,
+                "carried": bool(t.carried),
+                # A reply to such a message can repeat a part word for word, so it is marked the same way.
+                "response": quoted_lines(t.response) if t.correlation_id in brought else t.response,
+                "room_note": t.room_note,
             }
             for t in turns
         ],
-        somebody_else=any(t.said_by not in (None, SPEAKER_ORION) for t in turns),
+        a_room_missed_it=any(t.room_note for t in turns),
+        carried_words=bool(brought),
+        somebody_else=any(t.said_by not in (None, SPEAKER_ORION) for t in whole or turns),
     )
 
 
@@ -197,15 +239,22 @@ def parse_distillation(text: str) -> EpisodeDistillationV1:
     return EpisodeDistillationV1(memories=memories, questions=questions)
 
 
+def can_split(turns: list[EpisodeTurn]) -> bool:
+    return any(not t.carried for t in turns[1:])
+
+
 def split_point(turns: list[EpisodeTurn]) -> int:
     """Where to cut a conversation in two: the turn boundary that leaves the halves closest in length.
-    Always 1..len-1, so neither half is empty. Needs at least two turns."""
-    if len(turns) < 2:
+    Always 1..len-1, so neither half is empty, and never between a message and the words brought with it. ValueError when no
+    such boundary is left."""
+    if not can_split(turns):
         raise ValueError("cannot_split_one_turn")
     sizes = [len(t.prompt) + len(t.response) for t in turns]
-    total, before, best, best_gap = sum(sizes), 0, 1, None
+    total, before, best, best_gap = sum(sizes), 0, 0, None
     for i in range(1, len(turns)):
         before += sizes[i - 1]
+        if turns[i].carried:
+            continue
         gap = abs(total - 2 * before)
         if best_gap is None or gap < best_gap:
             best, best_gap = i, gap

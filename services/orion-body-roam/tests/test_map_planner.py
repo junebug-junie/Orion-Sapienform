@@ -552,3 +552,145 @@ def test_a_stretch_that_comes_late_while_a_place_goes_makes_no_route():
 
     rig, done = run(go())
     assert done.done and len(rig.segments) == 1 and rig.saved == [] and rig.keeper.routes.rows == {}
+
+
+def blur(rig, on=True):
+    n = rig.world.nav
+    rig.world.nav = n.__class__(**{**n.__dict__, "free": [0.0] * 9 if on else [1.0] * 9, "floor_seen": not on, "close_up": on})
+
+
+@pytest.mark.parametrize("minutes", [30.0, 0])
+@pytest.mark.parametrize("vector", [A, C])
+def test_a_blurred_close_up_makes_no_place_and_joins_none(vector, minutes):
+    """2026-12-30: six of seven blurred looks joined a real place and one made its own."""
+    async def go():
+        rig = MapRig(minutes=minutes)
+        first = await rig.look(A)
+        blur(rig)
+        d = await rig.look(vector)
+        await rig.done()
+        return rig, first, d
+
+    rig, first, d = run(go())
+    assert [(p.place_id, p.visits) for p in rig.places.places()] == [(first.place_id, 1)]
+    assert (d.place_id, d.place_is_new, d.look_embedding, d.belief, d.place_sure, d.route_guess) == (None,) * 6
+    assert d.outcome == "chose" and "blurred" in d.options[0].summary
+    assert first.look_sha256 and first.caption and any(o.things for o in first.options)
+    # A forget goes by place and would never reach this row, so it holds nothing of what the look was of.
+    assert (d.look_sha256, d.caption) == (None, None) and not any(o.things for o in d.options)
+    assert d.place_refused is None and len(rig.kept) == (1 if minutes else 0) and len(rig.bets) == (1 if minutes else 0)
+
+
+def test_no_route_is_learned_into_or_out_of_a_blurred_close_up_and_the_restart_agrees():
+    async def go():
+        rig = MapRig()
+        first = await rig.look(A)
+        blur(rig)
+        await rig.look(A)
+        blur(rig, False)
+        await rig.look(C)
+        await rig.look(A)
+        for _ in range(3):
+            await rig.drive(60, 160)
+        await rig.done()
+        return rig, first
+
+    rig, first = run(go())
+    again = rebuild(rig.rows(), [s.model_dump(mode="json") for s in rig.segments])
+    assert rig.keeper.routes.rows == again.rows and len(again.rows) == 1
+    assert rig.keeper.routes.into_blur == again.into_blur == {(first.place_id, "left"): [1, 0]}
+    assert (rig.keeper.routes.steps, rig.keeper.routes.troubles) == (again.steps, again.troubles) == (2, 0)
+    assert next(iter(again.rows))[2] == first.place_id, "only the step between the two clear looks"
+
+
+@pytest.mark.parametrize("motors, trouble, want", [
+    ((60, 160), True, ("failure", "trouble")), ((60, 160), False, ("success", "no_trouble")),
+    ((160, 60), True, ("void", "other_way"))])
+def test_a_step_that_ends_at_a_blurred_surface_still_settles_its_bet(motors, trouble, want):
+    """The steps into walls are the ones that end in a blur. Voided, they would leave the forecast too hopeful."""
+    async def go():
+        rig = MapRig()
+        await rig.look(A)
+        blur(rig)
+        await rig.look(A)
+        await rig.drive(*motors, trouble=trouble)
+        await rig.done()
+        return rig
+
+    assert [s[1:3] for s in run(go()).settled] == [want]
+
+
+def test_a_blurred_look_that_matches_a_refusal_is_still_a_refused_look():
+    async def go():
+        rig = MapRig()
+        rig.keeper.refusals["r"] = Refusal("r", tuple(C), MODEL)
+        blur(rig)
+        return rig, await rig.look(A), await rig.look(C)
+
+    rig, d, refused = run(go())
+    assert (d.look_sha256, d.caption, d.place_id, d.place_refused) == (None,) * 4 and not any(o.things for o in d.options)
+    assert refused.place_refused is True and rig.places.places() == []
+
+
+def test_a_roam_that_ends_after_a_blur_settles_that_step_first_and_voids_only_the_open_bet():
+    async def go():
+        rig = MapRig()
+        first = await rig.look(A)
+        blur(rig)
+        await rig.look(A)
+        blur(rig, False)
+        last = await rig.look(A)
+        await rig.drive(60, 160, trouble=True)
+        await rig.drive(60, 160)
+        await rig.drive(60, 160, ended="eyes_lost")
+        await rig.done()
+        return rig, first, last
+
+    rig, first, last = run(go())
+    assert [s[:3] for s in rig.settled] == [(f"car-{first.decision_id}", "failure", "trouble"),
+                                            (f"car-{last.decision_id}", "void", "roam_ended")]
+
+
+def test_kev_reads_the_trouble_of_a_step_that_ended_at_a_blur():
+    async def go():
+        rig = MapRig()
+        await rig.look(A)
+        blur(rig)
+        await rig.look(A)
+        await rig.drive(60, 160, trouble=True)
+        blur(rig, False)
+        await rig.look(A)
+        await rig.look(A)
+        return rig
+
+    body = [b for b in run(go()).world.kev_bodies if kev_mod.QUESTION_ID in b["questions"]][-1]
+    assert "driven this way from here 1 time, trouble 1" in str(body)
+
+
+@pytest.mark.parametrize("case, counted", [("vision_down", True), ("bad_embedding", True), ("refused", True), ("map_ended", False)])
+def test_the_counts_of_blurred_looks_are_the_rebuilt_ones_on_every_path(case, counted):
+    async def go():
+        rig = MapRig()
+        first = await rig.look(A)
+        blur(rig)
+        if case == "vision_down":
+            async def down(sha):
+                raise StageError("caption: down")
+            rig.svc.planner.deps.caption = down
+        if case == "refused":
+            rig.keeper.refusals["r"] = Refusal("r", tuple(C), MODEL)
+        if case == "map_ended":
+            rig.keeper.minutes = 0.0001
+            rig.clock.t += 60
+        second = await rig.look([0.0, 0.0, 0.0] if case == "bad_embedding" else C if case == "refused" else A)
+        await rig.drive(60, 160, trouble=True)
+        await rig.done()
+        return rig, first, second
+
+    rig, first, second = run(go())
+    again = rebuild(rig.rows(), [s.model_dump(mode="json") for s in rig.segments])
+    want = {(first.place_id, "left"): [1, 1]} if counted else {}
+    assert rig.keeper.routes.into_blur == again.into_blur == want
+    assert (second.look_sha256, second.caption, second.place_id) == (None,) * 3
+    if counted:
+        assert [s[1:3] for s in rig.settled] == [("failure", "trouble")]

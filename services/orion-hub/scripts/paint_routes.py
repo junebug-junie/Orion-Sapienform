@@ -29,12 +29,14 @@ from orion.regulation.chat_asker import chat_asker
 from orion.schemas.durable_run import DurableRunRequestV1
 from orion.schemas.resource_admission import ResourceRequirementV1
 from orion.schemas.reverie_visual import VisualRunRequestV1
+from orion.schemas.said import speaker_is_juniper_sql
 from orion.schemas.reverie_visual_run import (
     REVERIE_VISUAL_HOLD_LANE,
     REVERIE_VISUAL_MAX_RETRY_WINDOW_SEC,
     REVERIE_VISUAL_WORKFLOW,
     ReverieVisualRunBriefV1,
     TurnPaintV1,
+    PAINT_PROMPT_MAX_CHARS,
     reverie_visual_run_id,
 )
 
@@ -46,7 +48,7 @@ from .paint_notice import (
     ask_decision,
     build_email,
     chat_body,
-    clip_prompt,
+    clean_prompt,
     delivery_decision,
     dispatch_id_for,
     email_mark_action,
@@ -410,9 +412,9 @@ class PostgresPaintStore:
     async def latest_hub_session(self) -> str | None:
         async with self.pool.acquire() as conn:
             return await conn.fetchval(
-                """
+                f"""
                 SELECT session_id FROM chat_history_log
-                 WHERE source = ANY($1::text[])
+                 WHERE source = ANY($1::text[]) AND {speaker_is_juniper_sql()}
                    AND session_id IS NOT NULL AND session_id <> ''
                  ORDER BY created_at DESC LIMIT 1
                 """,
@@ -456,20 +458,23 @@ async def accept_paint(
     run. Insert the notice, and report it as already queued.
     """
     turn_id = (turn_id or "").strip()
-    clipped = clip_prompt(prompt)
+    words = clean_prompt(prompt)
     if not turn_id:
         return _refused("no_turn", "")
-    if not clipped:
+    if not words:
         return _refused("empty_prompt", turn_id)
+    if len(words) > PAINT_PROMPT_MAX_CHARS:
+        # Said, not cut: a cut prompt paints half a sentence and Orion is not told.
+        return _refused("prompt_too_long", turn_id, words, length=len(words), max_chars=PAINT_PROMPT_MAX_CHARS)
     async with store.transaction():
         existing = await store.get_by_turn(turn_id)
         count = await store.count_day(now)
         decision = ask_decision(existing, count)
         if decision == "already_queued":
-            return _queued("already_queued", existing, clipped)
+            return _queued("already_queued", existing, words)
         if decision == "day_cap":
-            return _refused("day_cap", turn_id, clipped, count=count)
-        request = build_paint_run(turn_id, clipped, now)
+            return _refused("day_cap", turn_id, words, count=count)
+        request = build_paint_run(turn_id, words, now)
         reason = await submit(request)
         if isinstance(reason, str) and reason.startswith("unreachable:") and lookup is not None:
             found = await lookup(request.run_id)
@@ -477,7 +482,7 @@ async def accept_paint(
                 reason = "http_409"
         if reason not in (None, "http_409"):
             logger.info("paint_not_accepted turn=%s run=%s reason=%s", turn_id, request.run_id, reason)
-            return _refused("not_accepted", turn_id, clipped, detail=reason, run_id=request.run_id)
+            return _refused("not_accepted", turn_id, words, detail=reason, run_id=request.run_id)
         # A 409 with no notice row means durable-runs already accepted this run
         # (a timed-out submit, or a crash before commit). Insert the notice now
         # so the picture still comes back. The day lock is still held.
@@ -485,7 +490,7 @@ async def accept_paint(
         row = {
             "run_id": request.run_id,
             "turn_correlation_id": turn_id,
-            "clipped_prompt": clipped,
+            "clipped_prompt": words,  # the column's old name; nothing is clipped now
             "notify_id": paint_notification_id(request.run_id),
             "created_at": now,
             "file_sha256": None,
@@ -499,7 +504,7 @@ async def accept_paint(
             "run_ended_at": None,
         }
         await store.insert(row)
-    return _queued(status, row, clipped)
+    return _queued(status, row, words)
 
 
 def last_view(row: dict[str, Any] | None) -> dict[str, Any]:
@@ -578,7 +583,7 @@ async def paint_file(run_id: str, request: Request) -> Response:
 
 
 class PaintNoticeLoop:
-    """Poll asked pictures and send each notice once the quotes are ready."""
+    """Poll asked pictures and send each notice once the turn's reply is stored."""
 
     def __init__(
         self,
@@ -656,7 +661,7 @@ class PaintNoticeLoop:
         decision = delivery_decision(quote, now=self.clock(), run_ended_at=ended)
         if decision == "wait":
             return
-        file_path, raw = self._file(row)
+        raw = self._file(row)
         lines = notice_lines(
             turn_id=row["turn_correlation_id"],
             prompt=row.get("clipped_prompt") or "",
@@ -664,22 +669,20 @@ class PaintNoticeLoop:
             decision=decision,
             caption=row.get("caption"),
             failure_reason=row.get("failure_reason"),
-            file_path=file_path,
+            file_found=raw is not None,
+            asked_at=row["created_at"],
         )
-        text = "\n".join(lines)
+        text = "\n\n".join(lines)
         if row.get("chat_sent_at") is None and self.deliver_chat is not None:
             await self._chat(row, quote, text, raw)
         if row.get("emailed_at") is None and row.get("email_attempted_at") is None and self.notify is not None:
             await self._email(row, text, raw)
 
-    def _file(self, row: dict[str, Any]) -> tuple[str | None, bytes | None]:
+    def _file(self, row: dict[str, Any]) -> bytes | None:
         if not (row.get("caption") or "").strip() or not row.get("file_sha256") or self.load_file is None:
-            return None, None
+            return None
         loaded = self.load_file(row["file_sha256"])
-        if not loaded:
-            return None, None
-        path, raw = loaded
-        return str(path), raw
+        return loaded[1] if loaded else None
 
     async def _chat(self, row: dict[str, Any], quote: dict[str, Any], text: str, raw: bytes | None) -> None:
         session_id = quote.get("session_id") or row.get("session_id")
@@ -697,8 +700,8 @@ class PaintNoticeLoop:
                 logger.warning("paint_attach_failed run=%s err=%s", row["run_id"], type(exc).__name__)
                 sha = None
             if not sha:
-                text = text + "\nthe picture did not arrive in this chat"
-        body = chat_body(text, sha)
+                text = text + "\n\nthe picture did not arrive in this chat"
+        body = chat_body(text, sha, row.get("caption"))
         correlation_id = str(row.get("notify_id") or paint_notification_id(row["run_id"]))
         ok = await self.deliver_chat(
             text=body, session_id=session_id, correlation_id=correlation_id,
@@ -720,9 +723,10 @@ class PaintNoticeLoop:
                 logger.warning("paint_transcode_failed run=%s err=%s", row["run_id"], type(exc).__name__)
                 jpeg = None
             if not jpeg:
-                text = text + "\nthe picture did not arrive by email"
+                text = text + "\n\nthe picture did not arrive by email"
         note = build_email(
             run_id=row["run_id"], turn_id=row["turn_correlation_id"], text=text, jpeg=jpeg,
+            caption=row.get("caption"),
             source_service=self.source_service,
         )
         sends = await self.store.mark_email_attempt(row["run_id"], self.clock())

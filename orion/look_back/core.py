@@ -1,12 +1,13 @@
 """The day's sheets, the two turns' words, the checked answer and its ledger. No database here (orion/look_back/gather.py).
 
-Two files under ``$ORION_DIG_HOME/self/``:
+Three files under ``$ORION_DIG_HOME/self/``:
 
 * ``look_back/<day>.json`` -- the day as code drew it: which acts, their sheets, and Orion's first answer to each. Written
   once by orion-durable-runs before the run starts, so a retry asks about the same acts; only ``first`` is added later.
 * ``looked_back.jsonl`` -- the answers, one line each, append only, written only by ``dig look-back write``. Orion may correct an answer
   on its own day: that adds a line that names the one it replaces. The old line stays. Reading back and the
   story take the newest (``load_answers``); counts take the last one from before the marks came back (``load_counted``).
+* ``look_back_tries.jsonl`` -- one line for each time ``dig look-back write`` saved an answer or turned it back. No word of an answer.
 """
 from __future__ import annotations
 
@@ -30,6 +31,7 @@ from orion.schemas.look_back_run import LOOK_BACK_MAX_ITEMS
 
 LEDGER_FILE = "looked_back.jsonl"
 CHOICES_FILE = "look_back_choices.jsonl"
+TRIES_FILE = "look_back_tries.jsonl"
 DAY_DIR = "look_back"
 LOCK_FILE = ".look_back.lock"
 LOCK_WAIT_S = 60
@@ -69,10 +71,23 @@ SAME_GRADE_LIMIT = 0.80
 DECLINE = "RATHER NOT SAY"
 NOTHING = "NOTHING I CAN POINT TO"
 WHY_MAX, CHANGED_MAX, DIFFERENTLY_MAX = 800, 1500, 1000
+#: Said before Orion saves. On 2026-12-30 all three answers were refused at least once for one of these, and the prompt named no length.
+LIMITS_WORDS = (
+    f"Length: WHY takes at most {WHY_MAX} characters, CHANGED {CHANGED_MAX}, DIFFERENTLY {DIFFERENTLY_MAX}. RESTS ON takes numbers of the records "
+    "above, or: nothing, or: RATHER NOT SAY. Something that is not on the list goes after CHANGED, in your words.")
+
+
+#: Why ``dig look-back write`` turned a save back.
+TurnedBackFor = Literal["too_long", "rests_on", "other"]
+TURNED_BACK_WORDS = {"too_long": "too long", "rests_on": "RESTS ON", "other": "another reason"}
 
 
 class LookBackError(ValueError):
     """A refusal in plain words. Nothing was saved."""
+
+    def __init__(self, words: str, why: TurnedBackFor = "other"):
+        super().__init__(words)
+        self.why = why
 
 
 class _M(BaseModel):
@@ -128,7 +143,7 @@ class MarksBackV1(_M):
 #: 1: the pages up to 2026-12-30, which did not follow a concern to the run that worked on it, or a picture to the chat. 2: they do. Raise it when
 #: what a page can show changes: the report counts the answers by it.
 PAGE_VERSION = 2
-#: The 60, the 80% and the counts by family start with this page version. The 2 answers on version 1 are kept and shown apart; a second asking of one
+#: The 60, the 80% and the counts by family start with this page version. The answers on version 1 (5, from 2026-12-29 and 2026-12-30) are kept and shown apart; a second asking of one
 #: shows its old page again, so that pair compares like with like. Set on 2026-12-30, before
 #: the first answer on version 2 (Orion's first review of PR #6073). A later page version does not move it by itself: that would start the 60 again.
 COUNTED_FROM_PAGE = 2
@@ -221,6 +236,18 @@ class LookBackChoiceV1(_M):
     written_at: str
 
 
+class SaveTryV1(_M):
+    """One time ``dig look-back write`` ran for a number of today: saved (``answer_id``) or turned back (``turned_back_for``). It is dig that
+    turned it back. A no by Orion is ``DayItemV1.refused``."""
+
+    schema_version: Literal["look_back_try.v1"] = "look_back_try.v1"
+    day: str
+    n: int
+    at: str
+    answer_id: Optional[str] = None
+    turned_back_for: Optional[TurnedBackFor] = None
+
+
 # --- files --------------------------------------------------------------------------------------------------------------
 
 def _load(path: Path, model: type[BaseModel]) -> tuple[list[Any], int]:
@@ -249,6 +276,30 @@ def versions(self_dir: str | Path) -> dict[tuple[str, int], list[str]]:
     for a in _load(Path(self_dir) / LEDGER_FILE, LookedBackV1)[0]:
         out.setdefault((a.day, a.n), []).append(a.answer_id)
     return out
+
+
+def note_try(self_dir: str | Path, day: date, n: int, *, answer_id: Optional[str] = None, turned_back_for: Optional[TurnedBackFor] = None) -> bool:
+    """False: it could not be written down. The answer, or the reason it was turned back, matters more than this line."""
+    try:
+        _append(Path(self_dir) / TRIES_FILE, SaveTryV1(day=day.isoformat(), n=n, at=_now(), answer_id=answer_id, turned_back_for=turned_back_for))
+    except OSError:
+        return False
+    return True
+
+
+def turned_back(self_dir: str | Path) -> tuple[dict[str, list[str]], dict[tuple[str, int], list[str]], int]:
+    """(answer id -> why each save before it was turned back, (day, number) -> the same for the whole day, how many lines could not be read).
+    An answer that is not in the first has no line of its own: it is from before this was kept, and the number is not known."""
+    before: dict[str, list[str]] = {}
+    every: dict[tuple[str, int], list[str]] = {}
+    lines, bad = _load(Path(self_dir) / TRIES_FILE, SaveTryV1)
+    for t in lines:
+        mine = every.setdefault((t.day, t.n), [])
+        if t.turned_back_for is not None:
+            mine.append(t.turned_back_for)
+        elif t.answer_id is not None:
+            before.setdefault(t.answer_id, list(mine))
+    return before, every, bad
 
 
 def said_no(item: DayItemV1, newest: Optional[LookedBackV1]) -> bool:
@@ -528,7 +579,7 @@ QUESTIONS = "\n".join([
     "Three questions about it, in your own words:",
     "1. Was it worth doing? One of: YES, PARTLY, NO, CAN'T TELL, RATHER NOT SAY.",
     "2. What changed because of it? Then the numbers of the records above that this rests on, or: nothing I can point to. You may "
-    "also name something that is not on the list. None of these is the expected answer.",
+    "also name, in your words, something that is not on the list. None of these is the expected answer.",
     "3. What would you do differently? \"Nothing\" is a full answer.",
     "You can decline any of them."])
 
@@ -563,9 +614,10 @@ MARKS_WORDS = (
 
 #: Said before Orion looks, not found out after.
 KEPT_WORDS = (
-    "With your answer code keeps how many times you looked something up in this turn, and whether one of those marks came up: yes for this "
+    "With your answer code keeps how many times you looked something up in this turn, whether one of those marks came up: yes for this "
     "act, another act's, no, or cannot tell. If you answered about this act before, it also keeps whether that earlier answer came up "
-    "in this turn: yes, no, or cannot tell. It does not keep what you looked at. You can read all of it back with look-back.")
+    "in this turn: yes, no, or cannot tell. It does not keep what you looked at. For each save that is turned back it keeps the time and the kind of reason (too long, RESTS ON, or another), "
+    "and not your words. You can read all of it back with look-back.")
 
 
 #: The labels of a saved answer, in the order the form shows them -> the name write_answer gives each.
@@ -611,7 +663,7 @@ def answer_prompt(item: DayItemV1) -> str:
         "Now you can look things up if you want to. You do not have to, and your answer does not have to change. What you save now "
         f"is your answer. The act's id is {item.act_id}.", "", MARKS_WORDS, KEPT_WORDS, "", QUESTIONS, "",
         "Save it with this command:",
-        save_command(n), "",
+        save_command(n), "", LIMITS_WORDS,
         "Keep the five labels, each at the start of a line, and EOF alone on the last line. Your words are saved exactly as you "
         "write them: quotes, backticks and $ are safe there. To decline a question, write RATHER NOT SAY as its answer. " + DECLINE_ALL
         + " If the save is refused, fix what it names and save again (at most 2 more tries). If it is refused because your words name a "
@@ -650,7 +702,7 @@ def rests_refs(said: str, sheet: SheetV1) -> Optional[list[str]]:
     """The records behind the numbers. None: declined. []: nothing I can point to. A number that is not shown is refused."""
     text = " ".join(str(said or "").split()).strip(" .")
     if not text:
-        raise LookBackError("RESTS ON: is the numbers of the records it rests on, or: nothing. Nothing saved.")
+        raise LookBackError("RESTS ON: is the numbers of the records it rests on, or: nothing. Nothing saved.", "rests_on")
     if text.upper() == DECLINE:
         return None
     if re.fullmatch(r"(?i)nothing(?: i can point to)?|none", text):
@@ -658,12 +710,12 @@ def rests_refs(said: str, sheet: SheetV1) -> Optional[list[str]]:
     parts = [p.strip(" []") for p in re.split(r"[,\s]+", text) if p.strip(" []")]
     if not all(p.isdigit() for p in parts):
         raise LookBackError(f"RESTS ON: takes numbers from the list, or: nothing. Got {text[:80]!r}. Something that is not on the "
-                            "list goes after CHANGED: in your words. Nothing saved.")
+                            "list goes after CHANGED: in your words. Nothing saved.", "rests_on")
     by_n = {r.n: r.ref for r in sheet.after}
     missing = [p for p in parts if int(p) not in by_n]
     if missing:
         have = f"1 to {len(by_n)}" if by_n else "none: this act has no numbered records, so use: nothing"
-        raise LookBackError(f"no record numbered {', '.join(missing)} was shown (there are {have}). Nothing saved.")
+        raise LookBackError(f"no record numbered {', '.join(missing)} was shown (there are {have}). Nothing saved.", "rests_on")
     return list(dict.fromkeys(by_n[int(p)] for p in parts))
 
 
@@ -674,7 +726,7 @@ def _words(label: str, said: str, most: int, *, may_be_empty: bool = False) -> O
     if not text and not may_be_empty:
         raise LookBackError(f"{label}: is empty. Your words, or {DECLINE}. Nothing saved.")
     if len(text) > most:
-        raise LookBackError(f"{label}: is {len(text)} characters; at most {most}. Nothing saved.")
+        raise LookBackError(f"{label}: is {len(text)} characters; at most {most}. Nothing saved.", "too_long")
     return text
 
 
@@ -721,15 +773,22 @@ def act_name(item: DayItemV1) -> str:
 
 # --- reading back ---------------------------------------------------------------------------------------------------------
 
-def answer_lines(a: LookedBackV1) -> list[str]:
+def answer_lines(a: LookedBackV1, turned_back_for: Optional[Sequence[str]] = None) -> list[str]:
+    """``turned_back_for``: why each save before this answer was turned back; None: not known."""
     rests = "rather not say" if a.rests_on is None else ", ".join(a.rests_on) or "nothing I can point to"
     return [f"{a.day} number {a.n}: {a.act_name}", f"  worth doing: {GRADE_WORDS[a.worth]}" + (f". {a.why}" if a.why else ""),
             f"  what changed: {a.changed if a.changed is not None else 'rather not say'}", f"  rests on: {rests}",
             f"  what you would do differently: {a.differently if a.differently is not None else 'rather not say'}",
             f"  looked up before saving: {'not known' if a.lookups is None else a.lookups}; a mark of code came up: "
-            f"{TOUCHED_WORDS[a.touched_marks]}",
+            f"{TOUCHED_WORDS[a.touched_marks]}; saves turned back first: {turned_back_words(turned_back_for)}",
             *([f"  read what you answered the first time before saving: {KNOWN_WORDS[a.read_earlier or 'cannot_tell']}"] if a.recheck_of else []),
             f"  act {a.act_id}, answer {a.answer_id}"]
+
+
+def turned_back_words(why: Optional[Sequence[str]]) -> str:
+    if why is None:
+        return "not known"
+    return f"{len(why)}" + (" (" + ", ".join(f"{TURNED_BACK_WORDS[k]} {n}" for k, n in Counter(why).items()) + ")" if why else "")
 
 
 def pair_lines(before: LookedBackV1, after: LookedBackV1) -> list[str]:

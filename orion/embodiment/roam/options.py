@@ -28,6 +28,8 @@ from typing import Optional, Sequence
 from orion.schemas.physical_body_roam import ROAM_FREE_SECTORS, BodyRoamOptionV1
 
 SIDES = ("left", "ahead", "right")
+# In the summary of an option whose zeros come from a blurred surface at the nose. The house map finds such rows by it.
+BLURRED_WORDS = "the picture is blurred"
 # Free floor under this is "blocked" for offering turn_around. A setting
 # (BODY_ROAM_BLOCKED_FREE). UNVERIFIED until real /nav readings exist.
 BLOCKED_FREE_DEFAULT = 0.15
@@ -104,7 +106,7 @@ def build_options(*, free: Optional[Sequence[float]], detections: Sequence[Detec
         target = any(names_target(d.label, intent) for d in in_side[side])
         parts = [f"go {side}" if side != "ahead" else "go straight ahead"]
         if close_up:
-            parts.append("no free floor: the picture is blurred, something is at the nose")
+            parts.append(f"no free floor: {BLURRED_WORDS}, something is at the nose")
         else:
             parts.append(f"free floor {_pct(f)}" if f is not None else "free floor not known")
         if things:

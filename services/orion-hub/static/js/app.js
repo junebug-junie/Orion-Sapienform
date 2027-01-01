@@ -3454,7 +3454,7 @@ document.addEventListener("DOMContentLoaded", () => {
     });
     stop.forEach((turn) => stopTurns(turn, { askTwice: true }));
     added.forEach((item) => {
-      const node = appendMessage('You', String(item.message || ''), 'text-white', { attachments: item.attachments || [] });
+      const node = appendMessage('You', String(item.message || ''), 'text-white', { attachments: item.attachments || [], carried: item.carried });
       const turn = startTurn('ws', node, Date.parse(item.sent_at));
       turn.correlationId = item.correlation_id;
     });
@@ -3857,11 +3857,15 @@ document.addEventListener("DOMContentLoaded", () => {
   async function sendExpandedChatMessage() {
     if (!chatInputExpandTextarea) return;
     const value = String(chatInputExpandTextarea.value || '').trim();
-    if (!value) return;
+    if (!value) {
+      if (carriedWords && !carriedWords.ready('')) closeChatInputExpandModal({ focusInput: true });    // the reason stands behind this box
+      return;
+    }
     syncChatInputFromExpandTextarea();
     closeChatInputExpandModal({ applyToInput: false, focusInput: false });
     if (routeComposerToClaude(value)) return;
-    await submitExplicitChatText(value);
+    if (carriedWords && !carriedWords.ready(value)) return;
+    await submitExplicitChatText(value, { carried: carriedWords });
   }
 
   // Shared positioning for the two modals added by the Hub layout pass. The
@@ -8158,6 +8162,7 @@ document.addEventListener("DOMContentLoaded", () => {
   // ── Chat attachments: viewer + per-message thumbnails ──────────────────
   const ATTACHMENT_ENDPOINT = '/api/chat/attachments';
   let chatAttachmentsController = null;
+  let carriedWords = null;    // other people's words beside her message (carried-words.js); null on a page without the button
   let visionCapableRoute = null;   // null = unknown, true/false = live /props answer
 
   function openImageLightbox(ref) {
@@ -8431,6 +8436,8 @@ document.addEventListener("DOMContentLoaded", () => {
     const attachmentStrip = buildMessageAttachmentStrip(meta);
     if (attachmentStrip) div.appendChild(attachmentStrip);
     if (!workflowOnlyTurn) div.appendChild(body);
+    const brought = meta.carried && window.CarriedWords ? window.CarriedWords.buildStrip(meta.carried) : null;
+    if (brought) div.appendChild(brought);
     const orionPicture = sender === 'Orion' && window.OrionPicture
       ? window.OrionPicture.buildFigures(meta, openImageLightbox) : null;
     if (orionPicture) div.appendChild(orionPicture);
@@ -10475,6 +10482,12 @@ document.addEventListener("DOMContentLoaded", () => {
       updateStatus(msg);
       return true;
     }
+    if (carriedWords && carriedWords.pending()) {
+      const msg = "Someone else's words cannot go to Claude. Take them out, or send without @claude to give them to Orion.";
+      carriedWords.say(msg);
+      updateStatus(msg);
+      return true;
+    }
     if (askClaudeInFlight) {
       // Same limit as the button: one Claude turn in flight at a time. The
       // text stays in the box; it is not handed to Orion instead.
@@ -12095,6 +12108,7 @@ document.addEventListener("DOMContentLoaded", () => {
             activeConnectionId = d.connection_id || null;
             hubSendsTurnClosed = d.turn_closed_frames === true;
             hubSurfaces = Array.isArray(d.surfaces) ? d.surfaces : [];
+            if (carriedWords) carriedWords.setSupported(d.carried_words === true);
             // An older Hub never says which turns go on.
             if (d.turns_resumed_frames !== true) loseTurns(turnTracker.reconnecting());
             return;
@@ -12654,7 +12668,9 @@ document.addEventListener("DOMContentLoaded", () => {
       }
     }
 
-    const messageNode = appendMessage('You', value, 'text-white', { attachments: outboundAttachments });
+    // Only the chat box brings other people's words: any other send leaves them where they are.
+    const carried = opts && opts.carried ? opts.carried.take() : null;
+    const messageNode = appendMessage('You', value, 'text-white', { attachments: outboundAttachments, carried });
     if (chatInput) chatInput.value = '';
     updateClaudeAddressCue();
 
@@ -12708,6 +12724,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (outboundAttachments.length) {
       payload.attachments = outboundAttachments;
     }
+    if (carried) payload.carried = carried;
     if (opts && opts.historySource) Object.assign(payload, {chat_history_source: opts.historySource, rest_note_id: opts.noteId});
     if (opts && opts.defaultRecall) {
       Object.assign(payload, {recall_mode: null, recall_profile: null, recall_profile_explicit: false});
@@ -12862,9 +12879,13 @@ document.addEventListener("DOMContentLoaded", () => {
 
   async function sendTextMessage() {
     const text = chatInput.value.trim();
-    if (!text) return;
+    if (!text) {
+      if (carriedWords) carriedWords.ready('');    // says that a line of her own is missing, when she brought words
+      return;
+    }
     if (routeComposerToClaude(text)) return;
-    await submitExplicitChatText(text);
+    if (carriedWords && !carriedWords.ready(text)) return;
+    await submitExplicitChatText(text, { carried: carriedWords });
   }
 
   // Another panel sends Orion a message (rest-mode.js): the same send as the composer, always through unified chat.
@@ -13644,6 +13665,14 @@ document.addEventListener("DOMContentLoaded", () => {
   // paste-an-image must work the moment the page is interactive, not after
   // recall/notifications finish loading.
   initChatAttachments();
+  const carriedButton = document.getElementById('carriedButton');
+  const carriedPanel = document.getElementById('carriedPanel');
+  if (window.CarriedWords && carriedButton && carriedPanel) {
+    carriedWords = window.CarriedWords.createController({
+      button: carriedButton, panel: carriedPanel, ownWords: () => (chatInput ? chatInput.value : ''),
+      orionMode: () => ['orion', 'agent'].includes(String(currentMode || '').toLowerCase()),
+    });
+  }
 
   (async () => {
       // 1. Session

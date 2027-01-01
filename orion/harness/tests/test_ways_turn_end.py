@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
@@ -40,8 +41,9 @@ def wiki(tmp_path, monkeypatch):
 
 async def _run(motor, turn_id: str = "turn-1", **request_fields) -> None:
     request_fields.setdefault("thought_event", make_thought())
+    request_fields.setdefault("utterance_origin", "juniper")
     request = HarnessRunRequestV1(
-        correlation_id=turn_id, user_message="hello", utterance_origin="juniper",
+        correlation_id=turn_id, user_message="hello",
         permissions=ContextExecPermissionV1(), answer_contract=AnswerContract(),
         **request_fields,
     )
@@ -214,6 +216,28 @@ async def test_a_chat_start_offer_is_recorded_when_the_motor_starts(wiki, chat_s
 
 
 @pytest.mark.asyncio
+async def test_a_chat_start_reminder_does_not_hold_every_other_turn(wiki, chat_start_way, monkeypatch):
+    """It reads the marks from the database, which can take up to 15 seconds."""
+    from orion.dig.wiki import load_map_index
+
+    threads: list[threading.Thread] = []
+
+    def load(*args, **kwargs):
+        threads.append(threading.current_thread())
+        return load_map_index(*args, **kwargs)
+
+    monkeypatch.setattr("orion.dig.wiki.load_map_index", load)
+
+    async def motor(**_kwargs):
+        yield {"type": "final", "llm_response": "Hello."}
+
+    await _run(motor, **chat_start_way)
+
+    assert _pr_way_events(wiki) == ["offered", "unanswered"]  # the offer came back from the thread
+    assert threads and threads[0] is not threading.main_thread()
+
+
+@pytest.mark.asyncio
 async def test_a_turn_that_dies_before_the_motor_offered_nothing(wiki, chat_start_way, monkeypatch):
     def broken_prompt(**_kwargs):
         raise RuntimeError("synthetic prompt fault")
@@ -253,6 +277,7 @@ async def test_silence_in_a_finished_review_turn_is_no_answer(wiki):
         ("intention_carry:c1", None, "intention_carry", True),
         ("endogenous_outreach", None, "endogenous_outreach", True),
         ("consult_orion_turn:t1", None, "consult_orion_turn", True),
+        ("orion_pr_fix:orion-pr-fix-pr1-r1", None, "orion_pr_fix", True),
         ("world_pulse_read", None, "world_pulse_read", False),
         ("curiosity_investigation", "orion", "curiosity_investigation", False),
         (None, None, None, False),

@@ -36,6 +36,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
 
+from orion.schemas.carried import reply_note_sql
 from orion.memory.episode.validate import (
     MEMORY_ID_NAMESPACE, EpisodeTurn, ValidationResult, VerifiedEvidence, validate_distillation,
 )
@@ -45,7 +46,7 @@ from orion.schemas.dream_day import (
     DreamDayPlanItemV1, split_ref,
 )
 from orion.schemas.memory_episode import DistilledMemoryV1, DistillEvidenceV1, EpisodeDistillationV1
-from orion.schemas.said import SPEAKER_ORION, words_are_junipers_sql
+from orion.schemas.said import SPEAKER_ORION, room_got_it_sql, words_are_junipers_sql
 
 ZONE = ZoneInfo("America/Denver")
 NO_TRACE_NOTE = "no lasting trace"
@@ -101,6 +102,9 @@ _DENVER_AT = "to_char({col} AT TIME ZONE 'America/Denver', 'YYYY-MM-DD HH24:MI')
 # Who a chat turn's prompt is from. A turn Orion started has no one's words in it.
 _WHO = (f"CASE WHEN {words_are_junipers_sql('c')} THEN 'Juniper' WHEN c.speaker = '{SPEAKER_ORION}' THEN 'No one' "
         "ELSE 'Someone, not known to be Juniper' END || ': '")
+_NOTE = reply_note_sql("c")     # Orion's reply may repeat what other people said
+# Before Orion's words, so that no cut at the end of a stored quote (EVIDENCE_CHARS) takes it away.
+_ROOM_GOT_IT = room_got_it_sql("c")
 RESOLVE_SQL: dict[str, str] = {
     "experience": (
         "SELECT e.event_id AS id, coalesce(e.source_kind, '') || ': ' || coalesce(e.label, '') "
@@ -113,8 +117,8 @@ RESOLVE_SQL: dict[str, str] = {
         "WHEN 'vision_percept' THEN (SELECT 'camera ' || CASE v.stream_id WHEN 'cam0' THEN 'cam0 (the office camera)' "
         "ELSE coalesce(v.stream_id, '?') END || ' saw: ' || coalesce(v.narrative, '') "
         "FROM vision_events v WHERE v.event_id = e.source_ref) "
-        "WHEN 'chat_turn' THEN (SELECT 'the turn: ' || " + _WHO + " || left(coalesce(c.prompt, ''), 1000) || ' / Orion: ' "
-        "|| left(coalesce(c.response, ''), 1000) FROM chat_history_log c WHERE c.id = e.source_ref) END), "
+        "WHEN 'chat_turn' THEN (SELECT 'the turn: ' || " + _WHO + " || left(coalesce(c.prompt, ''), 1000) || ' / Orion' || " + _ROOM_GOT_IT +
+        " || ': ' || " + _NOTE + " || left(coalesce(c.response, ''), 1000) FROM chat_history_log c WHERE c.id = e.source_ref) END), "
         f"{EXPERIENCE_DETAIL_CHARS}) AS detail FROM temporal_self_event e WHERE e.event_id = ANY(%s)"),
     "act": "SELECT act_id AS id, actor || ' ' || verb || ' ' || coalesce(object_ref, '') "
            "|| coalesce(': ' || split_part(outcome_note, ' | wake_data: ', 1), '') AS text, '' AS detail FROM grammar_acts WHERE act_id = ANY(%s)",
@@ -125,13 +129,21 @@ RESOLVE_SQL: dict[str, str] = {
     "dream_hypothesis": "SELECT hypothesis_id AS id, coalesce(claim, '') || ' because ' || coalesce(why, '') AS text, "
                         "'' AS detail FROM dream_hypothesis WHERE hypothesis_id = ANY(%s)",
     "harness_turn_trace": "SELECT correlation_id AS id, 'harness turn ' || coalesce(workflow, 'chat') || ' at ' "
-                          "|| created_at::text AS text, coalesce('reply: ' || "
+                          "|| created_at::text AS text, coalesce("
+                          # A CallSyne turn's final_text is the draft from before the check. What was let out is in the chat row, and
+                          # the check may have taken something out of it. No chat row: held back, or a dry run.
+                          "CASE WHEN workflow = 'callsyne' THEN (SELECT 'reply to a CallSyne room, as the check let it out' || " + _ROOM_GOT_IT + " || ': ' "
+                          f"|| left(c.response, {TURN_DETAIL_CHARS}) FROM chat_history_log c "
+                          "WHERE c.correlation_id = harness_turn_trace.correlation_id LIMIT 1) END, "
+                          "CASE workflow WHEN 'callsyne' THEN 'draft for a CallSyne room, held back and never said to anyone: ' "
+                          "WHEN 'callsyne_dry_run' THEN 'draft from a CallSyne dry run: nobody in the room got it, by plan: ' "
+                          "ELSE 'reply: ' END || "
                           f"left(run_artifact->>'final_text', {TURN_DETAIL_CHARS}), '') "
                           "AS detail FROM harness_turn_trace WHERE correlation_id = ANY(%s)",
     "chat_turn": "SELECT x.id, x.text, x.detail FROM (SELECT unnest(ARRAY[c.id, c.correlation_id]) AS id, "
-                 + _WHO + " || left(coalesce(c.prompt, ''), 300) || ' / Orion: ' || left(coalesce(c.response, ''), 300) "
-                 "AS text, 'full turn: ' || " + _WHO + " || left(coalesce(c.prompt, ''), 1000) || ' / Orion: ' "
-                 "|| left(coalesce(c.response, ''), 1000) AS detail "
+                 + _WHO + " || left(coalesce(c.prompt, ''), 300) || ' / Orion' || " + _ROOM_GOT_IT
+                 + " || ': ' || " + _NOTE + " || left(coalesce(c.response, ''), 300) AS text, 'full turn: ' || " + _WHO + " || left(coalesce(c.prompt, ''), 1000) || ' / Orion' || "
+                 + _ROOM_GOT_IT + " || ': ' || " + _NOTE + " || left(coalesce(c.response, ''), 1000) AS detail "
                  "FROM chat_history_log c WHERE c.id = ANY(%s) OR c.correlation_id = ANY(%s)) x",
     # A stored night only (the row's ``read`` carries the totals since PR dream-day-citable-facts). The run itself
     # resolves its own night from its checkpoint (``totals_resolved``): its row does not exist yet.

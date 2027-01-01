@@ -78,6 +78,7 @@ test('dots, lines, trouble and the glow are drawn, and a tap tells the ways out'
   assert.deepEqual(p.all('.m-glow').map((g) => g.dataset.sure), ['1', '1']);
   assert.equal(p.all('.m-ring').length, 0);
   assert.match(p.q('map-notes').textContent, /Not to scale/);
+  assert.match(p.q('map-notes').textContent, /The count Orion is told has it, so that one can be higher/);
   p.all('.m-place')[0].dispatchEvent(new p.dom.window.Event('click'));
   const told = p.q('map-about').textContent;
   assert.match(told, /^Place 1: a corner\. Seen 9 times, last 60 s ago/);

@@ -204,7 +204,7 @@ run_dream_day_eval inside the Hub and durable-runs images stay unnamed until tho
 ## Risks / concerns
 
 - Severity: low
-- Concern: unnamed `http:openai` traffic is not only AI Town, but both heat maps label it "AI Town". In 7 days to 2027-01-01 05:00Z, outside operator routes, 2,932 of 4,677 rows were on `quick_background`, the only route the town should use. The other 1,745 (37%) were not the town's route. Some of the 2,932 may not be the town either. Changing the label, or naming those callers, is a later slice. Operator-route rows keep the door label until leased callers run from this branch. Issue #4260 stays open until live rows show the new names, and AI Town stays on issue #4616.
+- Concern: unnamed `http:openai` traffic is not only AI Town, but both heat maps label it "AI Town". In 7 days to 2027-01-01 05:00Z, outside operator routes, 2,932 of 4,677 rows were on `quick_background`, the only route the town should use. The other 1,745 (37%) were not the town's route. Some of the 2,932 may not be the town either. Changing the label, or naming those callers, is a later slice. Operator-route rows keep the door label until leased callers run from this branch. Issue #4260 stays open until live rows show the new names, and AI Town's own header is issue #4616, which was closed as parked, not fixed.
 - Mitigation: do not treat this merge as live proof.
 
 - Severity: low

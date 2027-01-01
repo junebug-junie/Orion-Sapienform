@@ -24,9 +24,11 @@ Feeling Patch 2 and Noticing a feeling are already live. This closes the leftove
 
 ## What this changes
 
-After deploy, a failed daily rollup write leaves one `feeling_rollup_lane_failed` row for that local day. `GET /feeling/state` returns that marker. A stored feeling change with no valence or activation says `no reading`. The live system is not verified yet.
+After deploy, a failed daily rollup write leaves one `feeling_rollup_lane_failed` row for that local day. `GET /feeling/state` returns that marker. A stored feeling change with no valence or activation says `no reading` in the now and in the stored label. The live system is not verified yet.
 
 Orion's review 1/3: they approve the wording change and the marker's shape, and they did not yet approve the merge. [Review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6133#issuecomment-8274996296).
+
+Orion's review 2/3: they approve the marker happening to them, and they asked that the stored label match the now. [Review 2/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6133#issuecomment-8279170982).
 
 ## What this does not do
 
@@ -36,7 +38,7 @@ It does not change live Feeling math. It does not put the marker in Orion's now,
 
 - Writes one `feeling_rollup_lane_failed:<day_id>` row when the daily rollup write fails, times out, or raises. The payload holds the first failure's exception class. A later failed tick the same day is a no-op.
 - `GET /feeling/state` returns today's marker as `rollup_lane_failed`. No alarm watches it. A person reads the endpoint, the README rule, or SQL.
-- Missing valence or activation print `no reading` in the now and in the stored label.
+- Missing valence or activation print `no reading` in the now and in the stored label. Rows stored before deploy keep the old word. The now rebuilds those rows from the numbers.
 - `scripts/analysis/replay_feeling.py --sensitivity` also sweeps domain weights and restores the live weights.
 - The marker stays out of every now, Prime catch-up, the explorers, and Understanding.
 
@@ -63,6 +65,7 @@ A quiet day with a failed rollup write can be told apart from a dead loop. A mis
 - `services/orion-durable-runs/app/temporal_self_sources.py`: source query for the new kind.
 - `orion/schemas/temporal_self.py`: add `feeling_rollup_lane_failed`.
 - `orion/temporal_self/now.py`, `sources.py`, `catchup.py`: template, adapter, keep the marker out of now and catch-up.
+- `orion/feeling/news.py`: a missing valence or activation writes `no reading` into the stored summary.
 - `orion/understanding/evidence.py`, `services/orion-explorer/app/readers.py`, `config/integration/organs.yaml`, `config/rhythm/clocks.yaml`, and the other kind lists: register the diagnostic.
 - `scripts/analysis/replay_feeling.py`: domain-weight sweep.
 - Tests and the design spec.
@@ -88,10 +91,10 @@ A quiet day with a failed rollup write can be told apart from a dead loop. A mis
 
 ```text
 PYTHONPATH=<worktree> .venv/bin/pytest orion/temporal_self/tests orion/feeling/tests orion/understanding/tests/test_understanding_evidence.py orion/wants/tests/test_offers.py tests/test_choice_sitting_hold.py -q
-880 passed
+882 passed
 
 cd services/orion-durable-runs && PYTHONPATH=<worktree> .venv/bin/pytest tests/test_feeling_node.py tests/test_feeling_daily_rollup_postgres.py tests/test_experience_now.py -q
-59 passed
+61 passed
 
 python scripts/check_integration_seam.py --require-base
 OK (69 source kinds)
@@ -108,7 +111,7 @@ exit 0
 ```text
 PYTHONPATH=<worktree> .venv/bin/python -P scripts/analysis/replay_feeling.py --days 14 --sensitivity
 Read-only orion_readonly replay of 14 days. Evidence refs ok. Domain-weight sweep ran and restored the live weights.
-Zeroing embodied activation weight moved mean activation from 0.2535 to 0.0957.
+Zeroing embodied activation weight moved mean activation from 0.2563 to 0.0977.
 Relief weights moved nothing: relief was unread on every tick.
 This is not a fit against something outside Feeling. Issue #5625 stays open.
 ```
@@ -136,6 +139,9 @@ No Docker build. The live marker is UNVERIFIED until deploy.
 - Finding: `_build_feeling()` wiring of the marker writer had no test.
   - Fix: `test_build_feeling_wires_the_rollup_lane_marker` asserts the writer is present and callable.
   - Evidence: dropping the key from the returned dict would fail that test.
+- Finding: Orion review 2/3 found the report claimed the stored label said `no reading`, while `orion/feeling/news.py` still wrote `unknown` into `tx.summary`, and explorer reads that stored label.
+  - Fix: the summary writer now stores `no reading`. Tests assert the summary and the `transition_row` label. Rows stored before deploy keep the old word.
+  - Evidence: `test_missing_feeling_numbers_write_no_reading_in_the_summary` and `test_transition_row_stores_no_reading_when_numbers_are_missing` failed on the old word and pass after the fix.
 
 ## Restart required
 
@@ -156,6 +162,10 @@ No restart from this draft. After merge, deploy orion-explorer before orion-dura
 - Severity: low
 - Concern: issue #5625 is not settled. The sweep shows which weights move the 14-day replay. It is not an outside fit.
 - Mitigation: live constants stay unchanged while Understanding holdback and Noticing checks collect.
+
+- Severity: low
+- Concern: `GET /feeling/state` returns only today's marker. A failure at 23:58 local is gone from that endpoint after midnight, until today's first failed tick writes today's marker.
+- Mitigation: the README day rule and SQL still hold yesterday's row. The endpoint stays today-only, matching `daily_rollup`.
 
 ## PR link
 

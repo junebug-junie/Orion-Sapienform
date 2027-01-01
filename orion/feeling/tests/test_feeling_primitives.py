@@ -1159,3 +1159,20 @@ def test_feeling_transition_stamps_domain_statuses_and_never_emits_banned_region
     assert tx.domain_statuses["capability"] == "no_recent_event"
     assert not banned_re.search(tx.summary)
     assert all(not banned_re.search(c) for c in tx.causes)
+
+
+def test_missing_feeling_numbers_write_no_reading_in_the_summary():
+    """A stored feeling change with no valence or activation must not say unknown.
+
+    feeling_news itself skips a missing reading, so this calls the summary writer
+    that transition_row stores as the row label.
+    """
+    from orion.feeling.news import _causes_and_summary
+
+    unknown_f = reduce_feeling_frame(T0, need_history=[], arousal=None)
+    assert unknown_f.readout.valence is None and unknown_f.readout.activation is None
+    _causes, summary = _causes_and_summary(unknown_f, "onset")
+    assert "valence=no reading" in summary
+    assert "activation=no reading" in summary
+    assert "valence=unknown" not in summary
+    assert "activation=unknown" not in summary

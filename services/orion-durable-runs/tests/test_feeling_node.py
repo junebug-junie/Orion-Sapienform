@@ -1533,6 +1533,32 @@ def test_feeling_state_serves_todays_daily_rollup_and_fails_open(monkeypatch):
     assert body["daily_rollup"] is None and body["frame"] is not None
 
 
+def test_transition_row_stores_no_reading_when_numbers_are_missing():
+    """Explorer reads temporal_self_event.label raw. The stored word must match the now."""
+    from orion.feeling.news import _causes_and_summary
+    from orion.feeling.reducer import reduce_feeling_frame
+
+    frame = reduce_feeling_frame(T0, need_history=[], arousal=None)
+    _causes, summary = _causes_and_summary(frame, "onset")
+    tx = FeelingTransitionV1(
+        transition_id="feeling_tx:onset:2026-12-21T18:00:00+00:00",
+        kind="onset",
+        at=T0,
+        valence=None,
+        activation=None,
+        mixed=False,
+        events_today=1,
+        causes=["need_rising:horizon"],
+        evidence_refs=["physiology_state:phys:2"],
+        summary=summary,
+    )
+    row = feeling_store.transition_row(tx, DENVER)
+    assert "valence=no reading" in row["label"]
+    assert "activation=no reading" in row["label"]
+    assert "valence=unknown" not in row["label"]
+    assert "activation=unknown" not in row["label"]
+
+
 def test_feeling_state_reports_todays_rollup_lane_marker(monkeypatch):
     """Issue #5646: GET /feeling/state is a reader of the quiet-day marker."""
     monkeypatch.setenv("POSTGRES_URI", "postgresql://test:test@localhost:5432/test")

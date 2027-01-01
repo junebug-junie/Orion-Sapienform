@@ -10,6 +10,7 @@ transport and read the header off the request; memory_supersede_pass does the sa
 """
 from __future__ import annotations
 
+import ast
 import importlib.util
 import sys
 from pathlib import Path
@@ -68,9 +69,27 @@ HELPER_GATEWAY_CALLERS = (
 )
 
 
+def _text_sends_caller_header(text: str, *, shell: bool = False) -> bool:
+    """True when the source builds a headers mapping with the caller name as a key.
+
+    A comment, a docstring, an import or the bare constant is not enough (Orion, PR #6129)."""
+    if shell:
+        return any("X-Orion-Caller:" in line for line in text.splitlines() if not line.lstrip().startswith("#"))
+
+    def is_header(node: ast.AST | None) -> bool:
+        return (isinstance(node, ast.Constant) and node.value == "X-Orion-Caller") or (
+            isinstance(node, ast.Name) and node.id == "CALLER_HEADER")
+
+    for node in ast.walk(ast.parse(text)):
+        if isinstance(node, ast.Dict) and any(is_header(key) for key in node.keys):
+            return True
+        if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store) and is_header(node.slice):
+            return True
+    return False
+
+
 def _has_caller_header(rel: str) -> bool:
-    text = (REPO / rel).read_text(encoding="utf-8")
-    return "X-Orion-Caller" in text or "CALLER_HEADER" in text
+    return _text_sends_caller_header((REPO / rel).read_text(encoding="utf-8"), shell=rel.endswith(".sh"))
 
 
 def _direct_gateway_files() -> list[str]:
@@ -92,9 +111,31 @@ def _direct_gateway_files() -> list[str]:
     return out
 
 
+def test_naming_the_header_without_sending_it_does_not_count():
+    assert not _text_sends_caller_header("from orion.evals.leased_llm import CALLER_HEADER\n")
+    assert not _text_sends_caller_header('CALLER_HEADER = "X-Orion-Caller"\n')
+    assert not _text_sends_caller_header('"""Sends X-Orion-Caller."""\n# X-Orion-Caller: x\nh = {"a": 1}\n')
+    assert not _text_sends_caller_header("# -H 'X-Orion-Caller: x'\ncurl y\n", shell=True)
+    assert _text_sends_caller_header('post(u, headers={"X-Orion-Caller": "x"})\n')
+    assert _text_sends_caller_header("h = {CALLER_HEADER: name}\n") and _text_sends_caller_header("h[CALLER_HEADER] = name\n")
+    assert _text_sends_caller_header("curl -H 'X-Orion-Caller: x' y\n", shell=True)
+
+
 def test_direct_http_gateway_callers_send_x_orion_caller():
     missing = [rel for rel in _direct_gateway_files() if not _has_caller_header(rel)]
     assert missing == [], f"these gateway callers omit X-Orion-Caller: {missing}"
+
+
+def test_import_only_caller_header_mention_does_not_count():
+    """A file that imports CALLER_HEADER and never puts it on a request must fail."""
+    assert not _text_sends_caller_header(
+        "from orion.evals.leased_llm import CALLER_HEADER\n"
+        "# X-Orion-Caller is documented here\n"
+    )
+    assert _text_sends_caller_header('headers = {"X-Orion-Caller": "core-page-dry-run"}')
+    assert _text_sends_caller_header("headers[CALLER_HEADER] = CALLER_NAME")
+    assert _text_sends_caller_header("return {CALLER_HEADER: caller_name_from_holder(holder)}")
+    assert _has_caller_header("orion/evals/model_replay/pool_hold.py")
 
 
 def test_leased_lane_gateway_inventory_is_the_scan():

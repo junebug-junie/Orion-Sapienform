@@ -194,7 +194,7 @@ POWER_ATTRIBUTION_DESCRIPTION = (
     "earlier; node=<name> picks one): the steps in hourly wall watts (when, before/after W), "
     "each split into GPU, CPU and rest watts; a least-squares fit of hourly wall watts on "
     "GPU-pool workload busy-hours (harness = http:anthropic and http:anthropic/fcc, "
-    "ai-town = http:openai and http:openai/ai-town, cortex-exec, "
+    "ai-town-or-unnamed = http:openai (the town and every unnamed caller) and http:openai/ai-town, cortex-exec, "
     "vision-council, ...) plus a CPU-load regime, with R2 and each term's watts per busy-hour "
     "and standard error; each step's watts attributed to the workloads that changed with it "
     "(unexplained = what the fit cannot place); CPU-load shifts, which GPU leases cannot see "

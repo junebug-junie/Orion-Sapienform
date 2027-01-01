@@ -681,6 +681,8 @@ ORDER BY 1, 2
 #: (``durable-runs:curiosity.investigate``); a run id with no workflow row is folded by shape
 #: (durable-runs:reading-<uuid> -> durable-runs:reading; a bare id -> durable-runs:run), so one kind
 #: of run is one row. Lease time is time HELD (a run's calls attach to its hold), not time computing.
+#: A call an operator eval made inside its own hold is left out: since PR #6129 both rows say
+#: ``operator:<eval>``, and the hold's time already covers the call.
 HOSTS_HOLDERS_SQL = """
 WITH l AS (
   SELECT c AS card,
@@ -695,6 +697,7 @@ WITH l AS (
   WHERE e.generated_at >= %(since)s AND e.generated_at < %(until)s
     AND e.event = ANY(%(events)s) AND e.held_ms > 0
     AND NOT (e.event = 'released' AND (e.reason LIKE 'expire:%%' OR e.reason LIKE 'abort:%%'))
+    AND (e.holder NOT LIKE 'operator:%%' OR """ + not_a_hold_child_sql("e") + """)
 ), g AS (
   SELECT card, holder, SUM(held_ms) / 1000.0 AS lease_s FROM l GROUP BY 1, 2
 ), r AS (
@@ -1358,12 +1361,13 @@ def fold_holder(holder: Optional[str], workflow: Optional[str] = None) -> str:
 #: HOLDER_LABELS; orion-llm-gateway pool_placement.py names them). Exact keys only.
 #: Keep the bare door label for unnamed calls. FCC chat sends X-Orion-Caller: fcc. Its words carry the
 #: name, so its row reads apart from the unnamed row and a borrowed ``fcc`` can be seen.
-#: AI Town does not send its name yet (issue #4616); its words are ready for that day.
+#: AI Town does not send its name yet (issue #4616); its words are ready for that day. Until then the bare
+#: OpenAI door is the town plus every other unnamed caller, and its words say so (Orion, PR #6129).
 #: Any other named caller misses this map on purpose and prints as its raw holder, one row per spelling.
 HOLDER_WORDS = {
     "http:anthropic": "harness turns",
     "http:anthropic/fcc": "harness turns (fcc)",
-    "http:openai": "AI Town",
+    "http:openai": "AI Town or another unnamed caller",
     "http:openai/ai-town": "AI Town (ai-town)",
 }
 

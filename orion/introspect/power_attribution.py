@@ -14,7 +14,8 @@ Run inside a READ ONLY transaction by orion-hub's responder; nothing here writes
   up to 7 days after the window are read, so a lease that outlives the window still counts
   inside it), plus leases still open at the window's end (``granted`` with no end row, granted
   in the last 6 h, counted up to the end); ``durable_run_workflow`` names a
-  ``durable-runs:<run_id>`` holder's workflow.
+  ``durable-runs:<run_id>`` holder's workflow. A call an operator eval made inside its own hold is
+  left out: since PR #6129 both rows say ``operator:<eval>``, and the hold's time already covers it.
 
 Hour buckets are UTC hours: the reader sets ``timezone = 'UTC'`` for its own transaction.
 """
@@ -55,20 +56,23 @@ where c.observed_at >= $1 and c.observed_at < $2 and jsonb_typeof(c.measurements
 group by 1, 2
 """
 
+# One eval, counted once: the last condition leaves out a call an ``operator:`` eval made inside its own hold, whose
+# row already covers it (PR #6129). Same test as orion.gpu_pool.priority_ceiling.not_a_hold_child_sql, said shorter.
+# ``ends`` and ``opens`` list t0 before t1: ``union all`` matches columns by position, not by name.
+# ``opens``: still held at the window's end (no end row at all). Counted up to the end, but only when granted in
+# the last 6 hours, since the pool sometimes never records an end and an unbounded ghost would read as a days-long
+# hold. These notes stay out of the SQL because its text is sent to Orion inside a fixed size budget.
 POOL_BUSY_SQL = """
 with ends as (
-  select e.holder, w.workflow, e.priority,
-         e.generated_at as t1,
-         e.generated_at - make_interval(secs => e.held_ms / 1000.0) as t0
+  select e.lease_id, e.holder, w.workflow, e.priority,
+         e.generated_at - make_interval(secs => e.held_ms / 1000.0) as t0,
+         e.generated_at as t1
   from gpu_pool_events e
   left join durable_run_workflow w on e.holder = 'durable-runs:' || w.run_id
   where e.event in ('released', 'aborted', 'expired') and e.held_ms > 0
     and e.generated_at >= $1::timestamptz and e.generated_at < $2::timestamptz + interval '7 days'
 ), opens as (
-  -- Still held at the window's end (no end row at all): counted up to the end, but only when
-  -- granted in the last OPEN_LEASE_MAX_H hours, since the pool sometimes never records an end
-  -- and an unbounded ghost would read as a days-long hold.
-  select g.holder, w.workflow, g.priority, g.generated_at as t0,
+  select g.lease_id, g.holder, w.workflow, g.priority, g.generated_at as t0,
          least($2::timestamptz, g.generated_at + interval '6 hours') as t1
   from gpu_pool_events g
   left join durable_run_workflow w on g.holder = 'durable-runs:' || w.run_id
@@ -78,13 +82,13 @@ with ends as (
       select 1 from gpu_pool_events x
       where x.lease_id = g.lease_id and x.generated_at > g.generated_at
         and x.event in ('released', 'aborted', 'expired', 'cancelled'))
-), spans as (
-  select * from ends union all select * from opens
 )
 select h as hour, holder, workflow, priority,
        sum(extract(epoch from least(t1, h + interval '1 hour') - greatest(t0, h))) / 3600.0 as busy_h
-from spans, generate_series(date_trunc('hour', t0), date_trunc('hour', t1), interval '1 hour') h
+from (table ends union all table opens) s, generate_series(date_trunc('hour', t0), date_trunc('hour', t1), interval '1 hour') h
 where h >= date_trunc('hour', $1::timestamptz) and h < $2::timestamptz
+  and not exists (select 1 from gpu_pool_events a where a.lease_id = s.lease_id and s.holder like 'operator:%'
+                  and a.detail->>'hold_lease_id' is not null)
 group by 1, 2, 3, 4
 """
 
@@ -201,8 +205,7 @@ def queries_item(start: datetime, end: datetime) -> IntrospectItemV1:
             f"end ({_iso(start)} .. {_iso(end)}), energy_hourly's $3 = {MIN_COVERED_SEC:.0f} s. "
             "Caveats: correlational fit, UNVERIFIED until an intervention (stop the suspect, watch "
             "the watts); an always-on marker is confounded with anything starting the same hour; "
-            "durable-run holds are reservations, not load; a CPU-load shift points at host "
-            "processes and container restart counts, which GPU leases cannot see."
+            "durable-run holds are reservations, not load."
         ),
         extra={"queries": {k: _one_line(v) for k, v in QUERIES.items()},
                "window_start": _iso(start), "window_end": _iso(end)},

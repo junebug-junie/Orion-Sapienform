@@ -8,6 +8,12 @@ The predicate runs on Postgres in test_physiology_report.py::test_report_sql_on_
 a hold call's held time stays out of "heavy"); here: every reader carries it."""
 from __future__ import annotations
 
+import os
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+
+import pytest
+
 from orion.gpu_pool.priority_ceiling import is_hold_child, not_a_hold_child_sql, not_a_shadow_run_sql
 
 
@@ -39,3 +45,47 @@ def test_physiology_rhythm_heavy_hours_leave_out_a_holds_own_calls():
 
     assert "priority = 'background' AND " + not_a_hold_child_sql() + " AS heavy" in RHYTHM_SQL
 
+
+@pytest.mark.skipif(not os.getenv("ORION_ADMISSION_TEST_DSN"), reason="isolated ORION_ADMISSION_TEST_DSN required")
+def test_an_eval_that_names_its_calls_is_counted_once_on_postgres():
+    """PR #6129: a held eval's calls now carry the hold's own ``operator:<eval>`` name. The hold's 60 s already
+    cover the 50 s its call ran, so both energy readers must say 60 s for the eval, not 110 s. A one-off call
+    with no hold, and a call that still comes in unnamed, keep their time."""
+    import psycopg
+
+    from app.physiology_report import HOSTS_HOLDERS_SQL
+    from orion.introspect.power_attribution import POOL_BUSY_SQL
+
+    schema = f"t_{uuid4().hex[:10]}"
+    hour = datetime(2026, 12, 31, 3, tzinfo=timezone.utc)
+    with psycopg.connect(os.environ["ORION_ADMISSION_TEST_DSN"], autocommit=True) as conn:
+        conn.execute(f'CREATE SCHEMA "{schema}"')
+        try:
+            conn.execute(f'SET search_path TO "{schema}"')
+            conn.execute("SET timezone = 'UTC'")
+            conn.execute("CREATE TABLE durable_run_workflow (run_id text, workflow text)")
+            conn.execute("CREATE TABLE gpu_pool_events (generated_at timestamptz, event text, lease_id text, holder text, "
+                         "priority text, cards json, held_ms double precision, reason text, detail json)")
+            for lease, holder, hold, held_s in (("h1", "operator:x-eval", None, 60), ("c1", "operator:x-eval", "h1", 50),
+                                                ("c2", "http:openai", "h1", 5), ("o1", "operator:one-off", None, 7)):
+                detail = '{"hold_lease_id": "%s"}' % hold if hold else "{}"
+                conn.execute("INSERT INTO gpu_pool_events VALUES (%s, 'admitted', %s, %s, 'background', NULL, NULL, NULL, %s)",
+                             (hour + timedelta(minutes=5), lease, holder, detail))
+                conn.execute("INSERT INTO gpu_pool_events VALUES (%s, 'released', %s, %s, 'background', '[\"gpu1\"]', %s, 'ok', NULL)",
+                             (hour + timedelta(minutes=10), lease, holder, held_s * 1000.0))
+            # Still running at the window's end: granted 30 min before it, no end row.
+            for lease, hold in (("h2", None), ("c3", "h2")):
+                conn.execute("INSERT INTO gpu_pool_events VALUES (%s, 'admitted', %s, 'operator:open-eval', 'background', NULL, NULL, NULL, %s)",
+                             (hour + timedelta(minutes=30), lease, '{"hold_lease_id": "h2"}' if hold else "{}"))
+                conn.execute("INSERT INTO gpu_pool_events VALUES (%s, 'granted', %s, 'operator:open-eval', 'background', NULL, NULL, NULL, NULL)",
+                             (hour + timedelta(minutes=30), lease))
+            want = {"operator:x-eval": 60.0, "http:openai": 5.0, "operator:one-off": 7.0}
+            rows = conn.execute(HOSTS_HOLDERS_SQL, {"since": hour, "until": hour + timedelta(hours=1), "top": 9,
+                                                    "events": ["released", "aborted", "expired"]}).fetchall()
+            assert {r[1]: pytest.approx(r[2]) for r in rows} == want
+            with psycopg.RawCursor(conn) as cur:
+                cur.execute(POOL_BUSY_SQL, (hour, hour + timedelta(hours=1)))
+                busy = {r[1]: float(r[4]) * 3600 for r in cur.fetchall()}
+            assert busy == {k: pytest.approx(v) for k, v in {**want, "operator:open-eval": 1800.0}.items()}
+        finally:
+            conn.execute(f'DROP SCHEMA "{schema}" CASCADE')

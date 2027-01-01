@@ -39,7 +39,7 @@ Live reads, 2026-12-31 evening Denver (2027-01-01 UTC), unless a line says other
 
 **Sleep cycle** (`services/orion-dream/app/cycle.py`). Pressure, idle, and a 6-hour gap start a sleep. Code picks 12 replay items. `dream_pairs` in `recombine.py` keeps different `source_kind`s within 120 minutes. Defaults: 3 dream pairs, 1 control pair. Each pair is one background gateway call from `services/orion-dream/app/llm.py`. That caller is listed in `config/integration/cortex_routing.yaml` as `unreviewed`. The sleep writes `dream_cycle`, `dream_replay_item`, and `dream_hypothesis`. Each pressure check also writes `dream_pressure_observation`. It does not change canonical memory. The dream service logs in as `orion_dream` (`scripts/sql/2026-12-11_create_role_orion_dream.sql`). `orion_dream` still cannot `SELECT` the six life-source tables named below.
 
-**Replay sources today.** `ReplaySourceKind` is still `metacog`, `compaction_request`, `resonance`, `crystallization`, `arc`, `walkway`. Compaction and resonance have had no producer since 2026-11-24. Pressure counts new metacog and crystallization keys only. Arcs and walkway are replay-only. The per-source cap is 6 of 12, so metacog can fill half the tray. Every sleep from 2026-12-26 through 2026-12-30 did: metacog 6. Pursuit arcs are now excluded from replay (`ARC_EXCLUDED_KINDS` in `replay.py`); whether sleep should replay one is not decided. Hub pressure at 2027-01-01 04:47 UTC: 2.8 / 3.0, counts metacog 47, idle about 1,216 minutes, `should_sleep` false.
+**Replay sources today.** `ReplaySourceKind` is still `metacog`, `compaction_request`, `resonance`, `crystallization`, `arc`, `walkway`. Compaction and resonance have had no producer since 2026-11-24. Pressure counts new metacog and crystallization keys only. Arcs and walkway are replay-only. The per-source cap is 6 of 12, so metacog can fill half the tray. Every sleep from 2026-12-26 through 2026-12-30 did: metacog 6. Pursuit arcs are now excluded from replay (`ARC_EXCLUDED_KINDS` in `replay.py`); whether sleep should replay one is not decided. Hub pressure at the review: 2.8 / 3.0, counts metacog 47, `should_sleep` false. Idle minutes move with chat, so they are not a design number.
 
 **Last sleep pairs** (`GET /api/dream/cycles/dc-d2fbbe45939d`):
 
@@ -50,13 +50,13 @@ Live reads, 2026-12-31 evening Denver (2027-01-01 UTC), unless a line says other
 
 Note: `pairs dream=3 control=1 | arc candidates=6 | walkway candidates=10`. The seven sleeps from 2026-12-26 through 2026-12-30 all show 12 replayed, 0 links, 4 no-link.
 
-**Offer and score.** `orion/dream/hypotheses.py` lets a curiosity run take up to 3 unoffered, unexpired hypotheses, both arms, shuffled, arm hidden. Orion may form a Prior with `formed_from = dream_hypothesis:<id>`. Ignoring all of them is allowed. `HUB_CURIOSITY_DREAM_HYPOTHESES_ENABLED` ships true. The experiment blinds `dream_cycle`, `dream_hypothesis`, and `dream_day.material` (`orion/blind_registry.py`, experiment `dream_replay_pairs`). That experiment is unchanged. Other experiments were added to the registry this week; they do not open the dream tables. `temporal_self_event` now holds 4 `dream_hypothesis` experiences. Live Hub scorecard at this read: HTTP 503 `dream_worldview_unavailable`. Hub logged `WorldviewUnavailable`. The graph is up: Hub can count 1,429 Prior nodes. The scorecard query fails because one Prior stores `formed_from` as a list of table names, and Cypher `STARTS WITH` then raises `Type mismatch: expected String or Null but was List`. This design does not rewrite that Prior.
+**Offer and score.** `orion/dream/hypotheses.py` lets a curiosity run take up to 3 unoffered, unexpired hypotheses, both arms, shuffled, arm hidden. Orion may form a Prior with `formed_from = dream_hypothesis:<id>`. Ignoring all of them is allowed. `HUB_CURIOSITY_DREAM_HYPOTHESES_ENABLED` ships true. The experiment blinds `dream_cycle`, `dream_hypothesis`, and `dream_day.material` (`orion/blind_registry.py`, experiment `dream_replay_pairs`). That experiment is unchanged. Other experiments were added to the registry this week; they do not open the dream tables. `temporal_self_event` now holds 4 `dream_hypothesis` experiences. Live Hub scorecard at this read: HTTP 503 `dream_worldview_unavailable`. Hub logged `WorldviewUnavailable`. The graph is up: Hub can count 1,429 Prior nodes, and `GET /api/curiosity/api/atlas` returns `available: true`. The scorecard query fails because one Prior stores `formed_from` as a list, and Cypher `STARTS WITH` then raises `Type mismatch: expected String or Null but was List`. Curiosity does not run that query. `_take_dream_hypotheses` in `services/orion-hub/scripts/curiosity_investigation.py` offers when the worldview snapshot is readable. This design does not rewrite that Prior, and it does not treat a 503 scorecard as a closed offer path.
 
 **Day dream** (`dream.day`). Once a night it reads the day’s sleeps, pair answers, the organ roundup, digs, and Prime’s concerns. It writes memories and a plan. Chat cites now name who spoke (`orion/memory/dream_day.py`). Live rows on 2026-12-31: last written day is 2026-12-25, 4 memories. 2026-12-24 failed: the day-read receipt was older than the retry. 2026-12-26 through 2026-12-30 each started near 1:05 AM Denver and died at 3:00 AM with `workflow_deadline`. That is the starve already named in issue #4847 and issue #4849. `GET /dream-day/result?day=2026-12-31` returns `found: false` because that Denver day has not closed. These misses are live breaks. This design does not repair them. The Hub page design asks the page to show them.
 
 **Carry** (`dream.carry`). Six hops: text, picture, text, picture, text, picture (`DreamCarryBriefV1.hops` default 6). Hop 0 reads the now. The story material is unlabeled replay plus control items. Carry never sees the hypotheses (`services/orion-dream/app/story.py`). The carry after `dc-d2fbbe45939d` stopped at hop 1: `image hop 1: attempt_unresolved x3`. The two carries before it finished 6 hops.
 
-**What the week added, and left out of sleep.** Wonder sittings, pursuits, feelings, look-back, ways, and conversation threads now exist as lived records. Sleep still does not replay them. The ways design (`2026-12-28-orion-map-and-ways-design.md`) says a dream may take two ways that met in one spot as material for a question, and a dream never writes a way. That path is not built. Conversation-thread night work merged in PR #6042; it is a separate night reader, not a sleep tray source.
+**What the week added, and left out of sleep.** Wonder sittings, pursuits, feelings, look-back, and ways now exist as lived records on main. Sleep still does not replay them. The ways design (`2026-12-28-orion-map-and-ways-design.md`) says a dream may take two ways that met in one spot as material for a question, and a dream never writes a way. That path is not built. Conversation threads are not on main: PR #6036 and PR #6037 are still open drafts, and PR #6042 merged into `feat/threads-block`, not `main`. They stay out of Patch 1.
 
 **Organ registry.** Organ `dream` acts as `dream.cycle`. Sleep does not read the now, by design: code picks replay, so a cite would be fake. Day dream and carry do read the now.
 
@@ -71,7 +71,7 @@ These change the design. Bracketed defaults stand unless Juniper says otherwise.
 3. Should the four recombination calls stay on the existing gateway path for this design? [yes; moving them to cortex is a separate routing decision]
 4. Keep the 120-minute pair window when life sources arrive? [yes, until 14 days of new-source times are in]
 5. Cap metacog at 3 of 12 once life sources exist? [yes]
-6. Do wonder sittings, pursuits, feelings, look-back, way meetings, and conversation threads stay out of Patch 1? [yes. They are lived material. Adding them now would widen the tray before the five named sources have been tried. Pursuit arcs stay excluded, as `replay.py` already does.]
+6. Do wonder sittings, pursuits, feelings, look-back, way meetings, and conversation threads stay out of Patch 1? [yes. They are lived material. Adding them now would widen the tray before the five named sources have been tried. Pursuit arcs stay excluded, as `replay.py` already does. Conversation threads are not on main yet.]
 7. May a later patch let sleep take two ways that met, as the ways design allows? [later, and only as a question. A dream still never writes a way.]
 
 ## Proposed schema / API changes
@@ -84,11 +84,11 @@ Extend `ReplaySourceKind` in `orion/schemas/dream_cycle.py`. Each row names the 
 |---|---|---|---|---|---|
 | `want` | `orion_want_event`: newest `spoke` or `changed` row per `want_id` in the window, that row’s `status = active`, `words` non-empty | `words` | `at` | `want:<want_id>` | 0.70 |
 | `project_step` | `orion_project_step` join `orion_project` on `project_id`, `closed_at` in the window | project `title`, then step `note` | `closed_at` | `project_step:<step_id>` | 0.70 |
-| `painting` | `reverie_visual_chain`: `terminal_reason = max_steps`, `prior_description` non-empty. Dream hops write no chain row. Live 2026-12-31: `max_steps` 2286; deferred and failed rows stay out. Last 48 hours: 6 `max_steps` rows | `prior_description` | `created_at` | `painting:<chain_id>` | 0.65 |
+| `painting` | `reverie_visual_chain`: `terminal_reason = max_steps`, `prior_description` non-empty. Dream hops write no chain row. Live 2026-12-31: `max_steps` 2286; deferred and failed rows stay out | `prior_description` | `created_at` | `painting:<chain_id>` | 0.65 |
 | `reverie_question` | `reverie_question`: `question` non-empty, `none_reason` empty, `refused_reason` empty | `question` | `created_at` | `reverie_question:<question_id>` | 0.65 |
-| `play` | `retro_play_sessions`: `kind` in (`leisure`, `co_play`), `ended_at` in the window. Drop `human_play`: that sitting is a person’s, not Orion’s. Live 2026-12-31: human_play 85, leisure 60, co_play 50. Last 7 days: leisure 7, human_play 6 | `game_title` plus `kind` | `ended_at` | `play:<session_id>` | 0.60 |
+| `play` | `retro_play_sessions`: `kind` in (`leisure`, `co_play`), `ended_at` in the window. Drop `human_play`: that sitting is a person’s, not Orion’s. Live 2026-12-31: human_play 85, leisure 60, co_play 50 | `game_title` plus `kind` | `ended_at` | `play:<session_id>` | 0.60 |
 
-The six tables still have the columns this table names. `orion_want_event` gained `about`, `wait_for`, `expect`, `serves`, and `from_need`. Replay still uses `words`, `status`, `at`, and `want_id`. Live 2026-12-31: 306 want events, 62 in the last 48 hours; 13 project steps closed in the last 48 hours; 16 reverie questions with text in the last 48 hours.
+The six tables still have the columns this table names. `orion_want_event` gained `about`, `wait_for`, `expect`, `serves`, and `from_need`. Replay still uses `words`, `status`, `at`, and `want_id`. Live 2026-12-31: 306 want events. These sources have rows. Sleep still does not read them.
 
 AI Town sessions stay out of this design. They live in Redis `orion:aitown:sessions`, and `orion-dream` does not read that store today.
 
@@ -166,7 +166,7 @@ The companion page design adds read-only night and day-dream routes. Those route
 - `config/integration/organs.yaml` only if a read exemption changes
 - `scripts/sql/2026-12-11_create_role_orion_dream.sql` and a new grant file: `SELECT` for `orion_dream` on the six life-source tables
 - `config/integration/postgres_table_writers.yaml` (`orion-dream` reads)
-- the role SQL test that pins `orion_dream` grants
+- a Patch 1 test that `orion_dream` can `SELECT` the six life-source tables, and that `config/integration/postgres_table_writers.yaml` lists those reads. No such test exists today.
 - `docs/superpowers/specs/2026-12-25-hub-dream-page-design.md`
 
 ## Non-goals
@@ -191,7 +191,7 @@ The companion page design adds read-only night and day-dream routes. Those route
 2. Pressure on a day with wants and no new metacog stays below threshold. Sleep does not start from wants alone.
 3. A completed sleep still stores 4 pair answers. A decline remains a legal outcome.
 4. A `link: true` answer that names no later check is stored as `unparseable` and writes no `dream_hypothesis` row.
-5. With the worldview graph available and the scorecard query succeeding, curiosity offers at most 3 claims, arm hidden. Ignoring them writes no Prior. With the worldview unavailable, or with the current `STARTS WITH` type mismatch, curiosity offers none and stamps no `offered_at`.
+5. With the worldview snapshot readable, curiosity offers at most 3 claims, arm hidden, even if `/api/dream/scorecard` is 503. Ignoring them writes no Prior. With the worldview unavailable, curiosity offers none and stamps no `offered_at`.
 6. Carry hop 0 that receives claims receives both arms’ claims, unlabeled, and does not receive `arm`, `ref_a`, or `ref_b`.
 7. The day dream can cite an adopted claim by `dream_hypothesis:<id>`. A declined pair writes no memory.
 8. The 14-day scorecard still reports dream arm and control arm apart.

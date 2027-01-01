@@ -70,9 +70,8 @@ Returns one object:
 - `day`
 - `sleeps`: that day’s cycles, newest first, each with `cycle_id`, `started_at`, `status`, `replay_count`, `hypothesis_count`, `no_link_count`, `replay_mix` (count by `source_kind`)
 - `tray_warning`: present when any sleep that day has metacog count above 3 once the night-loop Patch 1 is live, or when every sleep has `hypothesis_count = 0`. Hub hardcodes 3 to match the dream default. Hub does not read `DREAM_METACOG_REPLAY_CAP`. If that cap is rolled back to 6, Hub’s warning threshold stays 3 until a later Hub patch.
-- `carries`: carries whose `sleep_cycle_id` is one of that day’s sleeps
+- `carries`: carries whose `sleep_cycle_id` is one of that day’s sleeps, including `stopped_reason` when a carry stopped early
 - `day_dream`: `{status, produced, memories_written, day_text, created_at}` when a row exists. When no row exists: `{missing: true, reason}` and, if Hub can read the night’s `dream.day` run, `run_id` and `terminal` (`failed` with the stored error, or no run). A failed night is not an empty success. Read named columns from `orion_scope.dream_day`. Never `SELECT *` from `public.dream_day`. Never include `material`. Do not embed `cycle_json`.
-- `carries` include `stopped_reason` when a carry stopped early.
 - `scorecard`: the same body as `/scorecard`, or `{unavailable: true, reason}` when the worldview read fails. The live reason may be a type mismatch, not a down graph. A failed scorecard does not fail the rest of the night.
 - `offer_enabled`
 

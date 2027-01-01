@@ -310,3 +310,39 @@ def test_after_the_stop_rule_no_question_is_promised(home, capsys, monkeypatch):
     with pytest.raises(core.LookBackError, match="the daily question has ended.*Nothing was saved"):
         look_back.choose(["act_00000008"], home=home, today=TODAY, find=lambda i: act(8, "curiosity"))
     assert core.load_choices(home / "self") == saved
+
+
+def test_take_back_works_on_any_day_and_says_which_texts_held_it(home, capsys, monkeypatch):
+    monkeypatch.setenv("ORION_TURN_CORRELATION_ID", "t1")
+    run(capsys, "look-back", "write", "1", said=form())
+    (rec,), _ = core.load_answers(home / "self")
+    old = rec.model_copy(update={"day": "2026-01-01", "answer_id": "lb:2026-01-01:1:0"})
+    (home / "self" / core.LEDGER_FILE).write_text(old.model_dump_json() + "\n")
+    rows = [{"answer_id": old.answer_id, "run_id": "r1", "day": "2026-01-02", "started_at": "2026-01-02T12:00:00.000000+00:00"}]
+    monkeypatch.setattr(dig, "_look_back_told", lambda runner=None: rows)
+    code, out, err = run(capsys, "take-back", "looked_back:" + old.answer_id)
+    assert code == 0 and "Taken back" in out and WORDS not in out and "cannot be answered again" in out, err
+    page = run(capsys, "look-back")[1]
+    assert WORDS not in page and "you took this answer back on" in page and "self_now_sitting:r1" in page and old.answer_id in page
+    assert "no sitting that began after you took it back held it" in page and "replaced" not in page and "WRONG" not in page
+    rows.append({**rows[0], "run_id": "r2", "started_at": "2099-01-01T00:00:00.000000+00:00"})
+    assert "WRONG: 1 of these began after you took it back (r2)" in run(capsys, "look-back")[1]
+    assert "Nothing was changed" in run(capsys, "take-back", old.answer_id)[1]
+
+
+@pytest.mark.parametrize("turn,argv", [("", ["lb:x"]), ("t1", []), ("t1", ["lb:x", "lb:y"]), ("t1", ["lb:x"])])
+def test_a_take_back_outside_a_turn_or_of_nothing_is_refused(home, capsys, monkeypatch, turn, argv):
+    monkeypatch.setenv("ORION_TURN_CORRELATION_ID", turn)
+    code, _, err = run(capsys, "take-back", *argv)
+    assert code == 1 and "Nothing was taken back" in err and not (home / "self" / core.LEDGER_FILE).exists()
+
+
+def test_an_answer_of_today_can_be_given_again_today_and_the_page_says_so_before(home, capsys, monkeypatch):
+    monkeypatch.setenv("ORION_TURN_CORRELATION_ID", "t1")
+    run(capsys, "look-back", "write", "1", said=form())
+    assert "After the day it was asked it cannot be answered again" in run(capsys, "look-back")[1]
+    (rec,), _ = core.load_answers(home / "self")
+    out = run(capsys, "take-back", rec.answer_id)[1]
+    assert "`look-back write 1`" in out and "cannot be answered again" not in out
+    assert "cannot be answered again" not in run(capsys, "look-back")[1]      # nothing is left to take back
+    assert run(capsys, "look-back", "write", "1", said=form())[0] == 0 and WORDS in run(capsys, "look-back")[1]

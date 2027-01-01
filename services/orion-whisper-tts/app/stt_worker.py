@@ -7,7 +7,8 @@ import logging
 import threading
 
 from orion.core.bus.async_service import OrionBusAsync
-from orion.core.bus.bus_schemas import ServiceRef
+from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+from orion.core.bus.not_kept import handling
 from orion.core.bus.resilience import run_subscription
 from orion.schemas.tts import STTRequestPayload, STTResultPayload
 
@@ -53,7 +54,10 @@ async def stt_listener_worker(bus: OrionBusAsync, *, stop: asyncio.Event | None 
             logger.warning("Decode failed on %s: %s", intake_channel, decoded.error)
             return
 
-        envelope = decoded.envelope
+        with handling(decoded.envelope):
+            await _transcribe_and_answer(decoded.envelope)
+
+    async def _transcribe_and_answer(envelope: BaseEnvelope) -> None:
         correlation_id = str(envelope.correlation_id)
         result_channel = envelope.reply_to or f"orion:stt:result:{correlation_id}"
 

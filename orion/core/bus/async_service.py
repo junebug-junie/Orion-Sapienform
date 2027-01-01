@@ -18,6 +18,7 @@ from orion.schemas.registry import resolve as resolve_schema_id
 from .bus_schemas import BaseEnvelope, SYSTEM_ERROR_KINDS
 from .codec import OrionCodec
 from .enforce import enforcer
+from .not_kept import marked
 from .rpc_degraded import degraded_reason
 from .rpc_health import RpcHealthAggregator, RpcHealthSnapshot
 from .velocity_keys import DEFAULT_BUCKET_TTL_SEC, velocity_key
@@ -573,7 +574,7 @@ class OrionBusAsync:
             return
         enforcer.validate(channel)
         self._validate_payload(channel, msg)
-        data = self.codec.encode(msg)  # bytes
+        data = self.codec.encode(marked(msg))  # bytes
         await self.redis.publish(channel, data)
         if self.track_velocity:
             await self._record_velocity(channel)
@@ -588,7 +589,7 @@ class OrionBusAsync:
             return None
         enforcer.validate(channel)
         self._validate_payload(channel, msg)
-        data = self.codec.encode(msg)
+        data = self.codec.encode(marked(msg))
         pipe = self.redis.pipeline(transaction=True)
         pipe.publish(channel, data)
         pipe.pubsub_numsub(channel)

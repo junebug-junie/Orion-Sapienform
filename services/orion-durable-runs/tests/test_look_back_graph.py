@@ -331,6 +331,48 @@ def test_a_no_after_a_save_in_the_same_turn_takes_the_answer_back_for_every_read
     assert "yes 1, partly 0, no 0, cant_tell 0" in said and "counted apart: 1" in said and "marks came back: 1 " in said
 
 
+def _save_and_take_back(w, then):
+    def reply(n):
+        receipt = w.save(n)
+        core.take_back(w.dir, receipt.split()[-1])
+        return then(n, receipt)
+    return reply
+
+
+def _decline_all(w, n):
+    no = dict.fromkeys(("worth", "why", "changed", "rests", "differently"), core.DECLINE)
+    return f"look-back {n} saved {core.write_answer(w.dir, DAY, n, **no)[0].answer_id}"
+
+
+@pytest.mark.parametrize("then", ["the receipt", "a bad reply", "declines all of it"])
+def test_an_answer_taken_back_the_same_day_is_settled_and_not_asked_again(tmp_path, then):
+    w, saver = World(tmp_path), InMemorySaver()
+    w.turn_replies = [_save_and_take_back(w, {"the receipt": lambda n, receipt: receipt, "a bad reply": lambda n, receipt: "done!",
+                                              "declines all of it": lambda n, receipt: _decline_all(w, n)}[then])]
+    out = asyncio.run(w.start(saver))
+    if then == "a bad reply":
+        assert out["status"] == "retrying"
+        out = asyncio.run(w.again(saver))
+    assert out["status"] == "completed" and w.log == ["first", "answer:1", "first", "answer:2"] and w.uncovered == w.acts(1, 2)
+    lines = [json.loads(line) for line in (tmp_path / core.LEDGER_FILE).read_text().splitlines()]
+    mine = [a["answer_id"] for a in lines if a["n"] == 1]
+    assert out["answer_ids"]["1"] == (mine[-1] if then == "declines all of it" else mine[0])
+    counted, later = core.load_counted(tmp_path)
+    assert {a.n: a.worth for a in counted} == {1: "declined", 2: "yes"} and later == 0
+    assert [w.store.looked_back_at(DAY)[0]] == [w.acts(1, 2) if then == "declines all of it" else w.acts(2)]
+
+    async def no_chat(sql, params):
+        return []
+    day0, far = datetime(2000, 1, 1, tzinfo=timezone.utc), datetime(2100, 1, 1, tzinfo=timezone.utc)
+    assert len(asyncio.run(w.store.story_lines(no_chat, day0, far))[0]) == 1
+    again = {"configurable": {"thread_id": f"{RUN_ID}-second"}}
+    w.granted, before = False, list(w.log)
+    assert asyncio.run(w.graph(InMemorySaver()).ainvoke(
+        {"run_id": RUN_ID, "correlation_id": "trace-lb", "workflow": LOOK_BACK_WORKFLOW, "attempt": 0, "admission": {},
+         "brief": {"look_back": "look_back.daily", "day": DAY.isoformat(), "items": 2, "timeout_sec": 900}}, again))["status"] == "completed"
+    assert w.log == before
+
+
 def test_counts_use_the_answer_from_before_the_marks_came_back_and_orion_reads_the_newest(tmp_path):
     w, seen = World(tmp_path), []
     real = w.uncover

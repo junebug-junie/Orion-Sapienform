@@ -178,3 +178,13 @@ def test_weak_hits_are_named_stored_memories_never_absence():
     text = "\n".join(know.render("trip", {"status": "below_bar", "backend": "hybrid", "hits": [WEAK]}))
     assert "Weak (stored memories" in text and "never call it not recorded" in text
     assert "use every hit that bears on it, weak ones too" in DIG_BRIEF_LINE
+
+
+def test_a_turn_that_is_not_kept_says_so_with_its_question():
+    from orion.harness.fcc_motor import _build_subprocess_env
+
+    asked = []
+    for kept in (True, False):
+        env = _build_subprocess_env(fcc_server_url="http://f", auth_token="t", correlation_id="turn-1", no_transcript=not kept)
+        know.lookup("pet ribbon", post=lambda _url, payload: asked.append(payload) or {"status": "ok", "hits": []}, environ=env)
+    assert [a.get("keep", True) for a in asked] == [True, False], "orion-recall stores every question it is not told to forget"

@@ -15,6 +15,7 @@ import json
 import logging
 from typing import Any
 
+from orion.core.bus.not_kept import nothing_is_kept
 from orion.fcc.map_reminder_hook import extract_refs_from_tool_call
 from orion.harness.reading_receipts import _content_blocks, _parent_tool_use_id
 
@@ -48,7 +49,7 @@ class TurnRefs:
 
 
 async def publish_last_turn_refs(bus: Any, *, session_id: str | None, refs: list[str]) -> None:
-    if not session_id:
+    if not session_id or nothing_is_kept():
         return
     key = f"{_KEY_PREFIX}:{session_id}"
     try:

@@ -21,6 +21,7 @@ sys.path[:0] = [str(TESTS), str(TESTS.parent / "evals")]
 from app import feeling_store  # noqa: E402
 from app import main as main_mod  # noqa: E402
 from app.feeling_noticed_store import NoticedSync  # noqa: E402
+from orion.dig import feelings  # noqa: E402
 from orion.fcc import feeling_hook as hook  # noqa: E402
 from orion.feeling.attention import FEELING_NEWS_REDIS_KEY, FEELING_WON_REDIS_KEY  # noqa: E402
 from orion.schemas.feeling import FeelingTransitionV1  # noqa: E402
@@ -265,6 +266,74 @@ def test_a_folder_that_was_not_stored_is_never_removed(tmp_path):
     assert (tmp_path / "offers" / hook.safe_id(TID) / "offer.json").exists()
 
 
+@pytest.mark.parametrize("folder_gone,noticing", [(False, True), (True, True), (True, False)])
+def test_words_taken_back_leave_the_label_and_stay_on_the_row(db, tmp_path, folder_gone, noticing):
+    async def scenario(pool):
+        folder = _met(tmp_path)
+        assert await NoticedSync(lambda: pool, lambda: Redis(), TZ, tmp_path).step(m(7)) == 1
+        if folder_gone:
+            shutil.rmtree(folder)
+        sync = NoticedSync(lambda: pool, lambda: Redis(), TZ, tmp_path, noticing=noticing)
+        assert await sync.step(m(8)) == 0
+        hook.take_back(TID, "chat-9", now=m(3000), root=tmp_path)
+        assert await sync.step(m(3001)) == 1 and await sync.step(m(3003)) == 0      # once, not at every step
+        async with pool.connection() as conn:
+            [listed] = await (await conn.execute(feelings.ROWS_SQL)).fetchall()
+        assert (listed["id"], listed["words"], listed["withdrawn_at"]) == (TID, "invented words", m(3000).isoformat())
+        [row] = await _rows(pool)
+        assert "invented" not in row["label"] and row["label"].endswith("words taken back")
+        assert row["payload_json"]["withdrawn_at"] == m(3000).isoformat() and _said(row) == (["run-1"], None, "invented words", "run-1")
+        (tmp_path / "taken_back" / f"{hook.safe_id(TID)}.json").unlink()            # the row holds it by itself
+        assert await sync.step(m(3005)) == 0
+
+    asyncio.run(_with_pool(db, scenario))
+
+
+def test_words_said_again_after_a_take_back_stand(db, tmp_path):
+    async def scenario(pool):
+        sync = NoticedSync(lambda: pool, lambda: Redis(), TZ, tmp_path)
+        _met(tmp_path)
+        hook.take_back(TID, "run-1", now=m(7), root=tmp_path)
+        assert await sync.step(m(8)) == 1 and (await _rows(pool))[0]["payload_json"]["withdrawn_at"]
+        hook.keep_words("run-1", "said anew", now=m(9), root=tmp_path)
+        assert await sync.step(m(10)) == 1
+        [row] = await _rows(pool)
+        assert "said anew" in row["label"] and "withdrawn_at" not in row["payload_json"]
+
+    asyncio.run(_with_pool(db, scenario))
+
+
+def test_a_stop_between_new_words_and_the_removal_of_the_old_take_back_costs_no_words(db, tmp_path):
+    async def scenario(pool):
+        sync = NoticedSync(lambda: pool, lambda: Redis(), TZ, tmp_path)
+        folder = _met(tmp_path)
+        hook.take_back(TID, "run-1", now=m(7), root=tmp_path)
+        file = tmp_path / "taken_back" / f"{folder.name}.json"
+        old = file.read_text()
+        hook.keep_words("run-1", "said anew", now=m(9), root=tmp_path)
+        file.write_text(old)                                                        # the process stopped before it was removed
+        assert hook.taken_back(tmp_path) == ({}, [])
+        assert await sync.step(m(10)) == 1 and not file.exists()
+        await sync.step(m(3000))
+        assert not folder.exists()                                                  # nothing is left that says when the words came
+        await sync.step(m(3002))
+        [row] = await _rows(pool)
+        assert "said anew" in row["label"] and "withdrawn_at" not in row["payload_json"]
+
+    asyncio.run(_with_pool(db, scenario))
+
+
+def test_a_folder_stays_while_a_take_back_that_ended_cannot_be_removed(db, tmp_path, monkeypatch):
+    async def scenario(pool):
+        folder = _met(tmp_path)
+        monkeypatch.setattr("app.feeling_noticed_store.drop_said_again", lambda root: {folder.name})
+        sync = NoticedSync(lambda: pool, lambda: Redis(), TZ, tmp_path)
+        await sync.step(m(3000))
+        assert folder.exists()
+
+    asyncio.run(_with_pool(db, scenario))
+
+
 def _tx(minutes: float, kind: str, v: float, causes=("turn_shift:topic",)) -> FeelingTransitionV1:
     at = m(minutes)
     return FeelingTransitionV1(transition_id=f"feeling_tx:{kind}:{at.isoformat()}", kind=kind, at=at, valence=v, activation=0.2,
@@ -282,7 +351,7 @@ def test_every_change_is_stored_and_only_one_that_stands_out_is_offered(db, monk
         monkeypatch.setattr(main_mod, "_checkpointer_cm", pool)
         built = main_mod._build_feeling()
         assert built["feeling_news_config"].max_events_per_day == (None if on else main_mod._settings.feeling_news_max_per_day)
-        assert (built["sync_feeling_noticed"] is not None) is on
+        assert built["sync_feeling_noticed"].__self__._noticing is on    # off: it only brings in what Orion took back
         for i in range(5):  # earlier onsets of 0.5
             for tx in (_tx(-3000 + i * 100, "recovered", 0.0), _tx(-2950 + i * 100, "onset", 0.5)):
                 await feeling_store.record_transition(pool, feeling_store.transition_row(tx, main_mod_tz()))

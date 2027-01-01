@@ -128,6 +128,7 @@ ADDED_LATER: dict[str, str] = {
     "feeling_noticed": "added 2026-12-30, after the parts were frozen; left out on 2026-12-30 for having no history yet",
     "mind_change": "added 2026-12-31, after the parts were frozen; left out on 2026-12-31 for having no history yet",
     "someone_moment": "added 2026-12-31, after the parts were frozen; left out on 2026-12-31 for having no history yet",
+    "feeling_rollup_lane_failed": "added 2026-12-31, after the parts were frozen; left out because it is a diagnostic, not an experience Orion lived",
     "understanding_version": "added 2026-12-24, after the parts were frozen; left out because the events a version is made of already count",
 }
 

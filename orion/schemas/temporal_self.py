@@ -320,6 +320,10 @@ TemporalSourceKind = Literal[
     # Experience only (no arc folds it), no magnitude: salience NULL. ADDITIVE on TemporalNowItemV1 (forbid): an older reader of the now drops
     # the item and keeps the rest, and Prime's catch-up holds it back (ASKED_FOR_KINDS).
     "someone_moment",
+    # Issue #5646: one marker a local day that feeling_daily_rollup failed to write while the rest of the
+    # temporal_self loop ran. Diagnostic, not a feeling. ADDITIVE on TemporalNowItemV1 (forbid): deploy the
+    # now's readers before orion-durable-runs writes the first one. Kept out of every now.
+    "feeling_rollup_lane_failed",
 ]
 
 ArcKind = Literal[

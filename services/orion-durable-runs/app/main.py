@@ -669,6 +669,11 @@ def _build_feeling() -> dict:
             retention_days=feeling_store.ROLLUP_RETENTION_DAYS,
         )
 
+    async def record_feeling_rollup_lane_failed(day_id: str, error_class: str) -> bool:
+        return await feeling_store.record_rollup_lane_failed(
+            _checkpointer_cm, day_id, datetime.now(timezone.utc), error_class,
+        )
+
     from pathlib import Path
 
     from app.feeling_noticed_store import NoticedSync
@@ -688,6 +693,7 @@ def _build_feeling() -> dict:
         "load_feeling_seed": load_feeling_seed,
         "load_feeling_rollup": load_feeling_rollup,
         "record_feeling_rollup": record_feeling_rollup,
+        "record_feeling_rollup_lane_failed": record_feeling_rollup_lane_failed,
         "feeling_news_config": news_cfg,
         "feeling_tz_name": s.orion_situation_timezone,
         "sync_feeling_noticed": noticed,
@@ -2057,6 +2063,10 @@ async def feeling_state():
     ``known`` / ``ok`` are True for any computable core-affect readout (``status`` in
     ``{"known", "partial", "mixed"}`` with non-None ``valence``/``activation``) and False when
     ``status == "unknown"`` (still HTTP 200 so diagnostic warnings and failure counts stay readable).
+
+    Also returns today's ``feeling_daily_rollup`` and the quiet-day marker
+    ``rollup_lane_failed``. ``rollup_lane_failed_unread`` is true when that marker
+    read failed, so a null is not taken as "no marker".
     """
     from orion.schemas.feeling import FEELING_STATE_REDIS_KEY, parse_feeling_frame
 
@@ -2083,6 +2093,7 @@ async def feeling_state():
         "age_sec": round(age, 1),
         "frame": frame.model_dump(mode="json"),
         "daily_rollup": await _feeling_daily_rollup_today(),
+        **(await _feeling_rollup_lane_failed_today()),
     }
 
 
@@ -2107,6 +2118,28 @@ async def _feeling_daily_rollup_today() -> Optional[dict]:
     if _settings.feeling_noticed_enabled:
         out["suppressed_by_cap"] = "no limit"  # the stored 0 would read as "never held back"
     return out
+
+
+async def _feeling_rollup_lane_failed_today() -> dict:
+    """Today's feeling_rollup_lane_failed marker (issue #5646).
+
+    ``rollup_lane_failed`` is the payload or null. ``rollup_lane_failed_unread`` is
+    true when the read failed, so a null is not taken as "no marker".
+    """
+    from zoneinfo import ZoneInfo
+
+    from app import feeling_store
+
+    if _checkpointer_cm is None:
+        return {"rollup_lane_failed": None, "rollup_lane_failed_unread": True}
+    day_id = datetime.now(ZoneInfo(_settings.orion_situation_timezone)).date().isoformat()
+    try:
+        marker = await asyncio.wait_for(
+            feeling_store.load_rollup_lane_failed(_checkpointer_cm, day_id), timeout=2.0)
+        return {"rollup_lane_failed": marker, "rollup_lane_failed_unread": False}
+    except Exception:  # noqa: BLE001 - the frame stays readable when the marker read fails
+        logger.warning("feeling_state_rollup_lane_marker_read_failed day_id=%s", day_id, exc_info=True)
+        return {"rollup_lane_failed": None, "rollup_lane_failed_unread": True}
 
 
 @app.get("/self_monitor/state")

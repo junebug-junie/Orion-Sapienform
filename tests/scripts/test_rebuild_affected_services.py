@@ -1591,3 +1591,15 @@ def test_cite_writers_start_after_durable_runs_and_orch() -> None:
 def test_start_order_prints_the_real_mapping_order(capsys) -> None:
     assert _module().main(["--start-order", "orion-hub", "orion-thought", "orion-durable-runs"]) == 0
     assert capsys.readouterr().out.split() == ["orion-durable-runs", "orion-hub", "orion-thought"]
+
+
+def test_mapping_starts_explorer_before_durable_runs() -> None:
+    """Issue #5646: an old explorer skip list does not name feeling_rollup_lane_failed."""
+    import yaml
+
+    mod = _module()
+    order = yaml.safe_load((ROOT / "scripts" / "service_rebuild_paths.yaml").read_text(encoding="utf-8"))["start_before"]
+    assert mod.apply_start_before(["orion-durable-runs", "orion-explorer"], order) == [
+        "orion-explorer", "orion-durable-runs"]
+    assert mod.blocked_by_predecessor("orion-durable-runs", ["orion-explorer"], order) == (
+        "start_before predecessor orion-explorer failed")

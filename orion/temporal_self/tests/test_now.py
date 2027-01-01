@@ -72,7 +72,8 @@ def test_new_kinds_never_fold_into_an_arc():
                                        "camera_switch", "integration_measure", "choice_sitting",
                                        "name_told", "name_correction", "who_told",
                                        "camera_answer", "understanding_version", "way_moment", "wonder_sitting", "look_back_day",
-                                       "autopilot_turn", "feeling_noticed", "mind_change", "someone_moment"}
+                                       "autopilot_turn", "feeling_noticed", "mind_change", "someone_moment",
+                                       "feeling_rollup_lane_failed"}
     for k in S.EXPERIENCE_ONLY_KINDS:
         assert k not in PROCESS_KINDS and k not in CONTEXT_KINDS and k not in CONSTRAINT_KINDS
 
@@ -211,6 +212,10 @@ def test_experience_only_tables_are_exactly_the_new_kinds_tables():
             return feeling_row
         if kind == "feeling_noticed":
             return {**base, "event_id": "feeling_noticed:tx1", "payload_json": NOTICED}
+        if kind == "feeling_rollup_lane_failed":
+            return {**base, "event_id": "feeling_rollup_lane_failed:2026-12-21",
+                    "payload_json": {"day_id": "2026-12-21", "error_class": "UndefinedTable",
+                                     "first_failed_at": T.isoformat()}}
         if kind == "mind_change":
             return {"change_id": "mc_1", "node_key": "prior:tea", "kind": "words", "made_by": "run", "run_id": "aaaaaa", "created_at": T}
         if kind == "name_told":
@@ -324,6 +329,73 @@ def test_feeling_transition_now_render_never_emits_quadrant_region_words():
     assert len(now.items) == 1
     dumped = now.model_dump_json().lower()
     assert not [w for w in banned_words if w in dumped]
+
+
+def test_feeling_transition_missing_numbers_say_no_reading():
+    """A missing valence or activation is a missing reading. The now must not call it unknown."""
+    rendered = now_label(
+        "feeling_transition",
+        label="",
+        verdict="onset",
+        payload={"kind": "onset", "valence": None, "activation": None, "causes": ["need_rising:horizon"]},
+    )
+    assert rendered == "feeling onset: valence=no reading, activation=no reading (need_rising:horizon)"
+    assert "unknown" not in rendered
+    half = now_label(
+        "feeling_transition",
+        label="",
+        verdict="onset",
+        payload={"kind": "onset", "valence": -0.35, "activation": None, "causes": []},
+    )
+    assert half == "feeling onset: valence=-0.35, activation=no reading"
+    ev = S.ADAPTERS["feeling_transition"]({
+        "event_id": "feeling_transition:feeling_tx:onset:2026-12-21T12:00:00+00:00",
+        "occurred_at": T,
+        "payload_json": {
+            "transition_id": "feeling_tx:onset:2026-12-21T12:00:00+00:00",
+            "kind": "onset",
+            "valence": None,
+            "activation": None,
+            "causes": ["need_rising:horizon"],
+            "evidence_refs": ["physiology_state:t1"],
+        },
+    })
+    assert ev is not None
+    assert "no reading" in ev.label and "unknown" not in ev.label
+
+
+def test_rollup_lane_failed_kind_stays_out_of_now_catchup_explorers_and_understanding():
+    """Issue #5646: the marker is a diagnostic for a quiet day, not a feeling Orion reads."""
+    import ast
+    from pathlib import Path
+    from typing import get_args
+
+    from orion.temporal_self import catchup as C
+    from orion.temporal_self.now import HELD_FROM_READERS, SHADOW_NOW_EXCLUDED_KINDS
+    from orion.understanding.evidence import EXCLUDED_KINDS
+
+    kind = "feeling_rollup_lane_failed"
+    path = Path(__file__).resolve().parents[3] / "services/orion-explorer/app/readers.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    skip = None
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "SKIP_KINDS" for t in node.targets):
+            skip = frozenset(ast.literal_eval(node.value.args[0]))
+    assert skip is not None
+    assert kind in get_args(TemporalSourceKind)
+    assert kind in SHADOW_NOW_EXCLUDED_KINDS
+    assert kind in C.EXCLUDED_KINDS
+    assert kind in skip
+    assert kind in EXCLUDED_KINDS
+    assert kind in HELD_FROM_READERS["curiosity"]
+    ev = S.ADAPTERS[kind]({
+        "event_id": f"{kind}:2026-12-21",
+        "occurred_at": T,
+        "payload_json": {"day_id": "2026-12-21", "error_class": "UndefinedTable", "first_failed_at": T.isoformat()},
+    })
+    assert ev is not None
+    assert ev.source_ref == "2026-12-21"
+    assert ev.subject_ref == "orion:feeling"
 
 
 # --------------------------------------------------------------------------- salience

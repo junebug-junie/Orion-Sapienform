@@ -2,9 +2,11 @@
   "_comment": "Definition lock for scripts/check_definition_drift.py. Generated, never hand-edited. Regenerate with --update; the resulting diff IS the definition-change alert. Unlike the *_baseline.json ratchets this tracks current truth in both directions -- a definition change is an event, not a defect.",
   "metric_count": 795,
   "_last_change": {
-    "change_count": 3,
-    "high_severity_count": 3,
+    "change_count": 5,
+    "high_severity_count": 5,
     "changes": [
+      "high   routing_changed metric://bus_channel/*/orion:exec:result:* (declared_consumers: \u2026ch', 'orion-hardware-wat\u2026 -> \u2026ch', 'orion-durable-runs', 'orion-hardware-wat\u2026)",
+      "high   routing_changed metric://bus_channel/orion-actions/orion:cortex:exec:request:background (all_producers: \u2026ch', 'orion-hardware-wat\u2026 -> \u2026ch', 'orion-durable-runs', 'orion-hardware-wat\u2026)",
       "high   routing_changed metric://bus_channel/orion-agent-council/orion:exec:request:LLMGatewayService (all_producers: \u2026c', 'orion-dream', 'orion-durable-runs', 'orion-hub', 'orio\u2026\u2026 -> \u2026c', 'orion-durable-runs', 'orion-hub', 'orion-juniper-affec\u2026\u2026)",
       "high   routing_changed metric://bus_channel/orion-cortex-orch/orion:cortex:result* (declared_consumers: \u2026ub', 'orion-vision-counc\u2026 -> \u2026ub', 'orion-memory-consolidation', 'orion-vision-counc\u2026)",
       "high   routing_changed metric://bus_channel/orion-llm-gateway/orion:exec:result:LLMGatewayService:* (declared_consumers: \u2026c', 'orion-dream', 'orion-durable-runs', 'orion-hub', 'orio\u2026\u2026 -> \u2026c', 'orion-durable-runs', 'orion-hub', 'orion-re\u2026)"
@@ -133,6 +135,7 @@
       "declared_consumers": [
         "*",
         "orion-cortex-orch",
+        "orion-durable-runs",
         "orion-hardware-watch",
         "orion-harness-governor",
         "orion-hub",
@@ -290,6 +293,7 @@
       "all_producers": [
         "orion-actions",
         "orion-cortex-orch",
+        "orion-durable-runs",
         "orion-hardware-watch",
         "orion-harness-governor",
         "orion-mind"

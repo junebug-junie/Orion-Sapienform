@@ -415,6 +415,7 @@ services:
     - public.memory_supersede_eval_run
     - public.memory_use_reading
     - public.metacog_trigger
+    - public.mind_change
     - public.mind_expectation
     - public.mind_expectation_result
     - public.notify_requests
@@ -706,6 +707,15 @@ services:
     - name: public.memory_supersede_run
       privileges: [INSERT, SELECT]
       ref: orion/memory/episode/supersede.py
+    # What Orion said when something came back to them (WAY_ROUND_ANSWERS_ENABLED): the picture run and Prime here, curiosity runs in Hub.
+    - name: public.mind_answer
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/mind_answers.py
+      primary_basis: migration REQUIRED-BY
+      shared_writers:
+      - service: orion-hub
+        privileges: [INSERT, SELECT]
+        ref: services/orion-hub/scripts/curiosity_answers.py
     - name: public.model_call_budget_event
       privileges: [INSERT, UPDATE, SELECT]
       ref: orion/exploration/call_budget.py
@@ -1716,6 +1726,13 @@ services:
     - name: public.wonder_rival
       privileges: [INSERT, SELECT]
       ref: services/orion-hub/scripts/wonder_rivals.py
+    # The way round, part 6d: the last known words of each belief, finding and concept, and one row for each change of mind.
+    - name: public.worldview_last_words
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/mind_changes.py
+    - name: public.mind_change
+      privileges: [INSERT, SELECT]
+      ref: services/orion-hub/scripts/mind_changes.py
     - name: public.wonder_line_state
       privileges: [INSERT, UPDATE, SELECT]
       ref: orion/curiosity/wonder_sitting.py

@@ -34,6 +34,7 @@ TABLE_NAMES = (
     "temporal_self_event",
     "feeling_transition",
     "feeling_noticed",
+    "mind_change",
     "arousal_transition",
     "orion_ask",
     "grammar_acts",

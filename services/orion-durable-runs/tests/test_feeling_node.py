@@ -1631,3 +1631,12 @@ def test_load_rollup_lane_failed_reads_inside_a_read_only_timeout():
     }
     assert conn.saw_readonly
     assert conn.timeout_in_tx
+
+
+def test_build_feeling_wires_the_rollup_lane_marker(monkeypatch):
+    """Dropping the writer from _build_feeling would skip the marker: the graph treats None as unwired."""
+    monkeypatch.setenv("POSTGRES_URI", "postgresql://test:test@localhost:5432/test")
+    import app.main as main_mod
+
+    built = main_mod._build_feeling()
+    assert callable(built["record_feeling_rollup_lane_failed"])

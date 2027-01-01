@@ -26,6 +26,8 @@ Feeling Patch 2 and Noticing a feeling are already live. This closes the leftove
 
 After deploy, a failed daily rollup write leaves one `feeling_rollup_lane_failed` row for that local day. `GET /feeling/state` returns that marker. A stored feeling change with no valence or activation says `no reading`. The live system is not verified yet.
 
+Orion's review 1/3: they approve the wording change and the marker's shape, and they did not yet approve the merge. [Review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6133#issuecomment-8274996296).
+
 ## What this does not do
 
 It does not change live Feeling math. It does not put the marker in Orion's now, catch-up, explorers, or Understanding. It does not close issue #5625 or issue #5637. It does not deploy. It does not claim that a live quiet-day marker has been written.
@@ -131,6 +133,9 @@ No Docker build. The live marker is UNVERIFIED until deploy.
 - Finding: Orion review 1/3 asked for the real exception class on the marker, a lockstep test, the explorer deploy order, and a reading rule outside the applied migration comment.
   - Fix: the marker stores `TimeoutError` or the exception name; `record_daily_rollup` re-raises after logging; `tests/test_feeling_shadow_isolation.py` asserts the new kind on every exclusion surface; the README holds the marker-plus-rollup rule; the report names `orion-explorer` in the deploy order and says no alarm watches the marker.
   - Evidence: timeout and raising-write tests now assert `TimeoutError` and `RuntimeError`.
+- Finding: `_build_feeling()` wiring of the marker writer had no test.
+  - Fix: `test_build_feeling_wires_the_rollup_lane_marker` asserts the writer is present and callable.
+  - Evidence: dropping the key from the returned dict would fail that test.
 
 ## Restart required
 

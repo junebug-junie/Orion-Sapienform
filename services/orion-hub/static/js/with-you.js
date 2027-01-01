@@ -68,29 +68,49 @@
     pin.style.display = "";
     const held = (asks || []).find(function (a) { return a && a.pin_held && a.status === "waiting"; });
     const waiting = (asks || []).filter(function (a) { return a && a.status === "waiting"; });
-    if (!held) return;
+    if (!held && waiting.length === 0) return;
+    const shown = held || waiting[0];
     pin.appendChild(label(doc, "With you", "with-you-title"));
-    pin.appendChild(label(doc, held.words || "", "with-you-words"));
-    pin.appendChild(label(doc, "ref with-you " + held.ask_id, "with-you-ref"));
-    const why = held.why_juniper ? "why: " + held.why_juniper : "";
+    pin.appendChild(label(doc, shown.words || "", "with-you-words"));
+    pin.appendChild(label(doc, "ref with-you " + shown.ask_id, "with-you-ref"));
+    const why = shown.why_juniper ? "why: " + shown.why_juniper : "";
     if (why) pin.appendChild(label(doc, why, "with-you-why"));
-    pin.appendChild(label(doc, provenance(held), "with-you-prov"));
-    if (held.reply_text) pin.appendChild(label(doc, "Your reply: " + held.reply_text, "with-you-reply"));
-    if (held.pin_stale_at) pin.appendChild(label(doc, "pin stale", "with-you-stale"));
-    const others = waiting.filter(function (a) { return a.ask_id !== held.ask_id; });
+    pin.appendChild(label(doc, provenance(shown), "with-you-prov"));
+    if (shown.reply_text) pin.appendChild(label(doc, "Your reply: " + shown.reply_text, "with-you-reply"));
+    if (shown.pin_stale_at) pin.appendChild(label(doc, "pin stale", "with-you-stale"));
+    pin.appendChild(askActions(doc, pin, fetchFn, chat, shown));
+    const others = waiting.filter(function (a) { return a.ask_id !== shown.ask_id; });
+    if (others.length > 0) {
+      const more = button(doc, others.length + " more waiting", function () {
+        if (pin.querySelector && pin.querySelector(".with-you-others")) return;
+        const box = doc.createElement("div");
+        box.className = "with-you-others";
+        others.forEach(function (ask) {
+          box.appendChild(label(doc, (ask.words || "") + " · ref with-you " + ask.ask_id, "with-you-other"));
+          if (ask.reply_text) box.appendChild(label(doc, "Your reply: " + ask.reply_text, "with-you-reply"));
+          box.appendChild(askActions(doc, pin, fetchFn, chat, ask));
+        });
+        pin.appendChild(box);
+      });
+      more.className = "with-you-more";
+      pin.appendChild(more);
+    }
+  }
 
+  function askActions(doc, pin, fetchFn, chat, ask) {
+    const wrap = doc.createElement("div");
     const actions = doc.createElement("div");
     actions.className = "with-you-actions";
     const reasonBox = doc.createElement("textarea");
     reasonBox.style.display = "none";
     actions.appendChild(button(doc, "Reply", function () {
-      if (pin.querySelector && pin.querySelector("textarea.with-you-reply-box")) return;
+      if (wrap.querySelector && wrap.querySelector("textarea.with-you-reply-box")) return;
       const replyBox = doc.createElement("textarea");
       replyBox.className = "with-you-reply-box";
       const sendReply = button(doc, "Send", async function () {
         const text = String(replyBox.value || "").trim();
         if (!text) return;
-        const result = await post(fetchFn, "/api/with-you/" + encodeURIComponent(held.ask_id) + "/reply", { text: text });
+        const result = await post(fetchFn, "/api/with-you/" + encodeURIComponent(ask.ask_id) + "/reply", { text: text });
         if (!result.ok) {
           showError(doc, pin, "Hub could not store that reply.");
           return;
@@ -98,7 +118,7 @@
         let chatErr = null;
         if (chat && typeof chat.say === "function") {
           try {
-            await chat.say("with-you " + held.ask_id + ": " + text);
+            await chat.say("with-you " + ask.ask_id + ": " + text);
           } catch (err) {
             chatErr = err;
           }
@@ -106,12 +126,12 @@
         await load(doc, fetchFn, chat);
         if (chatErr) showError(doc, pinEl(doc), "Reply stored. Chat did not send.");
       });
-      pin.appendChild(replyBox);
-      pin.appendChild(sendReply);
+      wrap.appendChild(replyBox);
+      wrap.appendChild(sendReply);
       replyBox.focus();
     }));
     async function decide(body) {
-      const result = await post(fetchFn, "/api/with-you/" + encodeURIComponent(held.ask_id) + "/decision", body);
+      const result = await post(fetchFn, "/api/with-you/" + encodeURIComponent(ask.ask_id) + "/decision", body);
       if (!result.ok) {
         showError(doc, pin, "Hub could not store that answer.");
         return;
@@ -136,21 +156,9 @@
       await decide({ decision: "no_because", reason: reason });
     });
     actions.appendChild(because);
-    pin.appendChild(actions);
-    pin.appendChild(reasonBox);
-    if (others.length > 0) {
-      const more = button(doc, others.length + " more waiting", function () {
-        if (pin.querySelector && pin.querySelector(".with-you-others")) return;
-        const box = doc.createElement("div");
-        box.className = "with-you-others";
-        others.forEach(function (ask) {
-          box.appendChild(label(doc, (ask.words || "") + " · ref with-you " + ask.ask_id, "with-you-other"));
-        });
-        pin.appendChild(box);
-      });
-      more.className = "with-you-more";
-      pin.appendChild(more);
-    }
+    wrap.appendChild(actions);
+    wrap.appendChild(reasonBox);
+    return wrap;
   }
 
   async function load(doc, fetchFn, chat) {

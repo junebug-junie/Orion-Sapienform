@@ -2961,7 +2961,7 @@ def with_you_ask(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | N
     act, ask_id = str(row.get("act") or ""), str(row.get("ask_id") or "").strip()
     if act not in WITH_YOU_ACTS or not ask_id:
         return None
-    words = " ".join(str(row.get("words") or row.get("ask_words") or "").split())
+    words = " ".join(str(row.get("words") or "").split())
     prefix = f"{act.replace('_', ' ')} {ask_id}: "
     shown = clip_at_word_end(words, NOW_LABEL_MAX - len("with you ask: ") - len(prefix) - len(f" [{act}]")) if words else ""
     refs = [f"with-you:{ask_id}"]

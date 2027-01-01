@@ -76,7 +76,7 @@ class MemoryStore:
             if e.get("told_at") is None:
                 row = self.asks[e["ask_id"]]
                 out.append({**deepcopy(e), "want_id": row.get("want_id"), "try_event_id": row.get("try_event_id"),
-                            "status": row.get("status"), "reply_text": row.get("reply_text")})
+                            "status": row.get("status")})
         return out
 
     def mark_told(self, event_ids: list[str], *, corr: str) -> None:
@@ -204,7 +204,7 @@ class MemoryStore:
         row["status"] = "withdrawn"
         row["answered_at"] = now
         self._free_pin(row)
-        self._event(row, "withdrawn", words=opened_corr, at=now)
+        self._event(row, "withdrawn", at=now)
         self._pin_next(now)
         self.tick_clock(enabled=enabled)
         return deepcopy(row)
@@ -229,7 +229,7 @@ class MemoryStore:
             return
         if held.get("pin_stale_at") is None:
             held["pin_stale_at"] = now
-            self._event(held, "pin_stale", at=now)
+            self._event(held, "pin_stale", words="seven days passed and this is still the only waiting ask", at=now)
 
     def _open_try_id(self, want_id: Optional[str]) -> Optional[str]:
         if not want_id:
@@ -295,7 +295,7 @@ class MemoryStore:
         old["pin_clock_at"] = None
         old["pin_stale_at"] = None
         old["pin_lost_at"] = now
-        self._event(old, "pin_lost", at=now)
+        self._event(old, "pin_lost", words="the pin moved to another waiting ask", at=now)
         self._give_pin(new_row, now)
 
     def _next_ask(self, *, exclude: Optional[str] = None) -> Optional[dict[str, Any]]:

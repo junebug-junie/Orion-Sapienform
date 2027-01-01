@@ -347,6 +347,36 @@ def test_after_eight_days_off_the_pin_keeps_its_full_seven():
     assert s.get(a["ask_id"])["pin_stale_at"] == T + timedelta(days=15, minutes=1)
 
 
+def test_withdraw_event_does_not_put_the_turn_id_in_the_words_slot():
+    s = store()
+    row = open_ask(s)
+    s.withdraw(row["ask_id"], opened_corr="turn-withdraw")
+    ev = [e for e in s.events_of(row["ask_id"]) if e["act"] == "withdrawn"][-1]
+    assert ev["words"] in (None, "")
+    assert ev["words"] != "turn-withdraw"
+
+
+def test_pin_lost_and_pin_stale_events_have_readable_words():
+    s = store(sources={
+        ("want", f"want:{WANT}"): WANT,
+        ("want", f"want:{OTHER}"): OTHER,
+    })
+    a = open_ask(s)
+    s._clock_box["t"] = T + timedelta(minutes=1)
+    b = open_ask(s, kind="want", ref=f"want:{OTHER}", corr="t2")
+    s._clock_box["t"] = T + PIN_WAIT
+    s.tick_clock(enabled=True)
+    lost = [e for e in s.events_of(a["ask_id"]) if e["act"] == "pin_lost"][-1]
+    assert lost["words"]
+    assert "turn-" not in str(lost["words"])
+    s.withdraw(b["ask_id"], opened_corr="t3")
+    s._clock_box["t"] = T + PIN_WAIT + timedelta(days=7)
+    s.tick_clock(enabled=True)
+    stale = [e for e in s.events_of(a["ask_id"]) if e["act"] == "pin_stale"][-1]
+    assert stale["words"]
+    assert "turn-" not in str(stale["words"])
+
+
 def test_untold_events_stay_untold_until_a_stored_reply():
     s = store()
     row = open_ask(s)

@@ -157,8 +157,23 @@ class PostgresStore:
 
     async def _persist(self, conn, store: MemoryStore) -> None:
         # Unique pin index: at most one pin_held=true. Clear first so a pin move cannot collide mid-write.
-        await conn.execute("UPDATE orion_with_you SET pin_held = false WHERE pin_held = true")
-        for row in store.asks.values():
+        # Unchanged rows stay untouched: the minute tick loads both tables, and a no-op tick must not
+        # rewrite the insert-only event rows.
+        old_asks = {r["ask_id"]: _row(r) for r in await conn.fetch(f"SELECT {ASK_COLS} FROM orion_with_you")}
+        old_events = {r["event_id"]: _row(r) for r in await conn.fetch(f"SELECT {EVENT_COLS} FROM orion_with_you_event")}
+        ask_keys = [k.strip() for k in ASK_COLS.split(",")]
+        changed_asks = [
+            row for row in store.asks.values()
+            if any(old_asks.get(row["ask_id"], {}).get(k) != row.get(k) for k in ask_keys)
+        ]
+        pin_moved = any(
+            bool(old_asks.get(row["ask_id"], {}).get("pin_held")) != bool(row.get("pin_held"))
+            for row in store.asks.values()
+        )
+        if pin_moved:
+            await conn.execute("UPDATE orion_with_you SET pin_held = false WHERE pin_held = true")
+            changed_asks = list(store.asks.values())
+        for row in changed_asks:
             await conn.execute(
                 """
                 INSERT INTO orion_with_you (
@@ -180,15 +195,21 @@ class PostgresStore:
                 row["opened_at"], row.get("answered_at"),
             )
         for ev in store.events:
-            await conn.execute(
-                """
-                INSERT INTO orion_with_you_event (event_id, ask_id, act, decision, words, at, told_at, told_corr)
-                VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-                ON CONFLICT (event_id) DO UPDATE SET told_at = EXCLUDED.told_at, told_corr = EXCLUDED.told_corr
-                """,
-                ev["event_id"], ev["ask_id"], ev["act"], ev.get("decision"), ev.get("words"), ev["at"],
-                ev.get("told_at"), ev.get("told_corr"),
-            )
+            old = old_events.get(ev["event_id"])
+            if old is None:
+                await conn.execute(
+                    """
+                    INSERT INTO orion_with_you_event (event_id, ask_id, act, decision, words, at, told_at, told_corr)
+                    VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+                    """,
+                    ev["event_id"], ev["ask_id"], ev["act"], ev.get("decision"), ev.get("words"), ev["at"],
+                    ev.get("told_at"), ev.get("told_corr"),
+                )
+            elif old.get("told_at") != ev.get("told_at") or old.get("told_corr") != ev.get("told_corr"):
+                await conn.execute(
+                    "UPDATE orion_with_you_event SET told_at = $2, told_corr = $3 WHERE event_id = $1",
+                    ev["event_id"], ev.get("told_at"), ev.get("told_corr"),
+                )
 
     async def _fill_sources(self, conn, store: MemoryStore, kind: str, ref: str, want_id: Optional[str]) -> None:
         found, copied = await self._lookup_source(conn, kind, ref)

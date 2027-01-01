@@ -99,6 +99,37 @@ def test_more_waiting_opens_the_other_asks():
     assert got[0] and got[1]
 
 
+def test_waiting_asks_with_no_pin_held_still_paint_a_card_with_buttons():
+    got = _node("""
+      const noneHeld = async (url, init) => {
+        if (init && init.method === "POST") return fetchFn(url, init);
+        return {ok: true, status: 200, json: async () => ({asks: [
+          {ask_id: "with_aaaaaaaaaaaa", words: "play the guessing game", why_juniper: "it needs you",
+           source_kind: "want", source_ref: "want:want_9b6f1ddff16a", want_id: "want_9b6f1ddff16a",
+           try_event_id: null, try_open: false, status: "waiting", pin_held: false,
+           pin_stale_at: null, reply_text: null},
+        ], enabled: true})};
+      };
+      await api.load(doc, noneHeld, chat);
+      const texts = all(pin).map(n => n.textContent).join(" | ");
+      return [texts.includes("ref with-you with_aaaaaaaaaaaa"), buttons().map(b => b.textContent)];
+    """)
+    assert got[0] is True
+    assert got[1] == ["Reply", "Yes", "No", "No, because…"]
+
+
+def test_an_unpinned_waiting_ask_can_still_be_answered():
+    got = _node("""
+      await api.load(doc, fetchFn, chat);
+      byText("1 more waiting").handlers.click();
+      const otherYes = buttons().filter(b => b.textContent === "Yes")[1];
+      await otherYes.handlers.click();
+      await new Promise(r => setTimeout(r, 0));
+      return posts;
+    """)
+    assert got == [{"url": "/api/with-you/with_cccccccccccc/decision", "body": {"decision": "yes", "reason": None}}]
+
+
 def test_yes_that_hub_refuses_leaves_the_pin():
     got = _node("""
       const refuse = async (url, init) => {

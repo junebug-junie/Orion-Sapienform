@@ -57,6 +57,13 @@ def test_an_event_with_no_words_still_names_the_ask():
     assert "with_aaaaaaaaaaaa" in line and e.related_refs == ["with-you:with_aaaaaaaaaaaa"]
 
 
+def test_a_withdrawn_event_with_no_words_does_not_reuse_the_ask():
+    e = with_you_ask(row(act="withdrawn", words=None, ask_words="play the guessing game"))
+    line = now_label(e.source_kind, e.label, e.verdict, e.payload)
+    assert "withdrawn with_aaaaaaaaaaaa" in line
+    assert "play the guessing game" not in line
+
+
 def test_prime_gets_it_only_from_a_reader_that_knows_it():
     assert "with_you_ask" not in C.kinds_for(None) and "with_you_ask" in C.kinds_for("with_you_ask")
 

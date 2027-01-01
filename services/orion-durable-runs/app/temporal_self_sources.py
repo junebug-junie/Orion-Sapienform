@@ -819,7 +819,7 @@ WHERE e.stored_at >= %(lo)s AND e.stored_at < %(hi)s AND e.refused IS NULL
     # One event of a with-you ask. waits_for_grant: without the migration or the grant only this kind is skipped.
     SourceQuery("with_you_ask", """
 SELECT e.event_id, e.ask_id, e.act, e.decision, e.words, e.at, e.told_at, e.told_corr,
-  a.want_id, a.try_event_id, a.source_kind, a.source_ref, a.words AS ask_words, a.status
+  a.want_id, a.try_event_id, a.source_kind, a.source_ref, a.status
 FROM orion_with_you_event e JOIN orion_with_you a ON a.ask_id = e.ask_id
 WHERE e.at >= %(lo)s AND e.at < %(hi)s
 """, optional_table="orion_with_you_event", also_requires=("orion_with_you",), waits_for_grant=True),

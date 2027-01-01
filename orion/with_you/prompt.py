@@ -23,7 +23,7 @@ def format_untold(events: Iterable[Mapping[str, Any]]) -> str:
             bits.append(f"try {e['try_event_id']}")
         if e.get("decision"):
             bits.append(str(e["decision"]))
-        words = e.get("words") or e.get("reply_text")
+        words = e.get("words")
         if words:
             bits.append(str(words))
         lines.append("- " + "; ".join(bits))

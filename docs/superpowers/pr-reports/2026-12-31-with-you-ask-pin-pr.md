@@ -76,14 +76,14 @@ See the commit. The writer is `services/orion-hub/scripts/with_you_store.py`. Th
 ## Tests run
 
 ```text
-PYTHONPATH=<worktree> pytest orion/dig/tests orion/dev_arcs/tests orion/wants/tests orion/with_you/tests orion/schemas/tests/test_orion_with_you_schema.py tests/test_orion_readonly_with_you_grant_sql.py tests/test_agents_wiki.py
-1456 passed, 5 skipped
+PYTHONPATH=<worktree> pytest orion/dig/tests orion/with_you/tests orion/temporal_self/tests/test_with_you_ask_source.py orion/temporal_self/tests/test_now.py tests/test_orion_readonly_with_you_grant_sql.py tests/test_agents_wiki.py
+1418 passed, 5 skipped (working tree before the next merge of origin/main)
 
-Hub focused with-you + catalog + PG:
-43 passed, 1 skipped (browser smoke skipped in the primary venv; the eval below ran with Playwright)
+Hub with-you tests after the merge, including PG on throwaway 55435:
+36 passed, 1 skipped (browser smoke skipped in the primary venv; the eval below ran with Playwright)
 
 Consult PG job tests including with-you store:
-22 passed
+23 passed
 
 PYTHONPATH=<worktree> pytest orion/temporal_self/tests
 650 passed
@@ -193,6 +193,30 @@ check_host_reach.py --require-base OK
 - Finding: CI failed because `dig want <id>` read `orion_with_you` on Postgres fixtures that never created it, and Prime's catch-up backlog SQL omitted `with_you_ask`
   - Fix: apply `manual_migration_orion_with_you_v1.sql` in those want Postgres fixtures; add `with_you_ask` to `scripts/analysis/prime_catchup_backlog.sql`
   - Evidence: sql-writer want PG 4 passed; the seven durable-runs failures 7 passed; blast radius 68 passed
+- Finding: Orion round 1: a withdraw event stored the turn id in `words`, and pin-lost / pin-stale events had no words
+  - Fix: withdraw writes no words; pin-lost and pin-stale write a plain line
+  - Evidence: `test_withdraw_event_does_not_put_the_turn_id_in_the_words_slot`, `test_pin_lost_and_pin_stale_events_have_readable_words`
+- Finding: Orion round 1: the minute tick rewrote every event row
+  - Fix: persist inserts new events and updates only `told_at` / `told_corr`; a no-op tick leaves event `xmin` unchanged
+  - Evidence: `test_a_minute_tick_does_not_rewrite_unchanged_event_rows`; throwaway 55435 after the merge: 1 event load 2.0 ms / tick 2.0 ms; 101 events 3.7 / 2.8; 1001 events 45.0 / 13.3. The load is still the whole table.
+- Finding: Orion round 1: Hub turn tests stubbed both with-you functions
+  - Fix: `test_with_you_turn_real.py` runs `situation_with_with_you` and `mark_told_after_reply`, including a full `execute_unified_turn`
+  - Evidence: real-turn tests passed
+- Finding: a look-back turn is unfenced, so it could be shown the untold block and mark those events told
+  - Fix: look-back skips inject and persists with `open_say_act` false
+  - Evidence: `test_a_look_back_turn_does_not_see_or_use_up_the_untold_block`, `test_a_look_back_full_turn_leaves_the_real_untold_events`
+- Finding: later untold acts reprinted her Reply through a `reply_text` fallback, and a wordless withdraw reused the ask words on the now label
+  - Fix: prompt and `with_you_ask` use the event's own `words` only
+  - Evidence: `test_a_later_event_does_not_reprint_her_reply_as_its_words`, `test_a_withdrawn_event_with_no_words_does_not_reuse_the_ask`
+- Finding: the pin UI could not answer a waiting ask that did not hold the pin
+  - Fix: every waiting ask gets Reply / Yes / No; if no row holds the pin, the first waiting ask is shown with buttons
+  - Evidence: `test_an_unpinned_waiting_ask_can_still_be_answered`, `test_waiting_asks_with_no_pin_held_still_paint_a_card_with_buttons`
+- Finding: Hub could store a reply and die before `told_at`, and recovery never marked those events
+  - Fix: inject keeps the shown ids on the chat-turn fact; recovery and a retry that finds the reply already stored mark those ids
+  - Evidence: `test_recovery_after_a_stored_reply_marks_the_shown_events_told`; skipping the recovery mark made that test fail
+- Finding: the minute-tick xmin test ran insert and tick in one uncommitted transaction, so xmin could not change
+  - Fix: the test commits between insert and tick
+  - Evidence: rewriting every event on persist made the test fail; persist skip restored
 
 Review also asked to add `ORION_WITH_YOU_ENABLED` to `.agents/wiki/config.md`. That page names how env sync works. It does not list service keys. The key is in Hub and governor `.env_example`. Left.
 
@@ -208,8 +232,10 @@ No restart in this session.
 
 - Severity: medium
 - Concern: live pin, answer, and `dig with-you` are UNVERIFIED until deploy, migration, and grants
-- Mitigation: additive migration; Hub refuses open when the tables cannot be read; want writes fail open if Hub is down
-- Merge order: PR #6123 overlaps 27 files, including dig, wants, organs, Hub turn orchestrator, and temporal readers. PR #6141 overlaps dig and the Hub catalog. PR #6134 overlaps dig README, `__main__.py`, `test_dig.py`, and the catalog. PR #6133 (draft) overlaps organs, temporal, and durable-runs. Draft PR #6037 overlaps many of the same files. PR #6139 overlaps Inner Sky HTML. Later merges will need a rebase.
+- Mitigation: additive migration; Hub refuses open when the tables cannot be read; want writes fail open if Hub is down, and dig prints `WITH_YOU_UNCHECKED`. That line is not stored on the want event.
+- Chat organ does not read the now. A chat turn hears the answer from the untold prompt block. Other now-readers can see `with_you_ask` after durable-runs rebuilds. Curiosity and play hold that kind. Prime catch-up holds it until orion-mind sends `knows=with_you_ask`.
+- A chat-born No does not bind the next chat turn. The design named that limit. `dig with-you open` prints the noes that stand.
+- Merge order: origin/main is at `09165ece2a` (PR #6142). This branch still has to merge that main. Help and the always-on brief both grew on main (`page` / `pages`, play rooms, guarded pages). After the merge the brief must keep both the with-you pointer and the guarded-page pointer, and the measured lengths must be raised. Open PRs that still share files include PR #6142 now on main, PR #6134, and draft PR #6036.
 
 ## PR link
 

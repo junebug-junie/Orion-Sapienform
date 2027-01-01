@@ -18,23 +18,27 @@ comments:
 Volume is not a property of the list, and it moves while you read it.
 `public.cortex_routing_census_7d` (the view from issue #4261) is defined over
 `now() - 7 days` to `now()` — read out of `pg_get_viewdef` on 2027-01-01, so the
-window slides with the clock. Three reads of the same view on the same day:
+window slides with the clock. Four reads of the same view on the same day:
 
-| Holder | when this PR was opened | 09:50Z | 11:12Z |
-|---|---|---|---|
-| orion-mind | 7,019 | 6,960 | 6,935 |
-| vision-council | 715 | 604 | 555 |
-| cortex-orch | 695 | 667 | 625 |
-| orion-durable-runs | 446 | 450 | 450 |
-| orion-hub-retro | 385 | not read | 385 |
-| orion-recall | 377 | 375 | 367 |
-| hub | 199 | 177 | 174 |
-| dream | 60 | 67 | 67 |
+| Holder | when this PR was opened | 09:50Z | 11:12Z | 14:03Z |
+|---|---|---|---|---|
+| orion-mind | 7,019 | 6,960 | 6,935 | 6,907 |
+| vision-council | 715 | 604 | 555 | 468 |
+| cortex-orch | 695 | 667 | 625 | 583 |
+| orion-durable-runs | 446 | 450 | 450 | 449 |
+| orion-hub-retro | 385 | not read | 385 | 385 |
+| orion-recall | 377 | 375 | 367 | 366 |
+| hub | 199 | 177 | 174 | 173 |
+| dream | 60 | 67 | 67 | 61 |
 
-The **ordering** held across all three reads; the numbers did not (mind −84,
-vision-council −160, cortex-orch −70 inside 82 minutes). So every volume number
-in this file is ordering only, a snapshot labelled with its read time, and no
-step below is graded against it. Re-read the view at the moment of the step.
+The **head of the list is stable** across all four reads (orion-mind first in
+every read), but adjacent pairs within about 20% can swap: vision-council 715
+was above cortex-orch 695 when this PR was opened, then below it at 09:50Z
+(604 versus 667), at 11:12Z (555 versus 625) and at 14:03Z (468 versus 583).
+The numbers did not hold either (mind −84, vision-council −160, cortex-orch −70
+from the opening to the 11:12Z read). So every volume number in this file is
+ordering only, a snapshot labelled with its read time, and no step below is
+graded against it. Re-read the view at the moment of the step.
 
 The issue opened with 21 `unreviewed` (registry first version `c08eb0aded`,
 2026-12-01, from the 2026-12-01 audit). 8 are closed: 4 migrated onto cortex
@@ -78,6 +82,14 @@ whoever owns the step:
 I wrote the first version of step 5 as "each new verb appears in the census, each
 stay-off holder keeps naming its verb". Half of that has no live signal, so I am
 writing what is there instead.
+
+At 14:03Z on 2027-01-01 the step 5 verb query returns **0 rows**: none of the
+six verbs (`core_page_fold`, `durable_frozen_evidence`, `dream_recombine`,
+`hub_concept_relation_classify`, `curiosity_finding_judge`,
+`memory_concept_relation`) has ever been recorded, because none of the six
+files has migrated yet. That is the baseline: after deploy the rows must appear
+from zero, and a post-deploy count is evidence of the move against that zero
+only — it can never be read as "it always worked".
 
 A **migrated** caller's verb does appear — but under holder `cortex-exec`, not
 under its old service name. That is already true of the four migrations that
@@ -129,7 +141,10 @@ and dates exist only in this markdown. So:
   create alone.
 - The half that is Juniper's: task-list checkboxes on #4162, one per order step,
   and its body's "21 files" corrected to the 13 that are open now. I have not
-  edited her issue.
+  edited her issue. Until those checkboxes exist, the pursuit and this file are
+  the whole tracking surface — the pursuit re-reads the count on its wake and
+  nothing else reads this file — and this PR stays a draft until she decides
+  whether her half lands as issue checkboxes or is accepted as written here.
 
 ## The 21, with dispositions
 
@@ -170,7 +185,9 @@ can actually see"):
 
 Merge order inside the open PRs is fixed by stacking: #6132's base is #6130's
 branch, so #6130 must land first. Verification inside step 5 goes in this order,
-by volume at the 11:12Z read (the order is the claim, the numbers are not):
+by volume at the 11:12Z read (the order is the claim, the numbers are not — and
+adjacent holders can swap between reads, so this is a working order, see the
+drift table above):
 mind 6,935, then cortex-orch 625, durable-runs 450 (nightly), hub-retro 385+44,
 hub 174, dream 67 — then the two holders with no row this window, which are
 closed by probe or by accepted absence, never by waiting for a row.

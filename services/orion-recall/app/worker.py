@@ -17,6 +17,7 @@ from pydantic import ValidationError
 from orion.core.schemas.substrate_mutation import MutationPressureEvidenceV1
 
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+from orion.core.bus.not_kept import nothing_is_kept
 from orion.core.contracts.recall import (
     MemoryBundleV1,
     MemoryItemV1,
@@ -2279,7 +2280,7 @@ def _log_debug_dump(
     items: List[Any],
 ) -> None:
     top_n = int(getattr(settings, "RECALL_DEBUG_DUMP_TOP_N", 0) or 0)
-    if top_n <= 0:
+    if top_n <= 0 or nothing_is_kept():
         return
     logger.info(
         "REC_TAPE RECALL corr_id=%s profile=%s backend_counts=%s selected_count=%s",
@@ -2516,7 +2517,7 @@ async def process_recall(
     query_fragment = str(intake["search_text"] or "")
     retrieval_query_source = str(intake["source"])
     context_only = str(getattr(q, "mode", "retrieve") or "retrieve") == "context_only"
-    if diagnostic and query_targeting.get("query_changed"):
+    if diagnostic and query_targeting.get("query_changed") and not nothing_is_kept():
         logger.info(
             "recall query_targeting adjusted profile=%s verb=%s raw=%r targeted=%r turn_type=%s tail_stripped=%s",
             profile_name,
@@ -3403,13 +3404,18 @@ async def handle_recall(env: BaseEnvelope, *, bus) -> BaseEnvelope:
             (decision.recall_debug or {}).get("latency_breakdown_ms"),
         )
 
-    # emit telemetry (fire and forget)
-    try:
-        await bus.publish(settings.RECALL_BUS_TELEMETRY, telemetry_envelope(decision, env))
-    except Exception as exc:
-        logger.debug(f"telemetry publish failed: {exc}")
+    if nothing_is_kept():
+        # "Don't keep what is said" (Hub's Talk panel): the decision holds her words as ``query``, and it is stored by this process
+        # itself. What was fetched goes back in the answer and nowhere else.
+        logger.info("recall_decision_not_kept corr_id=%s", corr)
+    else:
+        # emit telemetry (fire and forget)
+        try:
+            await bus.publish(settings.RECALL_BUS_TELEMETRY, telemetry_envelope(decision, env))
+        except Exception as exc:
+            logger.debug(f"telemetry publish failed: {exc}")
 
-    await persist_decision_async(decision)
+        await persist_decision_async(decision)
 
     debug_payload: Dict[str, Any] | None = None
     if diagnostic:

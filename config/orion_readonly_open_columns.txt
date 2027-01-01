@@ -38,7 +38,7 @@ exo_exploration_listings_current: description expires_at external_listing_id fir
 exo_exploration_listings_observed: crawl_id description external_listing_id observed_at observed_id posted_or_renewed_at price price_raw raw_content_hash source source_category title url
 experience_blind_window: closes_at window_id
 experience_edge: evidence_ref from_ref kind observed_at origin to_ref weight written_at written_by
-experience_shown: advances_cursor closed_at event_ids reader_organ reader_run_ref shown_at shown_id since
+experience_shown: about_seats advances_cursor closed_at event_ids reader_organ reader_run_ref shown_at shown_id since
 experience_use: cited_at citing_act_id citing_organ citing_ref event_id shown_id use_id
 exploration_finding: chain_id evidence_refs finding_id found_at kind look_id measure measure_json replaces shares_with things upstream work_id
 explore_talk_tick_log: correlation_id created_at decided_at decision lease_id reason result_json session_id tick_id
@@ -84,7 +84,7 @@ orion_session_thread: branch created_at kind last_roundup_id pr_number pr_url ro
 orion_session_turn: body created_at delivered_at meta pr_comment_url roundup_id seq session_id speaker thread_id turn_id
 orion_turn_step: correlation_id kind recorded_at step step_index summary
 orion_want_event: about action also_supersedes at because event_id expect from_need serves status stored_at supersedes_event_id turn_corr wait_for want_id words
-person: created_at display_name merged_into person_id role status updated_at
+person: created_at display_name kind merged_into opened_by opened_from person_id role said_name status updated_at
 person_fact: category created_at fact_id person_id removed_at source_ref value_text voice
 physiology_need_relief: act_horizon_sec bh_pass closes computed_at family horizon_sec learnable learned max_episodes mean_drop n n_controls need need_source p_value r se status unmatched window_end window_start
 physiology_state: constraints created_at generated_at needs tick_id warnings

@@ -17,7 +17,7 @@ from orion.schemas.chat_response_feedback import (
     ChatResponseFeedbackEnvelope,
     ChatResponseFeedbackV1,
 )
-from orion.schemas.said import said_at_door
+from orion.schemas.said import SaidV1, said_at_door
 from orion.schemas.social_chat import SocialRoomTurnV1
 from orion.schemas.metacognitive_trace import MetacognitiveTraceV1
 
@@ -242,12 +242,14 @@ def build_chat_history_envelope(
     reply_turn_id: Optional[str] = None,
     turn_origin: Optional[str] = None,
     source_label: Optional[str] = None,
+    decided: Optional[SaidV1] = None,
 ) -> ChatHistoryMessageEnvelope:
     """
     Construct a versioned chat history envelope with Orion's canonical bus schema.
 
     ``timestamp``: when the message was sent (ISO, UTC). None stamps it now, which is right for a reply that
     has just ended and wrong for the message that asked for it (issue #5797).
+    ``decided``: who spoke, when the door or the fence said it (orion/schemas/said.py said_at_door).
     ``turn_origin`` and ``source_label``: as in ``build_chat_turn_envelope``; they tell the car and the game page from Hub.
     """
     normalized_reasoning_trace = _normalize_reasoning_trace(
@@ -277,7 +279,7 @@ def build_chat_history_envelope(
     }
     if role == "user":
         payload_kwargs["said"] = said_at_door(source=source_label, prompt=content, turn_origin=turn_origin,
-                                              client_meta=client_meta)
+                                              client_meta=client_meta, decided=decided, fence_on=settings.HUB_LISTENER_FENCE_ENABLED is True)
     if message_id:
         payload_kwargs["message_id"] = message_id
     if timestamp:
@@ -360,8 +362,11 @@ def build_chat_turn_envelope(
     reply_run_id: Optional[str] = None,
     reply_attempt: Optional[int] = None,
     reply_turn_id: Optional[str] = None,
+    decided: Optional[SaidV1] = None,
 ) -> ChatHistoryTurnEnvelope:
     """Construct a turn-level chat history envelope (prompt + response).
+
+    ``decided``: as in ``build_chat_history_envelope``.
 
     ``turn_origin`` (issue #5034): on a car-session turn, how the line entered
     -- exactly ``car_clock`` / ``car_voice`` / ``typed``, the three values
@@ -394,7 +399,8 @@ def build_chat_turn_envelope(
         f"preview={_preview_text(normalized_preview)}",
         flush=True,
     )
-    said = said_at_door(source=source_label, prompt=prompt, turn_origin=turn_origin, client_meta=client_meta)
+    said = said_at_door(source=source_label, prompt=prompt, turn_origin=turn_origin, client_meta=client_meta, decided=decided,
+                        fence_on=settings.HUB_LISTENER_FENCE_ENABLED is True)
     payload = ChatHistoryTurnV1(
         id=turn_id,
         correlation_id=str(correlation_id) if correlation_id is not None else None,

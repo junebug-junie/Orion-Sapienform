@@ -3248,15 +3248,22 @@ async def handle_chat_request(
     # different, untested behavior change, not the FCC fix this PR claims)
     # -- caught before merge, fixed here to match.
     _chat_mode = str(payload.get("mode") or "").strip().lower()
+    not_hers = is_third_party_room(payload)
+    if not_hers and settings.HUB_LISTENER_FENCE_ENABLED is True:
+        # The older way below loads Juniper's history and recall and knows no fence (orion/common_ground).
+        if not settings.ORION_UNIFIED_TURN_ENABLED:
+            return {"type": "turn_error", "phase": "config", "correlation_id": corr_id, "error": "listener_fence_needs_the_unified_turn"}
+        if _chat_mode not in ("orion", "agent"):
+            _chat_mode, payload = "orion", {**payload, "mode": "orion"}
     from . import carried_words
 
     try:
         carried = await carried_words.bring(
             payload, user_prompt, settings=settings,
-            to_orion=_chat_mode in ("orion", "agent") and settings.ORION_UNIFIED_TURN_ENABLED and not is_third_party_room(payload))
+            to_orion=_chat_mode in ("orion", "agent") and settings.ORION_UNIFIED_TURN_ENABLED and not not_hers)
     except ValueError as exc:
         return {"error": str(exc)}
-    if _chat_mode in ("orion", "agent") and not carried and not is_third_party_room(payload):    # a stranger's words run no command
+    if _chat_mode in ("orion", "agent") and not carried and not not_hers:    # a stranger's words run no command
         from .pr_review_claim_chat import handle_pr_review_claim_chat
 
         claim_reply = await handle_pr_review_claim_chat(
@@ -3296,7 +3303,8 @@ async def handle_chat_request(
         # actually thread it into; now that it does, this parity gap would
         # silently starve HTTP-driven orion-mode turns of history.
         context_turns = int(payload.get("context_turns") or getattr(settings, "HUB_CONTEXT_TURNS", 10))
-        effective_messages = await _augment_thin_history_from_persisted(
+        skip_hers = not_hers and settings.HUB_LISTENER_FENCE_ENABLED is True    # stored talk is Juniper's: not read for anybody else
+        effective_messages = user_messages if skip_hers else await _augment_thin_history_from_persisted(
             session_id=session_id,
             user_messages=user_messages,
             max_turns=context_turns,
@@ -3313,7 +3321,7 @@ async def handle_chat_request(
             session_id=session_id,
             max_turns=context_turns,
             max_age_hours=float(getattr(settings, "HUB_HISTORY_REHYDRATE_MAX_AGE_HOURS", 48.0)),
-            enabled=bool(getattr(settings, "HUB_HISTORY_ALL_CHATS_ENABLED", False)),
+            enabled=bool(getattr(settings, "HUB_HISTORY_ALL_CHATS_ENABLED", False)) and not skip_hers,
             correlation_id=corr_id,
         )
         continuity_messages = build_continuity_messages(
@@ -3335,7 +3343,7 @@ async def handle_chat_request(
             harness_rpc_bus=rpc_bus or bus,
             harness_step_relay=harness_step_relay,
             # A relayed external social-room message is a third party, not Juniper.
-            utterance_origin=None if is_third_party_room(payload) else "juniper",
+            utterance_origin=None if not_hers else "juniper",
             client_meta={**(client_meta or {}), **carried} or None,
             user_sent_at=user_sent_at,
             # Orion's sandbox reaches /api/chat from a Docker network: never her browser (issue #4932).

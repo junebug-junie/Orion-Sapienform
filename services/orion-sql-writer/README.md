@@ -37,6 +37,8 @@ Configured via `SQL_WRITER_SUBSCRIBE_CHANNELS` (JSON list).
 
 **Body organ history (2026-10-23, body economy Patch A3):** `physiology.state.v1` on `orion:physiology:state` (produced every ~120 s by orion-durable-runs' `physiology` node) -> `physiology_state` (`PhysiologyStateSQL`, PK `tick_id`, insert-only). One row per tick; `constraints` (jsonb) keeps every reading verbatim, `no_reading` ones included, so a missing reading stays missing. Table: `services/orion-sql-db/manual_migration_physiology_state_v1.sql` (create_all makes it too). The channel is force-subscribed in code (`effective_subscribe_channels`). ~720 rows/day; no retention policy yet.
 
+**The people Orion opened (2026-12-31):** `orion.someone.v1` on `orion:dig:someone` -> `orion_someone_event` (insert-only, `app/someone_record.py`). The same write keeps `person` and `person_link` in step, under one lock that Hub's People page takes too. Every act, road and name is stored on the id Orion named, and `merged_into` is worked out again from all that Orion and Juniper said (`orion/someone/groups.py`, `person_join`), so two that are taken apart keep nothing of each other. An act that can no longer be done (two dig commands raced) is stored with the reason in `refused` and changes nothing else. The channel and the route are code defaults, but the operator `.env` JSON lists must carry both entries too. Table: `services/orion-sql-db/manual_migration_orion_someone_v1.sql`.
+
 **Bid ledger (2026-10-27, body economy Patch C1, SHADOW):** `physiology.want.decision.v1` on `orion:physiology:want:decision` (one per `POST /physiology/bid` on orion-durable-runs) -> `want_ledger` (`WantLedgerSQL`, PK `decision_id` = `<want_id>@<decided_at>`, insert-only). Flat columns for the shadow-vs-real queries (family, tier, outcome, reason, lane, net, binding_constraint, shadow) plus `decision` (jsonb) with the full decision and its want. Table: `services/orion-sql-db/manual_migration_want_ledger_v1.sql`. The channel is force-subscribed in code; the route is a code default (`route_map` merges defaults), but the operator `.env` JSON lists must still carry both entries or the deploy gate's structured-drift check refuses.
 
 **Per-call token ledger (2026-10-29):** `llm.call.usage.v1` on `orion:llm:call:usage` -> `llm_call_usage` (`LlmCallUsageSQL`, PK `call_id`, insert-only). One row per LLM call that reached a model. Producer: orion-llm-gateway (`recorder='gateway'`, every call it places; harness turns carry their turn id through the FCC adapter's `X-Orion-Correlation-Id` forward). `harness_relay` is retired. Totals over time: `WHERE recorder='gateway'`. One turn or act: `WHERE correlation_id=...`. `prompt_tokens` includes `cached_prompt_tokens`. Indexes: `(recorded_at)`, `(correlation_id, recorded_at)`, `(route, recorded_at)`. Table: `services/orion-sql-db/manual_migration_llm_call_usage_v1.sql`. Channel force-subscribed in code; route is a code default; the operator `.env` JSON lists carry both entries.
@@ -1225,6 +1227,25 @@ went half-blind on 2026-10-22..23 and nothing was left to look at.
   0 = forever). Nothing else under
   the root is touched. About 0.3 GB at 14 days.
 - `VISION_HOURLY_FRAMES_ENABLED=false` turns it off.
+
+### Walkway album hook (2026-12-31)
+
+`app/vision_album.py` copies the ring frame behind each walkway
+`attention_worthy` event, because the ring holds a frame for about five
+minutes and an Orion turn lands about once every 80 minutes. The copy is
+queued at the event insert and written after that batch commits. Dark by
+default (`VISION_ALBUM_ENABLED=false`). The album directory must already be
+mounted at `VISION_ALBUM_DIR`; a missing mount is declined with
+`album_dir_absent` and nothing is created. Indoor streams are refused in
+code. A person, bicycle, or stroller subject is declined. The album rolls
+after 14 days or 500 frames.
+
+- Join: the sighting's `ended_at`, not the fire moment. A frame younger
+  than `VISION_ALBUM_MIN_AGE_SEC` (default 2) is skipped.
+- Files: `<VISION_ALBUM_DIR>/frames/<slug>-<stamp>.jpg`, `album.jsonl`,
+  and `album_prune.jsonl` for drops.
+- This pull request does not add the compose mount. The mount and the
+  flag have to go on together.
 
 ### Walkway rollups by hour, day, week and month (2026-10-18)
 

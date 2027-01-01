@@ -102,6 +102,8 @@ DEFAULT_ROUTE_MAP: dict[str, str] = {
     "orion.want.v1": "OrionWantEventSQL",
     # Orion's word on one touch of a want they hold (life of a want, 2026-12-24): insert-only orion_want_touch_mark.
     "orion.want.touch_mark.v1": "OrionWantTouchMarkSQL",
+    # Someone Orion opened (2026-12-31): dig someone, insert-only orion_someone_event, and person / person_link kept in step.
+    "orion.someone.v1": "OrionSomeoneEventSQL",
     # Per-call token ledger (2026-10-29): one row per LLM call (llm-gateway, harness relay).
     "llm.call.usage.v1": "LlmCallUsageSQL",
     # Claude's tools in Hub chat (Patch 1b): one row per phase of each tool call (governor broker).
@@ -687,6 +689,21 @@ class Settings(BaseSettings):
     # Attention score (app/vision_attention_score.py): a sighting at or above
     # this writes one vision_events row event_type='attention_worthy'.
     vision_attention_threshold: float = Field(0.70, alias="VISION_ATTENTION_THRESHOLD")
+    # Walkway album (app/vision_album.py): when enabled, each attention_worthy
+    # insert queues a copy of its ring frame (the ring only holds ~307 s);
+    # the batch writes VISION_ALBUM_DIR/frames and album.jsonl after commit.
+    # Dark by default. A missing album dir is declined, not created.
+    vision_album_enabled: bool = Field(False, alias="VISION_ALBUM_ENABLED")
+    vision_album_dir: str = Field("/mnt/telemetry/vision/album", alias="VISION_ALBUM_DIR")
+    # Outdoor streams only — app/vision_album.OUTDOOR_STREAMS enforces this in code.
+    vision_album_streams: str = Field("walkway", alias="VISION_ALBUM_STREAMS")
+    vision_album_tolerance_ms: int = Field(3000, alias="VISION_ALBUM_TOLERANCE_MS")
+    vision_album_max_frames: int = Field(500, alias="VISION_ALBUM_MAX_FRAMES")  # 0 = no cap
+    vision_album_retention_days: float = Field(14.0, alias="VISION_ALBUM_RETENTION_DAYS")  # 0 = forever
+    # A ring frame younger than this may still be half-written by the vision
+    # host: the hook reaches for an older one instead (the integrity gate would
+    # reject a torn JPEG anyway, this avoids trying one).
+    vision_album_min_age_sec: float = Field(2.0, alias="VISION_ALBUM_MIN_AGE_SEC")
     # Asks: an unlabeled individual seen this often, across this many local
     # days, gets one question to Juniper.
     vision_ask_min_sightings: int = Field(10, alias="VISION_ASK_MIN_SIGHTINGS")
@@ -1246,6 +1263,8 @@ class Settings(BaseSettings):
             channels.append("orion:dig:want")
         if "orion:dig:want:touch" not in channels:
             channels.append("orion:dig:want:touch")
+        if "orion:dig:someone" not in channels:
+            channels.append("orion:dig:someone")
         # Same guarantee, same reason (llm.call.usage.v1 is a code-default route; without the
         # channel llm_call_usage stays empty while the gateway publishes).
         if "orion:llm:call:usage" not in channels:

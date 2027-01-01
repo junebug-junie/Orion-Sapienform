@@ -23,9 +23,9 @@ WITH floor AS (
     AND e.source_kind IN (
       'body_change_review', 'camera_answer', 'camera_switch', 'chat_turn', 'choice_sitting', 'chore', 'curiosity_run', 'day_letter', 'dream_day', 'embodied_action',
       'embodied_body_event', 'embodied_roam', 'expectation_result', 'experiment_result', 'exploration_finding', 'finding_bet', 'goal_episode', 'integration_measure', 'intention_close',
-      'letter_chore', 'look_back_day', 'memory_episode', 'name_correction', 'name_told', 'office_session', 'orion_want', 'personality_choice', 'project_step', 'pursuit_moment', 'reading_turn', 'way_moment',
+      'letter_chore', 'look_back_day', 'memory_episode', 'mind_change', 'name_correction', 'name_told', 'office_session', 'orion_want', 'personality_choice', 'project_step', 'pursuit_moment', 'reading_turn', 'way_moment',
       'replica_thought', 'rest_transition', 'retro_play', 'reverie_question', 'room_arrival', 'street_event',
-      'feeling_transition', 'understanding_version', 'visual_run', 'who_told', 'wonder_sitting', 'feeling_noticed')
+      'feeling_transition', 'understanding_version', 'visual_run', 'who_told', 'wonder_sitting', 'feeling_noticed', 'someone_moment')
     AND (e.source_kind <> 'feeling_noticed' OR coalesce(e.payload_json->'reached' @> '[{}]', false))
     AND (e.source_kind <> 'feeling_transition'
          OR NOT EXISTS (SELECT 1 FROM temporal_self_event n WHERE n.source_kind = 'feeling_noticed'))

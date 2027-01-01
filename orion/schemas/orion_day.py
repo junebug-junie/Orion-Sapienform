@@ -481,6 +481,19 @@ class WaysDayV1(_Model):
     settled: list[WayDaySettledV1] = Field(default_factory=list)
 
 
+class MindChangeDayItemV1(_Model):
+    change_id: str = Field(min_length=1)
+    at: datetime
+    text: str = Field(min_length=1)  # rendered once, when the day is gathered
+
+
+class MindChangesDayV1(_Model):
+    """What Orion changed their mind about that day (orion/orion_day/changes_day.py)."""
+
+    items: list[MindChangeDayItemV1] = Field(min_length=1)
+    left_out: int = 0
+
+
 class OrionDayMaterialV1(_Model):
     """Everything gathered for one Denver calendar day, full length."""
 
@@ -560,6 +573,9 @@ class OrionDayMaterialV1(_Model):
     # Added 2026-12-30 (Orion's map and ways): what changed on the map that day. The digest read the wiki folder itself before, so an old day
     # could render differently later. None = not read, ways off, or nothing changed. ROLLOUT as ``juniper_chat``.
     ways: WaysDayV1 | None = None
+    # Added 2026-12-31 (The way round): changes of mind that day. None = switched off, not read, or none. While it is None it is left out
+    # of every payload, so an older reader never meets the name. ROLLOUT as ``juniper_chat``: orion-durable-runs before the switch.
+    mind_changes: MindChangesDayV1 | None = None
     sources: dict[str, OrionDaySourceStatusV1] = Field(default_factory=dict)
 
     @model_validator(mode="after")

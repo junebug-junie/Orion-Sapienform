@@ -1,11 +1,13 @@
 {
   "_comment": "Definition lock for scripts/check_definition_drift.py. Generated, never hand-edited. Regenerate with --update; the resulting diff IS the definition-change alert. Unlike the *_baseline.json ratchets this tracks current truth in both directions -- a definition change is an event, not a defect.",
-  "metric_count": 793,
+  "metric_count": 795,
   "_last_change": {
-    "change_count": 1,
-    "high_severity_count": 1,
+    "change_count": 3,
+    "high_severity_count": 3,
     "changes": [
-      "high   routing_changed metric://bus_channel/orion-embodiment/orion:chat:history:turn (declared_consumers: ['orion-durable-runs\u2026 -> ['orion-cortex-orch', 'orion-durable-runs\u2026)"
+      "high   routing_changed metric://bus_channel/orion-agent-council/orion:exec:request:LLMGatewayService (all_producers: \u2026ec', 'orion-dream', 'orion-durable-runs', 'orion-hub', 'ori\u2026\u2026 -> \u2026ec', 'orion-hub', 'orion-juniper-affective-state', 'orion-mi\u2026)",
+      "high   routing_changed metric://bus_channel/orion-cortex-orch/orion:cortex:result* (declared_consumers: \u2026ub', 'orion-vision-counc\u2026 -> \u2026ub', 'orion-memory-consolidation', 'orion-vision-counc\u2026)",
+      "high   routing_changed metric://bus_channel/orion-llm-gateway/orion:exec:result:LLMGatewayService:* (declared_consumers: \u2026ec', 'orion-dream', 'orion-durable-runs', 'orion-hub', 'ori\u2026\u2026 -> \u2026ec', 'orion-hub', 'orion-re\u2026)"
     ]
   },
   "definitions": {
@@ -131,6 +133,7 @@
       "declared_consumers": [
         "*",
         "orion-cortex-orch",
+        "orion-durable-runs",
         "orion-hardware-watch",
         "orion-harness-governor",
         "orion-hub",
@@ -288,6 +291,7 @@
       "all_producers": [
         "orion-actions",
         "orion-cortex-orch",
+        "orion-durable-runs",
         "orion-hardware-watch",
         "orion-harness-governor",
         "orion-mind"
@@ -416,11 +420,8 @@
       "all_producers": [
         "orion-agent-council",
         "orion-cortex-exec",
-        "orion-dream",
-        "orion-durable-runs",
         "orion-hub",
         "orion-juniper-affective-state",
-        "orion-memory-consolidation",
         "orion-mind",
         "orion-recall",
         "orion-vision-council"
@@ -1243,6 +1244,7 @@
         "orion-dream",
         "orion-durable-runs",
         "orion-hub",
+        "orion-memory-consolidation",
         "orion-vision-council"
       ],
       "notes": "kind=result stability=experimental",
@@ -1432,6 +1434,18 @@
         "orion-hub"
       ],
       "notes": "kind=request stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-durable-runs/orion:dig:someone": {
+      "schema_id": "OrionSomeoneEventV1",
+      "all_producers": [
+        "orion-durable-runs",
+        "orion-harness-governor"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
     "metric://bus_channel/orion-durable-runs/orion:dream:carry:step:request": {
@@ -2666,6 +2680,17 @@
       "notes": "kind=request stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-hub/orion:harness:run:request:fenced": {
+      "schema_id": "HarnessRunRequestV1",
+      "all_producers": [
+        "orion-hub"
+      ],
+      "declared_consumers": [
+        "orion-harness-governor"
+      ],
+      "notes": "kind=request stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-hub/orion:memory:cards:active": {
       "schema_id": "MemoryCardV1",
       "all_producers": [
@@ -3029,10 +3054,7 @@
       ],
       "declared_consumers": [
         "orion-cortex-exec",
-        "orion-dream",
-        "orion-durable-runs",
         "orion-hub",
-        "orion-memory-consolidation",
         "orion-recall"
       ],
       "notes": "kind=result stability=experimental",

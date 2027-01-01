@@ -56,7 +56,7 @@ async def dev_universe_sessions(
     request: Request,
     q: str = Query("", max_length=200),
     source: str = Query("", pattern="^(|claude|cursor)$"),
-    live: str = Query("", pattern="^(|running|ended)$"),
+    live: str = Query("", pattern="^(|running|ended|on-screen)$"),
     headless: str = Query("", pattern="^(|show|only)$"),
     limit: int = Query(100, ge=1, le=1000),
 ) -> JSONResponse:

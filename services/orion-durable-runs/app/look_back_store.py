@@ -4,6 +4,9 @@
 * the answers ledger (``self/looked_back.jsonl``): read only, to see which numbers are answered. ``dig look-back write``
   is the only writer. What comes back from it here is ids and booleans, never Orion's words, except ``story_lines``,
   which GET /look-back/story serves for the "Who am I now?" text when LOOK_BACK_IN_STORY is on in Hub.
+
+``asked_about`` and ``act_facts`` are for the question "was it worth doing?" in Prime's reply (app/mind_answers.py past_act): act ids, and what
+happened around one act. No answer goes there.
 """
 from __future__ import annotations
 
@@ -14,6 +17,19 @@ from typing import Any, Awaitable, Callable
 
 from orion.look_back import core, story
 from orion.look_back.draw import day_for
+from orion.look_back.gather import NoFacts, build_sheet
+
+
+DRAWS_UP_TO_DAYS = core.MAX_AGE_DAYS  # an older act is never drawn here
+
+
+async def act_facts(fetch: Callable[..., Awaitable[Any]], act: Any, *, now: datetime) -> tuple[Any, str, str] | None:
+    """(when, what it was meant for, what came of it) of one act, from the act's own records, or None when they say nothing."""
+    try:
+        sheet = await build_sheet(fetch, act, now=now)
+    except NoFacts:
+        return None
+    return sheet.when, sheet.meant, " ".join([sheet.came, *(r.text for r in sheet.after[:2])])
 
 
 class LookBackStore:
@@ -24,6 +40,11 @@ class LookBackStore:
         if not self.dir.is_dir():
             # An unmounted directory must never read as "nothing asked yet": the same act would be asked twice.
             raise FileNotFoundError(f"look-back directory not mounted: {self.dir}")
+
+    def asked_about(self) -> set[str]:
+        """The ids of the acts that were put on a day or that Orion chose for one. Nothing of what they said."""
+        self._mounted()
+        return core.picked_before(core.load_days(self.dir)) | {c.act_id for c in core.load_choices(self.dir)}
 
     async def day(self, fetch: Callable[..., Awaitable[Any]], *, day: date, now: datetime, cover_until: datetime,
                   save: bool) -> tuple[core.LookBackDayV1, bool]:
@@ -97,16 +118,17 @@ class LookBackStore:
         return core.newest_lines(self.dir)[1]
 
     def answered(self, day: date) -> dict[int, str]:
-        """number -> the id of its saved answer. One that Orion took back with a no is not here."""
+        """number -> the id of its saved answer. One that Orion took back with a no is not here. One taken back with ``dig take-back`` is:
+        the act was answered, and is not asked about again."""
         self._mounted()
         no = self.refused(day)
-        return {n: a.answer_id for (d, n), a in core.newest_lines(self.dir)[0].items() if d == day.isoformat() and n not in no}
+        return {n: (a.supersedes or a.answer_id) if a.taken_back else a.answer_id for (d, n), a in core.newest_lines(self.dir)[0].items() if d == day.isoformat() and n not in no}
 
     def looked_back_at(self, day: date) -> tuple[list[str], str] | None:
         """(the acts with a saved answer, when the last of them was saved), or None. Ids and a time: the one thing the chronology is told."""
         self._mounted()
         no = self.refused(day)
-        saved = [a for (d, n), a in sorted(core.newest_lines(self.dir)[0].items()) if d == day.isoformat() and n not in no]
+        saved = [a for (d, n), a in sorted(core.newest_lines(self.dir)[0].items()) if d == day.isoformat() and n not in no and not a.taken_back]
         return ([a.act_id for a in saved], max(a.written_at for a in saved)) if saved else None
 
     async def story_lines(self, fetch: Callable[..., Awaitable[Any]], since: datetime, until: datetime) -> tuple[list[dict[str, str]], int]:

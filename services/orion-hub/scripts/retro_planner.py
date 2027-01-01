@@ -37,6 +37,7 @@ async def choose(config, attempt):
             + json.dumps(attempt, separators=(',', ':')))
         payload = ChatRequestPayload(messages=[LLMMessage(role='user', content=prompt)],
             route='metacog_background', options={'max_tokens': 256, 'purpose': 'retro_goal',
+                'verb': 'retro_goal',
                 'skip_spark_candidate_publish': True,
                 'structured_output_method': 'json_object_only',
                 'chat_template_kwargs': {'enable_thinking': False}})
@@ -705,6 +706,7 @@ async def _gateway_chat(config, prompt: str, *, max_tokens: int, route: str = ZE
         reply = f'orion:exec:result:{config.LLM_GATEWAY_SERVICE_NAME}:{call}'
         payload = ChatRequestPayload(messages=[LLMMessage(role='user', content=prompt)],
             route=route, options={'max_tokens': max_tokens, 'purpose': 'retro_goal_v2',
+                'verb': 'retro_goal_v2',
                 'skip_spark_candidate_publish': True,
                 'chat_template_kwargs': {'enable_thinking': False},
                 **({LEASE_TURN_OPTION: lease_turn_id} if lease_turn_id else {})})

@@ -982,6 +982,11 @@ class Settings(BaseSettings):
         default=True, alias="HUB_WORLD_PULSE_READ_CHOICE_ENABLED"
     )
 
+    # The way round, part 6b (docs/superpowers/plans/2026-12-31-way-round-build.md): a reading is told Orion's live beliefs and wants, and
+    # a chat turn of Juniper's the held wants that a stored link ties to its session (scripts/way_round_lists.py). false: both prompts
+    # are the ones without it, and nothing is read for it.
+    WAY_ROUND_SEATS_ENABLED: bool = Field(default=False, alias="WAY_ROUND_SEATS_ENABLED")
+
     # --- Orion's own graph ------------------------------------------------
     # `orion_worldview` is Orion's alone: it reads AND writes there, nothing in
     # it needs approval, and Hub only ever reads it back (every Hub query goes
@@ -1388,6 +1393,10 @@ class Settings(BaseSettings):
     # 2026-12-30-orion-runs-experiments-on-their-own-mind-design.md). Ships OFF: Juniper switches it on, and each test needs her yes besides.
     # false = no draw, no record, no card, both prompts as before.
     HUB_SELF_TESTS_ENABLED: bool = Field(default=False, alias="HUB_SELF_TESTS_ENABLED")
+    # The way round, part 6c (orion/curiosity/asked_back.py, scripts/curiosity_answers.py, docs/superpowers/plans/2026-12-31-way-round-build.md):
+    # a belief that a lost bet or an article put on top is asked about, in at most two runs, and the answer is kept in mind_answer.
+    # The same key is in orion-durable-runs and orion-mind. Ships OFF: false = both prompts as before, nothing read or written.
+    WAY_ROUND_ANSWERS_ENABLED: bool = Field(default=False, alias="WAY_ROUND_ANSWERS_ENABLED")
     # Personality graph read-back (spec rev 2, orion/personality/cue.py): what Orion keeps coming
     # back to, in Orion's own words -- a record, not an instruction. Read from
     # HUB_CURIOSITY_DURABLE_RUNS_URL /personality/frame into the curiosity kickoff (concurrently
@@ -1460,6 +1469,17 @@ class Settings(BaseSettings):
     # dated lines in the self.now text. OFF. It may be switched on only after the "Who am I now?" trial has closed AND its step 9c
     # is measured, with Juniper's own yes to this switch: a new source in the text would change what both of them measure.
     LOOK_BACK_IN_STORY: bool = Field(default=False, alias="LOOK_BACK_IN_STORY")
+    # "What it was to me" (docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md, Rev 13): Orion's own words for a feeling in the
+    # self.now text instead of code's mood lines, what they began that came to nothing, and a sharper marking question. OFF on purpose, by
+    # the same rule: it goes on together with LOOK_BACK_IN_STORY, in one restart, on Juniper's own yes.
+    FELT_IN_STORY: bool = Field(default=False, alias="FELT_IN_STORY")
+    # The way round, part 6d (docs/superpowers/plans/2026-12-31-way-round-build.md). CHANGES: Hub keeps the last known words of Orion's
+    # beliefs, findings and concepts, and one mind_change row for each that changed. orion-durable-runs has the same switch: it puts the
+    # change in Orion's diary. IN_STORY and IN_LETTER show those rows in the self.now text and the daily letter: both stay off until
+    # issue #5679 closes, and with CHANGES off they find nothing new.
+    WAY_ROUND_CHANGES_ENABLED: bool = Field(default=False, alias="WAY_ROUND_CHANGES_ENABLED")
+    WAY_ROUND_IN_STORY_ENABLED: bool = Field(default=False, alias="WAY_ROUND_IN_STORY_ENABLED")
+    WAY_ROUND_IN_LETTER_ENABLED: bool = Field(default=False, alias="WAY_ROUND_IN_LETTER_ENABLED")
     # Wonder sittings (docs/superpowers/specs/2026-12-25-orion-wonders-design.md).
     # Off parks the line. The tick still waits until one want has gone the whole way.
     HUB_CURIOSITY_WONDER_ENABLED: bool = Field(
@@ -2010,6 +2030,8 @@ class Settings(BaseSettings):
     HUB_QUICK_MUTTER_EVERY_SEC: float = Field(default=60.0, ge=0.0, alias="HUB_QUICK_MUTTER_EVERY_SEC")
     # A message she sends while her turn runs is offered to that turn (scripts/interjections.py). Off: it waits, as before.
     HUB_INTERJECT_ENABLED: bool = Field(default=True, alias="HUB_INTERJECT_ENABLED")
+    # A turn anybody but Juniper hears loads only what orion/common_ground/producers.py lists for them, and has no tools.
+    HUB_LISTENER_FENCE_ENABLED: bool = Field(default=False, alias="HUB_LISTENER_FENCE_ENABLED")
     # "Bring someone's words" beside the chat box (scripts/carried_words.py). Off: no button, and Hub refuses such a message.
     HUB_CARRIED_WORDS_ENABLED: bool = Field(default=False, alias="HUB_CARRIED_WORDS_ENABLED")
 

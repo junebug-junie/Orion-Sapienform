@@ -127,6 +127,7 @@ service_rebuild_only:
 start_before:
   orion-docker-door:
     - orion-harness-governor
+    - orion-durable-runs  # joins orion-door-net for look-only docker ps (body-lens ticker)
   # They read Prime's saved state (orion/prime/state.py) and refuse a shape they do not know, so the writer starts last.
   orion-hub:
     - orion-mind
@@ -156,7 +157,7 @@ start_before:
   # These read its thoughts, its agenda or its messages, and must know the Stage D shapes first (issue #5158).
   orion-explorer:
     - orion-mind
-    - orion-durable-runs  # an old one takes a look_back_day line for news about the act (PR #6062)
+    - orion-durable-runs  # an old one takes a look_back_day line for news about the act (PR #6062); an old skip list also does not name feeling_rollup_lane_failed (issue #5646)
   orion-prediction:
     - orion-mind
     - orion-body-roam

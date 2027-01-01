@@ -31,6 +31,7 @@ from orion.schemas.feeling import EVIDENCE_FAMILIES  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[3]
 MIGRATION = REPO / "services/orion-sql-db/manual_migration_feeling_daily_rollup_v1.sql"
+EVENT_MIGRATION = REPO / "services/orion-sql-db/manual_migration_temporal_self_event_v1.sql"
 GRANT = REPO / "scripts/sql/2026-12-21_grant_feeling_daily_rollup.sql"
 DSN_ENV = "TEST_POSTGRES_DSN"
 DAY = "2026-12-21"
@@ -65,6 +66,7 @@ def _prepare(c: dict) -> None:
     _run(c, ROLES)
     _run(c, MIGRATION.read_text(encoding="utf-8"))
     _run(c, MIGRATION.read_text(encoding="utf-8"))  # idempotent
+    _run(c, EVENT_MIGRATION.read_text(encoding="utf-8"))
     _run(c, GRANT.read_text(encoding="utf-8"))
 
 
@@ -207,6 +209,36 @@ def test_prune_keeps_the_first_day_row_as_the_floor(rollup_db):
         days = [r[0] for r in conn.execute("SELECT day_id FROM feeling_daily_rollup ORDER BY day_id")]
     # 2025-06-01 is older than 365 days before 2026-12-21: pruned. The first row stays.
     assert days == [first, recent, date.fromisoformat(DAY)]
+
+
+def test_rollup_lane_failed_marker_is_one_row_a_day_and_readable(rollup_db):
+    """Issue #5646: a second failed tick of the same local day must leave one Postgres row."""
+    t1 = datetime(2026, 12, 21, 18, 0, tzinfo=timezone.utc)
+    t2 = t1 + timedelta(minutes=2)
+
+    async def two_writes(pool):
+        first = await feeling_store.record_rollup_lane_failed(pool, DAY, t1, "rollup_write_failed")
+        second = await feeling_store.record_rollup_lane_failed(pool, DAY, t2, "UndefinedTable")
+        loaded = await feeling_store.load_rollup_lane_failed(pool, DAY)
+        missing = await feeling_store.load_rollup_lane_failed(pool, "2026-12-22")
+        return first, second, loaded, missing
+
+    first, second, loaded, missing = asyncio.run(_with_pool(rollup_db, two_writes))
+    assert first is True and second is True
+    with psycopg.connect(_conninfo(rollup_db), autocommit=True) as conn:
+        rows = conn.execute(
+            "SELECT event_id, source_kind, day_id, payload_json FROM temporal_self_event "
+            "WHERE source_kind = 'feeling_rollup_lane_failed'"
+        ).fetchall()
+    assert len(rows) == 1
+    assert rows[0][0] == f"feeling_rollup_lane_failed:{DAY}"
+    assert rows[0][2] == DAY
+    payload = rows[0][3]
+    assert payload["day_id"] == DAY
+    assert payload["error_class"] == "rollup_write_failed"
+    assert payload["first_failed_at"] == t1.isoformat()
+    assert loaded == payload
+    assert missing is None
 
 
 @pytest.mark.parametrize("cols, vals", [

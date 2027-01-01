@@ -4,11 +4,15 @@ The rollup is required. The other rails are required when their table is there.
 A missing table is a read failure on the window, and that rail contributes nothing.
 Calls and GPU holds are loaded from six hours before the span, the same lookback
 as thought paths, so a path that started before the hour can still be joined.
+A call an operator eval made inside its own hold is not loaded: it carries the
+hold's name (PR #6129), and the hold's seconds already cover it.
 """
 
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+
+from orion.gpu_pool.priority_ceiling import not_a_hold_child_sql
 
 
 def load_span(uri: str, start: datetime, end: datetime) -> dict:
@@ -37,6 +41,7 @@ def load_span(uri: str, start: datetime, end: datetime) -> dict:
                        held_ms, turn_correlation_id, lease_id
                 FROM gpu_pool_events
                 WHERE generated_at >= %s AND generated_at < %s
+                  AND (holder NOT LIKE 'operator:%%' OR """ + not_a_hold_child_sql() + """)
             """, start - timedelta(hours=6), end),
             "shown": _optional(cur, """
                 SELECT reader_organ, shown_at FROM experience_shown

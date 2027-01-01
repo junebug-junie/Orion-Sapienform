@@ -51,7 +51,9 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Optional, Protocol
 from uuid import uuid4
 
+from orion.schemas.orion_someone import SOMEONE_REF, person_of_ref
 from orion.schemas.orion_want import (
+    ABOUT_REF_RE,
     HUB_REFS,
     MAX_ABOUT,
     MAX_ALSO_SUPERSEDES,
@@ -102,6 +104,7 @@ LIFE_HINT = ("services/orion-sql-db/manual_migration_orion_want_life_v1.sql, the
              "scripts/sql/2026-12-24_grant_orion_readonly_orion_want_life.sql")
 NEED_HINT = ("services/orion-sql-db/manual_migration_orion_need_reach_v1.sql, then "
              "scripts/sql/2026-12-25_grant_orion_readonly_orion_need_reach.sql")
+SEAT_HINT = "services/orion-sql-db/manual_migration_way_round_seats_v1.sql"
 REFUSAL_HINT = ("services/orion-sql-db/manual_migration_orion_need_refusal_v1.sql, then "
                 "scripts/sql/2026-12-30_grant_orion_readonly_orion_need_refusal.sql")
 PUBLISH_TIMEOUT_SEC = 30.0
@@ -121,10 +124,11 @@ USAGE = (
     "       want <want_id>\n"
     '       want hold <want_id> --about <ref> [<ref>...] --because "<why>"   (what it is about; find refs: want refs <words>)\n'
     '       want rest <want_id> --because "<why>"    want met <want_id> --because "<why>"\n'
-    '       want wait <want_id> --until next-touch|juniper-chat|<time with a zone> --because "<why>"\n'
+    '       want wait <want_id> --until next-touch|juniper-chat|someone:<person id>|<time with a zone> --because "<why>"\n'
     '       want try <want_id> --expect "<what you expect>" --because "<why>"   (before you act on it)\n'
     '       want still-open <want_id> --because "<how what came compares>"      (after it, when it is not met)\n'
     "       want about <touch_id>    want not-about <touch_id>    want about <want_id> <record_ref>\n"
+    "       want not-about <prior:|want:|pursuit:|understanding_claim:><id> <record_ref>   (a row your now said is about it, and is not; about: take it back)\n"
     "       want refs <words>\n"
     '       --for <need>[,<need>] on a new want or a hold: which of your needs it is for (connection, surprise, learning)\n'
     "       --from-need <reach_id> beside it: the open need this answers\n"
@@ -242,11 +246,16 @@ def _parse_life(verb: str, args: list[str]) -> tuple[str, dict[str, Any]]:
         if not words:
             raise WantError("want refs <words>: give plain words to look for, such as a name or a thing")
         return "refs", {"words": words}
-    if verb == "about" and len(args) == 2:
+    if verb in ("about", "not-about") and len(args) == 2:
         # A record as the now or a story prints it: [experience:<kind>:<id>] or <kind>:<id>.
         ref = args[1].strip().strip(_RECORD_WRAP).removeprefix("experience:")
         if not REF_RE.fullmatch(ref):
             raise WantError(f"{quote(args[1], 80)!r} is not a record (<kind>:<id>, such as act:<id> or episode:<id>)")
+        thing = args[0].strip().strip(_RECORD_WRAP)
+        if ABOUT_REF_RE.fullmatch(thing):  # a seat in the now: "about prior:<id>"
+            return "seat", {"about_ref": thing, "record_ref": ref, "about_this": verb == "about"}
+        if verb == "not-about":
+            raise WantError(f"{quote(thing, 80)!r} is not a thing a seat is about (prior:<id>, want:<id>, understanding_claim:<id> or pursuit:<id>)")
         return "link", {"want_id": check_want_id(args[0]), "record_ref": ref}
     if verb in ("about", "not-about"):
         touch_id = args[0].strip() if len(args) == 1 else ""
@@ -275,7 +284,7 @@ def _parse_life(verb: str, args: list[str]) -> tuple[str, dict[str, Any]]:
         about = list(dict.fromkeys(r for t in toks[1:] if t != "--about" for r in t.split(",") if r))
         return "hold", {"want_id": want_id, "because": because, "about": check_refs(about)}
     if not toks:
-        raise WantError(f"want wait needs --until next-touch|juniper-chat|<time with a zone>.\n{USAGE}")
+        raise WantError(f"want wait needs --until next-touch|juniper-chat|someone:<person id>|<time with a zone>.\n{USAGE}")
     return "wait", {"want_id": want_id, "because": because, "wait_for": parse_until(" ".join(toks[1:]))}
 
 
@@ -300,10 +309,14 @@ def parse_until(text: str) -> str:
     named = {"next-touch": WAIT_NEXT_TOUCH, "juniper-chat": WAIT_JUNIPER_CHAT}
     if text in named:
         return named[text]
+    if text.startswith(SOMEONE_REF):
+        if person_of_ref(text) is None:
+            raise WantError(f"{quote(text, 80)!r} is not somebody on record: someone:<person id>, from `dig someone`")
+        return text
     try:
         when = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError:
-        raise WantError(f"--until is next-touch, juniper-chat, or a time such as 2026-12-26T09:00-07:00, got {text!r}") from None
+        raise WantError(f"--until is next-touch, juniper-chat, someone:<person id>, or a time such as 2026-12-26T09:00-07:00, got {text!r}") from None
     if when.tzinfo is None:
         raise WantError(f"that time has no zone ({text}): add one, such as -07:00 or Z, so it can not be read as another hour")
     return WAIT_AT_PREFIX + when.isoformat()
@@ -460,6 +473,11 @@ def served_events_sql(need: str) -> str:
             f"(SELECT x.want_id FROM orion_want_event x WHERE {_lit(check_need(need))} = ANY (x.serves)) ORDER BY e.stored_at, e.event_id")
 
 
+# The columns a mark had before seats. about_ref is left out: Orion's read of it is granted by hand after the pull, and a read of the whole row
+# would be refused until then. No line here shows it.
+_MARKS = ("(SELECT mark_id, touch_id, about_this, want_id, record_ref, at, turn_corr, stored_at FROM orion_want_touch_mark)")
+
+
 def reach_sql(reach_id: str) -> str:
     return f"SELECT row_to_json(r) FROM orion_need_reach r WHERE r.reach_id = {_lit(reach_id)}"
 
@@ -471,7 +489,7 @@ def life_sql(want_id: str) -> dict[str, str]:
     return {
         "touches": f"SELECT row_to_json(t) FROM orion_want_touch t WHERE t.want_id = {wid} ORDER BY t.touched_at",
         # A link Orion made (want_id on the mark) counts before its touch row exists.
-        "marks": (f"SELECT row_to_json(m) FROM orion_want_touch_mark m WHERE m.want_id = {wid} OR m.touch_id IN "
+        "marks": (f"SELECT row_to_json(m) FROM {_MARKS} m WHERE m.want_id = {wid} OR m.touch_id IN "
                   f"(SELECT t.touch_id FROM orion_want_touch t WHERE t.want_id = {wid}) OR m.touch_id IN "
                   f"(SELECT x.touch_id FROM orion_want_touch_mark x WHERE x.want_id = {wid}) ORDER BY m.stored_at"),
         "offers": f"SELECT row_to_json(o) FROM orion_want_offer o WHERE o.want_id = {wid} ORDER BY o.offered_at",
@@ -552,7 +570,7 @@ def touch_sql(touch_id: str) -> str:
 
 def linked_sql(touch_id: str) -> str:
     """The link Orion made that this touch id comes from, while the touch has no row of its own yet."""
-    return (f"SELECT row_to_json(m) FROM orion_want_touch_mark m WHERE m.touch_id = {_lit(touch_id)} "
+    return (f"SELECT row_to_json(m) FROM {_MARKS} m WHERE m.touch_id = {_lit(touch_id)} "
             "AND m.record_ref IS NOT NULL ORDER BY m.stored_at DESC LIMIT 1")
 
 
@@ -567,7 +585,7 @@ def record_sql(ref: str) -> str:
 
 # What the live tables can store. A want event of a new kind, sent before the migration, would be refused by the table after
 # dig had already published it. So each life command asks first, and says no while Orion can still say it later.
-LIFE_COLUMNS = {"events": {"about", "wait_for", "expect"}, "marks": {"touch_id", "want_id", "record_ref"}, "projects": {"from_want_id"},
+LIFE_COLUMNS = {"events": {"about", "wait_for", "expect"}, "marks": {"touch_id", "want_id", "record_ref"}, "seats": {"about_ref"}, "projects": {"from_want_id"},
                 "needs": {"serves", "from_need"}, "reaches": {"reach_id", "want_id"}}
 LIFE_ACTIONS = ("held", "rested", "waiting", "trying", "still_open", "met")
 
@@ -578,7 +596,7 @@ def life_ready_sql() -> str:
                 "AND a.attnum > 0 AND NOT a.attisdropped)")
 
     return (f"SELECT row_to_json(t) FROM (SELECT {cols('orion_want_event')} AS events, {cols('orion_want_touch_mark')} AS marks, "
-            f"{cols('orion_project')} AS projects, {cols('orion_want_event')} AS needs, {cols('orion_need_reach')} AS reaches, (SELECT string_agg(pg_get_constraintdef(c.oid), ' ') FROM pg_constraint c "
+            f"{cols('orion_want_touch_mark')} AS seats, {cols('orion_project')} AS projects, {cols('orion_want_event')} AS needs, {cols('orion_need_reach')} AS reaches, (SELECT string_agg(pg_get_constraintdef(c.oid), ' ') FROM pg_constraint c "
             "WHERE c.conrelid = to_regclass('orion_want_event') AND c.contype = 'c') AS checks) t")
 
 
@@ -592,13 +610,14 @@ def require_life(runner: PsqlRunner, *parts: str) -> None:
     if "events" in parts:
         missing += [a for a in LIFE_ACTIONS if f"'{a}'" not in str(row.get("checks") or "")]
     if missing:
-        hint = NEED_HINT if all(m.startswith(("needs.", "reaches.")) for m in missing) else LIFE_HINT
+        hint = (NEED_HINT if all(m.startswith(("needs.", "reaches.")) for m in missing)
+                else SEAT_HINT if all(m.startswith("seats.") for m in missing) else LIFE_HINT)
         raise WantError("the tables for this are not in place yet, so it could not be kept. Nothing was sent and nothing is lost: "
                         f"say it again once they are. Still missing: {', '.join(missing)} ({hint.split(',')[0]})")
 
 
 def mark_sql(mark_id: str) -> str:
-    return f"SELECT row_to_json(m) FROM orion_want_touch_mark m WHERE m.mark_id = {_lit(mark_id)}"
+    return f"SELECT row_to_json(m) FROM {_MARKS} m WHERE m.mark_id = {_lit(mark_id)}"
 
 
 def psql_rows(runner: PsqlRunner, sql: str) -> list[dict[str, Any]]:
@@ -940,6 +959,30 @@ def _held_line(h: HeldWant) -> str:
     return f"{h.want_id} \"{quote(h.words, 80)}\""
 
 
+def _somebody_who_matters(runner: PsqlRunner, refs: list[str]) -> None:
+    """A want can be about somebody, and wait for them, once Orion said that they matter (design 2026-12-30-someone-else-is-here, section 5)."""
+    if not refs:
+        return
+    from orion.dig import someone
+    from orion.someone.someone import fold
+
+    try:
+        someone.require_ready(runner)
+        people = someone.read_people(runner)
+        known = fold(someone.read_events(runner), people)
+    except someone.SomeoneError as exc:
+        raise WantError(str(exc)) from exc
+    for ref in refs:
+        pid = people.kept(person_of_ref(ref))
+        if pid is None:
+            raise WantError(f"nobody on record is {quote(ref, 80)}. dig someone lists them. Nothing was sent.")
+        if people.role(pid) in ("interlocutor", "self"):
+            raise WantError("a want can wait for Juniper with juniper-chat, and it can not be about her or you by this. Nothing was sent.")
+        if pid not in known or not known[pid].matters:
+            raise WantError(f"you have not said that {ref} matters to you, and a want can be about somebody, or wait for them, when they do: "
+                            f"dig someone matters {pid} --cite <cite> --because \"<why>\". Nothing was sent.")
+
+
 def cmd_life(verb: str, f: dict[str, Any], runner: PsqlRunner, *, publish: Optional[PublishFn] = None,
              now: Optional[datetime] = None, turn_corr: Optional[str] = None,
              sleep: Callable[[float], None] = time.sleep) -> tuple[list[str], dict[str, Any]]:
@@ -961,7 +1004,8 @@ def cmd_life(verb: str, f: dict[str, Any], runner: PsqlRunner, *, publish: Optio
                             "Held now: " + "; ".join(_held_line(h) for h in held.values())
                             + '. To make room: dig want rest <want_id> --because "<why>"')
         about = f["about"]
-        ask = [r for r in about if r != UNKNOWN_PERSON_REF]
+        _somebody_who_matters(runner, [r for r in about if r.startswith(SOMEONE_REF)])
+        ask = [r for r in about if r != UNKNOWN_PERSON_REF and not r.startswith(SOMEONE_REF)]
         known = {r.get("ref") for r in psql_rows(runner, known_refs_sql(ask))} if ask else set()
         missing = [r for r in ask if r not in known]
         if missing:
@@ -978,6 +1022,7 @@ def cmd_life(verb: str, f: dict[str, Any], runner: PsqlRunner, *, publish: Optio
                             "again with --about <ref>, or wait for juniper-chat or a time.")
         if wait_for.startswith(WAIT_AT_PREFIX) and _dt(wait_for[len(WAIT_AT_PREFIX):]) <= at:
             raise WantError(f"that time is already past ({wait_words(wait_for)})")
+        _somebody_who_matters(runner, [wait_for] if wait_for.startswith(SOMEONE_REF) else [])
         extra["wait_for"] = wait_for
     if verb == "try":
         extra["expect"] = f["expect"]
@@ -1073,6 +1118,24 @@ def cmd_link(want_id: str, record_ref: str, runner: PsqlRunner, *, publish: Opti
     lines = [f"linked {ref} to {want_id} ({mark.touch_id}). It is in the want's story from now on.",
              f"to take it back: dig want not-about {mark.touch_id}"]
     return _send_mark(mark, lines, want_id, runner, publish, sleep)
+
+
+def cmd_seat(about_ref: str, record_ref: str, about_this: bool, runner: PsqlRunner, *, publish: Optional[PublishFn] = None,
+             now: Optional[datetime] = None, turn_corr: Optional[str] = None,
+             sleep: Callable[[float], None] = time.sleep) -> tuple[list[str], dict[str, Any]]:
+    """Orion's word on one seat of the now (orion/way_round/seats.py): this record is, or is not, about that thing."""
+    from orion.way_round.seats import pair_touch_id
+
+    corr = _require_turn(turn_corr)
+    require_life(runner, "marks", "seats")
+    if not psql_rows(runner, record_sql(record_ref)):
+        raise WantError(f"no stored record {record_ref}. Not marked. Use the exact id your now printed.")
+    mark = OrionWantTouchMarkV1(touch_id=pair_touch_id(about_ref, record_ref), about_this=about_this, about_ref=about_ref,
+                                record_ref=record_ref, at=now or datetime.now(timezone.utc), turn_corr=corr)
+    lines = ([f"marked {record_ref} as about {about_ref}. It can have a seat for it again."] if about_this else
+             [f"marked {record_ref} as NOT about {about_ref}. It gets no seat in your now for it any more. The record itself stays.",
+              f"to take it back: dig want about {about_ref} {record_ref}"])
+    return _send_mark(mark, lines, None, runner, publish, sleep)
 
 
 def cmd_refs(words: list[str], runner: PsqlRunner) -> tuple[list[str], dict[str, Any]]:
@@ -1369,6 +1432,9 @@ def run_want(args: list[str], runner: PsqlRunner, **kwargs: Any) -> tuple[str, l
     if cmd == "link":
         lines, full = cmd_link(f["want_id"], f["record_ref"], runner, **kwargs)
         return f"want-link-{f['want_id']}", lines, full
+    if cmd == "seat":
+        lines, full = cmd_seat(f["about_ref"], f["record_ref"], f["about_this"], runner, **kwargs)
+        return f"want-mark-{full['touch_id']}", lines, full
     if cmd in ("hold", "rest", "wait", "try", "still-open", "met"):
         lines, full = cmd_life(cmd, f, runner, **kwargs)
         return f"want-{cmd}-{f['want_id']}", lines, full

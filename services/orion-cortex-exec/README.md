@@ -406,6 +406,12 @@ If `self_state` is absent, stale, or fails to parse, metacog-lane scoring falls 
 
 **Tests:** `tests/test_situation_provider.py` (mocks `urlopen`; covers live-model-reported, gateway-unreachable degrade, route-missing-from-response degrade, disabled-by-default, and TTL caching).
 
+### A plan for a turn that somebody other than Juniper hears
+
+When the plan's context has a `listener` that is not Juniper alone (`ListenerV1`), `fence_exec_ctx` (`orion/common_ground/fence.py`)
+removes what is only for Juniper, and the router builds no brain context, runs no recall and assembles no grounding capsule. Without
+`listener` nothing changes. Log line: `listener_fence ... gate=exec`.
+
 ### Pinned lived answers: Orion's gists in WHO YOU ARE
 
 Spec: `docs/superpowers/specs/2026-12-02-lived-answers-gist-and-relevance-design.md` (#4136).

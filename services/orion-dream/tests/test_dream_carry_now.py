@@ -38,6 +38,21 @@ def test_opening_prompt_shows_the_now_with_cite_tags_and_the_cites_contract():
     assert '"cites"' in prompt and "An empty list is a real answer" in prompt
 
 
+def test_somebody_orion_opened_is_in_the_opening_of_a_dream():
+    """The words of the real event (orion/temporal_self/sources.py someone_moment). The name is invented."""
+    from datetime import datetime, timezone
+
+    from app.carry import text_prompt
+    from orion.temporal_self.now import now_label
+    from orion.temporal_self.sources import someone_moment
+
+    at = datetime(2027, 1, 5, 19, tzinfo=timezone.utc)
+    e = someone_moment({"event_id": "someoneev_0123456789ab", "person_id": "person-a", "action": "open", "because": "They asked what I would keep.",
+                        "at": at, "stored_at": at, "turn_corr": "turn-1", "name": "Quillon"})
+    item = DreamDayNowItemV1(event_id=e.event_id, organ="wants", label=now_label(e.source_kind, e.label, e.verdict, e.payload))
+    assert f"- [experience:{e.event_id}] someone moment: I opened somebody (Quillon): They asked what I would keep. (wants)" in text_prompt(_req(now=[item]))
+
+
 def test_without_a_now_the_opening_prompt_is_unchanged():
     from app.carry import NOW_HEADER, first_text_prompt, text_prompt
 

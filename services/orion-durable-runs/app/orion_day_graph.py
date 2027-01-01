@@ -307,6 +307,8 @@ def letter_row(state: dict, brief: OrionDayRunBriefV1, now: datetime) -> dict[st
     material = brief.material.model_dump(mode="json")
     if material.get("ways") is None:
         material.pop("ways", None)  # a Hub from before the field (2026-12-30) refuses even a null when it reads the letter back
+    if material.get("mind_changes") is None:
+        material.pop("mind_changes", None)  # the same, 2026-12-31
     return {
         "letter_date": brief.letter_date,
         "run_id": state["run_id"],

@@ -243,6 +243,38 @@ def test_frame5_picks_connected_members_on_an_88_member_organ_and_frame8_reports
     assert f8_counts["days"]["shown"] == 1 and f8_counts["days"]["total"] == 72
 
 
+def test_holder_frame_includes_host_block_when_placement_is_known():
+    """JPG frame 3: the holding part sits on a host plinth with a runs_on edge."""
+    frame = build_voyage(_atlas())["frames"][2]
+    ids = {n["id"] for n in frame["nodes"]}
+    assert "part:orion-gpu-pool" in ids
+    assert "part:host:athena" in ids
+    assert any(e["relation"] == "runs_on" and e["source"] == "part:orion-gpu-pool"
+               and e["target"] == "part:host:athena" for e in frame["edges"])
+    host = next(n for n in frame["nodes"] if n["kind"] == "host")
+    assert host["facts"]["host_id"] == "host:athena"
+
+
+def test_holder_frame_does_not_invent_a_host_when_placement_is_unread():
+    atlas = _atlas()
+    blind = atlas.model_copy(update={"flows": [f for f in atlas.flows if f.relation != "runs_on"]})
+    frame = build_voyage(blind)["frames"][2]
+    assert [n["id"] for n in frame["nodes"]] == ["part:orion-gpu-pool"]
+    assert frame["edges"] == []
+
+
+def test_time_frame_carries_snapshot_and_now_moments():
+    snap = {
+        "taken_at": "2026-12-25T12:00:32Z",
+        "organs": [{"organ_id": "organ:aaaaaaaaaa", "members": ["part:orion-gpu-pool", "part:orion-hub"]}],
+        "parts": {"part:orion-gpu-pool": "live", "part:orion-hub": "live"},
+    }
+    frame = build_voyage(_atlas(), snapshot=snap, snapshots=[snap])["frames"][7]
+    assert frame["rung"] == "organs" and frame["projection"] == "time"
+    assert frame["join_at"]
+    assert any(n["kind"] == "organ" for n in frame["nodes"])
+
+
 def test_frame4_draws_declared_hosts_when_no_host_is_live():
     """When docker ps is UNREAD so no host reads as live, Frame 4 still draws declared hosts instead of 0 of N."""
     atlas = _atlas()

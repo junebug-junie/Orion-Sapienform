@@ -116,6 +116,24 @@ VALUES (
 ON CONFLICT (event_id) DO NOTHING
 """
 
+INSERT_FEELING_ROLLUP_LANE_FAILED_SQL = """
+INSERT INTO temporal_self_event (
+    event_id, day_id, occurred_at, source_kind, source_table, source_ref,
+    subject_ref, related_refs, label, verdict, payload_json
+)
+VALUES (
+    %(event_id)s, %(day_id)s, %(occurred_at)s, 'feeling_rollup_lane_failed', 'feeling', %(source_ref)s,
+    'orion:feeling', %(related_refs)s, %(label)s, 'failed', %(payload)s::jsonb
+)
+ON CONFLICT (event_id) DO NOTHING
+"""
+
+LOAD_FEELING_ROLLUP_LANE_FAILED_SQL = """
+SELECT payload_json
+FROM temporal_self_event
+WHERE event_id = %(event_id)s
+"""
+
 RECENT_FEELING_TRANSITIONS_SQL = """
 WITH last_recovered AS (
     SELECT max(occurred_at) AS recovered_at
@@ -872,7 +890,8 @@ async def record_daily_rollup(
     strictly invariant (every counter in the table counts counted ticks only).
     A failed write loses that whole tick's delta, so ``ticks_evaluated`` reads "ticks whose rollup
     write committed", not "ticks the loop ran" (Orion PR #5639 r2 Q3).
-    Returns the new ``ticks_evaluated`` for ``delta.day_id``, or ``None`` on DB error.
+    Returns the new ``ticks_evaluated`` for ``delta.day_id``. A DB error is logged and re-raised
+    so the feeling node can store the exception class on the quiet-day marker.
     """
     try:
         cutoff_day = (date.fromisoformat(delta.day_id) - timedelta(days=max(1, int(retention_days)))).isoformat()
@@ -907,16 +926,69 @@ async def record_daily_rollup(
         if rows and isinstance(rows[0], Mapping) and rows[0].get("ticks_evaluated") is not None:
             return int(rows[0]["ticks_evaluated"])
         return int(delta.ticks_evaluated)
-    except Exception:  # noqa: BLE001 - best-effort diagnostic rollup; never break feeling/regulate
+    except Exception:  # noqa: BLE001 - best-effort diagnostic rollup; the feeling node catches this
         logger.warning("feeling_rollup_write_failed day_id=%s", getattr(delta, "day_id", None), exc_info=True)
+        raise
+
+
+def rollup_lane_failed_row(day_id: str, occurred_at: datetime, error_class: str) -> dict[str, Any]:
+    """One ``feeling_rollup_lane_failed`` INSERT parameter dict. ``event_id`` is ``kind:day_id``."""
+    at_utc = utc(occurred_at)
+    payload = {
+        "day_id": day_id,
+        "error_class": str(error_class or "rollup_write_failed"),
+        "first_failed_at": at_utc.isoformat(),
+    }
+    return {
+        "event_id": f"feeling_rollup_lane_failed:{day_id}",
+        "day_id": day_id,
+        "occurred_at": at_utc,
+        "source_ref": day_id,
+        "related_refs": [],
+        "label": f"feeling rollup lane failed on {day_id}"[:LABEL_MAX],
+        "payload": json.dumps(payload),
+    }
+
+
+async def record_rollup_lane_failed(
+    pool: Any, day_id: str, occurred_at: datetime, error_class: str = "rollup_write_failed",
+) -> bool:
+    """Best-effort one marker a local day. A later tick of the same day is a no-op (ON CONFLICT)."""
+    try:
+        row = rollup_lane_failed_row(day_id, occurred_at, error_class)
+        async with pool.connection() as conn:
+            async with conn.transaction():
+                await conn.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'")
+                await conn.execute(INSERT_FEELING_ROLLUP_LANE_FAILED_SQL, row)
+        return True
+    except Exception:  # noqa: BLE001 - the marker must never break feeling/regulate
+        logger.warning("feeling_rollup_lane_marker_failed day_id=%s", day_id, exc_info=True)
+        return False
+
+
+async def load_rollup_lane_failed(pool: Any, day_id: str) -> Optional[dict[str, Any]]:
+    """Today's marker payload, or None when there is none. A failed read raises."""
+    rows = await _ro_fetchall(
+        pool,
+        LOAD_FEELING_ROLLUP_LANE_FAILED_SQL,
+        {"event_id": f"feeling_rollup_lane_failed:{day_id}"},
+    )
+    if not rows:
         return None
+    raw = rows[0]["payload_json"] if isinstance(rows[0], Mapping) else rows[0][0]
+    payload = json.loads(raw) if isinstance(raw, (str, bytes)) else raw
+    if not isinstance(payload, Mapping):
+        raise ValueError(f"feeling_rollup_lane_failed payload is not a mapping: {type(payload).__name__}")
+    return dict(payload)
 
 
 __all__ = [
     "FeelingDailyRollup",
     "FeelingInputsBundle",
     "FEELING_HISTORY_SQL",
+    "INSERT_FEELING_ROLLUP_LANE_FAILED_SQL",
     "INSERT_FEELING_TRANSITION_SQL",
+    "LOAD_FEELING_ROLLUP_LANE_FAILED_SQL",
     "LOAD_FEELING_DAILY_ROLLUP_SQL",
     "PHYSIOLOGY_LOOKBACK_SEC",
     "PRUNE_FEELING_DAILY_ROLLUP_SQL",
@@ -932,6 +1004,7 @@ __all__ = [
     "empty_daily_rollup",
     "load_change_history",
     "load_daily_rollup",
+    "load_rollup_lane_failed",
     "load_recent_transitions",
     "merge_daily_rollups",
     "parse_physiology_rows",
@@ -943,7 +1016,9 @@ __all__ = [
     "read_relief_rules",
     "read_turn_changes",
     "record_daily_rollup",
+    "record_rollup_lane_failed",
     "record_transition",
+    "rollup_lane_failed_row",
     "serialize_daily_rollup",
     "transition_row",
 ]

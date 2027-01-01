@@ -242,6 +242,53 @@ pipeline are checked separately, because a compressor exits 0 after faithfully
 compressing a *truncated* stream; trusting only the tail of the pipe would
 store a partial dump as a healthy snapshot.
 
+**Postgres dump size:** both exit codes being 0 says the dump ran, not that the
+cluster held anything. A store that has lost its tables dumps fast, exits 0 twice,
+and would be kept as the night's good copy — `latest` moves onto it and retention
+ages out the older copies that still held the data. So `capture_postgres` weighs the
+finished dump two ways and **refuses** the night if either rule fires:
+
+- below `POSTGRES_DUMP_COLLAPSE_RATIO` (25%) of the largest copy in the last
+  `POSTGRES_DUMP_BASELINE_COPIES` — the whole retention pool (14), deliberately not the
+  3-copy `BASELINE_COPIES` window used for folders: a store losing about a third of
+  itself a night clears three quarters of the copy it is compared to each night, so a
+  3-copy window never sees the bleed and a pool-wide one does;
+- below `POSTGRES_DUMP_MIN_BYTES` (1 GiB compressed), but only when some copy in that
+  pool has itself cleared the floor. The floor is sized against this cluster rather than
+  against an empty stream: three nights ran the dump to its ceiling after writing
+  32,248,360,960 / 21,421,039,616 / 20,466,282,496 compressed bytes, so a completed dump
+  here is at least ~20.4 GB and 1 GiB sits ~19x below that. The gate is what stops the
+  floor refusing forever on a node whose dumps have always been smaller than it.
+
+Refused rather than warned, because a failed night stores nothing and leaves `latest`
+alone, while a stored collapse costs the restore points that cannot be rebuilt. The one
+exception is the exception the job already had: a failed night deletes aged-out copies
+when free space is under `MIN_FREE_FRACTION`, so on a nearly-full disk a refused night
+still prunes down to `min_keep` — read from the alert lane, the failed Postgres nights of
+2026-12-30 and 12-31 each deleted one aged copy while writing none (12-29 deleted none).
+
+The window is copies carrying the same artifact name, because the dump has been
+uncompressed, then gzip, then zstd and a size compared across a format switch could
+read a compressor change as data loss. A night with no same-named copy falls back to the
+largest copy under any `pg_dumpall.sql*` name, and on such a night the ratio **warns
+instead of refusing**: no before/after byte counts for those switches are recorded
+anywhere this job can read, and an uncompressed-to-compressed switch moves SQL text by
+more than the 4x the ratio allows, so the rename night could otherwise discard a healthy
+dump. The absolute floor is format-independent and still refuses. With no copy at all (a
+new node's first dump) the size is logged and the night goes ahead: a size cannot be
+judged against nothing.
+
+Because a refused night writes nothing, the window does not turn over on its own: after
+a real, intended purge, set `ORION_BACKUP_ALLOW_DUMP_COLLAPSE=1` for as many runs as it
+takes to write `POSTGRES_DUMP_BASELINE_COPIES` new copies, and unset it afterwards — the
+unit reads `EnvironmentFile=-/etc/orion-backup-databases.env`, so setting it there keeps
+the check off forever. For that reason the knob is named in a warning on **every** run
+that has it set, not only on a night that takes a collapsed copy because of it. And every
+night, passed or refused, carries `dump_size_bytes`, `dump_baseline_bytes` and
+`dump_baseline_note` in the notification's `context.targets` and in
+`status/latest.json`, so the numbers can be read without mounting the disk that holds
+`logs/<run_id>.log`.
+
 **Postgres orphan cleanup:** before every dump attempt, and again if the dump
 times out, the script runs `SELECT pg_terminate_backend(pid) FROM
 pg_stat_activity WHERE application_name IN ('pg_dump', 'pg_dumpall') ...`

@@ -12,6 +12,10 @@ from uuid import UUID, uuid4
 
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+from orion.core.bus.not_kept import from_here_on, handling, nothing_is_kept
+from orion.common_ground.fence import FENCED_RUN_REQUEST_CHANNEL, fence_run_request, fenced_cortex_client, is_fenced
+from orion.common_ground.keep_nothing import quiet, quiet_cortex_client
+from orion.common_ground.prompt import door_lines
 from orion.core.bus.resilience import run_subscription
 from orion.fcc import interject
 from orion.harness.cortex_client import HarnessCortexClient
@@ -56,6 +60,7 @@ from orion.llm.routes import DEEP_THINKER_ROUTE, turn_route_for_model_label
 from orion.schemas.harness_finalize import FIRST_REPLY_MAX_CHARS, HarnessInterjectionV1, HarnessRunRequestV1, HarnessRunV1
 
 from . import feeling_offers
+from .not_kept_turns import was_told
 from .settings import settings
 
 logger = logging.getLogger("orion-harness-governor.bus")
@@ -526,7 +531,8 @@ def _finalize_notes(request: Any) -> str | None:
     """What the finalize judge is told the motor saw: the Prime block (living Prime Part 1) first, so
     the judge's notes clip (FINALIZE_SITUATION_NOTES_MAX_CHARS) can never cut it, then the Situation block. Without the Prime
     block a correct "I'm holding X [prime_concern:..]" would read as ungrounded to the judge."""
-    parts = [p for p in (getattr(request, "prime_block", None), request.situation_prompt_fragment) if p]
+    parts = [p for p in (getattr(request, "prime_block", None), request.situation_prompt_fragment,
+                         *door_lines(getattr(request, "at_the_door", None) if is_fenced(getattr(request, "listener", None)) else None)) if p]
     return "\n\n".join(parts) if parts else None
 
 
@@ -561,6 +567,14 @@ async def handle_harness_run_request(
     request = without_waited_time(request, time.monotonic() - received_monotonic)
     corr = correlation_id or request.correlation_id or str(uuid4())
     causality = list(causality_chain or [])
+    fenced = is_fenced(request.listener)
+    if fenced:
+        request = fence_run_request(request, request.listener, gate="governor")
+    # Asked again at every record: "Don't keep" can be pressed while this runs (app/not_kept_turns.py).
+    unkept = _keeps_nothing(request)
+    from_here_on(unkept)
+    # The step records go on: Hub reads them as a sign of life, and they hold no words (orion/harness/runner.py).
+    bus = quiet(bus, answers=frozenset({reply_to, settings.channel_harness_run_step}), when=unkept)
     recall_debug, memory_digest = _recall_fields_from_thought(request.thought_event)
 
     refusal = validate_harness_run_request(request)
@@ -606,6 +620,7 @@ async def handle_harness_run_request(
     )
     if cortex_client is not None and hasattr(cortex, "otel_trace_id"):
         cortex.otel_trace_id = bound_trace_id
+    cortex = quiet_cortex_client(cortex, when=unkept)
     substrate = substrate_client or HarnessSubstrateClient(
         bus,
         request_channel=settings.channel_finalize_appraisal_request,
@@ -621,10 +636,13 @@ async def handle_harness_run_request(
     request, digest_name_hits = rewrite_request(request, name_aliases)
     # Turn-end review (issue #4769): the Stop hook's per-turn record, written before the motor starts.
     # Skipped for wonder sittings (section 9: no prompt or reply words leave wonder_turn).
-    if getattr(request, "wonder_binding", None) is None:
+    # A turn that is not kept leaves none of these behind either: each is a file with its words.
+    leaves_records = not fenced and not unkept()
+    if getattr(request, "wonder_binding", None) is None and leaves_records:
         await _write_turn_end_record(request)
     await _open_mailbox(request)
-    await feeling_offers.register(request)
+    if leaves_records:
+        await feeling_offers.register(request)
     logger.info(
         "harness_motor_span corr=%s otel_trace_id=%s otel_span_id=%s",
         corr,
@@ -769,6 +787,8 @@ async def handle_harness_run_request(
             first_reply=getattr(request, "first_reply", None),
             earlier_lines=list(getattr(request, "earlier_lines", None) or []),
             open_promises=list(getattr(request, "open_promises", None) or []),
+            # Every reader of a stored promise carries it for Juniper. One made to somebody else is asked for and kept by nobody.
+            promise_ledger=False if fenced else None,
             cut_short=bool(getattr(motor, "cut_short_reason", None)),
             # The perception re-check (finalize._recheck_unsupported_claim_repair)
             # stays inside the reply budget instead of running it out.
@@ -780,14 +800,15 @@ async def handle_harness_run_request(
             user_message=request.user_message,
             heard_message=getattr(request, "heard_message", None),
             voice_contract=request.answer_contract,
-            cortex_client=cortex,
+            cortex_client=fenced_cortex_client(cortex, request.listener) if fenced else cortex,
+            allow_tools=not fenced,
             substrate_client=_substrate_client,
             bus=bus,
             # v1 shortcut (default-off via EMBODIMENT_D_FINALIZE_ENABLED): treat every
             # finalized turn as relational and approach the default human interlocutor.
             # TODO(embodiment): derive `relational` + interlocutor from turn context
             # (request.thought_event / answer_contract) before enabling in a multi-human town.
-            embodiment_relational=True,
+            embodiment_relational=not fenced,
             embodiment_interlocutor_ref=DEFAULT_FINALIZE_INTERLOCUTOR,
             grammar_channel=settings.channel_grammar_event,
             closure_channel=settings.channel_post_turn_closure,
@@ -1016,9 +1037,10 @@ async def handle_harness_run_request(
         outcome_molecule=chain.outcome_molecule,
         verdict_molecule_id=chain.verdict_molecule_id,
         grammar_event_ids=run.grammar_event_ids,
-        user_message=_her_message(request),
-        thought_event=request.thought_event,
-        reflection_imperative=chain.reflection.imperative,
+        # What an unresolved surprise was about is carried into Juniper's next turns. Not from a turn somebody else heard.
+        user_message="" if fenced else _her_message(request),
+        thought_event=None if fenced else request.thought_event,
+        reflection_imperative="" if fenced else chain.reflection.imperative,
         channel=settings.channel_post_turn_closure,
         bus=bus,
     )
@@ -1043,9 +1065,20 @@ def _chat_id(request: Any) -> str:
     return str(getattr(request, "chat_correlation_id", None) or getattr(request, "correlation_id", None) or "")
 
 
+def _keeps_nothing(request: Any) -> Callable[[], bool]:
+    """Whether nothing of this turn may be stored, as a question for right before something is."""
+    from_the_start = getattr(request, "keep_nothing", False) is True or nothing_is_kept()
+    chat_id = _chat_id(request)
+    return lambda: from_the_start or was_told(chat_id)
+
+
 def _reads_interjections(request: Any) -> bool:
     from orion.fcc.turn_end_review_hook import REVIEWED_KINDS
 
+    if is_fenced(getattr(request, "listener", None)):
+        return False    # a message of Juniper's is not read into a turn somebody else hears
+    if getattr(request, "keep_nothing", False) is True:
+        return False    # the mailbox is a file, and her messages stand in it. Pressed later: this turn still hands them back and drops it
     return (getattr(request, "workflow", None) in REVIEWED_KINDS and getattr(request, "wonder_binding", None) is None
             and bool(_chat_id(request)) and bool(getattr(request, "correlation_id", None)))
 
@@ -1053,7 +1086,7 @@ def _reads_interjections(request: Any) -> bool:
 async def _open_mailbox(request: Any) -> None:
     """From here on a message Juniper sends can reach this turn (orion/fcc/interject.py). Never raises: without a mailbox
     her message waits and runs as its own turn."""
-    if not _reads_interjections(request):
+    if not _reads_interjections(request) or _keeps_nothing(request)():
         return
     try:
         await asyncio.to_thread(interject.open_mailbox, str(request.correlation_id), _chat_id(request))
@@ -1204,6 +1237,8 @@ async def _reply_and_artifact(
     for name in ("prime_block_dropped_lines", "prime_block_dropped_concerns", "prime_block_cut_concerns"):
         if getattr(run, name) is None:
             setattr(run, name, getattr(request, name, None))
+    if is_fenced(getattr(request, "listener", None)):
+        run.listener_applied = request.listener.kind
     if request is not None and run.earlier_lines_told is None:
         run.earlier_lines_told = len(getattr(request, "earlier_lines", None) or [])
     if request is not None:
@@ -1256,12 +1291,16 @@ async def _reply_and_artifact(
     if task is not None:
         _replied_tasks.add(task)
     await bus.publish(reply_to, envelope)
-    await bus.publish(settings.channel_harness_run_artifact, artifact_envelope)
+    # The whole run, with the prompt and the answer (harness_turn_trace). Asked here and not only when the turn started, and on every path
+    # that ends a turn: a failed one and one that a restart cut come here with the plain bus.
+    kept = not _keeps_nothing(request)()
+    if kept:
+        await bus.publish(settings.channel_harness_run_artifact, artifact_envelope)
     logger.info(
         "harness run complete corr=%s reply=%s artifact=%s finalize_ran=%s",
         corr,
         reply_to,
-        settings.channel_harness_run_artifact,
+        settings.channel_harness_run_artifact if kept else "not_kept",
         run.finalize_ran,
     )
 
@@ -1273,6 +1312,8 @@ async def _reply_and_artifact(
 _LANE_DEFAULT_CHANNELS: dict[str, Callable[[], str]] = {
     "chat": lambda: settings.channel_harness_run_request,
     "agent": lambda: settings.channel_harness_run_request_agent,
+    # Turns somebody other than Juniper hears: a queue of their own, which only a governor with the fence reads.
+    "fenced": lambda: FENCED_RUN_REQUEST_CHANNEL,
 }
 
 
@@ -1289,7 +1330,8 @@ async def run_bus_worker(
     a deploy never waits for a turn. Each cut turn's caller gets a failed reply, or Hub would
     wait out its own timeout (8300 s live) for an answer that cannot come.
 
-    `main.py`'s lifespan runs TWO of these concurrently -- one per lane -- so a
+    `main.py`'s lifespan runs three of these concurrently -- one per lane, and one for turns that somebody other than
+    Juniper hears (orion/common_ground/fence.py) -- so a
     long agent-lane turn (curiosity, Mode=Agent+Compute=Agent) can never make a
     chat-lane turn wait behind it, or vice versa. Confirmed live 2026-09-07 that
     a single shared loop let a 40-minute agent-lane turn block a real chat turn
@@ -1297,7 +1339,7 @@ async def run_bus_worker(
     lanes -- only which channel feeds the loop differs.
 
     `channel` is normally omitted: it is resolved from `lane` via
-    `_LANE_DEFAULT_CHANNELS`, so `main.py`'s two call sites can never pass a
+    `_LANE_DEFAULT_CHANNELS`, so `main.py`'s call sites can never pass a
     lane/channel pair that disagree with each other. Pass `channel` explicitly
     only for tests that need a synthetic channel name.
 
@@ -1486,8 +1528,9 @@ async def _reply_cut_turn(bus: OrionBusAsync, raw_msg: dict[str, Any]) -> bool:
         session_continuation=cut_record,
     )
     logger.warning("governor_cut_turn_replied corr=%s resumable=%s", corr, bool(request.resume_key))
-    await _reply_and_artifact(bus, run, reply_to=reply_channel, corr=corr,
-                              causality=list(env.causality_chain or []), workflow=request.workflow, request=request)
+    with handling(env):
+        await _reply_and_artifact(bus, run, reply_to=reply_channel, corr=corr,
+                                  causality=list(env.causality_chain or []), workflow=request.workflow, request=request)
     return True
 
 
@@ -1497,8 +1540,11 @@ async def _handle_bus_message(bus: OrionBusAsync, raw_msg: dict[str, Any], *,
     if not decoded.ok:
         logger.warning("decode failed: %s", decoded.error)
         return
+    with handling(decoded.envelope):
+        await _handle_envelope(bus, decoded.envelope, received_monotonic=received_monotonic)
 
-    env = decoded.envelope
+
+async def _handle_envelope(bus: OrionBusAsync, env: BaseEnvelope, *, received_monotonic: float | None = None) -> None:
     reply_channel = env.reply_to or (env.payload or {}).get("reply_channel")
     if not reply_channel:
         logger.warning("missing reply_to corr=%s", env.correlation_id)

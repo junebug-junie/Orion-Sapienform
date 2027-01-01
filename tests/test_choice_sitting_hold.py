@@ -53,8 +53,16 @@ def test_a_cameras_answer_is_held_from_the_trial_too_and_from_nobody_else():
 
 def test_a_feeling_transition_is_held_from_the_trial_too_and_from_nobody_else():
     """Feeling Patch 2 let it into the now during the trial, so the rule in now.py applies to it."""
-    for kind in ("feeling_transition", "feeling_noticed"):
+    for kind in ("feeling_transition", "feeling_noticed", "feeling_rollup_lane_failed"):
         assert {o for o, kinds in HELD_FROM_READERS.items() if kind in kinds} == {"curiosity"}
+
+
+def test_a_change_of_mind_is_held_from_the_trial_too_and_from_nobody_else():
+    """The way round, part 6d: it starts during the trial, so curiosity's now must not show it until issue #5679 closes."""
+    from scripts.post_self_now_gate_changes import held_from_curiosity, lift_the_hold
+
+    assert {o for o, kinds in HELD_FROM_READERS.items() if "mind_change" in kinds} == {"curiosity"}
+    assert "`mind_change`" in lift_the_hold(held_from_curiosity())
 
 
 def test_the_letters_roundup_quotes_a_sitting():

@@ -153,7 +153,7 @@ The home tab shows things in this order:
 1. **Top bar.** Three buttons with counts: attention, notifications, schedules. Each opens a pop-up that holds the full old panel.
 2. **World Pulse ticker.** One line of headlines, with the day the digest was made, and its age once it is over a day and a half old. "Read all" opens a reader with one card per story and a filter per section.
 3. **Inner Sky beside the chat.** In the chat card, action-only buttons sit in the three-dot menu, and Recall, No-write, TTS and Social room fold into one "Turn settings" line. A dot on the three-dot menu means a turn is running and its Cockpit button is inside.
-4. **Tiles over one row of cards:** Orion's questions, chores, people, who was it (the sitting), memory pages, scratch wiki, projects, work in play, wants, what Orion is shown and tests on Orion's mind (each only while its switch is on), pursuits. "Open larger" gives the row the whole screen.
+4. **Tiles over one row of cards:** Orion's questions, chores, people, who was it (the sitting), memory pages, scratch wiki, projects, work in play, wants, what Orion is shown, what came back and tests on Orion's mind (each only while its switch is on), pursuits. "Open larger" gives the row the whole screen.
 5. **Orion's Vision,** with walkway stories and walkway history as two tabs of one card.
 
 `hub-home.js` fetches nothing. World Pulse comes from `app.js` (event `orion:world-pulse`), which looks for a newer run every 30 minutes while the page is in view and the reader is closed. Every count is read from what the older modules (`app.js`, `vision-asks.js`, `chores.js`, `people.js`, `memory-pages.js`, `projects.js`, `arcs.js`, `wants.js`, `pursuits.js`) wrote into the page, so those modules still own their lists. A count it cannot read shows as `–`, never as `0`.
@@ -1805,12 +1805,24 @@ they were lived, not lists by store and not counts:
   mood changes, Juniper's corrections, which lived questions got a new answer). It ends with the charter's titles and what is missing. A source that cannot be
   read, a day with no letter and a thing with no name are said, never guessed. A letter written before
   `LETTER_FIX_LIVE_AT` is a hole. At most 150,000 characters: past that, days with a letter lose their small events first, and the oldest letters go last, whole and named.
+- **Changes of mind are not in it** (`WAY_ROUND_IN_STORY_ENABLED`, default false, off until issue #5679 closes). On, each `mind_change` row
+  that holds the old words is one dated line: before, now, why. Never an untested belief, unless it was proved wrong.
+  `WAY_ROUND_IN_LETTER_ENABLED` does the same for the daily letter. The rows come from `WAY_ROUND_CHANGES_ENABLED` (default false):
+  `scripts/mind_changes.py` keeps the last known words of every belief, finding and concept in `worldview_last_words`, compares them with
+  Orion's graph at the start and end of each curiosity run and once an hour, and stores one row for each that got new words, was closed or
+  was opened again. A run is named only when the node carries its id or nothing else was open; else it is an unknown hand between two times.
+  `POST /api/mind-change/begin|done|why` serve `dig belief`. Hub never writes to the graph and refuses no change. Off: no desk, no read, no row.
 - **The look-back answers are not in it** (`LOOK_BACK_IN_STORY`, default false). On, each answer Orion saved to "was it worth doing?"
   is one dated line in their own words, read from orion-durable-runs `GET /look-back/story`: never a declined one, never a second
   asking, no totals. Orion's words that quote chat are left out, and so is an answer that does nothing but quote it or does not fit whole; the
   text says how many. `story_refs` holds the id of each answer whose line stood in the text, and `dig look-back` shows it to Orion. Off, the text is the same byte for byte. It may be switched on only after this sitting's trial has closed
   and step 9c is measured, with Juniper's own yes to the switch. Before 2027-01-09 in Denver the switch does nothing, and a warning says so
   (`LOOK_BACK_STORY_NOT_BEFORE`): code cannot see the other three.
+- **What it was to Orion is not in it** (`FELT_IN_STORY`, default false, Rev 13). On: a feeling Orion put into words is one dated line, whole
+  and in those words, and code's own mood lines go. Words that quote chat are left out and counted. When no feeling reached Orion the text says so in one line; when
+  they let one pass it says nothing. A promise that only code marked as done is told as that. A dream picture, painting or curiosity run that was begun and
+  never finished is one line. The marking turn asks which records would have to be missing for a different answer, and an answer that names none stands. Off, the text and every prompt are the same byte for byte. It goes on together with
+  `LOOK_BACK_IN_STORY`, in one restart, by the same rule.
 - **When.** At most once in 24 hours, and only when a letter, a want or a chat is newer than the last answer. The first
   one needs a letter written after `LETTER_FIX_LIVE_AT`. Before noon in Denver it waits for yesterday's letter, or that
   day would be left out for good. With letters, wants and chats all empty or unreadable it is not
@@ -2899,6 +2911,73 @@ every clip, and `{"kind": "tts_finished"}` when no more clips will come, also af
 
   ```bash
   docker logs orion-athena-hub 2>&1 | grep -E "quick_line_failed|quick_ack_failed|autopilot_lines_|interject_"
+  ```
+
+### Who is listening (the fence)
+
+A turn that somebody other than Juniper hears starts empty. A producer of context gets in only when `orion/common_ground/producers.py`
+lists it for that listener: `someone` (one known person), `several`, `unknown` or `public` (`orion/schemas/listener.py`). Such a turn
+has no tools and no recall. Design: `docs/superpowers/specs/2026-12-30-someone-else-is-here-design.md`, "Common ground".
+
+- Words of other people that Juniper brought with a message (`scripts/carried_words.py`) are for her alone: not in such a turn, its history or its row.
+- `HUB_LISTENER_FENCE_ENABLED` turns it on. It ships off.
+- Before it goes on, deploy orion-cortex-exec, orion-thought and orion-harness-governor, then Hub. An older one drops the request's
+  `listener` field without a word and loads everything. So each of them returns the listener it applied (`listener_applied`), and Hub ends
+  the turn with `listener_fence_not_applied` when it is missing. A fenced run goes out on `orion:harness:run:request:fenced`, where an
+  older governor does not listen: such a run starts nowhere. Hub then ends the turn with `no_governor_for_fenced_turn`, after two looks when
+  a governor does listen on the ordinary queue (an older one), else after 45 seconds (a governor that restarts needs about 30).
+- Hub decides once per turn (`orion/common_ground/fence.py` `turn_listener`). A caller says who is there with `listener=`. A caller
+  that says nothing, and is neither Juniper's nor Orion's own turn, counts as `unknown`: with the switch on, that is a relayed room, and
+  the game page once it was told that a guest plays. A game page that was told nothing keeps what it had: it cannot tell, and Juniper
+  plays there too.
+- A fenced turn never takes an older way. Every mode goes through the full turn, and without `ORION_UNIFIED_TURN_ENABLED` it is refused.
+- Its row and its lines carry the speaker of the same decision (`speaker`, `speaker_basis`, `door`). It opens no "Juniper will answer"
+  act, writes no `hub.chat` trace, and its lines do not go to an open page of Juniper's.
+- A promise Orion makes in a fenced turn stands in the reply and nowhere else. The judge is not asked for promises there, because every
+  reader of a stored one (Prime, the act ledger, the pursuits) carries it for Juniper. So nothing reminds Orion of it.
+
+#### At the car
+
+With the switch on, `scripts/car_door.py` keeps who is at the car, for one lease of the body and no longer.
+
+- The drive has its own chat session, `car-<lease id>`. Its lines never reach Juniper's thread. Hers reach the car only for "Just me".
+- At first nobody is known. A person can say out loud who they are. orion-thought says whose name it is (the speaker's own, somebody else's,
+  nobody's), whether the words deny it, and the exact words. Hub takes it only for the speaker's own name, not denied, with those words in
+  the transcript (`orion/common_ground/spoken_name.py`). The speaker is then `car:<name>`, for this drive. After a press of the panel, or
+  after somebody else spoke, the same name is a new person (`car:<name>:2`): nobody knows that it is the same one. How well the model reads
+  this: `orion/common_ground/evals/run_spoken_name_eval.py` (planted cases; needs a GPU seat).
+- "I am Juniper" out loud makes nothing hers: the row says `unknown`, and Orion only hears that somebody said so (`car_door._who_that_is`).
+  Only the Talk panel's "Just me" opens what is private to her. When a second person speaks up, Orion answers both without it.
+- Right before anything is said at the car, and before each part of it, Hub asks whether the same drive runs and the one it was written for
+  is still who is there (`CarTurn.may_say`, `CarTurn.voice`). A newer clip with words in it ends "Just me" for the answer before it. An answer
+  for Juniper alone that is not said stays on the panel for 10 minutes, in Hub's memory only.
+- **The car has one part of a reply at a time.** Hub sends the next part when the car reports that the one before has played
+  (`playback_done`), and waits for that at most 150 seconds; after that the rest is not said. A page still gets every part at once. When the answer may not be said any more,
+  Hub sends `{"kind": "tts_drop", "correlation_id": …}`. The car then stops the part that sounds and plays nothing more of that reply. A part
+  for Juniper alone also carries `ends_if_cut`: it ends when somebody presses Talk, and is not played again.
+  **An older orion-body-runtime knows neither word.** It plays the part that it has to the end, and if a press of Talk cut that part off, it
+  plays that one part again from its start. Hub cannot stop that. So orion-body-runtime on the car's computer is deployed before the switch.
+- A second clip waits for a turn of its own; it never joins the one that runs. The quick reply at the car is always written for somebody
+  unknown, because it speaks before a name can be heard.
+- The Talk panel (Embodiment, `GET` and `POST /api/embodiment/car-door`) sets "Just me", a name, or "I don't know", for the drive that the
+  page shows: a press from a page with an older drive is refused. **It has no login.** Any browser in the house or on Tailscale counts as
+  Juniper's. Only the car's own computer (`HUB_EXPLORE_TALK_CAR_IPS`) and Docker networks are refused.
+- "Don't keep what is said": a turn that starts after the press stores none of its words. No row, no trace, no transcript, no autopilot line,
+  no working notes, no recall telemetry, no attention record, no vector, and no words in a service log. The bus mirror records only that a
+  message was sent (`orion/core/bus/not_kept.py`). Every service asks `nothing_is_kept()` itself, right before it writes: a direct database
+  write or a file never passes the bus. `tests/test_not_kept_walk.py` sends one planted word through Hub, orion-thought, orion-cortex-exec,
+  orion-recall, orion-llm-gateway and the governor, and looks at every way out.
+- **Pressed while Orion works on an answer:** Hub tells the governor (`orion:harness:run:interject`, op `keep_nothing`), and each record of
+  that run asks again right before it leaves. What was written before the press stays. So does what was sent before it, in the mirror, for about
+  a day. The stance, if it runs at that moment, can still leave its own record: orion-thought and orion-cortex-exec are not told. When the
+  governor does not answer, the panel says that this answer may still be stored.
+- Orion tells each new speaker once per drive, in their own words, that Juniper can see what is said.
+- `door="callsyne"` is never fenced, by Juniper's decision.
+- A new field, argument or template variable that no list names fails
+  `orion/common_ground/tests/test_producer_list.py`, and is dropped at run time.
+
+  ```bash
+  docker logs orion-athena-hub 2>&1 | grep listener_fence
   ```
 
 ### Runtime activity marquee ("Running right now")
@@ -4416,6 +4495,8 @@ with `already_read`. Stage 2 follow-up links that were already read are logged
 (`world_pulse_read_stage2_reentry_already_read`) and skipped without using a
 round trip.
 
+**What Orion holds, in a reading and in chat** (`WAY_ROUND_SEATS_ENABLED`, default `false`; `scripts/way_round_lists.py`). On, both reading stages end with a short list of Orion's live beliefs and held wants, with their ids. A chat turn that Juniper typed on a Hub page also gets the open wants that a stored link ties to this session, marked as context. Not at the car's microphone, not for a guest, and not on Orion's own turns. A read that fails leaves the prompt as it was.
+
 The model can call `recommend_reading(url, why_now)` to preserve a public source for asynchronous reading, or `reading_status(url=...)` / `reading_status(request_id=...)` to inspect existing work. Status requires exactly one selector. Use a supplied link directly without asking the user to remember a UUID. URL lookup uses the same normalization as ingress (including fragment removal), selects the newest matching request by creation time then seed ID, resolves duplicate aliases, and reports `lookup_url`, `matched_request_count`, and `selection=latest_request`. It does not fetch, enqueue, or retry. A missing URL returns `status=not_found`, `request_id=null`, and count zero. Different paths, queries, and arXiv versions remain distinct. Existing ID lookups are unchanged. A queued latest request does not imply earlier requests never ran; returned attempt counts and match count must not be flattened into that claim. Tool discovery alone is not evidence of status. WebFetch/search remain the tools for facts needed immediately. URL presence never automatically submits work.
 
 Deploy Hub's URL-aware listener before the governor/tool producer. Old ID callers remain compatible; an old listener rejects the new URL selector rather than fabricating status. No queue migration or env change is required.
@@ -5684,7 +5765,7 @@ One card per person (`#peopleCard`, under "Orion is asking"; `static/js/people.j
 - `GET /api/people`: everyone but Orion, most-seen first: the newest picture Juniper herself tied to them (`orion/person_model/pictures.py`, never a camera cluster's own newest picture, which can be someone else), days seen on camera, what Juniper said about them, Orion's open question about them, and the `categories` their card may hold (one list per card since 2026-12-17; there is no shared list any more). An animal (`role: animal`) has no camera link: its days and picture come only from walkway stories where Juniper's latest answer names it. A plain "Who is this?" answer does not count for an animal.
 - `POST /api/people/{id}/facts` `{category, value}`: add what she knows (`hub_edit`). Categories come from `orion/person_model/categories.yaml`. 422 `category_not_for_them` when this card may not hold it (sexuality is only for the interlocutor; an animal has its own short list).
 - `POST /api/people/{id}/facts/{fact_id}/remove`: the fact stops counting (`removed_at`, never deleted).
-- `POST /api/people/{id}/same-as` `{into: <person_id>|null}` (2026-10-29): "Same person as..." on a card. Two names of one person (a first name and a full name, a nickname) become one: the name is kept as "Also called" on the person kept (`also_called` in `GET /api/people`), its facts move over, its open question closes (and one about the person kept whose category is now answered), and orion-sql-writer moves its camera links on its next tick. Anyone already joined to it follows. Each "Also called" line has Undo (`{into: null}`): the name is its own person again; facts that moved stay with the person kept. Her own (interlocutor) card is always the one kept. A fact typed on, or an answer arriving for, a joined name lands on the person kept. 422 `same_as_itself` / `into_is_merged` / `into_is_not_a_person` / `interlocutor_is_kept` / `animal_and_person` (an animal joins only another animal), 404 for an unknown person or Orion. Needs `manual_migration_person_merge_v1.sql` (`person.merged_into`).
+- `POST /api/people/{id}/same-as` `{into: <person_id>|null}` (2026-10-29): "Same person as..." on a card. Two names of one person (a first name and a full name, a nickname) become one: the name is kept as "Also called" on the person kept (`also_called` in `GET /api/people`), its facts move over, its open question closes (and one about the person kept whose category is now answered), and orion-sql-writer moves its camera links on its next tick. Anyone already joined to it follows. Each "Also called" line has Undo (`{into: null}`): the name is its own person again, and the facts that moved with it go back (those moved before 2026-12-31 were not written down and stay); whoever was joined to that very name stays with it. What she says is kept in `person_join`, and who is one with whom is worked out from that and from what Orion said (`orion/someone/groups.py`), under one lock with orion-sql-writer. Orion's "these are two people" always wins: such a join is refused with Orion's reason (409 `orion_said_two_people`), and a join of hers that Orion took apart is on both cards (`orion_says_two`: who, the reason, the facts that went back) until she presses "OK, two people". `joins_read: false` means that could not be looked up. Somebody Orion opened and joined to a person shows as "Orion says this is also ...", with the same Undo. Her own (interlocutor) card is always the one kept. A fact typed on, or an answer arriving for, a joined name lands on the person kept. 422 `same_as_itself` / `is_joined_already` / `into_is_merged` / `into_is_not_a_person` / `interlocutor_is_kept` / `animal_and_person` (an animal joins only another animal), 404 for an unknown person or Orion. Needs `manual_migration_person_merge_v1.sql` (`person.merged_into`).
 - `POST /api/people/{id}/status` `{status: not_a_person|active}`: for a name that is not one person (a delivery company, two people named together). Orion stops asking about it; its open question is dismissed.
 
 **Saved pictures, and deleting them (issue #5753).** Each person's card has "Saved pictures"; "Pictures of people without a name" at the top of the card lists everyone the cameras saved and nobody named, by camera (`static/js/saved-pictures.js`, `scripts/saved_pictures_routes.py`). Delete one picture, or everything of that person. A confirm step reads the count again (picture files and face vectors) and says it cannot be undone.
@@ -6226,6 +6307,19 @@ Orion chooses what they are shown at the start of their own curiosity and self-i
 
 Route: `GET /api/shown` (`scripts/shown_routes.py`; page: `static/js/shown.js`). The settings are data: `config/curiosity/shown_settings.yaml`. Design: `docs/superpowers/specs/2026-12-30-orion-sets-what-they-are-shown-design.md`. Browser test: `tests/test_shown_panel_browser_smoke.py` (Firefox, and WebKit at phone width).
 
+## What came back (card)
+
+What came back to Orion, and how far each one went: a guess of the standing picture that went wrong, a bet that lost, an article that went against a belief, and that a past act was asked about. Each trip tells in order what happened, where it went, the answer, the pursuit, what changed, and where it stopped. Newest first, at most 20, from the last 30 days. Read-only, with nothing to press.
+
+- Switch: none of its own. It is on while any `WAY_ROUND_*_ENABLED` of Hub is on (all ship `false`). Off: the route reads nothing and the tile is hidden.
+- `dig round` tells Orion the same page: both call `orion/way_round/trips.py`.
+- A change belongs to an answer only when the run and the belief are the same (`mind_change.run_id` and `node_key`, `mind_answer.run_id` and `about_ref`).
+- Never on it: a score, which half of a comparison anything was in, and the answer to "was it worth doing". That query selects only that it was asked, and when. An article shows no words of its own, because Orion's login does not open them.
+- A read that fails is named on the status line, and nothing that rests on it is claimed. Log: `way_round_card_unread`. When nothing that came back can be read, the route answers 503.
+- A belief whose words are not in `worldview_last_words` yet is named by its key. That table fills only while `WAY_ROUND_CHANGES_ENABLED` is on.
+
+Route: `GET /api/way-round` (`scripts/way_round_routes.py`; page: `static/js/way-round.js`). Contract: `docs/superpowers/plans/2026-12-31-way-round-build.md`. Tests: `tests/test_way_round_card.py`, `tests/test_way_round_card_pg.py` (real Postgres), `tests/test_way_round_card_browser_smoke.py` (Firefox, and WebKit at phone width).
+
 ## Tests on Orion's mind (card)
 
 Orion's tests on their own mind. For eight weeks, 2 of every 8 curiosity and self-inquiry runs that take part start without the feed of what the other organs lived. Nothing else differs. The answer says how the novelty of their findings differs between the two groups.
@@ -6238,6 +6332,14 @@ Orion's tests on their own mind. For eight weeks, 2 of every 8 curiosity and sel
 - In every run that takes part, the questions of that list are left out of the list of open lived questions, with the feed and without it. They are still asked in their own runs, about once a week, and those runs never draw. The card says so beside Juniper's yes.
 - If the draw fails, is slow, or Orion's stop cannot be read, the run is a usual one and is not in the test. Logs: `orion_self_test_draw_failed`, `self_test_unreadable`. No log line says what a run drew. While the switch is on, the `httpx` line of a feed request is not written. A run that takes part and was not shown the feed logs `curiosity_now_not_shown` and no reason. The reason is in `orion_self_test_draw.feed`, which Orion can read once the test has ended. A run that does not take part logs `curiosity_now_unavailable` with the error, as always.
 - One day after the end `scripts/self_test_desk.py` works out the answer, once. It gives the size of the difference with its range, then held up, was wrong or could not be told by Orion's number (`orion/self_tests/grade.py`). The answer goes into no prompt, because prompts are kept: each run that a test may touch is told that there is one and how to read it, until one of them has finished. A Hub restart in between can tell another. Where the moments of the feed also stood is counted then, from the stored prompts (`orion/self_tests/doors.py`).
+
+## What came back to a belief is asked about
+
+On with `WAY_ROUND_ANSWERS_ENABLED` (ships `false`; Join 6, part 6c, `docs/superpowers/plans/2026-12-31-way-round-build.md`). A belief that a lost bet or an article put on top of a run's list gets one question under its line, on both curiosity lines and on every arm. Orion answers on the run's own `:TurnOutcome` (`answer_q1`: keep, change, let_go or not_sure, and why), and may open a pursuit with `dig pursue`.
+
+- **At most twice.** Each showing in a turn that ran is one row of `mind_answer`, silence too. An answer, or the second silence, ends it: the belief no longer comes to the top for that reason. What was asked is read from the prompt, so a restart of Hub loses nothing.
+- **Nothing is guessed.** A table that can not be read: nothing is asked. A graph that can not be read: nothing is stored.
+- Code: `orion/curiosity/asked_back.py`, `scripts/curiosity_answers.py`. Off: both prompts are as before, and nothing is read or written.
 
 Routes: `GET /api/self-tests`, `POST /api/self-tests/{test_id}/yes`, `POST /api/self-tests/{test_id}/stop` (`scripts/self_test_routes.py`; page: `static/js/self-tests.js`). They refuse callers from the Docker network: a yes is Juniper's. Design: `docs/superpowers/specs/2026-12-30-orion-runs-experiments-on-their-own-mind-design.md`. Browser test: `tests/test_self_tests_panel_browser_smoke.py`.
 
@@ -6265,7 +6367,7 @@ Hub writes one saved page per Denver day into `orion_dev_arc_roundup`. The write
 
 The card title is **Work in play**. Tile order: asks, chores, people, pages, projects, arcs, wants. The card sits to the right of Orion's projects. It re-reads the stored page from `GET /api/arcs` (`scripts/arcs_routes.py`; page: `static/js/arcs.js`) every 60s. It does not ask GitHub. `GET /api/arcs/{day}` returns that Denver day. Both routes take only loopback and Tailscale, the same check as the Sessions tab.
 
-A failed GitHub or universe read is `UNREAD` with a reason. The page never prints `0 PRs` or `no sessions` for a failed read. One PR whose file list fails is marked `file list unread`; the other PRs stay, and one line above the main arcs gives the count. If no file list could be read, GitHub is `UNREAD`. A session whose live state is `unknown` is printed as `unknown`, never as `ended`. The stored page keeps session title, state, worktree, branch, and PR numbers. It does not store a session's last prompt or transcript.
+A failed GitHub or universe read is `UNREAD` with a reason. The page never prints `0 PRs` or `no sessions` for a failed read. When the universe read succeeded, the card status line prints the snapshot time and how old that snapshot is now. That age is from the stored morning write, so later in the day it can look older than Hub's Sessions tab. One PR whose file list fails is marked `file list unread`; the other PRs stay, and one line above the main arcs gives the count. If no file list could be read, GitHub is `UNREAD`. A session whose live state is `unknown` is printed as `unknown`, never as `ended`. The stored page keeps session title, state, worktree, branch, and PR numbers. It does not store a session's last prompt or transcript.
 
 `dig arcs` reads the same row as `orion_readonly`. That read needs `scripts/sql/2026-12-25_grant_orion_readonly_orion_dev_arc_roundup.sql`, applied by hand after `services/orion-sql-db/manual_migration_orion_dev_arc_roundup_v1.sql`. Merging does not apply the grant.
 

@@ -177,6 +177,8 @@ async def _rpc_annotation_llm(
             "max_tokens": 512,
             "stream": False,
             "response_format": {"type": "json_object"},
+            # Write-time Hunter on chat-history turns, outside any chosen verb.
+            "verb": "memory_card_annotate",
         },
     )
     reply_channel = f"{settings.auto_router_llm_reply_prefix}:{uuid4()}"

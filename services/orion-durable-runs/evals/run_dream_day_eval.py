@@ -165,7 +165,8 @@ def gateway_ask(gateway: str, route: str):
                 resp = await client.post(f"{gateway.rstrip('/')}/v1/chat/completions", json={
                     "model": route, "messages": [{"role": "user", "content": prompt}],
                     "max_tokens": GROUNDING_MAX_TOKENS, "temperature": 0.0, "response_format": {"type": "json_object"},
-                    "chat_template_kwargs": {"enable_thinking": False}})
+                    "chat_template_kwargs": {"enable_thinking": False}},
+                    headers={"X-Orion-Caller": "dream-day-eval"})
                 # 503 = the route's seat is busy (the run asks under its own hold and never sees this): wait.
                 if resp.status_code == 503 and time.monotonic() - started < 900:
                     await asyncio.sleep(10.0)

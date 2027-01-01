@@ -244,6 +244,12 @@ def test_owed_acts_only_shrinks(real):
     inp.registry["organs"]["feeling"] = {**base["organs"]["feeling"], "owed_acts": "later"}
     del inp.registry["organs"]["feeling"]["exempt_acts"]
     assert [e for e in seam.check(inp) if "'feeling' owes acts now" in e]
+    # An organ may pay a part and still say what it owes, with a reason.
+    part = planted(real, base_registry=base, act_scan=scan_with(real, {"thought.reverie": ["x.py:1"]}))
+    part.registry["organs"]["reverie"]["acts"] = ["thought.reverie"]
+    assert seam.check(part) == [] and seam.dropped_acts(part) == []
+    part.registry["organs"]["reverie"]["owed_acts"] = " "
+    assert [e for e in seam.check(part) if "'reverie': owed_acts" in e and "no reason" in e]
     # Paying the debt passes.
     paid = planted(real, base_registry=base, act_scan=scan_with(real, {"thought.reverie": ["x.py:1"]}))
     del paid.registry["organs"]["reverie"]["owed_acts"]

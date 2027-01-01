@@ -89,6 +89,8 @@ _CROPS = {
         "JOIN vision_crop_observation c ON c.crop_id = e.crop_id "
         "JOIN person p ON lower(btrim(p.display_name)) = lower(btrim(e.person_label)) AND p.role <> 'animal' "
         "WHERE e.polarity = 1 AND e.revoked_at IS NULL AND @ID@ IN (p.person_id, p.merged_into) "
+        # Somebody Orion opened has an empty name: no example is ever theirs by it.
+        "AND btrim(p.display_name) <> '' "
         # The example knows a name, not a person: two people with one name would lose each other's pictures.
         "AND NOT EXISTS (SELECT 1 FROM person q WHERE lower(btrim(q.display_name)) = lower(btrim(p.display_name)) "
         "AND q.role <> 'animal' AND coalesce(q.merged_into, q.person_id) <> coalesce(p.merged_into, p.person_id))"),

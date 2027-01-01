@@ -337,7 +337,9 @@ def test_stationary_sighting_gets_no_attention_score_or_event() -> None:
     conn = _RecConn()
     s = vi.Sighting(sighting_id="s1", individual_id="A", stream_id="walkway", started_at=T0,
                     ended_at=T0 + timedelta(hours=1), stationary=True)
-    assert vi._score_and_maybe_event(conn, s, _ind("A", APP_A), {}, TZ, vi.IndividualsConfig()) is False
+    # The 7th argument is the album keep queue: a stationary sighting fires
+    # nothing, so nothing is queued to copy after the commit.
+    assert vi._score_and_maybe_event(conn, s, _ind("A", APP_A), {}, TZ, vi.IndividualsConfig(), []) is False
     assert not any("INSERT INTO vision_events" in q for q in conn.sql)
     (upd,) = [p for q, p in zip(conn.sql, conn.params) if q.startswith("UPDATE vision_individual_sighting")]
     assert json.loads(upd["c"]) == {"_basis": "stationary"}

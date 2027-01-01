@@ -30,6 +30,7 @@ from orion.autonomy.repository import (
     build_autonomy_repository,
     select_preferred_autonomy_lookup,
 )
+from orion.core.bus.not_kept import nothing_is_kept
 from orion.core.schemas.reasoning_io import ReasoningWriteContextV1, ReasoningWriteRequestV1
 from orion.core.schemas.reasoning_summary import ReasoningSummaryRequestV1, ReasoningSummaryV1
 from orion.reasoning import InMemoryReasoningRepository, ReasoningSummaryCompiler
@@ -2804,7 +2805,11 @@ def _inject_prior_stance_to_inputs(ctx: Dict[str, Any], inputs: Dict[str, Any]) 
 
 
 async def _write_attention(frame: AttentionFrameV1, leg: str | None) -> None:
-    """What this turn attended to, on both surfaces. Each has its own guard: one that fails does not stop the other."""
+    """What this turn attended to, on both surfaces. Each has its own guard: one that fails does not stop the other. Both hold words of
+    the message, and both leave by their own way: a direct SQL write, and a bus of their own. So a turn that is not kept stops here."""
+    if nothing_is_kept():
+        logger.info("chat_attention_not_kept leg=%s", leg)
+        return
     try:
         await persist_chat_attention_salience_trace(frame)
     except Exception as exc:

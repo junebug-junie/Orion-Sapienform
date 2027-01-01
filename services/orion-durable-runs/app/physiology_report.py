@@ -376,6 +376,8 @@ ORDER BY held_ms DESC
 LIMIT %(top)s
 """
 
+#: A call an operator eval made inside its own hold is left out (PR #6129): it waits only for the eval's own
+#: previous call, and hundreds of sub-second waits would hide how long the eval queued for its seat.
 QUEUE_WAIT_SQL = """
 WITH fam AS (
   SELECT DISTINCT ON (want_id) want_id, family FROM want_ledger
@@ -390,6 +392,7 @@ WITH fam AS (
   LEFT JOIN fam ON e.holder LIKE 'durable-runs:%%' AND fam.want_id = substr(e.holder, 14)
   WHERE e.generated_at >= %(since)s AND e.generated_at < %(until)s
     AND e.event = 'granted' AND e.waited_ms IS NOT NULL
+    AND (e.holder NOT LIKE 'operator:%%' OR """ + not_a_hold_child_sql("e") + """)
 )
 SELECT lane, family, family_source,
        percentile_cont(0.5) WITHIN GROUP (ORDER BY waited_ms) / 1000.0 AS p50_s,
@@ -681,6 +684,8 @@ ORDER BY 1, 2
 #: (``durable-runs:curiosity.investigate``); a run id with no workflow row is folded by shape
 #: (durable-runs:reading-<uuid> -> durable-runs:reading; a bare id -> durable-runs:run), so one kind
 #: of run is one row. Lease time is time HELD (a run's calls attach to its hold), not time computing.
+#: A call an operator eval made inside its own hold is left out: since PR #6129 both rows say
+#: ``operator:<eval>``, and the hold's time already covers the call.
 HOSTS_HOLDERS_SQL = """
 WITH l AS (
   SELECT c AS card,
@@ -695,6 +700,7 @@ WITH l AS (
   WHERE e.generated_at >= %(since)s AND e.generated_at < %(until)s
     AND e.event = ANY(%(events)s) AND e.held_ms > 0
     AND NOT (e.event = 'released' AND (e.reason LIKE 'expire:%%' OR e.reason LIKE 'abort:%%'))
+    AND (e.holder NOT LIKE 'operator:%%' OR """ + not_a_hold_child_sql("e") + """)
 ), g AS (
   SELECT card, holder, SUM(held_ms) / 1000.0 AS lease_s FROM l GROUP BY 1, 2
 ), r AS (

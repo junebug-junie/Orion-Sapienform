@@ -135,6 +135,7 @@ from .curiosity_finding_register import (
     score_and_record,
 )
 from .curiosity_answer_checks import read_answer_checks, store_answer_checks
+from . import curiosity_answers
 from .curiosity_finding_bets import (
     load_belief_bets, mark_returned, place_finding_bet, read_prior_bets, read_readable_tables,
 )
@@ -153,7 +154,9 @@ from .curiosity_offer_decisions import (
     record_turn_snapshot,
 )
 from orion.harness.task_anchor import split_task_header
+from orion.curiosity import asked_back
 from orion.curiosity.acl import assert_orion_acl, ensure_graph_exists
+from orion.mind_answer import showings
 from orion.curiosity.investigation_subject import build_investigation_subject
 from orion.curiosity.temporal_fact import curiosity_today_fact, thread_run_ids_from_view
 from orion.curiosity.kickoff_prompt import (
@@ -485,6 +488,8 @@ TEMPORAL_SELF_FACT_TIMEOUT_SEC = 1.5
 # the same run_id (a runner that restarted mid-turn asks again). One hour
 # covers the longest turn plus the runner's own RPC timeout.
 TURN_RESULT_CACHE_SEC = 3600.0
+# The most one comparison of Orion's last known words may hold up a run (WAY_ROUND_CHANGES_ENABLED).
+MIND_CHANGE_TIMEOUT_SEC = 30.0
 # A chat reply Hub published is stored by orion-sql-writer a moment later. How long a retry waits for that row.
 SAVED_REPLY_WAIT_SEC = 20.0
 SAVED_REPLY_POLL_SEC = 2.0
@@ -1227,6 +1232,9 @@ def _juniper_guess_enabled() -> bool:
 class CuriosityInvestigation:
     """Tick loop. Mirrors `EndogenousOutreach`'s lifecycle exactly."""
 
+    mind_changes: Any = None
+    mind_changes_in_story = False
+
     def __init__(
         self,
         *,
@@ -1344,6 +1352,12 @@ class CuriosityInvestigation:
         self_now_enabled: bool = False,
         # LOOK_BACK_IN_STORY: the look-back answers in the self.now text. Off until its trial has closed and step 9c is measured.
         look_back_in_story: bool = False,
+        # WAY_ROUND_CHANGES_ENABLED: the desk that keeps last known words and changes of mind (scripts/mind_changes.py). None: off.
+        mind_changes: Any = None,
+        # WAY_ROUND_IN_STORY_ENABLED: those changes in the self.now text. Off until issue #5679 closes.
+        mind_changes_in_story: bool = False,
+        # FELT_IN_STORY (Rev 13): Orion's own words for a feeling in that text, and the sharper marking question. Off by the same rule.
+        felt_in_story: bool = False,
         wonder_enabled: bool = False,
         wonder_daily_cap: int = 3,
         wonder_min_cooldown_sec: float = 14400.0,
@@ -1591,6 +1605,9 @@ class CuriosityInvestigation:
         self.voice_mirror_enabled = bool(voice_mirror_enabled)
         self.self_now_enabled = bool(self_now_enabled)
         self.look_back_in_story = bool(look_back_in_story)
+        self.mind_changes = mind_changes
+        self.mind_changes_in_story = bool(mind_changes_in_story)
+        self.felt_in_story = bool(felt_in_story)
         self.wonder_enabled = bool(wonder_enabled)
         self.wonder_daily_cap = int(wonder_daily_cap)
         self.wonder_min_cooldown_sec = float(wonder_min_cooldown_sec)
@@ -1786,6 +1803,11 @@ class CuriosityInvestigation:
                 raise
             except Exception:  # noqa: BLE001 -- a bad tick must never kill the loop
                 logger.warning("curiosity_investigation_tick_failed", exc_info=True)
+            if self.mind_changes is not None:
+                try:
+                    await asyncio.wait_for(self.mind_changes.hourly(), timeout=MIND_CHANGE_TIMEOUT_SEC)
+                except Exception:  # noqa: BLE001 -- the next pass tries again
+                    logger.warning("mind_change_not_compared why=hourly", exc_info=True)
             try:
                 await asyncio.wait_for(self._stop.wait(), timeout=self.tick_interval_sec)
             except (TimeoutError, asyncio.TimeoutError):
@@ -1859,6 +1881,8 @@ class CuriosityInvestigation:
         except Exception:
             logger.warning("curiosity_reading_strain_unavailable", exc_info=True)
         bets = await load_belief_bets(self._pool_provider(), datetime.now(timezone.utc))
+        if curiosity_answers.enabled() and (shown_before := await curiosity_answers.read_showings(self._pool_provider())) is not None:
+            strained, bets = asked_back.still_open(strained, bets, showings(shown_before))
 
         def _read() -> WorldviewSnapshot:
             view = read_snapshot(
@@ -2002,6 +2026,24 @@ class CuriosityInvestigation:
     def finding_bet_health(self) -> dict[str, int]:
         """Placement counts since boot, for the hub /health block ``curiosity_finding_bets``."""
         return dict(self.__dict__.get("_finding_bet_counts") or {"scheduled": 0, "skipped_no_pool": 0})
+
+    async def _ask_back(self, view: WorldviewSnapshot) -> WorldviewSnapshot:
+        """The list with a question under each belief that something came back to (orion/curiosity/asked_back.py). Off, or while nobody can say
+        how often it was asked: the list as it is."""
+        if not curiosity_answers.enabled() or await curiosity_answers.read_showings(self._pool_provider()) is None:
+            return view
+        return asked_back.with_questions(view)
+
+    def _schedule_answers(self, run_id: str, source_tag: str, text: Optional[str], prompt: str, turn_id: str) -> None:
+        """Keep what the run said about each question its prompt asked, in the background. Only a turn that ran counts as a showing."""
+        if not text or source_tag not in (SELF_INQUIRY_TAG, INVESTIGATION_TAG) or not curiosity_answers.enabled():
+            return
+        provider = getattr(self, "_pool_provider", None)
+        task = asyncio.create_task(curiosity_answers.store_answers(
+            provider() if callable(provider) else None, getattr(self, "_reader", None), run_id, turn_id, prompt))
+        tasks = self.__dict__.setdefault("_answer_tasks", set())
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
 
     def _schedule_finding_bet(self, run_id: str, source_tag: str) -> None:
         """Place the bet the run stated on its :TurnOutcome, or record no_bet, in the background (swing A,
@@ -2225,7 +2267,7 @@ class CuriosityInvestigation:
                     items=items, started_at=started_at, route=route,
                     embed=http_embedder(client, self.finding_register_embed_url),
                     judge=lambda: judge_finding(
-                        self._bus, intake_channel=self.llm_intake_channel, gateway_service=self.llm_gateway_service,
+                        self._bus, intake_channel=self.cortex_request_channel, gateway_service=self.llm_gateway_service,
                         source_ref=self._source_ref, route=route, question=question, answer=answer),
                 )
             if written is not None:
@@ -2234,6 +2276,38 @@ class CuriosityInvestigation:
                 await demote_after_finding(pool, written, enabled=self.self_question_door_enabled)
         except Exception:  # noqa: BLE001
             logger.warning("curiosity_register_failed run=%s", run_id, exc_info=True)
+
+    @contextlib.asynccontextmanager
+    async def _words_watched(self, run_id: str, correlation_id: str, source_tag: str, *, deadline: Optional[float] = None):
+        """Compare Orion's last known words with the graph before and after a curiosity turn (WAY_ROUND_CHANGES_ENABLED). Never raises
+        into the turn, and never holds back what Orion writes. ``deadline`` (monotonic): past it nothing is compared, so a finished
+        answer is not lost to it. The hourly pass finds the change then."""
+        desk = self.mind_changes
+        if desk is None or source_tag not in (INVESTIGATION_TAG, SELF_INQUIRY_TAG):
+            yield
+            return
+
+        async def compare(why: str) -> None:
+            room = MIND_CHANGE_TIMEOUT_SEC if deadline is None else min(MIND_CHANGE_TIMEOUT_SEC, deadline - time.monotonic())
+            if room <= 0:
+                logger.info("mind_change_not_compared why=%s run=%s reason=no_time_left", why, run_id)
+                return
+            try:
+                await asyncio.wait_for(desk.compare(why), timeout=room)
+            except Exception:  # noqa: BLE001 -- the hourly pass finds the change, only with a wider time
+                logger.warning("mind_change_not_compared why=%s run=%s", why, run_id, exc_info=True)
+
+        desk.turns.run_opened(run_id, correlation_id)
+        try:
+            await compare("run_start")
+            try:
+                yield
+            except Exception:
+                await compare("run_end")
+                raise
+            await compare("run_end")
+        finally:
+            desk.turns.run_closed(correlation_id)
 
     async def _spend_turn_started(self, run_id: str) -> None:
         """Snapshot every prior as the turn begins. Never raises into the turn."""
@@ -3736,6 +3810,7 @@ class CuriosityInvestigation:
             model=yield_model,
         )
         await mark_returned(self._pool_provider(), run_id, view)
+        view = await self._ask_back(view)
         if view.is_unavailable and self.graph_enabled:
             # The ACL assert above succeeded, so this is a query-level failure
             # rather than a missing grant. Reported and NOT fatal: Orion can
@@ -3964,14 +4039,16 @@ class CuriosityInvestigation:
                 turn_began = True
                 turn_started_at = datetime.now(timezone.utc)
                 await self._spend_turn_started(run_id)
-                text, debug = await self._generate(
-                    prompt, correlation_id, parent_run_id=run_id,
-                    **({"retrieval_query": retrieval_query} if retrieval_query else {}),
-                    **({"curiosity_focus": focus_anchor} if focus_anchor is not None else {}),
-                )
+                async with self._words_watched(run_id, correlation_id, INVESTIGATION_TAG):
+                    text, debug = await self._generate(
+                        prompt, correlation_id, parent_run_id=run_id,
+                        **({"retrieval_query": retrieval_query} if retrieval_query else {}),
+                        **({"curiosity_focus": focus_anchor} if focus_anchor is not None else {}),
+                    )
                 await self._spend_turn_ended(run_id, turn_ok=bool(text))
                 self._schedule_finding_register(run_id, INVESTIGATION_TAG, text, turn_started_at)
                 self._schedule_finding_bet(run_id, INVESTIGATION_TAG)
+                self._schedule_answers(run_id, INVESTIGATION_TAG, text, prompt, correlation_id)
                 self._schedule_now_cites(run_id, INVESTIGATION_TAG, text)
                 self._note_self_test_turn(run_id, INVESTIGATION_TAG, text, correlation_id)
                 await self._stamp_corrections(run_id)
@@ -5260,7 +5337,7 @@ class CuriosityInvestigation:
                     logger.warning("curiosity_self_now_look_back_too_early run=%s: LOOK_BACK_IN_STORY is on before its day, so no answer enters", run_id)
                 story, not_held = await gather_self_now(
                     conn.fetch, now=now, since=since, first_story=last is None, charter_file=self._charter_file_path(),
-                    looked_back=looked_back)
+                    looked_back=looked_back, mind_changes=self.mind_changes_in_story, felt=self.felt_in_story)
                 if not_held is None:
                     await conn.execute(INSERT_SITTING_START_SQL, *start_args(run_id=run_id, started_at=now, story=story))
         except Exception as exc:  # noqa: BLE001 -- a crash here must not block the family
@@ -5627,7 +5704,7 @@ class CuriosityInvestigation:
             return await self._self_now_ask(
                 step, prompt, run_id=request.run_id, timeout_sec=min(left, SELF_NOW_ASK_TIMEOUT_SEC), gpu_lease=request.gpu_lease)
 
-        sittings = SelfNowSittings(pool=pool, publish=self._publish_self_now_answer, ask=ask)
+        sittings = SelfNowSittings(pool=pool, publish=self._publish_self_now_answer, ask=ask, felt=self.felt_in_story)
         return await (sittings.sit if request.prompt == SITTING_PROMPT else sittings.reread)(request.run_id)
 
     async def _self_now_reread_hold(self, now: datetime) -> Optional[str]:
@@ -5915,6 +5992,7 @@ class CuriosityInvestigation:
         now_read = await now_task
         shown = self._shown_after_now(shown, now_read)
         await mark_returned(self._pool_provider(), run_id, view)
+        view = await self._ask_back(view)
         prompt = build_self_inquiry_prompt(
             view=view,
             latest=latest,
@@ -6098,17 +6176,19 @@ class CuriosityInvestigation:
                 turn_started_at = datetime.now(timezone.utc)
                 if measured:
                     await self._spend_turn_started(run_id)
-                text, debug = await self._generate(
-                    prompt,
-                    correlation_id,
-                    source=SELF_INQUIRY_TAG,
-                    parent_run_id=run_id,
-                    **({"retrieval_query": retrieval_query} if retrieval_query else {}),
-                )
+                async with self._words_watched(run_id, correlation_id, SELF_INQUIRY_TAG):
+                    text, debug = await self._generate(
+                        prompt,
+                        correlation_id,
+                        source=SELF_INQUIRY_TAG,
+                        parent_run_id=run_id,
+                        **({"retrieval_query": retrieval_query} if retrieval_query else {}),
+                    )
                 if measured:
                     await self._spend_turn_ended(run_id, turn_ok=bool(text))
                 self._schedule_finding_register(run_id, SELF_INQUIRY_TAG, text, turn_started_at)
                 self._schedule_finding_bet(run_id, SELF_INQUIRY_TAG)
+                self._schedule_answers(run_id, SELF_INQUIRY_TAG, text, prompt, correlation_id)
                 self._schedule_now_cites(run_id, SELF_INQUIRY_TAG, text)
                 self._note_self_test_turn(run_id, SELF_INQUIRY_TAG, text, correlation_id)
         except asyncio.CancelledError:
@@ -9056,11 +9136,13 @@ class CuriosityInvestigation:
                 if measured:
                     await self._spend_turn_started(request.run_id)
                 if request.prompt == WONDER_SITTING_PROMPT or is_sitting_prompt(request.prompt):
-                    status = (
-                        await self._wonder_turn(request, received=received)
-                        if request.prompt == WONDER_SITTING_PROMPT
-                        else await self._self_now_turn(request, received=received)
-                    )
+                    async with self._words_watched(request.run_id, request.correlation_id, request.source_tag,
+                                                   deadline=received + request.timeout_sec):
+                        status = (
+                            await self._wonder_turn(request, received=received)
+                            if request.prompt == WONDER_SITTING_PROMPT
+                            else await self._self_now_turn(request, received=received)
+                        )
                     if measured:
                         await self._spend_turn_ended(request.run_id, turn_ok=True)
                     return CuriosityTurnResultV1(
@@ -9135,9 +9217,13 @@ class CuriosityInvestigation:
                         chat_sent_at=request.chat_sent_at.isoformat(),
                         continuity_messages=continuity_messages,
                     )
-                text, debug = await self._generate(
-                    prompt, request.correlation_id, **generate_kwargs
-                )
+                async with self._words_watched(request.run_id, request.correlation_id, request.source_tag,
+                                               deadline=received + request.timeout_sec):
+                    if self.mind_changes is not None and "timeout_sec" in generate_kwargs:  # the comparison took some of it
+                        generate_kwargs["timeout_sec"] = max(1.0, request.timeout_sec - (time.monotonic() - received))
+                    text, debug = await self._generate(
+                        prompt, request.correlation_id, **generate_kwargs
+                    )
                 if measured:
                     await self._spend_turn_ended(request.run_id, turn_ok=bool(text))
                 if investigation:
@@ -9159,6 +9245,7 @@ class CuriosityInvestigation:
                     # After the fit hop, in the background: the turn result never waits on the judge.
                     self._schedule_finding_register(request.run_id, request.source_tag, text, turn_started_at)
                     self._schedule_finding_bet(request.run_id, request.source_tag)
+                    self._schedule_answers(request.run_id, request.source_tag, text, request.prompt, request.correlation_id)
                     self._schedule_now_cites(request.run_id, request.source_tag, text)
                     self._note_self_test_turn(request.run_id, request.source_tag, text, request.correlation_id)
                 return CuriosityTurnResultV1(

@@ -43,6 +43,8 @@ from scripts.shown_routes import router as shown_router
 from scripts.self_test_desk import SelfTestDesk
 from scripts.self_test_routes import router as self_test_router
 from scripts.wonder_routes import router as wonder_router
+from scripts.mind_change_routes import router as mind_change_router
+from scripts.way_round_routes import router as way_round_router
 from scripts.chore_routes import router as chore_router
 from scripts.projects_routes import router as projects_router
 from scripts.arcs_routes import router as arcs_router
@@ -749,6 +751,14 @@ async def startup_event():
             if settings.HUB_SELF_TESTS_ENABLED:
                 app.state.self_test_desk = SelfTestDesk(pool_provider=lambda: getattr(app.state, "memory_pg_pool", None))
                 await app.state.self_test_desk.start()
+            # Last known words and changes of mind (`dig belief`). Off: no desk, nothing is compared or stored.
+            if settings.WAY_ROUND_CHANGES_ENABLED:
+                from orion.hub import live_turns as _turns_now
+                from scripts.mind_changes import MindChangeDesk
+
+                app.state.mind_change_desk = MindChangeDesk(
+                    reader=build_curiosity_reader(), pool_provider=lambda: getattr(app.state, "memory_pg_pool", None))
+                _turns_now.on_ended(app.state.mind_change_desk.turns.turn_ended)
             curiosity_investigation = CuriosityInvestigation(
                 shown_desk=shown_desk,
                 self_test_desk=getattr(app.state, "self_test_desk", None),
@@ -888,6 +898,9 @@ async def startup_event():
                 voice_mirror_enabled=settings.HUB_CURIOSITY_VOICE_MIRROR_ENABLED,
                 self_now_enabled=settings.HUB_CURIOSITY_SELF_NOW_ENABLED,
                 look_back_in_story=settings.LOOK_BACK_IN_STORY,
+                mind_changes=getattr(app.state, "mind_change_desk", None),
+                mind_changes_in_story=settings.WAY_ROUND_IN_STORY_ENABLED,
+                felt_in_story=settings.FELT_IN_STORY,
                 wonder_enabled=settings.HUB_CURIOSITY_WONDER_ENABLED,
                 wonder_daily_cap=settings.HUB_CURIOSITY_WONDER_DAILY_CAP,
                 wonder_min_cooldown_sec=settings.HUB_CURIOSITY_WONDER_MIN_COOLDOWN_SEC,
@@ -945,7 +958,14 @@ async def startup_event():
             # World-pulse Stage 1 concept-read. Same lifecycle and the same
             # real unified-turn pipeline as curiosity above, isolated Wallet A
             # Redis keys. Default enabled=False — deploy is opt-in.
+            mind_list = None
+            if settings.WAY_ROUND_SEATS_ENABLED:
+                from scripts.way_round_lists import reading_list
+
+                mind_list = reading_list(lambda: getattr(app.state, "memory_pg_pool", None),
+                                         lambda: getattr(curiosity_investigation, "_reader", None))
             world_pulse_read_pipeline = WorldPulseReadPipeline(
+                mind_list=mind_list,
                 durable_url=settings.HUB_READING_DURABLE_URL,
                 enabled=settings.HUB_WORLD_PULSE_READ_ENABLED,
                 tick_interval_sec=settings.HUB_WORLD_PULSE_READ_TICK_SEC,
@@ -1090,6 +1110,7 @@ async def startup_event():
             await daydream_pictures_introspect_listener.start(bus)
 
             world_pulse_read_stage2 = WorldPulseReadStage2Pipeline(
+                mind_list=mind_list,
                 resonance={"graph_url": settings.FALKORDB_URI, "lane": settings.HUB_READING_RESONANCE_LANE,
                            "max_tokens": settings.HUB_READING_RESONANCE_MAX_TOKENS}
                     if settings.HUB_READING_RESONANCE_ENABLED else None,
@@ -1253,7 +1274,7 @@ async def startup_event():
 
                 async def _door_judge(question: str, answer: str):
                     return await _door_judge_finding(
-                        bus, intake_channel=settings.CHANNEL_LLM_INTAKE,
+                        bus, intake_channel=settings.CORTEX_ORCH_REQUEST_CHANNEL,
                         gateway_service=settings.LLM_GATEWAY_SERVICE_NAME, source_ref=_door_source,
                         route=_door_route, question=question, answer=answer)
 
@@ -2603,6 +2624,7 @@ orion_day_order_desk = OrionDayOrderDesk(
     redis_provider=lambda: bus.redis if bus is not None else None,
     built_reader=BuiltDayReader(GitHubPrReader(settings.HUB_SESSION_ROUNDUP_GITHUB_REPO)),
     self_dir=ORION_SELF_DIR,
+    mind_changes_enabled=settings.WAY_ROUND_IN_LETTER_ENABLED,
 )
 app.include_router(build_orion_day_order_router(lambda: orion_day_order_desk))
 # Intentions Prime takes on (choice-as-EFE Step -1): Prime's carry orders and their delivery into the chat thread
@@ -2658,6 +2680,8 @@ app.include_router(wants_router)
 app.include_router(shown_router)
 app.include_router(self_test_router)
 app.include_router(wonder_router)
+app.include_router(mind_change_router)
+app.include_router(way_round_router)
 app.include_router(chore_router)
 app.include_router(external_room_routes.router)
 app.include_router(projects_router)

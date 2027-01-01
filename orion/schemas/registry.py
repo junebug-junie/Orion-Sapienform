@@ -77,6 +77,7 @@ from orion.schemas.pre_turn_appraisal import (
     TurnWindowMessageV1,
 )
 from orion.schemas.cortex.schemas import PlanExecutionRequest, PlanExecutionResult
+from orion.schemas.listener import ListenerV1
 from orion.schemas.mind.artifact import MindRunArtifactV1
 from orion.schemas.biometrics_projection import (
     ActiveNodePressureProjectionV1,
@@ -148,6 +149,7 @@ from orion.schemas.expecting import (
     MindExpectationV1,
     UnderstandingMissAnswerV1,
 )
+from orion.schemas.mind_answer import MIND_ANSWER_KIND, MindAnswerV1
 from orion.schemas.understanding import (
     UNDERSTANDING_MISS_KIND,
     UNDERSTANDING_VERSION_KIND,
@@ -206,6 +208,7 @@ from orion.schemas.orion_pursuit import (
     PursuitTrailV1,
     PursuitTurnEndV1,
 )
+from orion.schemas.orion_someone import ORION_SOMEONE_KIND, OrionSomeoneEventV1
 from orion.schemas.orion_want import (
     ORION_WANT_KIND,
     ORION_WANT_TOUCH_MARK_KIND,
@@ -1911,6 +1914,7 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "MindExpectationV1": MindExpectationV1,
     "MindExpectationResultV1": MindExpectationResultV1,
     "UnderstandingMissAnswerV1": UnderstandingMissAnswerV1,
+    "MindAnswerV1": MindAnswerV1,
     "UnderstandingVersionV1": UnderstandingVersionV1,
     "UnderstandingMissV1": UnderstandingMissV1,
     "UnderstandingRunBriefV1": UnderstandingRunBriefV1,
@@ -1997,6 +2001,8 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "MemoryMarkVoidV1": MemoryMarkVoidV1,
     # Life of a want (2026-12-24): dig want about|not-about publishes, sql-writer appends orion_want_touch_mark.
     "OrionWantTouchMarkV1": OrionWantTouchMarkV1,
+    # Someone Orion opened (2026-12-31): dig someone publishes, sql-writer appends orion_someone_event.
+    "OrionSomeoneEventV1": OrionSomeoneEventV1,
     # Orion's pursuits (2026-12-26): HTTP to and from orion-durable-runs, which owns every row. No bus channel.
     "PursuitActRequestV1": PursuitActRequestV1,
     "PursuitStepRequestV1": PursuitStepRequestV1,
@@ -2094,6 +2100,7 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "HarnessPostTurnClosureV1": HarnessPostTurnClosureV1,
     "HarnessRepairOverlayV1": HarnessRepairOverlayV1,
     "HarnessRunRequestV1": HarnessRunRequestV1,
+    "ListenerV1": ListenerV1,
     "HarnessRunCancelV1": HarnessRunCancelV1,
     "HarnessRunInterjectV1": HarnessRunInterjectV1,
     "HarnessRunInterjectResultV1": HarnessRunInterjectResultV1,
@@ -2414,6 +2421,8 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     # (one reverie_question row). Neither rides a bus channel; registered so every contract is resolvable.
     "ReverieSeedV1": SchemaRegistration(model=ReverieSeedV1, kind="reverie.seed.v1"),
     "ReverieQuestionV1": SchemaRegistration(model=ReverieQuestionV1, kind="reverie.question.v1"),
+    # Who hears a turn. On StanceReactRequestV1 and HarnessRunRequestV1; no channel of its own.
+    "ListenerV1": SchemaRegistration(model=ListenerV1, kind="listener.v1"),
     "StanceReactRequestV1": SchemaRegistration(
         model=StanceReactRequestV1,
         kind="stance.react.request.v1",
@@ -2869,6 +2878,7 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "MemoryHoldV1": SchemaRegistration(model=MemoryHoldV1, kind=MEMORY_HOLD_KIND),
     "MemoryMarkVoidV1": SchemaRegistration(model=MemoryMarkVoidV1, kind=MEMORY_MARK_VOID_KIND),
     "OrionWantTouchMarkV1": SchemaRegistration(model=OrionWantTouchMarkV1, kind=ORION_WANT_TOUCH_MARK_KIND),
+    "OrionSomeoneEventV1": SchemaRegistration(model=OrionSomeoneEventV1, kind=ORION_SOMEONE_KIND),
     # Orion's pursuits (2026-12-26). HTTP only, no bus channel.
     "PursuitActRequestV1": SchemaRegistration(model=PursuitActRequestV1, kind="orion.pursuit.act.request.v1"),
     "PursuitStepRequestV1": SchemaRegistration(model=PursuitStepRequestV1, kind="orion.pursuit.step.request.v1"),
@@ -2890,6 +2900,7 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "MindExpectationV1": SchemaRegistration(model=MindExpectationV1, kind="mind.expectation.v1"),
     "MindExpectationResultV1": SchemaRegistration(model=MindExpectationResultV1, kind="mind.expectation.result.v1"),
     "UnderstandingMissAnswerV1": SchemaRegistration(model=UnderstandingMissAnswerV1, kind="mind.understanding.miss_answer.v1"),
+    "MindAnswerV1": SchemaRegistration(model=MindAnswerV1, kind=MIND_ANSWER_KIND),
     "UnderstandingVersionV1": SchemaRegistration(model=UnderstandingVersionV1, kind=UNDERSTANDING_VERSION_KIND),
     "UnderstandingMissV1": SchemaRegistration(model=UnderstandingMissV1, kind=UNDERSTANDING_MISS_KIND),
     "UnderstandingRunBriefV1": SchemaRegistration(model=UnderstandingRunBriefV1, kind="mind.understanding.brief.v1"),

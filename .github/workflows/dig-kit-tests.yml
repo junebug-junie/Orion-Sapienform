@@ -25,6 +25,8 @@ on:
       - "orion/privacy/**"
       - "orion/schemas/reminiscence_run.py"   # test_reminisce_cmd.py pins the daily run's receipt contract
       - "orion/look_back/**"                  # `dig look-back`
+      - "orion/fcc/feeling_hook.py"           # `dig feelings`, `take-back`
+      - "orion/feeling/noticed.py"
       - "orion/schemas/look_back_run.py"
       - "orion/schemas/dream_day.py"          # test_dream_day_cmd.py pins the day dream's read receipt
       - "orion/harness/prefix.py"
@@ -35,6 +37,7 @@ on:
       - "orion/harness/evals/turn_repeat_baseline.py"
       - "orion/harness/tests/test_working_notes.py"
       - "orion/ways/**"                   # Orion's map and ways
+      - "orion/way_round/**"              # `dig round`
       - "orion/fcc/map_reminder_hook.py"
       - "orion/harness/last_turn_refs.py"
       - "orion/harness/tests/test_ways_turn_end.py"
@@ -85,6 +88,8 @@ on:
       - "orion/privacy/**"
       - "orion/schemas/reminiscence_run.py"   # test_reminisce_cmd.py pins the daily run's receipt contract
       - "orion/look_back/**"                  # `dig look-back`
+      - "orion/fcc/feeling_hook.py"           # `dig feelings`, `take-back`
+      - "orion/feeling/noticed.py"
       - "orion/schemas/look_back_run.py"
       - "orion/schemas/dream_day.py"          # test_dream_day_cmd.py pins the day dream's read receipt
       - "orion/harness/prefix.py"
@@ -95,6 +100,7 @@ on:
       - "orion/harness/evals/turn_repeat_baseline.py"
       - "orion/harness/tests/test_working_notes.py"
       - "orion/ways/**"                   # Orion's map and ways
+      - "orion/way_round/**"              # `dig round`
       - "orion/fcc/map_reminder_hook.py"
       - "orion/harness/last_turn_refs.py"
       - "orion/harness/tests/test_ways_turn_end.py"
@@ -173,6 +179,8 @@ jobs:
             orion/harness/tests/test_working_notes.py orion/hub/tests/test_cockpit_working_notes_hop.py
       - name: Orion's map and ways (marks, reminders, moments; the turn end through the runner)
         run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/ways/tests orion/harness/tests/test_ways_turn_end.py
+      - name: The way round (seats, words, and the page that dig round and Hub's card share)
+        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/way_round/tests
       - name: Body-economy skill text + eval on fixture data (dig body-economy end to end)
         run: |
           PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/physiology/tests/test_report_text.py

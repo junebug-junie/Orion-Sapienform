@@ -669,16 +669,22 @@ def _build_feeling() -> dict:
             retention_days=feeling_store.ROLLUP_RETENTION_DAYS,
         )
 
-    noticed = None
+    async def record_feeling_rollup_lane_failed(day_id: str, error_class: str) -> bool:
+        return await feeling_store.record_rollup_lane_failed(
+            _checkpointer_cm, day_id, datetime.now(timezone.utc), error_class,
+        )
+
+    from pathlib import Path
+
+    from app.feeling_noticed_store import NoticedSync
+    from orion.fcc.feeling_hook import folder_id
+
+    root = Path(s.field_note_ledger_dir) / "feelings"
     if s.feeling_noticed_enabled:
-        from pathlib import Path
-
-        from app.feeling_noticed_store import NoticedSync
-        from orion.fcc.feeling_hook import folder_id
-
-        root = Path(s.field_note_ledger_dir) / "feelings"
         logger.info("feeling_noticed_folder folder=%s", folder_id(root))    # the governor logs its own as feeling_hook_check
-        noticed = NoticedSync(lambda: _checkpointer_cm, lambda: rpc_bus.redis, s.orion_situation_timezone, root).step
+    # With noticing off it still brings in what Orion took back.
+    noticed = NoticedSync(lambda: _checkpointer_cm, lambda: rpc_bus.redis, s.orion_situation_timezone, root,
+                          noticing=s.feeling_noticed_enabled).step
 
     return {
         "read_feeling_inputs": read_inputs,
@@ -687,6 +693,7 @@ def _build_feeling() -> dict:
         "load_feeling_seed": load_feeling_seed,
         "load_feeling_rollup": load_feeling_rollup,
         "record_feeling_rollup": record_feeling_rollup,
+        "record_feeling_rollup_lane_failed": record_feeling_rollup_lane_failed,
         "feeling_news_config": news_cfg,
         "feeling_tz_name": s.orion_situation_timezone,
         "sync_feeling_noticed": noticed,
@@ -903,6 +910,7 @@ def _build_chronicle():
                                             ("body_change_review", s.body_change_review_temporal_enabled),
                                             ("feeling_transition", s.feeling_shadow_enabled),
                                             ("feeling_noticed", s.feeling_shadow_enabled and s.feeling_noticed_enabled),
+                                            ("mind_change", s.way_round_changes_enabled),
                                             ("understanding_version", reaches_prime(s)))
                                     if not on)),
                       cfg=cfg, now=lambda: datetime.now(timezone.utc), salience=_salience_book(),
@@ -1147,7 +1155,16 @@ async def lifespan(app: FastAPI):
             if _settings.need_reach_enabled:  # what Prime's own needs are read from
                 reads = {"need_inputs": lambda: hunger_inputs_body("prime", reader="need_reach"),
                          "learning": lambda: read_learning(_settings.physiology_prediction_url.strip())}
-            want_life = WantLifeLoop(_checkpointer_cm, lambda: market, offers_enabled=_settings.want_offers_enabled,
+            someone = None
+            if _settings.someone_enabled:  # the people Orion opened (design 2026-12-30-someone-else-is-here)
+                from app.someone_life import SomeoneLife
+                from orion.schemas.orion_someone import ORION_SOMEONE_CHANNEL, ORION_SOMEONE_KIND
+
+                async def _looked(event) -> bool:
+                    return runner is not None and bool(await runner._publish(ORION_SOMEONE_CHANNEL, ORION_SOMEONE_KIND, event, uuid4()))
+
+                someone = SomeoneLife(_looked)
+            want_life = WantLifeLoop(_checkpointer_cm, lambda: market, offers_enabled=_settings.want_offers_enabled, someone=someone,
                                      pursuits_start=lambda: pursuits is not None and pursuits.turns_start(), **reads)
             _want_life_task = asyncio.create_task(want_life.run_forever(_stop), name="want-life")
             from app.pursuit_store import Pursuits
@@ -2046,6 +2063,10 @@ async def feeling_state():
     ``known`` / ``ok`` are True for any computable core-affect readout (``status`` in
     ``{"known", "partial", "mixed"}`` with non-None ``valence``/``activation``) and False when
     ``status == "unknown"`` (still HTTP 200 so diagnostic warnings and failure counts stay readable).
+
+    Also returns today's ``feeling_daily_rollup`` and the quiet-day marker
+    ``rollup_lane_failed``. ``rollup_lane_failed_unread`` is true when that marker
+    read failed, so a null is not taken as "no marker".
     """
     from orion.schemas.feeling import FEELING_STATE_REDIS_KEY, parse_feeling_frame
 
@@ -2072,6 +2093,7 @@ async def feeling_state():
         "age_sec": round(age, 1),
         "frame": frame.model_dump(mode="json"),
         "daily_rollup": await _feeling_daily_rollup_today(),
+        **(await _feeling_rollup_lane_failed_today()),
     }
 
 
@@ -2096,6 +2118,28 @@ async def _feeling_daily_rollup_today() -> Optional[dict]:
     if _settings.feeling_noticed_enabled:
         out["suppressed_by_cap"] = "no limit"  # the stored 0 would read as "never held back"
     return out
+
+
+async def _feeling_rollup_lane_failed_today() -> dict:
+    """Today's feeling_rollup_lane_failed marker (issue #5646).
+
+    ``rollup_lane_failed`` is the payload or null. ``rollup_lane_failed_unread`` is
+    true when the read failed, so a null is not taken as "no marker".
+    """
+    from zoneinfo import ZoneInfo
+
+    from app import feeling_store
+
+    if _checkpointer_cm is None:
+        return {"rollup_lane_failed": None, "rollup_lane_failed_unread": True}
+    day_id = datetime.now(ZoneInfo(_settings.orion_situation_timezone)).date().isoformat()
+    try:
+        marker = await asyncio.wait_for(
+            feeling_store.load_rollup_lane_failed(_checkpointer_cm, day_id), timeout=2.0)
+        return {"rollup_lane_failed": marker, "rollup_lane_failed_unread": False}
+    except Exception:  # noqa: BLE001 - the frame stays readable when the marker read fails
+        logger.warning("feeling_state_rollup_lane_marker_read_failed day_id=%s", day_id, exc_info=True)
+        return {"rollup_lane_failed": None, "rollup_lane_failed_unread": True}
 
 
 @app.get("/self_monitor/state")
@@ -2232,11 +2276,38 @@ NOW_HELD_LOOKBACK_HOURS = 24.0  # held-concern rows (#3783) are read from the la
 from orion.temporal_self.now import SHADOW_NOW_EXCLUDED_KINDS
 
 
+def _way_round(*, seats: bool = False):
+    """The reads of The way round (app/way_round_store.py). ``seats``: no graph is needed."""
+    global _way_round_graph
+    from app.way_round_store import GRAPH_SEC, WayRoundStore
+
+    if not seats and _way_round_graph is None and _settings.graph_host:
+        from orion.curiosity.worldview import WorldviewReader
+
+        _way_round_graph = WorldviewReader(host=_settings.graph_host, port=_settings.graph_port, graph_name=_settings.graph_own,
+                                           socket_timeout=GRAPH_SEC)
+    return WayRoundStore(_checkpointer_cm, _way_round_graph.query if _way_round_graph is not None else None)
+
+
+_way_round_graph = None
+
+
+async def _now_with_words(now, organ: str, rows: list[dict]):
+    """The same now, with the stored sentence after the label of a curiosity run or a memory (The way round, part 6a)."""
+    from orion.way_round.words import with_words
+
+    shown = {i.event_id for i in now.items}
+    words = await _way_round().words(organ, [r for r in rows if str(r["event_id"]) in shown])
+    return now.model_copy(update={"items": [i.model_copy(update={"label": with_words(i.label, words.get(i.event_id))})
+                                            for i in now.items]})
+
+
 @app.get("/temporal-self/now")
 async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Optional[str] = None,
                             include: Optional[str] = None,
                             held: Annotated[Optional[list[str]], Query()] = None,
-                            limit: Annotated[Optional[int], Query(ge=1)] = None):
+                            limit: Annotated[Optional[int], Query(ge=1)] = None,
+                            about: Annotated[Optional[list[str]], Query()] = None):
     """Orion's now for one reading organ: at most min(TEMPORAL_SELF_NOW_MAX_ITEMS, NOW_MAX_ITEMS) experiences of OTHER organs recorded since ``since``
     (default: the organ's cursor, the cut-off of its last CLOSED read, else 24 h), at most 2 per organ, every organ a seat before any gets a
     second (orion.temporal_self.now.build_now). Every call stores one ``experience_shown`` row; its ``shown_id`` is
@@ -2247,7 +2318,11 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
     ``prime_concern:<id>``). Rows of the last 24 h whose own ids match one exactly rank first and name the ref
     (``held_refs``), and the body says how many refs arrived (``held_used``). No ``held``: the body is exactly the old one.
     ``limit``: at most this many items for this read, never more than the served cap (Orion set the feed of their curiosity
-    runs to short: orion/curiosity/shown.py). Only what is picked is stored as shown. No ``limit``: nothing changes."""
+    runs to short: orion/curiosity/shown.py). Only what is picked is stored as shown. No ``limit``: nothing changes.
+    ``about`` (repeatable; WAY_ROUND_SEATS_ENABLED): what the reader is about, as ``prior:``, ``want:``, ``understanding_claim:`` or
+    ``pursuit:`` and an id. The wants Orion holds and the live pursuits are added. Rows that a stored link ties to one of them get up to
+    3 seats after the held ones and name it (``about_refs``; orion/way_round/seats.py). An empty ``about=`` asks for only the added ones.
+    No ``about``, or the switch off: the body is exactly the old one."""
     from datetime import datetime, timedelta, timezone
     from uuid import uuid4
 
@@ -2273,7 +2348,8 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
         lo = await _now_read(store.last_shown(reader)) or as_of - timedelta(hours=NOW_DEFAULT_LOOKBACK_HOURS)
     lo = max(lo.astimezone(timezone.utc), as_of - timedelta(days=NOW_MAX_LOOKBACK_DAYS))
     excluded_kinds = [*registry.kinds_of(organ), *sorted(SHADOW_NOW_EXCLUDED_KINDS | HELD_FROM_READERS.get(organ, frozenset())),
-                      *(() if _settings.feeling_noticed_enabled else ("feeling_noticed",))]
+                      *(() if _settings.feeling_noticed_enabled else ("feeling_noticed",)),
+                      *(() if _settings.way_round_changes_enabled else ("mind_change",))]
     rows, total = await _now_read(store.candidates(since=lo, as_of=as_of, own_kinds=excluded_kinds,
                                                    per_kind=NOW_MAX_PER_ORGAN))
     from orion.act_consequence import now_pin_cap
@@ -2301,6 +2377,12 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
         # A held row from before the window is a candidate too: ``candidates`` counts it, so shown + dropped
         # never exceeds it. (A held row inside the window but past the per-kind cut is already in ``total``.)
         rows, total = rows + extra, total + sum(1 for r in extra if r.get("before_window", True))
+    linked: Optional[dict[str, list[str]]] = None
+    if about is not None and _settings.way_round_seats_enabled:
+        link_rows, linked = await _way_round(seats=True).linked(about, reader=organ, as_of=as_of, hidden_kinds=excluded_kinds)
+        listed = {str(r["event_id"]) for r in rows}
+        extra = [r for r in link_rows if str(r["event_id"]) not in listed]
+        rows, total = rows + extra, total + sum(1 for r in extra if r["ingested_at"] <= lo)
     # One read in ten is shown in random order (Juniper's yes, 2026-12-15; issue #5155, A7), to tell "good ranking" from
     # "read first". Only a read a run will choose from (NO_CHOICE_ORGANS). Never logged and never in the body: the reader must not know.
     share = _settings.now_shuffle_share
@@ -2308,19 +2390,22 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
              and experience_graph is not None and experience_graph.can_mark_shuffles)
     shuffled = draws and random.random() < share
     placed: dict[str, list[str]] = {}
+    about_seats: dict[str, list[str]] = {}
     now = build_now(rows, organ, since=lo, as_of=as_of, shown_id=uuid4().hex, registry=registry,
                     reader_run_ref=(run_ref or None) and run_ref[:300],
                     max_items=min(_settings.temporal_self_now_max_items, NOW_MAX_ITEMS, *((limit,) if limit else ())),
                     candidates_total=total, pinned=pinned,
                     held=held_refs, arc_subjects=arc_subjects, shuffle=random.shuffle if shuffled else None,
-                    placed=placed)
+                    placed=placed, linked=linked, about_seats=about_seats)
+    if _settings.way_round_words_enabled:
+        now = await _now_with_words(now, organ, [*pinned, *rows])
     # Every read is stored. It moves the organ's cursor only once the reader closes it (POST /now/use), and an
     # explicit since= read never does: it is an inspection read (Prime keeps its own since=).
     await _now_read(store.insert_shown(shown_id=now.shown_id, reader_organ=reader, reader_run_ref=now.reader_run_ref,
                                        event_ids=[i.event_id for i in now.items], since=lo, shown_at=as_of,
                                        advances_cursor=not since, pinned_ids=placed["pinned"],
                                        held_ids=placed["held"], shuffled=shuffled if draws else None,
-                                       shuffle_share=share))
+                                       shuffle_share=share, **({"about_seats": about_seats} if about_seats else {})))
     if organ == "prime" and run_ref and experience_graph is not None:
         experience_graph.snapshot_soon(run_ref[:300])  # what was within reach as this thought began
     if held_refs:
@@ -2373,7 +2458,7 @@ async def temporal_self_catch_up(run_ref: Optional[str] = None, knows: Optional[
     )
 
     noticed = _settings.feeling_noticed_enabled
-    kinds = kinds_for(knows, feelings_noticed=noticed)
+    kinds = kinds_for(knows, feelings_noticed=noticed) - (set() if _settings.way_round_changes_enabled else {"mind_change"})
 
     store = _now_store()
     as_of = datetime.now(timezone.utc) - timedelta(seconds=NOW_COMMIT_MARGIN_SEC)
@@ -2388,6 +2473,12 @@ async def temporal_self_catch_up(run_ref: Optional[str] = None, knows: Optional[
     run = (run_ref or "").strip()[:300]
     shown_id = uuid4().hex if run and ids else None
     body = build_catchup(plan, full, counts, since=lo, as_of=as_of, shown_id=shown_id)
+    if _settings.way_round_words_enabled:
+        from orion.way_round.words import with_words
+
+        words = await _way_round().words(CATCHUP_READER_KEY, full.values())
+        body = body.model_copy(update={"episodes": [
+            e.model_copy(update={"text": with_words(e.text, words.get(e.episode_id))}) for e in body.episodes]})
     if shown_id is not None:
         await _now_read(store.insert_shown(shown_id=shown_id, reader_organ=CATCHUP_READER_KEY, reader_run_ref=run,
                                            event_ids=ids, since=lo, shown_at=as_of, advances_cursor=False))
@@ -2570,6 +2661,48 @@ async def prime_choice_value(body: dict) -> dict[str, bool]:
     except (UndefinedTable, InsufficientPrivilege) as exc:
         raise HTTPException(503, "apply services/orion-sql-db/manual_migration_prime_choice_value_v1.sql, then the grants for "
                                  "orion_durable_runs (scripts/apply_service_grants.py)") from exc
+
+
+def _way_round_answers_are_on() -> None:
+    if not _settings.way_round_answers_enabled:
+        raise HTTPException(404, "WAY_ROUND_ANSWERS_ENABLED is false in orion-durable-runs")
+
+
+async def _mind_answers(call: Any) -> Any:
+    from psycopg.errors import InsufficientPrivilege, UndefinedTable
+
+    if _checkpointer_cm is None:
+        raise HTTPException(503, "no database pool yet (service starting or durable runs disabled)")
+    try:
+        return await call(_checkpointer_cm)
+    except (UndefinedTable, InsufficientPrivilege) as exc:
+        raise HTTPException(503, "apply services/orion-sql-db/manual_migration_mind_answer_v1.sql, then "
+                                 "scripts/sql/2026-12-31_grant_services_mind_answer.sql") from exc
+
+
+@app.get("/prime/worth-doing", dependencies=[Depends(_way_round_answers_are_on)])
+async def prime_worth_doing() -> dict:
+    """One concern Prime took up before, with facts and no mark, to be asked about in this thought (``WorthDoingReadV1``), or why there is none.
+    At most one a day. 404 while WAY_ROUND_ANSWERS_ENABLED is false."""
+    from app.mind_answers import past_act
+
+    got = await _mind_answers(lambda pool: past_act(pool, _settings.look_back_ledger_dir, datetime.now(timezone.utc)))
+    return got.model_dump(mode="json")
+
+
+@app.post("/prime/worth-doing", dependencies=[Depends(_way_round_answers_are_on)])
+async def prime_worth_doing_answer(body: dict) -> dict[str, bool]:
+    """What Prime said about it, or the silence (``WorthDoingAnswerV1``), one row of mind_answer for each thought it was shown in."""
+    from pydantic import ValidationError
+
+    from app.mind_answers import store_act_answer
+    from orion.prime.worth_doing import WorthDoingAnswerV1
+
+    try:
+        said = WorthDoingAnswerV1.model_validate(body)
+    except ValidationError as exc:
+        raise HTTPException(422, exc.errors(include_url=False, include_context=False, include_input=False)) from exc
+    return {"stored": await _mind_answers(lambda pool: store_act_answer(pool, said))}
 
 
 def _looks_are_on() -> None:

@@ -275,6 +275,12 @@ class Settings(BaseSettings):
     # The share of now reads shown in random order, after the rows are picked (issue #5155, A7; Juniper 2026-12-15). Only
     # this separates "good ranking" from "read first". 0: every read in the ranked order.
     now_shuffle_share: float = Field(0.1, ge=0.0, le=1.0, alias="NOW_SHUFFLE_SHARE")
+    # The way round (docs/superpowers/plans/2026-12-31-way-round-build.md), part 6a: the now shows the stored sentence of a curiosity run
+    # and of a memory, looked up when it is read (app/way_round_store.py). false: the labels are the ones without it.
+    way_round_words_enabled: bool = Field(False, alias="WAY_ROUND_WORDS_ENABLED")
+    # Part 6b: a reader that sends about= gets up to 3 rows that a stored link ties to what it is about, and so does the standing picture.
+    # Needs manual_migration_way_round_seats_v1.sql. false: about= is ignored, and nothing is read or stored for it.
+    way_round_seats_enabled: bool = Field(False, alias="WAY_ROUND_SEATS_ENABLED")
     # Link writers, the working context and its snapshots, every 15 minutes (app/experience_graph.py). false: no new
     # links or snapshots, GET /working-context is 404; stored rows stay.
     experience_graph_enabled: bool = Field(True, alias="EXPERIENCE_GRAPH_ENABLED")
@@ -452,6 +458,10 @@ class Settings(BaseSettings):
     # came from. It asks ORION_PHYSIOLOGY_PREDICTION_URL. false + restart: no guess is made, no miss is asked about or starts a run,
     # and Prime's agenda gets no thread from it. The stored rows stay.
     understanding_expecting_enabled: bool = Field(True, alias="UNDERSTANDING_EXPECTING_ENABLED")
+    # The way round, part 6c (docs/superpowers/plans/2026-12-31-way-round-build.md; app/mind_answers.py): a picture run also asks about wrong
+    # guesses of claims that have left, takes "not sure" as an answer, and opens the pursuit Orion asks for. It serves Prime's question
+    # "was it worth doing" too. The same key is in orion-hub and orion-mind. false: the same prompts as before, and no row of mind_answer.
+    way_round_answers_enabled: bool = Field(False, alias="WAY_ROUND_ANSWERS_ENABLED")
     # Living memory, build 1 (app/living_memory_loop.py): each finished chat reply is read once for which of its offered
     # memories it used. false + restart: no more readings; the stored rows stay. Lookback: how old a reply may be to be read.
     living_memory_readings_enabled: bool = Field(True, alias="LIVING_MEMORY_READINGS_ENABLED")
@@ -499,6 +509,9 @@ class Settings(BaseSettings):
     # Offer Prime a want Orion holds when something new touches it or its plan comes due (app/want_life.py; design
     # 2026-12-24-life-of-a-want). Needs the market. false + restart: no offers; touches and Orion's own words are still kept.
     want_offers_enabled: bool = Field(True, alias="ORION_WANT_OFFERS_ENABLED")
+    # The people Orion opened: their answers, the day to look again, a corrected camera name, one line after an exchange
+    # (app/someone_life.py; design 2026-12-30-someone-else-is-here). Needs ORION_WANT_OFFERS_ENABLED. false + restart: none of it runs, every row stays.
+    someone_enabled: bool = Field(True, alias="ORION_SOMEONE_ENABLED")
     # Start the next turn of a pursuit when a choice Orion stored is due (app/pursuit_turns.py; design 2026-12-25-orion-pursuit). Needs durable
     # admission. false + restart: no turn starts by itself, one that has not begun is cancelled, and every trail and choice stays.
     pursuit_enabled: bool = Field(True, alias="ORION_PURSUIT_ENABLED")
@@ -795,6 +808,9 @@ class Settings(BaseSettings):
     # limit; only one that stands out among its kind is offered to Attention; each win gets a feeling_noticed row. The same
     # switch is in orion-substrate-runtime and orion-harness-governor. false + restart = as before.
     feeling_noticed_enabled: bool = Field(True, alias="FEELING_NOTICED_ENABLED")
+    # The way round, part 6d (docs/superpowers/plans/2026-12-31-way-round-build.md): a change of mind Hub stored (mind_change) becomes one
+    # event of Orion's diary, without its words. orion-hub has the same switch. Deploy the now's readers first.
+    way_round_changes_enabled: bool = Field(False, alias="WAY_ROUND_CHANGES_ENABLED")
     feeling_redis_ttl_sec: int = Field(360, gt=0, alias="FEELING_REDIS_TTL_SEC")
     # Never under two orienting windows (600 s): "already fired" after a restart and the win lookup both rest on it.
     feeling_news_min_gap_sec: float = Field(1800.0, ge=600.0, alias="FEELING_NEWS_MIN_GAP_SEC")

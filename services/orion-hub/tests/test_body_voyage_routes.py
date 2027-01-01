@@ -96,6 +96,10 @@ def test_js_wires_voyage_interactive_lens_and_stale_banner():
         assert f"renderFrame{n}(" in JS
     assert "bav-scrub-stop" in JS
     assert "openLens" in JS and "goBack" in JS and "updateStaleBanner" in JS
+    assert "function paneSize(" in JS and "function clampLabel(" in JS
+    assert "padTop" in JS
+    assert "hostNode" in JS and "runs_on" in JS
+    assert "SNAPSHOT" in JS and "NOW " in JS
     assert 'type="module" src="/static/js/body-voyage.js' in PAGE
     for el_id in ("bavBackBtn", "bavLensBtn", "bavLensBar", "bavStaleBanner"):
         assert f'id="{el_id}"' in PAGE

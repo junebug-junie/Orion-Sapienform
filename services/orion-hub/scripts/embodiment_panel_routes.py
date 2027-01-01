@@ -10,12 +10,13 @@ Routes, all under /api/embodiment:
 - GET /moves, /decisions, /places: stored history, read-only. GET /map (body_map_routes.py): the house map.
 - POST /operator: open or close the window, STOP, one jog, a label, a car-mic talk clip.
 - POST /roam: start, stop or re-aim a roam as Juniper.
+- GET, POST /car-door: who is at the car on this drive, and whether what is said there is kept (car_door.py).
 
 Rules this file keeps:
 
 - Every part of an answer says how old it is, or says it is missing and why. A part that is down is
   never shown as zero.
-- The two POST routes answer only her own page. Orion's sandbox is on a Docker network and is refused,
+- The POST routes, and GET /car-door, answer only her own page. Orion's sandbox is on a Docker network and is refused,
   so nothing there can act as Juniper.
 - No answer from the car within the wait is "no answer", not "failed". The car may still have done it.
 - STOP is sent again and again until the car answers it, and the overview says "the car may still be
@@ -64,7 +65,9 @@ from orion.schemas.physical_body_roam import (
     PhysicalBodyRoamStatusV1,
 )
 
+from . import car_door
 from .docker_caller_guard import is_docker_network_caller
+from .explore_talk import car_host_allowed
 from .embodiment_request_log import request_log
 from .physical_body_presence import physical_body_presence
 
@@ -1113,6 +1116,15 @@ class RoamBody(BaseModel):
     confirm_orion_stopped: bool = False
 
 
+class CarDoorBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    drive: str = Field(min_length=1, max_length=200)    # the drive the page showed: an old page must not choose for the next one
+    who: Optional[Literal["just_me", "name", "unknown"]] = None
+    name: Optional[str] = Field(default=None, max_length=80)
+    keep: Optional[bool] = None
+
+
 def _plain(exc: ValidationError) -> str:
     return "; ".join(f"{'.'.join(str(p) for p in e['loc']) or 'request'}: {e['msg']}" for e in exc.errors())
 
@@ -1317,3 +1329,44 @@ async def embodiment_roam(body: RoamBody, request: Request,
 
 
 __all__ = ["RoamPanelCache", "roam_panel_cache", "router"]
+
+
+# --------------------------------------------------------------------------------------
+# Who is at the car (car_door.py).
+# --------------------------------------------------------------------------------------
+
+
+def _not_the_car(request: Request) -> None:
+    """The page has no login, so any browser in the house or on Tailscale counts as hers. The car's own computer never does: whoever is
+    at the car would choose for themselves."""
+    from scripts.settings import settings
+
+    if car_host_allowed(getattr(request.client, "host", None), str(getattr(settings, "HUB_EXPLORE_TALK_CAR_IPS", "") or "")):
+        raise HTTPException(403, "embodiment_panel_does_not_answer_the_car")
+
+
+@router.get("/car-door")
+async def embodiment_car_door(request: Request) -> Dict[str, Any]:
+    # What people said at the car is on it, so Orion's sandbox does not get it.
+    if is_docker_network_caller(getattr(request.client, "host", None)):
+        raise HTTPException(403, "embodiment_panel_answers_only_the_hub_page")
+    _not_the_car(request)
+    return await car_door.state()
+
+
+@router.post("/car-door")
+async def embodiment_car_door_choose(body: CarDoorBody, request: Request,
+                                     x_requested_with: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    _only_her_page(request, x_requested_with)
+    _not_the_car(request)
+    if not car_door.on():
+        raise _refuse("off", "Nothing was changed: the switch for who is listening is off.")
+    try:
+        return await car_door.choose(drive_id=body.drive, who=body.who, name=body.name, keep=body.keep)
+    except car_door.NoDrive as exc:
+        raise _refuse("no_drive", "Nothing was changed: no drive is running, or its record cannot be read. "
+                                  "Open a window first.") from exc
+    except car_door.OtherDrive as exc:
+        raise _refuse("other_drive", "Nothing was changed: another drive has started since. This page shows it now. Choose again.") from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc

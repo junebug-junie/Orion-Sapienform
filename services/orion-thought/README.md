@@ -27,6 +27,14 @@ LISTEN orion:thought:request
   → PUBLISH orion:thought:artifact
 ```
 
+When `StanceReactRequestV1.listener` says that somebody other than Juniper hears the turn, `run_fenced_stance` writes the stance
+from the message and what `orion/common_ground/producers.py` lists for them: no Mind, no cues, no prepared context, no capsule. If
+orion-cortex-exec still sends a capsule back, or does not return the `listener_applied` it was asked for, it runs older code, and the turn
+ends with `listener_fence_not_applied_by_cortex_exec`. The thought carries `listener_applied` back to Hub for the same reason. At the car
+(`asks_who_speaks`) the stance may also return `spoken_name`: a name and the exact words that gave it. With `keep_nothing` no artifact
+is published and Mind does not run.
+`docker logs <this container> 2>&1 | grep listener_fence` names what each such turn went without.
+
 An admitted turn supplies optional `StanceReactRequestV1.gpu_lease` (the durable run's GPU pool
 hold ref, `GpuLeaseRefV1`). Hub sends the same hold the turn's motor runs under; Thought forwards it
 in the Cortex Exec context and sets both `llm_route` and `llm_lane` to `agent` (the hold's work
@@ -162,11 +170,14 @@ Needs `services/orion-sql-db/manual_migration_reverie_question.sql`.
 `app/reverie_threads.py` (pure), run at the top of every poll, before the quiet gate. Off with
 `ORION_REVERIE_THREADS_ENABLED=false` (Patch 1 behavior).
 
-- **Waiting.** Hub turns a reverie question away while any focus is pending. Such a question is stored
-  `offer_status = waiting` (route note "waiting for the focus slot ..."). When the slot is free and the
-  24 h focus cap has room, the oldest waiting question is offered again: no model call, the quiet stretch is
-  not spent, the near-duplicate rule is checked again (a repeat becomes `dropped`). A question that waited
-  `ORION_REVERIE_THREAD_LAPSE_DAYS` becomes `lapsed`. Rows refused this way before Patch 3 are adopted.
+- **Waiting.** A focus-bound reverie question turned away because the focus slot is full or the 24 h focus
+  cap is reached is stored `offer_status = waiting` (route note "waiting for the focus slot ..." or
+  "waiting to be offered again: the daily cap is reached"). When the slot is free and the 24 h focus cap
+  has room, the oldest waiting question is offered again: no model call, the quiet stretch is not spent,
+  the near-duplicate rule is checked again (a repeat becomes `dropped`). A question that waited
+  `ORION_REVERIE_THREAD_LAPSE_DAYS` becomes `lapsed`. New focus-bound minting pauses once
+  `ORION_REVERIE_WAITING_BACKLOG_MAX` (default 3) are waiting (only while threads are on). Rows refused for
+  a full slot before Patch 3 are adopted on start; old cap-hit rows are not.
 - **Read-back.** When the curiosity run that took the focus ends, `reverie_question.outcome` is filled from
   `curiosity_focus_request` (status, disposition, run), `curiosity_finding_register` (register, reason,
   novelty), the run's finish state in `substrate_durable_run_state` (`continue_line`, finding text) and

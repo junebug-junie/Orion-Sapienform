@@ -1265,8 +1265,8 @@ def feeling_transition(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEvent
     )
     val = _num(payload.get("valence"))
     act = _num(payload.get("activation"))
-    val_str = "unknown" if val is None else f"{val:+.2f}"
-    act_str = "unknown" if act is None else f"{act:.2f}"
+    val_str = "no reading" if val is None else f"{val:+.2f}"
+    act_str = "no reading" if act is None else f"{act:.2f}"
     cause_text = ", ".join(causes[:3]) if causes else "steady baseline"
     label = clip(f"feeling {kind}: valence={val_str}, activation={act_str} ({cause_text})")
     raw_failures = payload.get("arousal_read_failures_today")
@@ -1307,6 +1307,7 @@ def feeling_transition(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEvent
     )
 
 
+FEELING_ROLLUP_LANE_FAILED_PREFIX = "feeling_rollup_lane_failed:"
 FEELING_NOTICED_PREFIX = "feeling_noticed:"
 _FEELING_WAYS = {"up": ", going up", "down": ", going down"}
 
@@ -1317,10 +1318,29 @@ def _feeling_run(kind: str) -> str:
     return f"in {'an' if name[0] in 'aeiou' else 'a'} {name}"
 
 
+def feeling_rollup_lane_failed(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One marker a local day that the feeling daily rollup write failed (issue #5646). Diagnostic, not a feeling."""
+    event_id = str(row.get("event_id") or "")
+    p = _json(row.get("payload_json")) or {}
+    if not event_id.startswith(FEELING_ROLLUP_LANE_FAILED_PREFIX) or not isinstance(p, dict):
+        return None
+    day_id = event_id[len(FEELING_ROLLUP_LANE_FAILED_PREFIX):]
+    if not day_id or str(p.get("day_id") or "") != day_id:
+        return None
+    error_class = str(p.get("error_class") or "rollup_write_failed")
+    return _event(
+        kind="feeling_rollup_lane_failed", table="feeling", ref=day_id, at=row.get("occurred_at"), tz_name=tz_name,
+        subject_ref="orion:feeling", verdict="failed",
+        label=f"feeling rollup lane failed on {day_id}",
+        payload={"day_id": day_id, "error_class": error_class, "first_failed_at": _iso(p.get("first_failed_at"))},
+    )
+
+
 def feeling_noticed(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """temporal_self_event rows orion-durable-runs wrote for a feeling change that won attention (experience only). ``reached``: the run
     and the chat it was shown in; empty when nobody met it. The label gives Orion's words the room that is left and ends them at a
-    word; the payload keeps them whole. Letting it pass is a full answer, so a row without words says nothing about that."""
+    word; the payload keeps them whole. Letting it pass is a full answer, so a row without words says nothing about that. Words that
+    Orion took back (``withdrawn_at``, ``dig take-back``) stay in the payload and are not in the label."""
     event_id = str(row.get("event_id") or "")
     p = _json(row.get("payload_json")) or {}
     if not event_id.startswith(FEELING_NOTICED_PREFIX) or not isinstance(p, dict) or p.get("kind") not in FEELING_TRANSITION_KINDS:
@@ -1335,8 +1355,10 @@ def feeling_noticed(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
     places = list(dict.fromkeys("in chat" if r["where"] == "chat" else _feeling_run(r["kind"]) for r in reached))
     lead = f"{p['kind']}{_FEELING_WAYS.get(str(p.get('direction')), '')}" + (f", {' and '.join(places)}" if places else "")
     words = str(p.get("words") or "")
-    label = lead
-    if words.strip():
+    label, back = lead, _iso(p.get("withdrawn_at"))
+    if back:
+        label = f"{lead}, words taken back"
+    elif words.strip():
         # now_label puts "feeling noticed: " in front, and "revised: " when the words came after the row.
         room = NOW_LABEL_MAX - len("revised: feeling noticed: ") - len(lead) - len(": ")
         label = f"{lead}: {clip_at_word_end(' '.join(words.split()), room)}"
@@ -1349,8 +1371,28 @@ def feeling_noticed(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
         payload={
             "transition_id": transition_id, "transition_event_id": change, "won_at": _iso(p.get("won_at")), "at": _iso(p.get("at")),
             "kind": str(p["kind"]), "direction": p.get("direction"), "causes": [str(c) for c in p.get("causes") or []], "reached": reached, "why_none": p.get("why_none"),
-            "words": words if words.strip() else None, "words_turn_id": p.get("words_turn_id"),
+            "words": words if words.strip() else None, "words_turn_id": p.get("words_turn_id"), **({"withdrawn_at": back} if back else {}),
         },
+    )
+
+
+def mind_change(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """mind_change rows orion-hub wrote: a belief, finding or concept of Orion's got new words, was closed, or was opened again
+    (experience only). No words of it: they are in the table. When Hub cannot name the run, the label says so and the payload has
+    the two times it lies between."""
+    from orion.curiosity.mind_change import CHANGE_KINDS, wordless
+
+    kind, node_key = str(row.get("kind") or ""), str(row.get("node_key") or "")
+    if kind not in CHANGE_KINDS or node_key.partition(":")[0] not in ("prior", "finding", "concept"):
+        return None
+    run_id = str(row.get("run_id") or "") or None
+    made_by = str(row.get("made_by") or "unknown")
+    return _event(
+        kind="mind_change", table="mind_change", ref=row.get("change_id"), at=row.get("created_at"), tz_name=tz_name, subject_ref=node_key,
+        verdict=kind, related_refs=[node_key, *(str(r) for r in row.get("event_ids") or [])],
+        label=wordless(kind, node_key, known_hand=made_by != "unknown"),
+        payload={"change_id": str(row.get("change_id")), "node_key": node_key, "kind": kind, "made_by": made_by, "run_id": run_id,
+                 "between_from": _iso(row.get("between_from")), "between_to": _iso(row.get("between_to"))},
     )
 
 
@@ -2902,6 +2944,32 @@ def orion_want(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | Non
     )
 
 
+# What Orion said about somebody. An act that is not here (a road, a name, a question, the silence that code stores) makes no experience.
+SOMEONE_ACTION_WORDS = {"open": "I opened somebody", "matters": "I said that somebody matters to me", "let_go": "I let somebody go",
+                        "did_not_survive": "I said that somebody did not survive"}
+
+
+def someone_moment(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One act of Orion's on somebody they opened (an ``orion_someone_event`` row that was not refused). Time: when the command ran; available
+    when it was stored. Label: a code-written lead, the name they were known by then, and Orion's own reason. No magnitude: salience NULL.
+    It can hold somebody's name or words, so it goes to no contractor peer."""
+    action, person_id = str(row.get("action") or ""), str(row.get("person_id") or "").strip()
+    because = " ".join(str(row.get("because") or "").split())
+    if action not in SOMEONE_ACTION_WORDS or not person_id or not because or row.get("refused"):
+        return None
+    name = " ".join(str(row.get("name") or "").split())
+    prefix = f"{SOMEONE_ACTION_WORDS[action]} ({clip_at_word_end(name, 40) if name else 'no name yet'}): "
+    shown = clip_at_word_end(because, NOW_LABEL_MAX - len("someone moment: ") - len(prefix) - len(f" [{action}]"))
+    turn = str(row.get("turn_corr") or "").strip()
+    stored = as_utc(row.get("stored_at"))
+    return _event(
+        kind="someone_moment", table="orion_someone_event", ref=row.get("event_id"), at=row.get("at"), tz_name=tz_name, subject_ref=None,
+        correlation_id=turn or None, related_refs=[f"someone:{person_id}"] + ([f"correlation:{turn}"] if turn else []), label=prefix + shown,
+        verdict=action, privacy_class="juniper_chat",
+        payload={"person_id": person_id, "action": action, "name": name or None, "because": clip(because), "turn_corr": turn or None,
+                 **({"available_at": stored.isoformat()} if stored else {})})
+
+
 # One set of words for the row's label and for the now. A verdict that is not here makes no experience.
 PURSUIT_VERDICT_WORDS = {
     "opened": "I took something up", "picked_up": "I picked it up again", "turn_ended": "A turn of it that started by itself ended",
@@ -3027,6 +3095,7 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "embodied_roam": embodied_roam,
     "body_change_review": body_change_review,
     "orion_want": orion_want,
+    "someone_moment": someone_moment,
     "rest_transition": rest_transition,
     "exploration_finding": exploration_finding,
     "chore": chore,
@@ -3034,6 +3103,8 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "camera_switch": camera_switch,
     "feeling_transition": feeling_transition,
     "feeling_noticed": feeling_noticed,
+    "feeling_rollup_lane_failed": feeling_rollup_lane_failed,
+    "mind_change": mind_change,
     "integration_measure": integration_measure,
     "choice_sitting": choice_sitting,
     "camera_answer": camera_answer,
@@ -3063,16 +3134,17 @@ EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime
                                    "camera_switch", "integration_measure", "choice_sitting",
                                    "name_told", "name_correction", "who_told",
                                    "camera_answer", "understanding_version", "way_moment", "wonder_sitting", "look_back_day",
-                                   "autopilot_turn", "feeling_noticed"})
+                                   "autopilot_turn", "feeling_noticed", "mind_change", "someone_moment",
+                                   "feeling_rollup_lane_failed"})
 EXPERIENCE_ONLY_TABLES = frozenset({"prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
                                     "field_goal_episode", "rhythm_clock_measure",
-                                    "prediction_turn_self_bet", "orion_want_event",
+                                    "prediction_turn_self_bet", "orion_want_event", "orion_someone_event",
                                     "rest_mode", "exploration_finding", "feeling",
                                     "integration_measure", "personality_choice",
                                     "cockpit_turn_sighting", "vision_name_correction", "vision_who_told",
                                     "prime_look", "understanding_version", "wiki_ways", "wonder_sitting", "look_back",
-                                    "chat_autopilot_line"})
+                                    "chat_autopilot_line", "mind_change"})
 
 
 def adapt(kind: str, rows: Iterable[Row], tz_name: str = DEFAULT_TZ) -> list[TemporalSelfEventV1]:

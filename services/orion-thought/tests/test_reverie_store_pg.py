@@ -28,8 +28,8 @@ MIGRATIONS = ("manual_migration_reverie_question.sql", "manual_migration_reverie
               "manual_migration_retro_play_sessions_v1.sql", "manual_migration_retro_watch_v1.sql", "manual_migration_retro_watch_v2.sql",
               "manual_migration_retro_lines_v1.sql", "manual_migration_reverie_visual_chain.sql")
 # These two have no migration file (orion-sql-writer makes them from its models): the columns the reads use.
-PLAIN = ("CREATE TABLE chat_history_log (correlation_id varchar, prompt text, created_at timestamp, turn_origin text, "
-         "speaker text, speaker_basis text, door text)",
+PLAIN = ("CREATE TABLE chat_history_log (correlation_id varchar, prompt text, created_at timestamp, turn_origin text, client_meta jsonb, "
+         "source varchar, speaker text, speaker_basis text, door text)",
          "CREATE TABLE journal_entries (entry_id varchar, created_at timestamptz, mode varchar, body text, source_kind varchar)")
 ROLE_SQL = (REPO / "scripts/sql/2026-12-11_create_role_orion_thought.sql").read_text()
 
@@ -76,7 +76,9 @@ def _question(db, qid, kind, *, days=0.0, refs=(), question="Q?", refused=None, 
 def test_every_kind_of_moment_can_be_read_with_the_services_own_grants(db):
     with db.connect() as c:
         c.execute(text("INSERT INTO chat_history_log VALUES ('c1', 'I walked the long way home in the rain today', now(), NULL)"))
-        c.execute(text("INSERT INTO chat_history_log VALUES ('c2', 'I am a stranger in a room far away from here', now(), NULL, 'callsyne:u1', 'login', 'other')"))
+        c.execute(text("INSERT INTO chat_history_log VALUES ('c2', 'A guest typed this at the game page today', now(), NULL, '{}', 'retro_guest', 'unknown', 'none', 'game')"))
+        c.execute(text("INSERT INTO chat_history_log VALUES ('c3', 'Somebody wrote this in another room today', now(), NULL, '{}', 'hub_orion', 'unknown', 'none', 'hub')"))
+        c.execute(text("INSERT INTO chat_history_log VALUES ('c4', 'I am a stranger in a room far away from here', now(), NULL, '{}', 'callsyne', 'callsyne:u1', 'login', 'other')"))
         c.execute(text("INSERT INTO journal_entries VALUES ('j1', now(), 'daily', :b, 'orion_day'), ('j2', now(), 'daily', :b, 'scheduler')"),
                   {"b": "# My day\n\nIt closed with 124 arcs: 29 attention, 2 conversation, 13 curiosity, 2 sleep [day:2026-12-09]. " + "x" * 60
                         + "\n\nA slow morning, and then the light came all the way across the floor [act:act_1]. " + "It stayed with me. " * 4})
@@ -90,7 +92,8 @@ def test_every_kind_of_moment_can_be_read_with_the_services_own_grants(db):
     letters = reverie_dice.usable_moments(moments["letter"], used=set(), now=datetime.now(timezone.utc))
     assert [m["ref"] for m in letters] == ["journal_entries:j1"]
     assert letters[0]["words"].startswith("A slow morning") and "act_1" not in letters[0]["words"]
-    assert len(moments["chat"]) == 1 and len(moments["picture"]) == 1
+    assert [m["ref"] for m in moments["chat"]] == ["chat_turn:c1"], "the card says that Juniper typed it"
+    assert len(moments["picture"]) == 1
 
 
 def test_one_unreadable_table_costs_one_kind(db):
@@ -115,3 +118,25 @@ def test_which_newest_memories_rest(db):
     _question(db, "m1", "far_memory", days=5, refs=["episode_memory:old", "episode_memory:x"])
     _question(db, "m2", "far_memory", days=1, refs=["episode_memory:new", "episode_memory:y"])
     assert store.load_far_memory_anchors(3) == {"episode_memory:new"}
+
+
+def test_the_start_up_sweep_adopts_only_slot_full_rows(db):
+    from orion.curiosity.focus import PENDING_KEPT
+
+    def _insert(qid, note):
+        with db.connect() as c:
+            c.execute(text(
+                "INSERT INTO reverie_question (question_id, thread_id, thread_key, seed_kind, seed_refs, "
+                "seed_material, correlation_id, question, routed_to, route_note, offer_status, created_at) "
+                "VALUES (:q, :q, :q, 'lost_bet', '{}', 'm', :q, 'Q?', 'none', :n, NULL, now())"),
+                {"q": qid, "n": note})
+
+    _insert("cap1", "focus cap reached (3 of 3 in 24 h)")
+    _insert("unread1", "focus count unreadable, not routed")
+    _insert("slot1", f"focus refused: {PENDING_KEPT} (pending: 'x')")
+    swept = store.sweep_waiting_reverie_questions()
+    assert swept["adopted"] == 1
+    with db.connect() as c:
+        rows = {r[0]: r[1] for r in c.execute(text(
+            "SELECT question_id, offer_status FROM reverie_question WHERE question_id IN ('cap1','unread1','slot1')"))}
+    assert rows["cap1"] is None and rows["unread1"] is None and rows["slot1"] == "waiting"

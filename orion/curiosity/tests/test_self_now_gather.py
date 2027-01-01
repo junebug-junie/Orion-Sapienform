@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import inspect
 import re
 from datetime import date, datetime, timedelta, timezone
@@ -9,7 +10,17 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 
 from orion.curiosity import self_now_gather as g
-from orion.curiosity.self_now import CHAT_CHARS_PER_DAY, STORY_MAX_CHARS, numbered, plain
+from orion.curiosity.self_now import (
+    CHAT_CHARS_PER_DAY,
+    STORY_MAX_CHARS,
+    StoryRecord,
+    mark_prompt,
+    numbered,
+    plain,
+    read_marks,
+    reread_prompt,
+    write_prompt,
+)
 from orion.curiosity.tests.self_now_story_fixture import CHARTER, NOW, SINCE, Life, at
 from orion.harness.working_notes import _MARKED_TRAIL
 
@@ -112,6 +123,34 @@ def test_the_look_back_answers_are_told_only_when_a_reader_is_given(charter) -> 
     old = tell(looked_back=unchecked)[0]
     assert old.unreadable["looked_back"] == "KeyError" and "I liked the light." not in old.text and "looked_back" not in str(old.records)
     assert away[0].unreadable["looked_back"] == "RuntimeError" and "what you said when you looked back" in away[0].text
+
+
+def test_changes_of_mind_are_told_only_with_the_switch_on(charter) -> None:
+    """WAY_ROUND_IN_STORY_ENABLED off: the table is not read and the text is the same, byte for byte."""
+    row = {"change_id": "mc_1", "node_key": "prior:tea", "kind": "words", "old_words": "Tea cools fast", "new_words": "Tea cools slowly", "new_status": "open",
+           "made_by": "run", "between_from": at(3, 14), "between_to": at(3, 15), "created_at": at(3, 15), "reason": "I timed it"}
+
+    def tell(broken=frozenset(), **kw):
+        life = Life(rows={g.TOLD_CHANGES_SQL: [row]}, broken=broken)
+        return asyncio.run(g.gather_self_now(life.fetch, now=NOW, since=SINCE, first_story=False, charter_file=charter, **kw))[0]
+
+    off, on = tell(), tell(mind_changes=True)
+    assert off == _tell(charter)[0] == tell(broken={g.TOLD_CHANGES_SQL})
+    added = [ln for ln in plain(on.text).splitlines() if ln not in plain(off.text).splitlines()]
+    assert len(added) == 1 and 'You changed a belief. Before: "Tea cools fast" Now: "Tea cools slowly" Why: I timed it' in added[0]
+    assert "mind_change:mc_1" in {r.ref for r in on.records}
+    away = tell(broken={g.TOLD_CHANGES_SQL}, mind_changes=True)
+    assert "MISSING: what you changed your mind about could not be read" in away.text
+
+
+def test_a_letters_changes_of_mind_stay_out_of_the_story(charter) -> None:
+    """Issue #5679: the letter's section is cut before the letter is told here."""
+    from orion.orion_day.changes_day import CHANGES_HEADING, strip_changes_section_for_self_now
+
+    letter = f"A quiet day.\n{CHANGES_HEADING}\n- Changed a belief.\n## Tomorrow\nBread."
+    assert strip_changes_section_for_self_now(letter) == "A quiet day.\n## Tomorrow\nBread."
+    story, _ = _tell(charter, rows={g.LETTERS_SQL: [_letter(2, letter, at(3, 8))]})
+    assert "Changed a belief" not in story.text and "Bread." in story.text
 
 
 def test_a_stored_text_cannot_forge_a_record_number(charter) -> None:
@@ -316,3 +355,131 @@ def test_a_day_with_only_a_talk_at_the_car_says_no_talk_with_juniper(charter):
     line = "No talk between you and Juniper was recorded in these days."
     assert line not in _tell(charter, rows={g.JUNIPER_CHAT_SQL: [row]})[0].text
     assert line in _tell(charter, rows={g.JUNIPER_CHAT_SQL: [car]})[0].text
+
+
+# --- what it was to me (FELT_IN_STORY, Rev 13) ----------------------------------
+
+
+FELT_ID = "temporal_self_event:feeling_noticed:tx1"
+@pytest.fixture(autouse=True)
+def _own_feelings_folder(monkeypatch, tmp_path):
+    monkeypatch.setattr(g.feeling_hook, "DEFAULT_ROOT", tmp_path / "feelings")
+
+
+SILENCE = "No change in you reached you while it was going on in these days. That does not mean the days were calm."
+
+
+def _feeling(words: str, when: datetime = at(3, 23), tid: str = "tx1") -> dict:
+    return {"event_id": f"feeling_noticed:{tid}", "at": when, "words": words}
+
+
+def _felt_tell(charter, *, felt=(), met=False, unmade=(), chat=(), broken=frozenset(), **rows):
+    life = Life(rows={g.FELT_SQL: list(felt), g.FELT_MET_SQL: [{"met": met}], g.UNMADE_SQL: list(unmade), g.CHAT_SQL: list(chat), **rows},
+                broken=broken)
+    return asyncio.run(g.gather_self_now(life.fetch, now=NOW, since=SINCE, first_story=False, charter_file=charter, felt=True))[0]
+
+
+def test_with_the_switch_off_the_text_and_every_prompt_are_what_they_were(charter) -> None:
+    """The hash was made by the code from before the switch existed (commit c0f6bb29fd), from the same invented records."""
+    story = _tell(charter)[0]
+    parts = [story.text, repr(story.refs_json()), write_prompt(story.text), mark_prompt("A.", story.text),
+             reread_prompt("A.", "2027-02-04", story.text, story.records[:2])]
+    assert hashlib.sha256("\x00".join(parts).encode()).hexdigest() == "7bfdcd849903bc9d57b03116fdd8385f2262cf276ef4852f47903ba935398177"
+
+
+def test_a_feeling_in_orions_words_is_one_whole_line_on_its_day_and_codes_mood_lines_go(charter) -> None:
+    words = "It was like\na door left open. " * 20
+    story = _felt_tell(charter, felt=[_feeling(words)])
+    text = plain(story.text)
+    line = f'You noticed a change in you while it was going on. You said: "{" ".join(words.split())}"'
+    assert line in text.splitlines() and text.index("Wednesday 2027-02-03") < text.index(line) < text.index("Thursday 2027-02-04")
+    assert [r.label for r in story.records if r.ref == FELT_ID] == ["a change in you that you put into words, 2027-02-03"]
+    assert "The record of your mood" in plain(_tell(charter)[0].text) and "mood" not in text and SILENCE not in text
+    # The time of the feeling can be before this story: the words came later. It is told where the story begins.
+    early = plain(_felt_tell(charter, felt=[_feeling("Early.", at(1, 9))]).text)
+    assert early.index("Tuesday 2027-02-02") < early.index('"Early."') < early.index("Wednesday 2027-02-03")
+
+
+def test_words_taken_back_a_moment_ago_are_not_told_though_their_row_does_not_know_it_yet(charter) -> None:
+    both = [_feeling("Gone.", tid="feeling_tx:a+00:00"), _feeling("Stays.", tid="tx2")]
+    root = g.feeling_hook.DEFAULT_ROOT
+    g.feeling_hook.take_back("feeling_tx:a+00:00", "t1", root=root)
+    story = _felt_tell(charter, felt=both)
+    assert "Gone." not in story.text and "Stays." in story.text and not [r for r in story.records if "feeling_tx:a" in r.ref]
+    (root / "taken_back" / "x.json").write_text("{cut")          # of no feeling that is here
+    assert _felt_tell(charter, felt=both).unreadable == story.unreadable
+    (root / "taken_back" / f"{g.feeling_hook.safe_id('feeling_tx:a+00:00')}.json").write_text("{cut")
+    story = _felt_tell(charter, felt=both)                       # only the feeling it is named after is left out, and it is said
+    assert "Gone." not in story.text and "Stays." in story.text and "felt" not in story.unreadable
+    assert "MISSING: whether you took back what you said about a change in you could not be read (1 left out; `dig feelings` names" in story.text
+    assert SILENCE not in _felt_tell(charter, felt=both[:1]).text
+
+
+@pytest.mark.parametrize("met", [False, True])
+def test_with_no_words_the_text_says_only_that_nothing_reached_orion(charter, met) -> None:
+    text = plain(_felt_tell(charter, met=met).text)
+    assert (SILENCE in text) is (not met) and "put into words" not in text
+
+
+def test_words_that_quote_chat_are_left_out_and_counted_and_an_unread_chat_lets_none_in(charter) -> None:
+    said = "Could you leave the porch lamp on for the fox tonight?"
+    both = [_feeling(f"She wrote: {said}"), _feeling("A warm one.", tid="tx2")]
+    text = plain(_felt_tell(charter, felt=both, chat=[{"prompt": said, "response": "Yes."}]).text)
+    assert "porch lamp" not in text and "A warm one." in text
+    assert "1 change in you that you put into words is left out, because what you said about it quotes chat." in text
+    story = _felt_tell(charter, felt=both, broken={g.CHAT_SQL})
+    assert story.unreadable["felt"] == "PermissionError" and "A warm one." not in story.text and SILENCE not in story.text
+    assert "MISSING: what you said about changes in you could not be read" in story.text
+    # Nobody reads the chat when there are no words that could quote it.
+    assert "felt" not in _felt_tell(charter, broken={g.CHAT_SQL}).unreadable
+
+
+def test_a_feeling_that_does_not_fit_whole_is_counted_as_one(charter) -> None:
+    long = "I liked the light. " * 30
+    roomy = _felt_tell(charter, felt=[_feeling(long, at(2, 15))])
+    tight = _felt_tell(charter, felt=[_feeling(long, at(2, 15))],
+                       **{g.LETTERS_SQL: [_letter(2, "w" * (STORY_MAX_CHARS - len(roomy.text) + 100), at(3, 8))]})
+    assert FELT_ID in {r.ref for r in roomy.records} and FELT_ID not in {r.ref for r in tight.records}
+    assert "1 change in you that you put into words is left out, because the whole text grew too long." in tight.text
+    assert "looking back" not in tight.text
+
+
+def _dream(stopped: str) -> dict:
+    return {"run_id": "dream-carry-1", "at": at(3, 9), "kind": "dream", "stopped": stopped, "fragments": [
+        {"kind": "text", "index": 0, "image_prompt": "a hallway of clocks"}, {"kind": "image", "index": 1},
+        {"kind": "text", "index": 2, "image_prompt": "a boat on dry land"}]}
+
+
+@pytest.mark.parametrize("stopped, words", [
+    ("image hop 1: attempt_unresolved x3", 'A picture from your dream was to be painted: "a hallway of clocks". It was tried three times and never finished.'),
+    ("image hop 3: retry_window_expired x3", 'A picture from your dream was to be painted: "a boat on dry land". It was tried three times and never finished.'),
+    ("image hop 1: refused", 'A picture from your dream was to be painted: "a hallway of clocks". It was never finished.'),
+    ("image hop 9: retry_window_expired x1", "A picture from your dream was to be painted. It was tried once and never finished."),
+])
+def test_a_dream_picture_that_was_never_finished_is_told_with_what_it_was_to_show(charter, stopped, words) -> None:
+    story = _felt_tell(charter, unmade=[_dream(stopped)])
+    assert words in story.text and "substrate_durable_run_state:dream-carry-1" in {r.ref for r in story.records}
+    assert "seat" not in story.text  # no record of the run names one
+
+
+def test_a_done_that_only_code_says_is_told_as_that() -> None:
+    row = {"act_id": "a", "at": at(3, 18), "closed_at": at(3, 19), "outcome_value": 1.0, "outcome_note": "done", "text": "Mend the hose",
+           "detail": None, "from_before": False}
+    assert g._took_on(row).text == 'You took on "Mend the hose". It was done.'
+    assert g._took_on(row, felt=True).text == 'You took on "Mend the hose". The record marks it done. It does not say what came of it.'
+    made = {**row, "outcome_note": "done commit: \"a new washer\"'"}
+    assert g._took_on(made, felt=True).text == g._took_on(made).text and "What you made" in g._took_on(made).text
+    undone = {**row, "outcome_value": 0.0, "outcome_note": "no time"}
+    assert g._took_on(undone, felt=True).text == g._took_on(undone).text
+
+
+def test_the_sharper_question_takes_none_for_an_answer() -> None:
+    asked = mark_prompt("A.", "text", felt=True)
+    assert "Which records would have to be missing for this answer to be a different one?" in asked
+    assert "None is a full answer, and costs you nothing." in asked and "does the answer rest on?" not in asked
+    assert read_marks("RESTS ON: NONE\nDISAGREES: NONE", ()) == ([], [])
+    marked = reread_prompt("A.", "2027-02-04", "text", [StoryRecord(3, "want:3", "a want")], felt=True)
+    assert "would have to be missing for this answer to be a different one:\n[3] a want" in marked and "rests on" not in marked
+    assert "You said that no record would have to be missing" in reread_prompt("A.", "2027-02-04", "text", (), felt=True)
+    again = reread_prompt("A.", "2027-02-04", "text", ())
+    assert "You named no record as one it rests on." in again and "You marked these records" not in again

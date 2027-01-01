@@ -72,7 +72,8 @@ def test_new_kinds_never_fold_into_an_arc():
                                        "camera_switch", "integration_measure", "choice_sitting",
                                        "name_told", "name_correction", "who_told",
                                        "camera_answer", "understanding_version", "way_moment", "wonder_sitting", "look_back_day",
-                                       "autopilot_turn", "feeling_noticed"}
+                                       "autopilot_turn", "feeling_noticed", "mind_change", "someone_moment",
+                                       "feeling_rollup_lane_failed"}
     for k in S.EXPERIENCE_ONLY_KINDS:
         assert k not in PROCESS_KINDS and k not in CONTEXT_KINDS and k not in CONSTRAINT_KINDS
 
@@ -81,7 +82,7 @@ def test_peoples_names_stay_out_of_the_game_comments_now():
     """Hub puts play's now into the comment prompt of a game (retro_commentary.py), and a guest can be the one playing."""
     from orion.temporal_self.now import HELD_FROM_READERS
 
-    assert {"name_told", "name_correction", "who_told"} <= HELD_FROM_READERS["play"]
+    assert {"name_told", "name_correction", "who_told", "someone_moment"} <= HELD_FROM_READERS["play"]
 
 
 CAMERA_ANSWER = {"look_id": "look_" + "a" * 16, "camera": "office", "stream_id": "cam0", "question": "Is there a red box on the shelf?",
@@ -107,6 +108,10 @@ def test_a_noticed_feeling_is_told_in_orions_words_and_without_a_number():
     # A word that code may not use is Orion's to use.
     said = "A tense, settled kind of dread about the horizon."
     assert shown(words=said)[1].endswith(": " + said)
+    # Taken back: the line says so without them, and the payload keeps both.
+    ev, line = shown(words=said, withdrawn_at="2026-12-31T12:00:00+00:00")
+    assert line == "feeling noticed: onset, going down, in a round-up, words taken back" and ev.payload["words"] == said
+    assert ev.payload["withdrawn_at"].startswith("2026-12-31T12:00:00") and "withdrawn_at" not in shown(words=said)[0].payload
     # A long text ends at a word, revised or not, and is whole in the payload.
     long = " ".join(f"word{i}" for i in range(80))
     for more in ({}, {"supersedes": [{"label": "x"}]}):
@@ -207,11 +212,19 @@ def test_experience_only_tables_are_exactly_the_new_kinds_tables():
             return feeling_row
         if kind == "feeling_noticed":
             return {**base, "event_id": "feeling_noticed:tx1", "payload_json": NOTICED}
+        if kind == "feeling_rollup_lane_failed":
+            return {**base, "event_id": "feeling_rollup_lane_failed:2026-12-21",
+                    "payload_json": {"day_id": "2026-12-21", "error_class": "UndefinedTable",
+                                     "first_failed_at": T.isoformat()}}
+        if kind == "mind_change":
+            return {"change_id": "mc_1", "node_key": "prior:tea", "kind": "words", "made_by": "run", "run_id": "aaaaaa", "created_at": T}
         if kind == "name_told":
             return {"belief_id": "b1", "visit_id": "v1", "said_label": "Zelda", "stream_id": "walkway", "top_clue": "face", "last_seen_at": T,
                     "correlation_id": "c", "seq": 2, "told_at": T, "traced_at": T}
         if kind == "pursuit_moment":
             return {"moment_id": "pmoment_1", "pursuit_id": "pursuit_aaaaaaaaaaaa", "words": "a small bridge", "verdict": "opened", "at": T}
+        if kind == "someone_moment":
+            return {"event_id": "someoneev_1", "person_id": "person-a", "action": "open", "because": "they wrote to me", "at": T}
         if kind == "way_moment":
             return {"moment_id": "check-pr@v1:born", "slug": "check-pr", "version": 1, "verdict": "born", "title": "Always check", "at": T}
         if kind == "autopilot_turn":
@@ -239,6 +252,18 @@ def test_experience_only_tables_are_exactly_the_new_kinds_tables():
     # they stay arc-eligible and are not listed in EXPERIENCE_ONLY_TABLES.
     assert S.EXPERIENCE_ONLY_TABLES <= tables
     assert tables - S.EXPERIENCE_ONLY_TABLES <= {"vision_events", "grammar_acts", "hub"}
+
+
+def test_a_change_of_mind_carries_no_words_and_says_when_nobody_can_be_named():
+    row = {"change_id": "mc_1", "node_key": "prior:tea-cools", "kind": "words", "made_by": "run", "run_id": "aaaaaa", "event_ids": ["curiosity_run:aaaaaa"],
+           "between_from": T, "between_to": T, "created_at": T, "old_words": "Tea cools fast", "new_words": "Tea cools slowly", "reason": "I timed it"}
+    event = S.ADAPTERS["mind_change"](row)
+    assert (event.event_id, event.label, event.related_refs) == ("mind_change:mc_1", "changed a belief", ["prior:tea-cools", "curiosity_run:aaaaaa"])
+    whole = event.model_dump_json()
+    assert not any(w in whole for w in ("Tea", "timed"))
+    unknown = S.ADAPTERS["mind_change"]({**row, "made_by": "unknown", "run_id": None, "kind": "closed", "node_key": "concept:c"})
+    assert unknown.label == "a concept was closed, by an unknown hand" and unknown.payload["between_from"] and unknown.payload["run_id"] is None
+    assert S.ADAPTERS["mind_change"]({**row, "kind": "reason_added"}) is None
 
 
 def test_now_models_are_registered():
@@ -304,6 +329,73 @@ def test_feeling_transition_now_render_never_emits_quadrant_region_words():
     assert len(now.items) == 1
     dumped = now.model_dump_json().lower()
     assert not [w for w in banned_words if w in dumped]
+
+
+def test_feeling_transition_missing_numbers_say_no_reading():
+    """A missing valence or activation is a missing reading. The now must not call it unknown."""
+    rendered = now_label(
+        "feeling_transition",
+        label="",
+        verdict="onset",
+        payload={"kind": "onset", "valence": None, "activation": None, "causes": ["need_rising:horizon"]},
+    )
+    assert rendered == "feeling onset: valence=no reading, activation=no reading (need_rising:horizon)"
+    assert "unknown" not in rendered
+    half = now_label(
+        "feeling_transition",
+        label="",
+        verdict="onset",
+        payload={"kind": "onset", "valence": -0.35, "activation": None, "causes": []},
+    )
+    assert half == "feeling onset: valence=-0.35, activation=no reading"
+    ev = S.ADAPTERS["feeling_transition"]({
+        "event_id": "feeling_transition:feeling_tx:onset:2026-12-21T12:00:00+00:00",
+        "occurred_at": T,
+        "payload_json": {
+            "transition_id": "feeling_tx:onset:2026-12-21T12:00:00+00:00",
+            "kind": "onset",
+            "valence": None,
+            "activation": None,
+            "causes": ["need_rising:horizon"],
+            "evidence_refs": ["physiology_state:t1"],
+        },
+    })
+    assert ev is not None
+    assert "no reading" in ev.label and "unknown" not in ev.label
+
+
+def test_rollup_lane_failed_kind_stays_out_of_now_catchup_explorers_and_understanding():
+    """Issue #5646: the marker is a diagnostic for a quiet day, not a feeling Orion reads."""
+    import ast
+    from pathlib import Path
+    from typing import get_args
+
+    from orion.temporal_self import catchup as C
+    from orion.temporal_self.now import HELD_FROM_READERS, SHADOW_NOW_EXCLUDED_KINDS
+    from orion.understanding.evidence import EXCLUDED_KINDS
+
+    kind = "feeling_rollup_lane_failed"
+    path = Path(__file__).resolve().parents[3] / "services/orion-explorer/app/readers.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    skip = None
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "SKIP_KINDS" for t in node.targets):
+            skip = frozenset(ast.literal_eval(node.value.args[0]))
+    assert skip is not None
+    assert kind in get_args(TemporalSourceKind)
+    assert kind in SHADOW_NOW_EXCLUDED_KINDS
+    assert kind in C.EXCLUDED_KINDS
+    assert kind in skip
+    assert kind in EXCLUDED_KINDS
+    assert kind in HELD_FROM_READERS["curiosity"]
+    ev = S.ADAPTERS[kind]({
+        "event_id": f"{kind}:2026-12-21",
+        "occurred_at": T,
+        "payload_json": {"day_id": "2026-12-21", "error_class": "UndefinedTable", "first_failed_at": T.isoformat()},
+    })
+    assert ev is not None
+    assert ev.source_ref == "2026-12-21"
+    assert ev.subject_ref == "orion:feeling"
 
 
 # --------------------------------------------------------------------------- salience

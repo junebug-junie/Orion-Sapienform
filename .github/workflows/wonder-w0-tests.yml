@@ -9,6 +9,7 @@ on:
       - 'scripts/analysis/tests/test_wonder_practice.py'
       - 'scripts/analysis/tests/test_replay_was_that_me.py'
       - 'scripts/analysis/replay_self_predicts_choices.py'
+      - 'scripts/check_self_now_gate.py'   # its reader of the database
       - 'scripts/analysis/tests/test_replay_self_predicts_choices.py'
       - 'config/wonder_test.json'
       - 'config/curiosity/wonder_threads.yaml'

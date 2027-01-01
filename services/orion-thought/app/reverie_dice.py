@@ -22,6 +22,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Collection, Mapping, Sequence
 
+from orion.regulation.juniper_turns import JUNIPER_TURN_PREDICATE
 from orion.schemas.reverie import ReverieSeedV1
 from orion.schemas.said import words_are_junipers_sql
 
@@ -60,7 +61,8 @@ MOMENT_SQL: dict[str, str] = {
         "SELECT 'chat_turn:' || correlation_id AS ref, left(prompt, 700) AS words, created_at AS at "
         "FROM chat_history_log WHERE coalesce(turn_origin, '') = '' AND length(prompt) BETWEEN 25 AND 1500 "
         "AND prompt !~ '^/' AND prompt !~* 'gpu|commit|deploy|PR #|traceback' "
-        f"AND created_at > now() - interval '90 days' AND {words_are_junipers_sql()}"
+        # Her own rows only: no guest's, no other room's, and nothing said at the car that is not known to be hers.
+        f"AND created_at > now() - interval '90 days' AND {JUNIPER_TURN_PREDICATE} AND {words_are_junipers_sql()}"
     ),
     "picture": (
         "SELECT 'reverie_visual_chain:' || chain_id AS ref, left(prior_description, 700) AS words, created_at AS at "

@@ -30,6 +30,9 @@ ConceptRelation = Literal["same", "refines", "contradicts", "unrelated"]
 
 _SUMMARY_TRUNC_CHARS = 300
 _SUBJECT_TRUNC_CHARS = 200
+# The gateway stops at CONCEPT_RELATION_TIMEOUT_SEC. This caller waits this much longer, for the way through orch
+# and exec (up to 4.9 s in 42 live cortex calls, 2026-12-28 to 2027-01-01).
+CORTEX_HOP_MARGIN_SEC = 5.0
 
 
 class ConceptRelationDecision(BaseModel):
@@ -175,7 +178,7 @@ async def resolve_concept_relation(
         # would silently clobber it back to the default.
         request_channel = str(getattr(settings, "CHANNEL_CORTEX_REQUEST", "orion:cortex:request"))
         msg = await bus.rpc_request(
-            request_channel, env, reply_channel=reply_channel, timeout_sec=timeout_sec + 2.0,
+            request_channel, env, reply_channel=reply_channel, timeout_sec=timeout_sec + CORTEX_HOP_MARGIN_SEC,
         )
         decoded = bus.codec.decode(msg.get("data"))
         if not decoded.ok:

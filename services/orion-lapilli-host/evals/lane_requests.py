@@ -140,6 +140,8 @@ class LaneBus:
 
     def __init__(self, text: str = "", raw: Mapping[str, Any] | None = None) -> None:
         self.sent: dict[str, Any] | None = None
+        self.env: Any = None                    # the envelope of the last request
+        self.waits_sec: float | None = None     # how long its caller waits for the reply
         self._text = text
         self._raw = dict(raw or reply_of(text))
         gateway = {"content": text, "text": text, "raw": self._raw, "model_used": "lane-test", "meta": {}}
@@ -156,7 +158,8 @@ class LaneBus:
 
     async def close(self) -> None: ...
 
-    async def rpc_request(self, _channel: str, env: Any, **_kw: Any) -> dict[str, Any]:
+    async def rpc_request(self, _channel: str, env: Any, **kw: Any) -> dict[str, Any]:
+        self.env, self.waits_sec = env, kw.get("timeout_sec")
         self.sent = env.payload if isinstance(env.payload, dict) else env.payload.model_dump(mode="json")
         self._reply = self._cortex if getattr(env, "kind", "") == "cortex.orch.request" else self._gateway
         return {"data": b"reply"}

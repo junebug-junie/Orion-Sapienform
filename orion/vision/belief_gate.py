@@ -39,7 +39,7 @@ BODY_CHECKS_SQL = ("SELECT k.stream_id, k.said_label, k.true_label, k.verdict FR
                    "ORDER BY k.answered_at, k.check_id")
 BODY_WRONG, BODY_ONE_IN = 5, 5     # a camera stops giving body names at this many wrong, when more than one in five is wrong
 
-PEOPLE_SQL = "SELECT person_id, display_name, merged_into FROM person"
+PEOPLE_SQL = "SELECT person_id, display_name, merged_into FROM person WHERE status <> 'met'"  # 'met': opened by Orion, with no camera name
 
 
 @dataclass(frozen=True)

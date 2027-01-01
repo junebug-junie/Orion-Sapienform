@@ -23,7 +23,8 @@ What it detects (the spec's list, nothing more):
 6. every channel ADDED to ``orion/bus/channels.yaml`` since the merge base with ``origin/main`` is named by
    one organ's ``channels`` or by ``exempt_channels`` with a reason (existing channels are not re-litigated);
 7. every organ has exactly one of ``acts`` (the ``grammar_acts`` actors it files its own acts under), ``exempt_acts``
-   (it will never act) or ``owed_acts`` (it should, and does not yet), the last two with a reason. Every actor the
+   (it will never act) or ``owed_acts`` (it should, and does not yet), the last two with a reason. ``owed_acts`` may stand beside
+   ``acts`` for an organ that files some of its acts and owes the rest. Every actor the
    code builds an act for (AST scan, ``orion/integration/act_actors.py``) is claimed by exactly one organ, every
    claimed actor is built somewhere, and a call whose actor cannot be read from the source fails unless
    ``PASS_THROUGH`` there names it. ``owed_acts`` only shrinks: an organ that did not owe acts at the merge base
@@ -378,9 +379,13 @@ def _check_acts(inp: Inputs, organs: Mapping[str, Any]) -> list[str]:
     for name, spec in organs.items():
         spec = spec or {}
         have = [k for k in ACT_KEYS if k in spec]
-        if len(have) != 1:
+        # An organ that files some of its acts and owes the rest says both, so paying a part does not hide what is left.
+        if have == ["acts", "owed_acts"] and not _reason(spec["owed_acts"]):
+            errs.append(f"organ {name!r}: owed_acts in {REGISTRY} has no reason; it always says why.")
+            continue
+        if len(have) != 1 and have != ["acts", "owed_acts"]:
             errs.append(f"organ {name!r} has {' and '.join(have) or 'none of ' + ', '.join(ACT_KEYS)} in {REGISTRY}; it "
-                        f"needs exactly one: acts (the actors it files grammar_acts under), exempt_acts (why it never "
+                        f"needs exactly one (owed_acts may stand beside acts): acts (the actors it files grammar_acts under), exempt_acts (why it never "
                         f"acts) or owed_acts (what it does that is not an act yet).")
         elif have[0] != "acts":
             if not _reason(spec[have[0]]):

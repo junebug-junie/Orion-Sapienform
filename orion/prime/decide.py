@@ -36,6 +36,7 @@ from orion.prime.state import (
     close_concern, concern_turn_who, is_promise_concern, note_change,
 )
 from orion.prime.wake import CHANGE_TEXT_CAP
+from orion.prime.someone import someone_of, someone_ways
 from orion.prime.wants import due_ways, want_id_of
 from orion.schemas.prime_gate import PROMISE, PrimeGateRequestV1
 
@@ -434,6 +435,8 @@ def frame_lines(state: PrimeStateV1, st: it.PrimeIntentionsStateV1, rule: Rule, 
         may = take_on and c.concern_id not in no_take_on and it.can_take_on(c)
         ways = (["take it on, now or later (not_before)"] if may else []) + ["ask curiosity about it", "let it go with why"]
         is_want = want_id_of(c.event_ref) is not None
+        if someone_of(c.event_ref) is not None:
+            ways = someone_ways(take_on=may)
         if is_want:
             ways = due_ways(take_on=may, tells_juniper=tells_juniper)
         when = f"at {end:%H:%M} UTC" if left > 0 else "after this thought"

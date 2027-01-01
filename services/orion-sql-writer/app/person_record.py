@@ -91,7 +91,8 @@ def sync_links(conn, people) -> Tuple[pr.Plan, Dict[str, int]]:
     different = [(r[0], r[1]) for r in conn.execute(text(
         "SELECT individual_a, individual_b FROM vision_individual_pair_verdict WHERE verdict = 'different'"))]
     persons = [pr.Person(r[0], r[1], r[2], r[3], r[4]) for r in conn.execute(text(
-        "SELECT person_id, display_name, role, status, merged_into FROM person"))]
+        # 'met': somebody Orion opened (app/someone_record.py). A camera's name never leads to them.
+        "SELECT person_id, display_name, role, status, merged_into FROM person WHERE status <> 'met'"))]
     links = {(r[0], r[1]): r[2] for r in conn.execute(text(
         "SELECT source_kind, source_ref, person_id FROM person_link WHERE revoked_at IS NULL"))}
     plan = pr.plan(clusters, different, people, persons, links)

@@ -108,7 +108,7 @@ class SnapshotCache:
         self._bg_running = False
         self._bg_failed_at = 0.0
 
-        self._parsed: tuple[int, dict] | None = None
+        self._parsed: tuple[tuple[int, int, int], dict] | None = None
 
     def _age(self) -> float | None:
         try:
@@ -119,7 +119,7 @@ class SnapshotCache:
     def _stamp(self, st: os.stat_result) -> tuple[int, int, int]:
         return (st.st_ino, st.st_mtime_ns, st.st_size)
 
-    def _read(self) -> tuple[bytes, int]:
+    def _read(self) -> tuple[bytes, tuple[int, int, int]]:
         path = self.state_dir / "snapshot.json"
         # snapshot.run replaces the file in one step. Stat, read, stat again, so the
         # bytes and the stamp belong to the same file. A replace in between retries.
@@ -127,10 +127,10 @@ class SnapshotCache:
             before = self._stamp(path.stat())
             body = path.read_bytes()
             after = path.stat()
-            if before == self._stamp(after):
-                return body, after.st_mtime_ns
-        after = path.stat()
-        return path.read_bytes(), after.st_mtime_ns
+            stamp = self._stamp(after)
+            if before == stamp and len(body) == after.st_size:
+                return body, stamp
+        raise OSError(f"{path} changed while it was being read")
 
     def _rebuild_in_background(self) -> None:
         if time.time() - self._bg_failed_at < MIN_REFRESH_SECONDS:
@@ -155,7 +155,7 @@ class SnapshotCache:
 
         threading.Thread(target=run, daemon=True, name="snapshot-rebuild").start()
 
-    def _get(self, refresh: bool, min_age: float | None) -> tuple[bytes, int]:
+    def _get(self, refresh: bool, min_age: float | None) -> tuple[bytes, tuple[int, int, int]]:
         age = self._age()
         floor = MIN_REFRESH_SECONDS if min_age is None else min_age
         forced = refresh and (age is None or age >= floor)
@@ -181,10 +181,10 @@ class SnapshotCache:
 
     def parsed(self) -> dict:
         """The snapshot as a dict, parsed once per build."""
-        body, mtime = self._get(False, None)
+        body, stamp = self._get(False, None)
         cached = self._parsed
-        if cached is None or cached[0] != mtime:
-            cached = (mtime, json.loads(body))
+        if cached is None or cached[0] != stamp:
+            cached = (stamp, json.loads(body))
             self._parsed = cached
         return cached[1]
 
@@ -202,7 +202,8 @@ class FreshnessWatch:
     and SessionEnd hooks touch (scripts/hooks/dev_universe_poke.py), and the transcript
     folders (a new transcript file or chat folder moves its folder's mtime; Cursor has no
     hooks, so this is how Cursor chats show up). When the signature changes, the server
-    rebuilds the snapshot; GitHub titles come from a cache, so the rebuild is quick."""
+    rebuilds the snapshot. GitHub titles come from a cache. On 2026-12-31 a rebuild
+    on athena still took about a minute."""
 
     def __init__(self, poke: Path, folders: Callable[[], list[Path]]):
         self.poke, self.folders = poke, folders
@@ -755,7 +756,7 @@ def main(argv: list[str] | None = None) -> int:
     keys = KeyFile(args.state_dir)
     keys.current()  # make the key file now, so the pairing hint below points at a real file
     hosts = {args.host, "127.0.0.1", "localhost", *args.allow_host}
-    # GitHub titles are reused for one TTL, so a rebuild the watcher starts takes seconds, not a minute.
+    # GitHub titles are reused for one TTL. On 2026-12-31 a rebuild on athena still took about a minute.
     builder = functools.partial(snapshot_mod.run, github_max_age=args.ttl)
     watch = FreshnessWatch(args.state_dir / "poke", watch_folders(snapshot_mod.DEFAULT_PROJECTS_ROOT,
                                                                   snapshot_mod.DEFAULT_CURSOR_ROOT,

@@ -98,15 +98,23 @@ def test_a_reader_gets_the_last_snapshot_while_a_rebuild_runs(tmp_path):
     rebuild = threading.Thread(target=lambda: cache.get(refresh=True, min_age=0.0))
     rebuild.start()
     assert started.wait(2)
-    t0 = time.time()
-    body = cache.get()
-    parsed = cache.parsed()
-    elapsed = time.time() - t0
+    got = {}
+
+    def read():
+        t0 = time.time()
+        got["body"] = cache.get()
+        got["parsed"] = cache.parsed()
+        got["elapsed"] = time.time() - t0
+
+    reader = threading.Thread(target=read)
+    reader.start()
+    reader.join(1)
     release.set()
     rebuild.join(5)
-    assert json.loads(body) == {"n": 1}
-    assert parsed == {"n": 1}
-    assert elapsed < 0.5
+    assert not reader.is_alive()
+    assert json.loads(got["body"]) == {"n": 1}
+    assert got["parsed"] == {"n": 1}
+    assert got["elapsed"] < 0.5
     assert json.loads(cache.get()) == {"n": 2}
 
 
@@ -132,6 +140,45 @@ def test_parsed_pairs_the_bytes_with_the_mtime_of_the_same_file(tmp_path, monkey
     assert cache.parsed() == {"n": 2}
 
 
+def test_parsed_does_not_keep_an_old_dict_when_only_the_mtime_matches(tmp_path):
+    path = tmp_path / "snapshot.json"
+    path.write_text(json.dumps({"n": 1}))
+    cache = serve.SnapshotCache(tmp_path, ttl=3600, window_days=7, builder=lambda **_: None)
+    assert cache.parsed() == {"n": 1}
+    stamp = path.stat()
+    replacement = tmp_path / "snapshot.next"
+    replacement.write_text(json.dumps({"n": 2}))
+    replacement.replace(path)
+    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert path.stat().st_size == stamp.st_size
+    assert path.stat().st_mtime_ns == stamp.st_mtime_ns
+    assert cache.parsed() == {"n": 2}
+
+
+def test_read_refuses_bytes_that_do_not_match_the_file_stamp(tmp_path, monkeypatch):
+    path = tmp_path / "snapshot.json"
+    path.write_text(json.dumps({"n": 1}))
+    cache = serve.SnapshotCache(tmp_path, ttl=3600, window_days=7, builder=lambda **_: None)
+    real_read = Path.read_bytes
+    n = {"i": 0}
+
+    def always_replace(self):
+        data = real_read(self)
+        if self == path:
+            n["i"] += 1
+            path.write_text(json.dumps({"n": n["i"] + 1}))
+            os.utime(path, ns=(time.time_ns() + n["i"] * 1_000_000, time.time_ns() + n["i"] * 1_000_000))
+        return data
+
+    monkeypatch.setattr(Path, "read_bytes", always_replace)
+    try:
+        cache.get()
+    except OSError as exc:
+        assert "snapshot.json" in str(exc)
+    else:
+        raise AssertionError("unpaired snapshot bytes were served")
+
+
 def test_a_stale_snapshot_is_rebuilt_in_the_background(tmp_path):
     started = threading.Event()
     release = threading.Event()
@@ -150,11 +197,22 @@ def test_a_stale_snapshot_is_rebuilt_in_the_background(tmp_path):
     cache = serve.SnapshotCache(tmp_path, ttl=0.01, window_days=7, builder=builder)
     assert json.loads(cache.get()) == {"n": 1}
     time.sleep(0.02)
-    t0 = time.time()
-    body = cache.get()
-    elapsed = time.time() - t0
+    got = {}
+
+    def read():
+        t0 = time.time()
+        got["body"] = cache.get()
+        got["elapsed"] = time.time() - t0
+
+    reader = threading.Thread(target=read)
+    reader.start()
+    reader.join(1)
     assert started.wait(2)
     release.set()
+    reader.join(1)
+    assert not reader.is_alive()
+    body = got["body"]
+    elapsed = got["elapsed"]
     path = tmp_path / "snapshot.json"
     for _ in range(50):
         if json.loads(path.read_text()) == {"n": 2}:
@@ -165,6 +223,74 @@ def test_a_stale_snapshot_is_rebuilt_in_the_background(tmp_path):
     assert json.loads(path.read_text()) == {"n": 2}
     cache.ttl = 3600
     assert json.loads(cache.get()) == {"n": 2}
+
+
+def test_two_stale_readers_start_one_background_rebuild(tmp_path):
+    started = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def builder(*, state_dir, window_days):
+        calls.append(1)
+        if len(calls) > 1:
+            started.set()
+            assert release.wait(5)
+        out = state_dir / "snapshot.json"
+        tmp = out.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"n": len(calls)}))
+        tmp.replace(out)
+
+    cache = serve.SnapshotCache(tmp_path, ttl=0.01, window_days=7, builder=builder)
+    assert json.loads(cache.get()) == {"n": 1}
+    time.sleep(0.02)
+    readers = [threading.Thread(target=cache.get) for _ in range(2)]
+    for reader in readers:
+        reader.start()
+    for reader in readers:
+        reader.join(1)
+        assert not reader.is_alive()
+    assert started.wait(2)
+    time.sleep(0.05)
+    assert len(calls) == 2
+    release.set()
+    path = tmp_path / "snapshot.json"
+    for _ in range(50):
+        if json.loads(path.read_text()) == {"n": 2}:
+            break
+        time.sleep(0.02)
+    assert json.loads(path.read_text()) == {"n": 2}
+
+
+def test_a_failed_background_rebuild_waits_before_trying_again(tmp_path, monkeypatch):
+    calls = []
+
+    def builder(*, state_dir, window_days):
+        calls.append(1)
+        if len(calls) > 1:
+            raise RuntimeError("rebuild failed")
+        (state_dir / "snapshot.json").write_text(json.dumps({"n": 1}))
+
+    monkeypatch.setattr(serve, "MIN_REFRESH_SECONDS", 0.2)
+    cache = serve.SnapshotCache(tmp_path, ttl=0.01, window_days=7, builder=builder)
+    assert json.loads(cache.get()) == {"n": 1}
+    time.sleep(0.02)
+    cache.get()
+    for _ in range(50):
+        if len(calls) >= 2 and not cache._bg_running:
+            break
+        time.sleep(0.02)
+    assert len(calls) == 2
+    cache.get()
+    time.sleep(0.05)
+    assert len(calls) == 2
+    time.sleep(0.25)
+    cache.get()
+    for _ in range(50):
+        if len(calls) >= 3:
+            break
+        time.sleep(0.02)
+    assert len(calls) == 3
+    assert json.loads(cache.get()) == {"n": 1}
 
 
 def test_forced_refresh_is_rate_limited(tmp_path):

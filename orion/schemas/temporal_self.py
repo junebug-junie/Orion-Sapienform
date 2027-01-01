@@ -314,6 +314,10 @@ TemporalSourceKind = Literal[
     # Experience only (no arc folds it), no magnitude: salience NULL. ADDITIVE on TemporalNowItemV1 (forbid): an older reader of the now drops
     # the item and keeps the rest, and Prime's catch-up holds it back (ASKED_FOR_KINDS).
     "someone_moment",
+    # One event of a with-you ask (opened, replied, answered, pin lost, pin stale, withdrawn). Hub writes
+    # orion_with_you_event. Experience only, no magnitude: salience NULL. ADDITIVE on TemporalNowItemV1 (forbid):
+    # an older reader of the now drops the item and keeps the rest, and Prime's catch-up holds it back (ASKED_FOR_KINDS).
+    "with_you_ask",
 ]
 
 ArcKind = Literal[

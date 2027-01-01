@@ -793,6 +793,7 @@ GENERIC_OK: dict[str, str] = {
     "who_told": _GENERIC,
     "autopilot_turn": "source rows are chat_autopilot_line by message_id (one per line, with the words); the corr: hop opens the turn",
     "someone_moment": _GENERIC,  # one act on somebody Orion opened
+    "with_you_ask": _GENERIC,  # one event of a with-you ask
     "orion_want": _GENERIC,  # issue #4693: one act on one of Orion's wants
     "replica_thought": _GENERIC,
     "exploration_finding": "source row is exploration_finding by finding_id (things, evidence_refs, measure); its look is orion_scope.scout_look",

@@ -208,6 +208,15 @@ from orion.schemas.orion_pursuit import (
     PursuitTurnEndV1,
 )
 from orion.schemas.orion_someone import ORION_SOMEONE_KIND, OrionSomeoneEventV1
+from orion.schemas.orion_with_you import (
+    ORION_WITH_YOU_EVENT_KIND,
+    ORION_WITH_YOU_KIND,
+    OrionWithYouEventV1,
+    OrionWithYouV1,
+    WithYouDecisionV1,
+    WithYouOpenV1,
+    WithYouReplyV1,
+)
 from orion.schemas.orion_want import (
     ORION_WANT_KIND,
     ORION_WANT_TOUCH_MARK_KIND,
@@ -2001,6 +2010,12 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "OrionWantTouchMarkV1": OrionWantTouchMarkV1,
     # Someone Orion opened (2026-12-31): dig someone publishes, sql-writer appends orion_someone_event.
     "OrionSomeoneEventV1": OrionSomeoneEventV1,
+    # With-you asks (2026-12-31): Hub writes, HTTP only. No bus channel.
+    "OrionWithYouV1": OrionWithYouV1,
+    "OrionWithYouEventV1": OrionWithYouEventV1,
+    "WithYouOpenV1": WithYouOpenV1,
+    "WithYouReplyV1": WithYouReplyV1,
+    "WithYouDecisionV1": WithYouDecisionV1,
     # Orion's pursuits (2026-12-26): HTTP to and from orion-durable-runs, which owns every row. No bus channel.
     "PursuitActRequestV1": PursuitActRequestV1,
     "PursuitStepRequestV1": PursuitStepRequestV1,
@@ -2877,6 +2892,11 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "MemoryMarkVoidV1": SchemaRegistration(model=MemoryMarkVoidV1, kind=MEMORY_MARK_VOID_KIND),
     "OrionWantTouchMarkV1": SchemaRegistration(model=OrionWantTouchMarkV1, kind=ORION_WANT_TOUCH_MARK_KIND),
     "OrionSomeoneEventV1": SchemaRegistration(model=OrionSomeoneEventV1, kind=ORION_SOMEONE_KIND),
+    "OrionWithYouV1": SchemaRegistration(model=OrionWithYouV1, kind=ORION_WITH_YOU_KIND),
+    "OrionWithYouEventV1": SchemaRegistration(model=OrionWithYouEventV1, kind=ORION_WITH_YOU_EVENT_KIND),
+    "WithYouOpenV1": SchemaRegistration(model=WithYouOpenV1, kind="orion.with_you.open.v1"),
+    "WithYouReplyV1": SchemaRegistration(model=WithYouReplyV1, kind="orion.with_you.reply.v1"),
+    "WithYouDecisionV1": SchemaRegistration(model=WithYouDecisionV1, kind="orion.with_you.decision.v1"),
     # Orion's pursuits (2026-12-26). HTTP only, no bus channel.
     "PursuitActRequestV1": SchemaRegistration(model=PursuitActRequestV1, kind="orion.pursuit.act.request.v1"),
     "PursuitStepRequestV1": SchemaRegistration(model=PursuitStepRequestV1, kind="orion.pursuit.step.request.v1"),

@@ -386,6 +386,7 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
                              else "a want whose words this row does not hold"),
     # Used only when a stored row has an empty label, which the adapter never writes. Never a name.
     "someone_moment": lambda p: f"something I said about somebody: {str(p.get('action') or 'an act').replace('_', ' ')}",
+    "with_you_ask": lambda p: f"with-you {str(p.get('act') or 'event').replace('_', ' ')}",
     "feeling_noticed": lambda p: f"feeling noticed: {p.get('kind') or 'a change'}",
     # Feeling Patch 1: continuous coordinates + factual causes only; never quadrant region words.
     "feeling_transition": lambda p: _feeling_transition_template(p),
@@ -407,8 +408,9 @@ SHADOW_NOW_EXCLUDED_KINDS: frozenset[str] = frozenset()
 HELD_FROM_READERS: dict[str, frozenset[str]] = {
     "curiosity": frozenset({"choice_sitting", "integration_measure", "expectation_result", "name_told", "name_correction",
                             "who_told", "camera_answer", "understanding_version", "pursuit_moment", "feeling_transition",
-                            "way_moment", "wonder_sitting", "look_back_day", "autopilot_turn", "feeling_noticed", "someone_moment"}),
-    "play": frozenset({"name_told", "name_correction", "who_told", "someone_moment"}),
+                            "way_moment", "wonder_sitting", "look_back_day", "autopilot_turn", "feeling_noticed", "someone_moment",
+                            "with_you_ask"}),
+    "play": frozenset({"name_told", "name_correction", "who_told", "someone_moment", "with_you_ask"}),
 }
 
 

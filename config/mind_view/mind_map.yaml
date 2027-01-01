@@ -51,7 +51,10 @@ parts:
     holds: Wants, goals, concerns and promises. Weighs each choice by Orion's values.
     pos: [0, 6.6, -1.4]
     size: [11, 1.1, 1.6]
-    organs: [prime, intention, wants, field_goals, projects, chores]
+    organs: [prime, intention, wants, field_goals, projects, chores, with_you]
+    tables:
+      orion_with_you: {at: opened_at, label: words}
+      orion_with_you_event: {at: at}
 
   pursuing:
     title: Pursuing

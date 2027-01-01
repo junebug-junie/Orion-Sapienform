@@ -428,6 +428,7 @@ reaches Juniper, as one brief. Design: `docs/superpowers/specs/2026-11-11-consul
   (`belief_finding_id`, `belief_prior_ids`). Not recorded when the run ends: offered to a later run,
   3 times at most; a claim no run settled is taken again after 12 h. Juniper's answer counts only
   when joined with `ABOUT` and does not move confidence; it is not proof the claim is true. Hub never writes `:Prior` nodes. Hub chat shows whether each outcome was recorded.
+- **With-you pin.** One red card between the chat thread and the composer (`#withYouPin`, `static/js/with-you.js`). Hub writes `orion_with_you` and `orion_with_you_event`. Reply is not Yes. Consults stay amber. Switch: `ORION_WITH_YOU_ENABLED` (on).
 - **Storage.** `orion_consult`, `orion_consult_turn` (`services/orion-sql-db/manual_migration_orion_consult_v1.sql`,
   belief columns in `manual_migration_orion_consult_belief_v1.sql`, ticket columns in
   `manual_migration_orion_consult_ticket_v1.sql`).

@@ -199,6 +199,7 @@
     chores: '#887034', exploration: '#28f440', feeling: '#a05864', field_goals: '#889410',
     physical_body: '#f41010', projects: '#1088a0', rhythm: '#407c40', understanding: '#7c64a0',
     wants: '#e8e810',
+    with_you: '#a01028',
     unregistered: '#888888',
   };
 

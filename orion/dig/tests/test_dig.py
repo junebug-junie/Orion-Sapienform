@@ -172,7 +172,8 @@ def dig_help_cap() -> int:
     # 9600 -> 9650 (2026-12-30): `self-test` (PR #6082) lands beside them, one short line.
     # 9650 -> 9750 (2026-12-31): `someone` added one line (the people Orion opened; help is at 9721 with it).
     # 9750 -> 9850 (2026-12-31): `feelings` and `take-back` share one line.
-    return 9850
+    # 9850 -> 10000 (2026-12-31): `with-you` added one line (the red Hub pin).
+    return 10000
 
 
 def test_help_fits_and_teaches_the_source_labels(capsys):

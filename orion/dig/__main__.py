@@ -125,6 +125,7 @@ path of a file with the full result; read only what you need from that file.
   want hold|rest|try|met|wait <id>  carry a want (at most 5), and what comes of it; want refs <words>; wants held.
                          `want help` has the forms; wants --for <need>: those for one need of yours.
   someone [<who>|exchanges]  others you met, and what is between you. `someone help`: forms.
+  with-you list|<id>|open|reply|withdraw   a red pin: something you want to do with Juniper. Reply is not Yes.
   pursue "<what>" --about thing|question|make --because "<why>"   take something up over later
                          turns, with a trail. Then pursue note|next|pick-up|show; pursue: your open ones. `pursue help`: forms.
   felt "<words>"         your words for the change in you this turn was shown. Optional
@@ -3368,6 +3369,18 @@ def cmd_body_answers(run_id: str | None, out: Out, runner=None, home: Path | Non
     return capped(body_answers.render_one(one), tail=f"full: {path}")
 
 
+def cmd_with_you(args: list[str], out: Out, runner=None) -> str:
+    """`with-you`: Hub pins a red card for something Orion wants to do with Juniper (orion/dig/with_you.py)."""
+    from orion.dig import with_you
+
+    try:
+        lines, full = with_you.run_with_you(args, runner or _project_psql())
+    except with_you.WithYouError as exc:
+        raise DigError(f"with-you: {exc}") from exc
+    path = out.write("with-you", full)
+    return capped(lines, tail=f"full: {path}")
+
+
 def cmd_someone(args: list[str], out: Out, runner=None, **kwargs) -> str:
     """`someone`: who Orion opened, what Orion said about them, and what is between them (orion/dig/someone.py)."""
     from orion.dig import someone
@@ -3712,6 +3725,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_wants(a, out)
         elif ns.command == "someone":
             text = cmd_someone(a, out)
+        elif ns.command == "with-you":
+            text = cmd_with_you(a, out)
         elif ns.command == "wonder":
             text = cmd_wonder(a, out)
         elif ns.command == "body-answers" and len(a) <= 1:

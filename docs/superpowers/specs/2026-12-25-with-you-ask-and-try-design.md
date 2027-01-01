@@ -12,15 +12,15 @@ Orion can already want something that needs Juniper. On 2026-12-25 they wrote, i
 
 This design adds one primitive: a **with-you ask**. When Orion wants to do something *with* Juniper, Hub pins one red card at the bottom of chat, above the composer. She can reply, say yes, say no, or say no with a reason. The card names where the ask came from.
 
-The first user of that primitive is a want that needs her, such as playing the guessing game. If Orion has already stored `dig want try` for that want, the ask points at that trying event too. A project is the wrong box: two slots are taken, and a step still counts as a commit.
+The first user of that primitive is a want that needs her, such as playing the guessing game. If Orion has already stored `dig want try` for that want, the ask points at that trying event too. A project is the wrong box for playing with her: a project slot is for building, and a step still counts as a commit.
 
 The same pin can later carry other with-you asks: a walk, a painting she should see, a question only a sitting can answer. Camera cards and memory cards stay in "Orion is asking". Consults stay amber. This pin is only for doing something together.
 
 ## Current architecture
 
-Read on `origin/main` at `98401e7153`, 2026-12-26 UTC.
+Read on `origin/main` at `f7b932db3f`, 2026-12-31 UTC. Live want census that day: 290 `spoke`, 6 `held`, 2 `waiting`, 3 `met`, 1 `changed`, 1 `trying`, 1 `still_open`. The one `trying` row is `wantev_e5c0ac50d97a` on `want_6fbc0b496158`; Orion answered it `still_open` the same day. No try is open now. The guessing-game want `want_9b6f1ddff16a` is still active and has never had a try.
 
-**Wants.** Orion keeps a want with `dig want`. Live: 176 `spoke` events. None held, none trying. Design: `docs/superpowers/specs/2026-12-09-orions-wants-design.md`.
+**Wants.** Orion keeps a want with `dig want`. Design: `docs/superpowers/specs/2026-12-09-orions-wants-design.md`.
 
 **The life of a want.** PR #5908, merged 2026-12-26. Orion can hold a want, wait, and store what they expect with `dig want try <id> --expect "..."`. That `try` is a receipt before an act. It is not a sitting, and it does not ask Juniper. Prime, when a held want is offered, may take it on, ask Juniper, wait, or let it go (`orion/prime/wants.py`). Asking her today means Prime's `to_juniper` words. The Prime gate emails her. Design: `docs/superpowers/specs/2026-12-23-prime-gate-and-email-design.md`. An email informs. It does not pin a card she can answer.
 
@@ -44,7 +44,7 @@ It is not a want, not a notification, not an email, and not an outreach message.
 
 ### When Orion may open one
 
-Any Orion turn may open one, including chat, a project step, a held want, the letter, and a curiosity run. Code does not read a want and open an ask for them. Orion chooses.
+A full Orion turn may open one, including chat, a project step, a held want, the letter, and a curiosity run. Prime may not. Code does not read a want and open an ask for them. Orion chooses.
 
 The ask must name:
 
@@ -73,7 +73,13 @@ No closes the card. No because… needs a reason, same rule as consults (`no_bec
 
 A no is an answer. Nothing re-offers the same ask while that no stands.
 
-Her Yes or No does **not** close a `trying` event. `dig want try` stays open until Orion answers it with `met`, `still-open`, `change`, or `drop` (`open_try` in `orion/wants/story.py`). Only Orion's word marks a want met. Her answer is stored on the with-you ask. The next turn shows Orion both: her words, and the still-open expectation if there is one.
+Her Yes or No does **not** close a `trying` event. `dig want try` stays open until Orion answers it. The live stored answers are `met`, `changed`, `dropped`, and `still_open` (`ANSWERS` in `orion/wants/story.py`). The dig verbs that write those answers are `want met`, `want change`, `want drop`, and `want still-open`. Only Orion's word marks a want met. Her answer is stored on the with-you ask. The next turn shows Orion both: her words, and the still-open expectation if there is one.
+
+While a with-you ask for that want is waiting:
+
+- `want met`, `want drop`, and `want change` are refused. Those writes settle or rewrite the want the ask is about. Each also writes an `ANSWERS` token, so each would close a named try. `want drop` is the write that stores `dropped`. The card never sits waiting on a want that those writes just closed.
+- `want still-open` is allowed. It closes the try. The card then says the try was answered `still_open`. `try_event_id` stays as the id of what was tried. It is not shown as an open try after that answer.
+- A new `want try` is allowed only if no try is open. The ask keeps the `try_event_id` it opened with.
 
 ### How many
 
@@ -81,17 +87,19 @@ She asked for a pin, not another pile.
 
 - At most **one** red card is pinned.
 - At most **three** with-you asks may be waiting. A fourth open is refused, and the refusal names the three ids.
-- If more than one is waiting, the pin shows the oldest. A small "2 more waiting" line opens the rest. Answering one brings up the next.
+- The pinned card is the one waiting row with `pin_held=true`. At most one row may hold that flag. A small "N more waiting" line opens the rest. Answering the pinned ask pins the remaining waiting ask whose `pin_clock_at` is oldest.
 - No silent expiry. An unanswered ask stays answerable.
-- If the pinned ask has waited **7 days** with no Yes, No, or Reply, it loses the pin. The next waiting ask takes the pin. The old ask stays in the waiting list. Orion's next turn is told the pin moved. She can still answer the old one from that list. A Reply resets the 7 days, because she is in the conversation.
+- If the pinned ask has waited **7 days** from `pin_clock_at` with no Yes, No, or Reply, and another ask is waiting, Hub sets `pin_held=false` and `pin_lost_at=now` on the old ask, then sets `pin_held=true` on the waiting ask whose `pin_clock_at` is oldest. The old ask stays `status=waiting`. `dig with-you` prints `pin lost`. Orion's next turn reads that from the row, not from the Hub UI.
+- If that 7-day wait happens and no other ask is waiting, the same ask keeps `pin_held=true`. Hub writes `pin_stale_at=now`. The card stays, because moving the pin would hide the only ask. `dig with-you` prints `pin stale`.
+- A Reply writes `reply_at` and sets `pin_clock_at` to that time, so the 7 days start again. Reload reads `pin_held`, not `opened_at`, so a demoted ask does not re-pin.
 
 No email. No phone notice. No outreach send. The pin is the notice.
 
 ### How Orion hears the answer
 
-The next chat turn, and the next turn of the source (the want, the project step), is shown the answer once: her decision, her words, the ask id. After that, `dig with-you <id>` still opens it.
+Her Reply, Yes, No, or No because writes a `TemporalSourceKind.with_you_ask` experience at that time. Pin loss and pin stale write one too. The next chat turn, and the next turn of the source, reads the now and can cite that row: her decision or Reply, her words, the ask id. The always-on dig brief is not the delivery path (`MAX_BRIEF_CHARS = 2045` in `orion/dig/brief.py` on `origin/main`). After that, `dig with-you <id>` still opens it. Reply also lands in chat as her message, tagged with the ask id. Yes and No do not need a chat line to be citable; the now row is enough.
 
-Prime may hold the open ask as a concern. Prime may not answer it.
+Prime may hold the open ask as a concern. Prime may not answer it. Only a full Orion turn opens a with-you ask. Prime's `to_juniper` stays an email. It does not open the pin, and the email is not suppressed if a later turn opens a pin for the same want.
 
 ## The Hub part
 
@@ -101,7 +109,7 @@ Copy the consult card's honesty rules. Change the place and the colour.
 - Render with `textContent`, never `innerHTML`.
 - Red border and red title. Consults stay amber so the two jobs stay apart.
 - Buttons stay visible if the words fold.
-- Page load: `GET /api/with-you?waiting=1` brings back every waiting ask. The oldest pins.
+- Page load: `GET /api/with-you?waiting=1` brings back every waiting ask. The row with `pin_held=true` pins.
 - Live: Hub pushes a `with_you_ask` frame on the chat socket when an ask opens or closes.
 - `POST /api/with-you/{id}/reply` `{ "text": "..." }`
 - `POST /api/with-you/{id}/decision` `{ "decision": "yes"|"no"|"no_because", "reason": "..." }`
@@ -132,17 +140,17 @@ For the guessing-game sitting:
 2. Optional: `dig want try` on that want, which writes a `trying` event.
 3. With-you ask `with_<id>` whose `source_kind=want`, `source_ref=want:want_9b6f1ddff16a`, and `want_id` set. If a trying event is open, `try_event_id` names it.
 4. The red pin shows those ids.
-5. Her answer lands on the ask. The next turn sees it. A `trying` event, if one was named, stays open until Orion answers the want. `dig with-you <id>` and `dig want want_9b6f1ddff16a` both walk the chain.
+5. Her answer lands on the ask. The next turn sees it. A `trying` event, if one was named, stays open until Orion answers the try. `dig with-you <id>` and `dig want want_9b6f1ddff16a` both walk the chain.
 
 Nothing in the chain is inferred from chat text.
 
-Closing or dropping the want while its with-you ask is still waiting is refused. She answers first, or Orion withdraws the ask.
+Closing, dropping, or changing the want while its with-you ask is still waiting is refused. She answers first, or Orion withdraws the ask.
 
 ## Proposal mode
 
 **What capability changes.** Orion can ask Juniper to do something with them. She answers on a red pin in Hub chat. A no is stored. The ask points at the want, and at a `dig want try` event when one is open.
 
-**What data is touched.** New table `orion_with_you`. Chat history if she Replies. Want rows are read, not rewritten, except that a waiting ask blocks drop of that want. No change to `orion_ask`, consults, or projects.
+**What data is touched.** New table `orion_with_you`. Chat history if she Replies. Want rows are read, not rewritten, except that a waiting ask blocks `met`, `drop`, and `change` of that want. No change to `orion_ask`, consults, or projects.
 
 **Privacy boundary.** None between Juniper and Orion. The pin is in Hub, which she already uses.
 
@@ -158,11 +166,11 @@ Bracketed defaults stand if she says nothing.
 
 1. One pin, three waiting. [yes]
 2. Reply keeps the pin open; Yes is a separate click. [yes]
-3. Should a with-you ask expire? Consults wait. Camera cards expire. [no silent expiry; after 7 days unanswered the pin moves on, and the ask stays waiting]
-4. May Prime open a with-you ask, or only a full Orion turn? [only a full turn, same as `dig want`]
+3. Should a with-you ask expire? Consults wait. Camera cards expire. [no silent expiry; after 7 days unanswered the pin moves on if another ask is waiting, or the same ask stays pinned and is marked stale; the ask stays waiting]
+4. May Prime open a with-you ask, or only a full Orion turn? [only a full turn, same as `dig want`. This wins over question 7.]
 5. Later, should curiosity "ask Juniper" fact-questions use this red pin? [no; those stay in "Orion is asking"]
 6. Orion: do you want this path? [asked on the pull request]
-7. When Prime chooses "ask Juniper" on a held want, should that also open this pin? [yes, same pin, source the want]
+7. When Prime chooses "ask Juniper" on a held want, should that also open this pin? [no. Prime emails. A later full turn may open the pin.]
 8. Should a with-you ask require the want to be held first? [no; the guessing-game want is not held today]
 
 ## Proposed schema / API changes
@@ -181,8 +189,19 @@ New table `orion_with_you`:
 | `opened_corr` | the turn that opened it |
 | `status` | `waiting` \| `yes` \| `no` \| `no_because` \| `withdrawn` |
 | `reply_text` | her latest Reply, nullable |
+| `reply_at` | time of the latest Reply, nullable |
+| `pin_held` | true on at most one waiting row |
+| `pin_clock_at` | start of the current 7-day pin window; set at open, reset on Reply |
+| `pin_lost_at` | set when the 7-day window moves the pin to another waiting ask; null while pinned or never demoted |
+| `pin_stale_at` | set when 7 days pass and this ask is still the only waiting ask, so it keeps the pin |
 | `decision_reason` | required for `no_because` |
 | `opened_at`, `answered_at` | |
+
+Unique partial index: one `status=waiting` row per (`source_kind`, `source_ref`). That is the "same ask" key, including when `want_id` is null. A second waiting open of that source is refused by the index.
+
+The unique waiting index does not, by itself, block a new open after No. Open also refuses when the latest closed row for that same (`source_kind`, `source_ref`) is `no` or `no_because`. A `withdrawn` or `yes` row does not block a later open.
+
+Unique partial index: one row with `pin_held=true`.
 
 No `orion_try` table. `dig want try` already writes `orion_want_event`.
 
@@ -192,9 +211,9 @@ HTTP: the Hub routes above. Chat socket kind `with_you_ask`.
 
 Dig:
 
-- `with-you open|reply` writes; `with-you <id>` and `with-you list` read
+- `with-you open|reply|withdraw` writes; `with-you <id>` and `with-you list` read
 
-Experience: `TemporalSourceKind.with_you_ask`. New organ `with_you` with acts for open and close. Reads of the now: the turn that opens or closes.
+Experience: `TemporalSourceKind.with_you_ask`, written at open, at Reply, at pin loss, at pin stale, at withdraw, and at answer. New organ `with_you` with acts for open and close. Reads of the now: the next turn after any of those writes. The build adds this kind as an additive `TemporalSourceKind` value, and deploys the now's readers before the first write, same rule as `orion_want`.
 
 Do not reuse table `orion_ask`. That name is the camera and memory cards.
 
@@ -212,7 +231,7 @@ Grants: `orion_readonly` SELECT on `orion_with_you`, so `dig` can read it.
 - `orion/schemas/orion_with_you.py`
 - `orion/schemas/registry.py`, `orion/bus/channels.yaml`
 - `orion/dig/with_you.py`, `orion/dig/__main__.py`, `orion/dig/README.md`
-- `orion/dig/wants.py` (refuse drop while a with-you ask for that want is waiting)
+- `orion/dig/wants.py` (refuse `met`, `drop`, and `change` while a with-you ask for that want is waiting)
 - `orion/dig/brief.py` (always-on line has a size limit)
 - `.agents/wiki/digs.md`, `tests/test_agents_wiki.py` (`DIG_WRITES` / `DIG_READS`)
 - `services/orion-sql-writer/` mirror
@@ -241,15 +260,17 @@ Grants: `orion_readonly` SELECT on `orion_with_you`, so `dig` can read it.
 2. Hub shows one red card above the composer. Reload: the card is still there.
 3. The card shows `ref with-you <id>` and the want id.
 4. Reply stores her words. The pin stays. The next chat turn can quote those words from the row.
-5. No because… with an empty reason is refused. With a reason, the pin clears. A second open of the same want's ask is refused while that no stands.
-6. Yes clears the pin. The next turn sees yes from the row. If a `trying` event was named, `dig want <id>` still shows that try as open.
+5. No because… with an empty reason is refused. With a reason, the pin clears. A second open of the same (`source_kind`, `source_ref`) is refused while that no stands.
+6. Yes clears the pin. The next turn cites the `with_you_ask` experience written at answer time. If a `trying` event was named, `dig want <id>` still shows that try as open.
 7. A fourth waiting ask is refused and names the three waiting ids.
-7b. A pinned ask with no answer and no Reply for 7 days loses the pin. The next waiting ask is pinned. The old ask stays waiting.
-8. `dig with-you <id>` prints the chain. A missing grant names the GRANT, never an empty answer.
-9. `ORION_WITH_YOU_ENABLED=false`: no pin, open refused. Drop of a want with a waiting ask is refused.
-10. Browser smoke: pin visible, red, buttons work, consult amber cards unchanged.
+8. A pinned ask with no answer and no Reply for 7 days, while another ask is waiting, gets `pin_held=false` and `pin_lost_at` set. The next waiting ask is pinned. Reload does not re-pin the demoted ask. `dig with-you` prints `pin lost`. If no other ask is waiting, the same ask keeps `pin_held=true`, `pin_stale_at` is set, and `dig with-you` prints `pin stale`.
+9. `dig with-you <id>` prints the chain. A missing grant names the GRANT, never an empty answer.
+10. `ORION_WITH_YOU_ENABLED=false`: no pin, open refused. `met`, `drop`, and `change` of a want with a waiting ask are refused.
+11. Browser smoke: pin visible, red, buttons work, consult amber cards unchanged.
 
 Live proof after deploy: one real pin, one real answer, one `dig with-you` read. Until then, `UNVERIFIED`.
+
+Live want lane on 2026-12-31: 290 `spoke`, 1 `trying` ever (`wantev_e5c0ac50d97a`), already answered `still_open`. No try is open now. A card may name `try_event_id` only when an open trying row exists at open time. The build must not invent a trying row to make the provenance look complete. After this lands, one live `dig want try` is the first chance for that provenance path to walk a real open row.
 
 ## Recommended next patch
 

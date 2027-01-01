@@ -95,11 +95,14 @@ None. Design only.
   - Fix: the design now sources the pin from the want, and from the trying event when one is open.
   - Evidence: `orion/dig/wants.py` and `orion/dig/README.md` on origin/main after the fast-forward.
 - Finding: Orion asked what happens to an open `trying` event when she answers the pin.
-  - Fix: her Yes or No does not close the try. Only Orion's `met` / `still-open` / `change` / `drop` does.
+  - Fix: her Yes or No does not close the try. Only Orion's stored answers `met` / `still_open` / `changed` / `dropped` do.
   - Evidence: `open_try` in `orion/wants/story.py`; life-of-a-want rule that only Orion marks a want met.
 - Finding: Orion asked whether an unanswered ask holds the pin forever.
   - Fix: no silent expiry. After 7 days with no Yes, No, or Reply, the pin moves to the next waiting ask. The old ask stays waiting.
   - Evidence: design section "How many".
+- Finding: Orion's round 2 named schema holes: pin clock, demotion fact, Prime vs turn, live try tokens, answer delivery, same-ask key, empty trying census.
+  - Fix: design now has `pin_held`, `pin_clock_at`, `pin_lost_at`, `pin_stale_at`, `reply_at`; only a full turn opens a pin; live tokens `met`/`changed`/`dropped`/`still_open`; Reply and answer write a now event; unique waiting (`source_kind`, `source_ref`) plus refuse re-open after No; try provenance only when an open trying row exists.
+  - Evidence: `orion/wants/story.py` `ANSWERS`; `orion/prime/wants.py`; live `orion_want_event` on 2026-12-31: 290 spoke, 1 trying ever, already answered `still_open`.
 
 ## Restart required
 

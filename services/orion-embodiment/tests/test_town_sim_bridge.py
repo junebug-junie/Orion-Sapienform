@@ -409,19 +409,21 @@ def _accept_mutation():
 
 
 @pytest.mark.asyncio
-async def test_orion_quest_refused_at_open_quest_cap(monkeypatch):
+async def test_orion_quest_refused_at_open_quest_cap(monkeypatch, caplog):
     from orion.embodiment import aitown_client
 
     calls, mutation = _accept_mutation()
     monkeypatch.setattr(aitown_client, "convex_mutation", mutation)
     monkeypatch.setattr(aitown_client, "convex_query",
                         _snapshot_with(q1="open", q2="open", q3="succeeded"))
-    with pytest.raises(ValueError, match="orion open quest limit"):
-        await _bridge().inject(
-            _request(source="orion", kind="quest", title="Parts run", quest=_quest_spec()),
-            "orion-cortex-exec",
-        )
+    with caplog.at_level("WARNING", logger="orion.embodiment.town_sim_bridge"):
+        with pytest.raises(ValueError, match="orion open quest limit"):
+            await _bridge().inject(
+                _request(source="orion", kind="quest", title="Parts run", quest=_quest_spec()),
+                "orion-cortex-exec",
+            )
     assert calls == []  # refused before any write
+    assert "orion quest refused at open-quest cap" in caplog.text
 
 
 @pytest.mark.asyncio

@@ -115,11 +115,13 @@ class TownSimBridge:
         bucket[source] = bucket.get(source, 0) + 1
 
     async def _open_quest_count(self) -> int:
-        # Town truth, not a local tally: quests whose status is 'open' in the
-        # newest state, the same filter core.ts uses for MAX_OPEN_QUESTS.
-        # Resolved quests (succeeded/failed/abandoned) stay in the state and
-        # must not count. A failed read raises and the quest is refused
-        # (fail closed) -- refusing without proof is safe, posting without it is not.
+        # Town truth, not a local tally: every open quest on the board, not just
+        # Orion's. A Quest record (core.ts) carries no source, so the snapshot
+        # cannot say who opened a quest; the town's own MAX_OPEN_QUESTS check
+        # counts this same set, so this gate stays consistent with it. Resolved
+        # quests (succeeded/failed/abandoned) stay in the state and must not
+        # count. A failed read raises and the quest is refused (fail closed) --
+        # refusing without proof is safe, posting without it is not.
         snap = await asyncio.to_thread(
             aitown_client.convex_query, "sim/state:snapshot", {"events": 0},
         ) or {}
@@ -143,12 +145,21 @@ class TownSimBridge:
             if request.quest is not None:
                 # EMBODIMENT_TOWN_ORION_OPEN_QUESTS_MAX, read here at last. Checked
                 # before any write, so a refused quest spends no daily event slot.
-                # Counts all open quests on the board: the limit is a gate on what
-                # Orion may post into a board that is already full, and the town's
-                # own MAX_OPEN_QUESTS (core.ts) still bounds everyone at 10.
+                # Counts every open quest on the board, not just Orion's: the quest
+                # record has no source, so the board is the unit of the limit, and a
+                # full board closes Orion's quest lane until one resolves. The town's
+                # own MAX_OPEN_QUESTS (core.ts) still bounds everyone at 10; this
+                # check-then-write can only be pushed past up to that town cap.
                 max_open = int(getattr(self.settings, "town_orion_open_quests_max", 2))
                 open_now = await self._open_quest_count()
                 if open_now >= max_open:
+                    # The snapshot read above succeeded, so this is a full board, not
+                    # a missing AITOWN_CONVEX_URL: name it so the two are not
+                    # confused in the logs, and so the cost is countable.
+                    log.warning(
+                        "orion quest refused at open-quest cap: %d open on the board, limit %d",
+                        open_now, max_open,
+                    )
                     raise ValueError(
                         f"orion open quest limit ({max_open}): {open_now} already open"
                     )

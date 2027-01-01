@@ -10,7 +10,7 @@ import json
 import pytest
 
 from orion.memory.pages.evals.juniper_facts import (
-    BANK_SIZE, FactQuestion, load_bank, run_eval, score_answer, self_blocks, summarize,
+    BANK_SIZE, FactQuestion, _gateway_ask, load_bank, run_eval, score_answer, self_blocks, summarize,
 )
 
 HOME = FactQuestion("home", "Where does Juniper live?", r"\bmillbrook\b", ("episode_memory:m-home",))
@@ -67,3 +67,20 @@ def test_run_eval_scores_both_arms_from_the_real_renderer():
     result = run_eval(blocks, ask, (HOME,))
     assert result["before"]["summary"] == summarize([score_answer(HOME, "I don't know.")])
     assert result["after"]["summary"]["correct"] == 1
+
+
+def test_gateway_ask_names_the_juniper_facts_eval(monkeypatch):
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "scripts"))
+    seen = {}
+
+    def fake_call(url, route, prompt, **kwargs):
+        seen.update(kwargs)
+        return {"text": "ok"}
+
+    monkeypatch.setattr("core_page_dry_run.call_gateway", fake_call)
+    ask = _gateway_ask("http://gw", "memory_distill")
+    assert ask("q") == "ok"
+    assert seen["headers"]["X-Orion-Caller"] == "juniper-facts-eval"

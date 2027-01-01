@@ -91,6 +91,10 @@ def _sync(gw: Gateway, **kw):
 def test_caller_name_from_holder_strips_the_operator_prefix():
     assert leased_llm.caller_name_from_holder("operator:promise-ledger-replay") == "promise-ledger-replay"
     assert leased_llm.caller_name_from_holder("operator:weird name!") == "weird-name"
+    # Current holders survive the cleaner. A colliding name is still produced here;
+    # on an operator route the gateway keeps the operator holder and never reads it.
+    assert leased_llm.caller_name_from_holder("operator:expeditions-paper-trial") == "expeditions-paper-trial"
+    assert leased_llm.caller_name_from_holder("operator:orion-hub") == "orion-hub"
 
 
 def test_lane_names_map_to_operator_classes():

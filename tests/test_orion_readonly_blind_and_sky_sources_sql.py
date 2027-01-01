@@ -189,6 +189,47 @@ def test_the_second_try_gets_a_longer_limit_while_it_fits_and_the_run_ends_in_ti
     assert clock[0] <= g.SWEEP_BUDGET_S <= cap - 100                   # the other reads of the check need time too
 
 
+def test_a_first_pass_that_runs_out_of_time_stops_and_keeps_what_it_found(monkeypatch):
+    """Orion's review 4: the budget stopped second tries only, so a slow first pass could still run into the cron's kill."""
+    g = _gate()
+    clock = [0.0]
+    monkeypatch.setattr(g.time, "monotonic", lambda: clock[0])
+    started: list[str] = []
+
+    def slow(sql, full=False):
+        started.append(re.search(r"FROM public\.(\w+)\b", sql)[1])
+        if started[-1] == "leak":
+            return True, ["#rows|1", "arm|1"]
+        clock[0] += g.SECTION_TIMEOUT_S - 5
+        return False, []
+
+    cols = [("public.leak", "j", "", "table")] + [(f"public.t{i}", "j", "", "table") for i in range(60)]
+    found, unswept, _rows, retried = g.sweep(cols, slow, workers=1)
+    assert found == ["public.leak.j key arm (1 matches)"] and len(unswept) == 60
+    assert clock[0] <= g.SWEEP_BUDGET_S and "public.t59" not in {f"public.{s}" for s in started}
+    assert "public.t59.j (no time left to read it)" in unswept and "public.t0.j (no time left for a second try)" in unswept
+    assert retried == len(started) - 1                                 # only what was read once can be read again
+    started.clear()
+    g.sweep(cols, slow, full=True, workers=1)
+    assert len(started) == 61                                          # --full has no budget
+
+
+def test_the_column_detail_names_the_time_column_or_says_there_is_none():
+    g = _gate()
+    detail: list[str] = []
+    g.sweep([("public.a", "j", "expires_at", "table", "", ""), ("public.b", "j", "", "table", "heavy", "1262")],
+            lambda sql, full=False: (True, ["#rows|3"]), detail=detail)
+    assert detail[0].endswith(" newest_by=expires_at")
+    assert detail[1].endswith(" newest_by=none (no usable time column: sampled rows only)")
+
+
+def test_the_wiki_names_every_kind_that_stops_new_grants():
+    text = (ROOT / ".agents/wiki/access.md").read_text()
+    [line] = [ln for ln in text.splitlines() if ln.startswith("`failed` stops the standing yes")]
+    stops = line.split("These kinds stop it", 1)[1].split(". ", 1)[0]
+    assert set(re.findall(r"`([a-z_]+)`", stops)) == set(_gate().LABEL_KINDS)
+
+
 def test_the_number_of_newest_rows_reaches_the_read_of_a_large_table():
     """The column query works it out, the sweep has to use it: a row cut to five fields falls back to 300 without a word."""
     g = _gate()

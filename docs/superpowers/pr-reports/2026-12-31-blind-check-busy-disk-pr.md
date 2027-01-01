@@ -61,6 +61,7 @@ The check script, and one copied log line in the deploy script. No service, cont
 - `docs/superpowers/specs/2026-11-13-core-memory-pages-and-concept-growth-design.md`: private names taken out. Not part of this work: main's static gate is red on them. The same file version is in PR #6105 and others
 - `scripts/rebuild_services_from_git_diff.sh`: the check's line from a deploy is copied to `logs/orion-readonly-blind-gate.log`
 - `tests/scripts/test_rebuild_services_from_git_diff.py`: that copy
+- `scripts/check_rebuild_log.py` and its test: `row_mark` is reported after one line
 
 ## Schema / bus / API changes
 
@@ -82,6 +83,7 @@ pytest: the eight test files of this check, its grant script, its cron runner an
 After merging main, with the deploy script's tests (2026-12-31): 201 passed, 3 skipped.
 After the row-weight change (2026-12-31 12:41 UTC): 506 passed, 21 skipped, all test files of this check, its grants and the deploy script.
 One test added and one changed after the second code review: each fails when the line it guards is broken again.
+After review 4 and a merge of main (2027-01-01 00:01 UTC), the same files: 535 passed, 21 skipped.
 The new tests of the check fail on main's version of the script. The Postgres test also fails when the newest-first order is taken out.
 ```
 
@@ -120,6 +122,18 @@ None needed: no image holds this script.
 - Finding (Orion, review 2): `orion_turn_step` passes 1 GB in about a week, and then 300 of about 2,000 new rows would be read per run.
   - Fix: the number of newest rows goes by row weight, so this table keeps its 5,000.
   - Evidence: the Postgres test, and the timing above.
+- Finding (Orion, review 4): the time budget stopped second tries only, so a slow first pass could still reach the 600 s kill and lose everything.
+  - Fix: no read starts unless it fits. What was never read is named as such.
+  - Evidence: a test with 60 slow columns.
+- Finding (Orion, review 4): nothing showed which time column "newest" went by, or that a table has none.
+  - Fix: `--columns` prints `newest_by`.
+  - Evidence: a test.
+- Finding (Orion, review 4): the deploy's copy of the line was read back from a shared log, and the wiki's list of kinds that stop new grants was not the one in the code.
+  - Fix: the copy is written directly; the wiki lists the real set.
+  - Evidence: one test each. The wiki test fails when the two differ.
+- Finding (third code review): a `row_mark` line was reported only after two runs, against the wiki's promise. Three wiki sentences said too much.
+  - Fix: reported after one; the sentences are narrower.
+  - Evidence: a test.
 - Finding (second code review): no test noticed when the new row number was dropped on its way to the read, or when a large table got a second try that no longer fits.
   - Fix: one new test, and one changed.
   - Evidence: both breaks were put in on purpose, and each test failed.
@@ -140,7 +154,19 @@ No restart required.
 - Mitigation: none needed today. Tables over 1 GB with heavy rows, such as the turn records (46 KB a row), still get 300. `access.md` says so.
 - Severity: low
 - Concern: `cognition_traces` and `orion_biometrics_summary` are over 1 GB and have no time column the check can use, so only 300 sampled rows of each are read. Not new.
-- Mitigation: none here.
+- Mitigation: none here. `--columns` and `access.md` now say so.
+- Severity: low
+- Concern: without a known time name, the time column is picked by its index. Of the 16 tables, one goes by `expires_at` (future dates, 239 rows) and one by `origin` (the hour a forecast is for). On a table that grows past 5,000 rows a day, such a pick could miss the last rows written.
+- Mitigation: both are small, so the last-day read takes what it finds and the picks are printed.
+- Severity: low
+- Concern: four kinds about views (`choice_view`, `naming_view`, `reading_view`, `reading_values`) do not stop new grants, even when the view could not be checked. Not new.
+- Mitigation: `access.md` says so. Whether they should stop grants is open.
+- Severity: low
+- Concern: the 480 s covers the sweep, not the few reads after it. One of those at its own 120 s limit could still meet the 600 s kill.
+- Mitigation: not seen so far.
+- Severity: low
+- Concern: the changes after review 4 were not run whole on the live database: that run needs the superuser login.
+- Mitigation: the run before them took 246 s, far from the 480 s budget.
 - Severity: low
 - Concern: the row weight is an average over the whole table. If the newest rows are much heavier than the rest, the read could pass 70 s and the column ends as `unswept`.
 - Mitigation: that is a false alarm, not a missed label. All 22 large columns finished today, the slowest in 46 s.

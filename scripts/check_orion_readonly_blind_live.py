@@ -760,8 +760,8 @@ SECTION_TIMEOUT_S = 25
 HEAVY_TIMEOUT_S = 75
 FULL_SECTION_TIMEOUT_S = 7200
 # A second try gets the heavy limit: on a busy disk the same reads took 13 to 30 s, against a limit of 20 (2026-12-31).
-# Counted from the start of the sweep: a second try gets that limit only while it fits, then the normal one, and what no longer
-# fits stays unswept. So the run ends, with what it found, under the 600 s cap in run_orion_readonly_blind_between_deploys.py.
+# Counted from the start of the sweep: a second try gets that limit only while it fits, then the normal one. No read, first or
+# second, starts unless its whole limit still fits; what no longer fits stays unswept. So the sweep ends, with what it found, under the 600 s cap in run_orion_readonly_blind_between_deploys.py.
 SWEEP_BUDGET_S = 480
 
 
@@ -1026,7 +1026,7 @@ def sweep(cols: list[tuple[str, ...]], run_section: Callable[..., tuple[bool, li
     found: list[str] = []
     rows_read = 0
     began = time.monotonic()
-    no_time: list[str] = []
+    no_time: dict[str, str] = {}
 
     def record(col, ok: bool, lines: list[str]) -> bool:
         nonlocal rows_read
@@ -1045,7 +1045,9 @@ def sweep(cols: list[tuple[str, ...]], run_section: Callable[..., tuple[bool, li
                 found.append(f"{name} key {key} ({n} matches)")
         rows_read += rows
         left_out = ''.join(f" open_path={'.'.join(p)}" for p in open_paths_of(col[0], col[1]))
-        detail.append(f"{name} rule={rule_for(name)[0]} rows={rows} keys={','.join(keys) or 'none'}{left_out}")
+        # Which column "newest" went by: the check picks it by name or index, so a wrong pick has to show.
+        by = "" if full else f" newest_by={col[2] or 'none (no usable time column: sampled rows only)'}"
+        detail.append(f"{name} rule={rule_for(name)[0]} rows={rows} keys={','.join(keys) or 'none'}{left_out}{by}")
         return True
 
     def run_pass(batch: list[tuple[str, ...]], pass_workers: int, again: bool = False) -> list[tuple[str, ...]]:
@@ -1056,8 +1058,8 @@ def sweep(cols: list[tuple[str, ...]], run_section: Callable[..., tuple[bool, li
         def one(col):
             left = SWEEP_BUDGET_S - (time.monotonic() - began)
             patient = again and left >= HEAVY_TIMEOUT_S
-            if again and left < (HEAVY_TIMEOUT_S if col[4:5] == ("heavy",) else SECTION_TIMEOUT_S):
-                no_time.append(f"{col[0]}.{col[1]}")
+            if not full and left < (HEAVY_TIMEOUT_S if col[4:5] == ("heavy",) else SECTION_TIMEOUT_S):
+                no_time.setdefault(f"{col[0]}.{col[1]}", "no time left for a second try" if again else "no time left to read it")
                 return col, (False, [])
             return col, run_section(section_sql(col, full=full, patient=patient), full=full)
 
@@ -1070,11 +1072,14 @@ def sweep(cols: list[tuple[str, ...]], run_section: Callable[..., tuple[bool, li
     failed = run_pass(list(cols), workers)
     retried = 0
     if failed and not full:
-        retried = len(failed)
-        failed = run_pass(failed, 1, again=True)
-    # Two different faults for whoever fixes it: too slow twice, or never tried again.
+        # A column the first pass had no time to start has nothing to retry: the time left only shrinks.
+        unread = [col for col in failed if f"{col[0]}.{col[1]}" in no_time]
+        again = [col for col in failed if col not in unread]
+        retried = len(again)
+        failed = unread + run_pass(again, 1, again=True)
+    # Different faults for whoever fixes it: too slow twice, never tried again, or never read.
     names = [f"{col[0]}.{col[1]}" for col in failed]
-    unswept = [f"{name} (no time left for a second try)" if name in no_time else name for name in names]
+    unswept = [f"{name} ({no_time[name]})" if name in no_time else name for name in names]
     for name, said in zip(names, unswept):
         detail.append(f"{name} rule={rule_for(name)[0]} rows=unknown unswept{said[len(name):]}")
     return found, sorted(unswept), rows_read, retried

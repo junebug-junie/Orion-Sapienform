@@ -767,8 +767,9 @@ check_blind_gate() {
     echo "rebuild_services_from_git_diff.sh: BLIND_GATE $line"
     rebuild_log "BLIND_GATE $line"
     # Orion can read this folder, not the log above. The cron run already copies its line here (PR #6109).
+    # Written from $line, not read back: another process may append to that log in between.
     if [ -d "$REPO_ROOT/logs" ]; then
-        tail -n 1 "$REBUILD_LOG" >> "$REPO_ROOT/logs/orion-readonly-blind-gate.log" 2>/dev/null || true
+        REBUILD_LOG="$REPO_ROOT/logs/orion-readonly-blind-gate.log" rebuild_log "BLIND_GATE $line"
     fi
 }
 

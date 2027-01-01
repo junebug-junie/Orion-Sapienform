@@ -336,3 +336,163 @@ async def revoke_veto(slug: str, veto_id: str, request: Request) -> dict[str, An
         raise HTTPException(status_code=404, detail="unknown_veto")
     logger.info("memory_page_veto_revoked page=%s veto_id=%s", cid, veto_id)
     return {"ok": True, "veto_id": str(veto_id)}
+
+
+# --- Phase 2 (Swing 5): dig page / dig pages read ledger & archive restore ----------------------
+
+_DIG_LATEST_PAGE_SQL = """
+SELECT concept_id, version, content, created_at, produced_by
+FROM self_concept_history
+WHERE concept_id = $1
+ORDER BY version DESC
+LIMIT 1
+"""
+_DIG_LIST_PAGES_SQL = """
+SELECT DISTINCT ON (h.concept_id)
+    h.concept_id, h.version, h.created_at,
+    coalesce(st.status, 'active') AS status
+FROM self_concept_history h
+LEFT JOIN memory_page_status st ON st.concept_id = h.concept_id
+WHERE h.concept_id = ANY($1::text[]) OR h.concept_id LIKE 'page:concept:%'
+ORDER BY h.concept_id, h.version DESC
+"""
+_DIG_LIST_PAGES_NO_STATUS_SQL = """
+SELECT DISTINCT ON (h.concept_id)
+    h.concept_id, h.version, h.created_at,
+    'active'::text AS status
+FROM self_concept_history h
+WHERE h.concept_id = ANY($1::text[]) OR h.concept_id LIKE 'page:concept:%'
+ORDER BY h.concept_id, h.version DESC
+"""
+_DIG_PAGE_STATUS_SQL = "SELECT status FROM memory_page_status WHERE concept_id = $1"
+_DIG_SIGHTING_SQL = (
+    "SELECT 1 AS ok FROM cockpit_turn_sighting WHERE correlation_id::text = $1 LIMIT 1"
+)
+_DIG_READ_INSERT_SQL = """
+INSERT INTO memory_page_read (read_id, concept_id, version, turn_id, read_at, source_kind, ref_id)
+VALUES ($1, $2, $3, $4, now(), $5, $6)
+"""
+_DIG_RESTORE_SQL = """
+INSERT INTO memory_page_status (concept_id, status, archived_at, restored_at, status_reason)
+VALUES ($1, 'active', NULL, now(), 'opened')
+ON CONFLICT (concept_id) DO UPDATE SET
+    status = 'active',
+    restored_at = now(),
+    status_reason = 'opened'
+"""
+
+
+class DigPageOpenRequest(BaseModel):
+    slug: str = Field(..., min_length=1, max_length=120)
+    turn_id: Optional[str] = Field(default=None, max_length=120)
+
+
+class DigPageListRequest(BaseModel):
+    include_archived: bool = False
+    turn_id: Optional[str] = Field(default=None, max_length=120)
+
+
+def _resolve_dig_concept_id(slug: str) -> str:
+    clean = str(slug or "").strip().lower()
+    if clean in PAGE_SLUGS:
+        return PAGE_SLUGS[clean]
+    if clean.startswith("page:concept:") and len(clean) > len("page:concept:"):
+        return clean
+    if clean.startswith("page:") and clean in PAGE_SLUGS.values():
+        return clean
+    return f"page:concept:{clean}"
+
+
+@router.post("/dig/open")
+async def dig_open_page(body: DigPageOpenRequest, request: Request) -> dict[str, Any]:
+    """Open one guarded page for ``orion.dig page <slug>``, log ``memory_page_read`` (dig.page),
+    and restore an archived concept page back to active."""
+    cid = _resolve_dig_concept_id(body.slug)
+    tid = (body.turn_id or "").strip() or None
+    pool = ask_routes._pool(request)
+    restored = False
+    status = "active"
+    read_id = str(uuid.uuid4())
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(_DIG_LATEST_PAGE_SQL, cid)
+        if row is None:
+            raise HTTPException(status_code=404, detail="unknown_page")
+        is_core = cid in PAGE_SLUGS.values()
+        if not is_core:
+            try:
+                st_row = await conn.fetchrow(_DIG_PAGE_STATUS_SQL, cid)
+                if st_row is not None and str(st_row["status"]) == "archived":
+                    sighted = False
+                    if tid:
+                        try:
+                            sighted = await conn.fetchrow(_DIG_SIGHTING_SQL, tid) is not None
+                        except _SCHEMA_ERRORS:
+                            sighted = False
+                    if sighted:
+                        await conn.execute(_DIG_RESTORE_SQL, cid)
+                        restored = True
+                        status = "active"
+                    else:
+                        status = "archived"
+                        if tid:
+                            logger.warning(
+                                "memory_page_restore_refused page=%s reason=turn_id_not_sighted",
+                                cid,
+                            )
+                elif st_row is not None:
+                    status = str(st_row["status"] or "active")
+            except _SCHEMA_ERRORS:
+                pass
+        try:
+            await conn.execute(_DIG_READ_INSERT_SQL, read_id, cid, int(row["version"]), tid, "dig.page", body.slug)
+        except _SCHEMA_ERRORS as exc:
+            logger.warning("memory_page_read_table_missing page=%s error=%s", cid, exc)
+            raise HTTPException(status_code=503, detail="memory_page_read_table_missing") from exc
+    return {
+        "ok": True,
+        "read_id": read_id,
+        "concept_id": cid,
+        "version": int(row["version"]),
+        "status": status,
+        "restored": restored,
+        "content": render_text(str(row["content"] or "")),
+        "created_at": row["created_at"].isoformat() if row["created_at"] else None,
+    }
+
+
+@router.post("/dig/list")
+async def dig_list_pages(body: DigPageListRequest, request: Request) -> dict[str, Any]:
+    """List guarded memory pages for ``orion.dig pages``. Logs one ``dig.pages`` row (concept_id NULL)
+    and never restores archived pages."""
+    tid = (body.turn_id or "").strip() or None
+    pool = ask_routes._pool(request)
+    core_ids = list(PAGE_SLUGS.values())
+    read_id = str(uuid.uuid4())
+    async with pool.acquire() as conn:
+        try:
+            rows = await conn.fetch(_DIG_LIST_PAGES_SQL, core_ids)
+        except _SCHEMA_ERRORS:
+            rows = await conn.fetch(_DIG_LIST_PAGES_NO_STATUS_SQL, core_ids)
+        try:
+            await conn.execute(_DIG_READ_INSERT_SQL, read_id, None, None, tid, "dig.pages", None)
+        except _SCHEMA_ERRORS as exc:
+            logger.warning("memory_page_read_table_missing op=list error=%s", exc)
+            raise HTTPException(status_code=503, detail="memory_page_read_table_missing") from exc
+    pages: list[dict[str, Any]] = []
+    for row in rows:
+        cid = str(row["concept_id"])
+        status = str(row["status"] or "active")
+        if status == "archived" and not body.include_archived:
+            continue
+        is_core = cid in PAGE_SLUGS.values()
+        slug = cid[len("page:"):] if is_core else cid[len("page:concept:"):]
+        pages.append({
+            "slug": slug,
+            "concept_id": cid,
+            "kind": "core" if is_core else "concept",
+            "version": int(row["version"]),
+            "status": status,
+            "created_at": row["created_at"].isoformat() if row["created_at"] else None,
+        })
+    pages.sort(key=lambda p: (0 if p["kind"] == "core" else 1, p["slug"]))
+    return {"ok": True, "read_id": read_id, "pages": pages}

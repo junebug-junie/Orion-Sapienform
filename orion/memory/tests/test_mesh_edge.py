@@ -338,3 +338,14 @@ def test_page_lately_is_guarded_and_its_chat_cites_are_stripped():
     with pytest.raises(MeshEdgeLeak) as err:
         guard.check("The first snow came while we sat by the window on Monday.", surface="github")
     assert err.value.hits[0].source == "page:lately"
+
+
+def test_concept_pages_join_the_mesh_edge_guard():
+    assert "page:concept:%" in mesh_edge.CORE_PAGES_SQL
+    page = "The night shift taught me to wait for the second reading before I speak."
+    guard = MeshEdgeGuard.from_texts(
+        guard_texts_from_rows([{"concept_id": "page:concept:night-shift", "content": page}], []),
+    )
+    with pytest.raises(MeshEdgeLeak) as err:
+        guard.check("The night shift taught me to wait for the second reading before I speak.", surface="github")
+    assert err.value.hits[0].source == "page:concept:night-shift"

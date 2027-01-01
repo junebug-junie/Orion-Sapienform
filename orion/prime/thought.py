@@ -80,6 +80,7 @@ from orion.prime.state import (
 )
 from orion.prime.someone import shows_someone, someone_prompt
 from orion.prime.wants import is_need_offer, need_of, need_prompt, want_id_of, want_prompt
+from orion.prime import worth_doing as worth
 from orion.prime.wants_menu import (HEADER as WANTS_MENU_HEADER, MOVE_KIND as TAKE_UP_WANT, PROMPT as WANTS_MENU_PROMPT, TakeUpWantMoveV1,
                                     summary as took_up_summary)
 from orion.understanding.picture import LAST_READING_HEADER, PICTURE_HEADER
@@ -502,7 +503,7 @@ def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: b
                   to_juniper: bool = False, run_now: bool = False, decide_in: Optional[str] = None,
                   work_moves: Sequence[str] = (), wants: bool = False,
                   open_need: bool = False, need_wants: bool = False, pursuits: bool = False,
-                  act_track: bool = False, wants_menu: bool = False, someone: bool = False) -> str:
+                  act_track: bool = False, wants_menu: bool = False, worth_doing: bool = False, someone: bool = False) -> str:
     """The base prompt, plus the regulate move only when regulation is on and some family receives it, plus
     the organ-replies paragraph when that section is in the frame, plus the take-on move when it is on
     (PRIME_INTENTION_TAKE_ON_ENABLED). ``events``: concerns come from funded event wants (event_id), not arcs.
@@ -522,7 +523,8 @@ def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: b
     ``work_moves``: the moves of ``WORK_MOVES`` that are switched on (needs ``processes``).
     ``pursuits``: the frame shows a pursuit, which Prime can stop (orion/prime/pursuits.py).
     ``wants_menu``: the frame shows a want Prime can take up though nothing offered it (orion/prime/wants_menu.py).
-    ``act_track``: HOW MY ACTS HAVE GONE is in the frame (ACT_CONSEQUENCE_READERS_LIVE); Prime may cite those ids."""
+    ``act_track``: HOW MY ACTS HAVE GONE is in the frame (ACT_CONSEQUENCE_READERS_LIVE); Prime may cite those ids.
+    ``worth_doing``: the frame shows one past choice, and the reply may say how Prime sees it now (orion/prime/worth_doing.py)."""
     base = SYSTEM_PROMPT
     receptors_on = bool(receptors and any(receptors.values()))
     if decide_in:
@@ -545,6 +547,8 @@ def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: b
         base = base.replace(_REPLY_MOVE, _REPLY_MOVE.replace('"move"', reply_threads + '"move"', 1), 1)
     if decide_in:
         base = base.replace(_REPLY_MOVE, decide.REPLY_TAKE_ON + _REPLY_MOVE, 1)
+    if worth_doing:
+        base = base.replace(_REPLY_MOVE, worth.REPLY + _REPLY_MOVE, 1)
     if run_now:  # after every swap that looks for the template's move line
         base = base.replace('{"kind": "curiosity_focus"', _REPLY_NOW, 1)
     move_kinds = ["curiosity_focus"]
@@ -599,6 +603,8 @@ def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: b
         base += STOP_PROMPT
     if wants_menu:
         base += WANTS_MENU_PROMPT
+    if worth_doing:
+        base += worth.PROMPT
     return base
 
 
@@ -709,6 +715,8 @@ class FrameInputs:
     pursuits: Optional[list[str]] = None
     # The lines of WANTS YOU COULD TAKE UP (orion/prime/wants_menu.py). None: PRIME_WANTS_MENU_ENABLED is off or there is none, and nothing is shown.
     wants_menu: Optional[list[str]] = None
+    # The lines of WAS IT WORTH DOING (orion/prime/worth_doing.py). None: WAY_ROUND_ANSWERS_ENABLED is off or there is none, and nothing is shown.
+    worth_doing: Optional[list[str]] = None
     # concern_id -> until when Prime decides on it, or why its clock stands still (orion/prime/decide.py ``frame_lines``), shown under the
     # concern. None: PRIME_CONCERN_DECIDE_ENABLED is off.
     decide: Optional[dict[str, str]] = None
@@ -943,6 +951,15 @@ def held_now_refs(state: PrimeStateV1) -> list[str]:
     return refs[:NOW_MAX_HELD_REFS]
 
 
+def about_now_refs(state: PrimeStateV1) -> list[str]:
+    """What Prime's concerns are about, as refs for GET /temporal-self/now?about=... (The way round, part 6b): beliefs, wants and pursuits.
+    Never a claim of the standing picture: Prime is not shown that picture on some of its thoughts, and must not learn of it here."""
+    from orion.way_round.seats import CLAIM, about_ref
+
+    refs = [about_ref(c.event_ref) for c in state.concerns]
+    return [r for r in dict.fromkeys(refs) if r and not r.startswith(CLAIM)]
+
+
 def _held_concern_ids(item: dict[str, Any], state: Optional[PrimeStateV1]) -> list[str]:
     """The held concerns an item's ``held_refs`` point at (by the same refs ``held_now_refs`` sent)."""
     refs = {str(r) for r in (item.get("held_refs") or []) if r}
@@ -966,10 +983,12 @@ def _now_lines(inputs: FrameInputs, state: Optional[PrimeStateV1] = None) -> lis
             label = without_unclean_pursuit_words(label)
         refs = [str(r) for r in (item.get("related_refs") or []) if r][:NOW_LINE_REFS]
         about = _held_concern_ids(item, state)
+        linked = [str(r) for r in (item.get("about_refs") or []) if r]
         lines.append(f"- [experience:{str(item['event_id']).strip()}] {item.get('organ') or '?'} "
                      f"{_age(inputs.now, item.get('occurred_at'))}: {label} ({'; '.join(scores)})"
                      + (f" refs {', '.join(refs)}" if refs else "")
-                     + (f" -- ABOUT YOUR CONCERN {', '.join(about)}" if about else ""))
+                     + (f" -- ABOUT YOUR CONCERN {', '.join(about)}" if about else "")
+                     + (f" -- it happened to something of yours: {', '.join(linked)}" if linked else ""))
     if not lines:
         return ["(nothing new from the other organs since your last thought)"]
     dropped_organ = int(_num((inputs.orion_now or {}).get("dropped_by_organ_cap")))
@@ -1105,6 +1124,7 @@ def frame_sections(state: PrimeStateV1, inputs: FrameInputs) -> list[str]:
           if inputs.intentions is not None else []),
         *([f"{PURSUITS_HEADER} (taken up on purpose in a turn; its turns do the work):\n" + "\n".join(inputs.pursuits)] if inputs.pursuits else []),
         *([f"{WANTS_MENU_HEADER} (said by you, still open, and offered by nothing):\n" + "\n".join(inputs.wants_menu)] if inputs.wants_menu else []),
+        *([f"{worth.HEADER} (one concern you took up before):\n" + "\n".join(inputs.worth_doing)] if inputs.worth_doing else []),
         *(["TURNS THAT HANDED BACK TO YOU (finished chat, curiosity, consult and letter turns, newest first):\n"
            + "\n".join(inputs.turns)] if inputs.turns is not None else []),
         "QUESTIONS YOU ASKED THAT ARE STILL OPEN:\n" + ("\n".join(

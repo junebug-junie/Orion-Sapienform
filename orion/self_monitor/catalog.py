@@ -20,6 +20,7 @@ NOT_GRADED_STATED_P: dict[str, str] = {
                              "prediction_turn_self_bet row of faculty curiosity.finding, which turn_self_bet adapts",
     "mind_expectation": "a guess Orion made from their standing picture, scored against the usual rate (orion/expecting). expectation_result "
                         "is its one event; a grade here would tell the same result twice",
+    "worldview_last_words": "a copy of the confidence that a belief in Orion's own graph carries, kept to see changes of words; never a bet",
     "prediction_exceedance": "flat at p = 0 since 2026-11-15 (#3987): an adapter would hand out a near-perfect "
                              "Brier for nothing (shared bet primitives spec, Primitive 1)",
     "prediction_act_chain_forecast": "categorical (a distribution over next verbs), a model-selection grade in "

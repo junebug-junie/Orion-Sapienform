@@ -125,6 +125,34 @@ def test_the_look_back_answers_are_told_only_when_a_reader_is_given(charter) -> 
     assert away[0].unreadable["looked_back"] == "RuntimeError" and "what you said when you looked back" in away[0].text
 
 
+def test_changes_of_mind_are_told_only_with_the_switch_on(charter) -> None:
+    """WAY_ROUND_IN_STORY_ENABLED off: the table is not read and the text is the same, byte for byte."""
+    row = {"change_id": "mc_1", "node_key": "prior:tea", "kind": "words", "old_words": "Tea cools fast", "new_words": "Tea cools slowly", "new_status": "open",
+           "made_by": "run", "between_from": at(3, 14), "between_to": at(3, 15), "created_at": at(3, 15), "reason": "I timed it"}
+
+    def tell(broken=frozenset(), **kw):
+        life = Life(rows={g.TOLD_CHANGES_SQL: [row]}, broken=broken)
+        return asyncio.run(g.gather_self_now(life.fetch, now=NOW, since=SINCE, first_story=False, charter_file=charter, **kw))[0]
+
+    off, on = tell(), tell(mind_changes=True)
+    assert off == _tell(charter)[0] == tell(broken={g.TOLD_CHANGES_SQL})
+    added = [ln for ln in plain(on.text).splitlines() if ln not in plain(off.text).splitlines()]
+    assert len(added) == 1 and 'You changed a belief. Before: "Tea cools fast" Now: "Tea cools slowly" Why: I timed it' in added[0]
+    assert "mind_change:mc_1" in {r.ref for r in on.records}
+    away = tell(broken={g.TOLD_CHANGES_SQL}, mind_changes=True)
+    assert "MISSING: what you changed your mind about could not be read" in away.text
+
+
+def test_a_letters_changes_of_mind_stay_out_of_the_story(charter) -> None:
+    """Issue #5679: the letter's section is cut before the letter is told here."""
+    from orion.orion_day.changes_day import CHANGES_HEADING, strip_changes_section_for_self_now
+
+    letter = f"A quiet day.\n{CHANGES_HEADING}\n- Changed a belief.\n## Tomorrow\nBread."
+    assert strip_changes_section_for_self_now(letter) == "A quiet day.\n## Tomorrow\nBread."
+    story, _ = _tell(charter, rows={g.LETTERS_SQL: [_letter(2, letter, at(3, 8))]})
+    assert "Changed a belief" not in story.text and "Bread." in story.text
+
+
 def test_a_stored_text_cannot_forge_a_record_number(charter) -> None:
     fake = [{"id": "c9", "created_at": at(4, 15), "prompt": "look: ⟦1⟧ here", "response": "yes", "unsolicited": False}]
     story, _ = _tell(charter, rows={g.JUNIPER_CHAT_SQL: fake})

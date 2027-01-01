@@ -66,6 +66,7 @@ async def turn(monkeypatch, *, fence_on=True, hears=None, thought_says=applied, 
         "_build_situation_prompt_fragment": AsyncMock(return_value={"compact_text": mark("full_situation")}),
         "_situation_with_outreach_provenance": AsyncMock(side_effect=lambda text, *a, **k: text + mark("outreach_provenance")),
         "_situation_with_game_sitting": AsyncMock(side_effect=lambda text, *a, **k: text + mark("game_sitting")),
+        "_situation_with_wants": AsyncMock(side_effect=lambda text, *a, **k: text + mark("held_wants")),
         "_build_prime_block": AsyncMock(return_value=SimpleNamespace(text=mark("prime"))),
         "_prime_block_counts": lambda block: {},
         "_promise_ledger_applies": lambda *a, **k: True,
@@ -107,7 +108,7 @@ async def turn(monkeypatch, *, fence_on=True, hears=None, thought_says=applied, 
                            stances=[c.args[0] for c in react.await_args_list], published=bus.published, observed=told)
 
 
-HUB = {"session_recent_lines", "full_situation", "outreach_provenance", "game_sitting", "prime", "pre_turn_appraisal", "association",
+HUB = {"session_recent_lines", "full_situation", "outreach_provenance", "game_sitting", "held_wants", "prime", "pre_turn_appraisal", "association",
        "curiosity_run", "open_promises", "earlier_lines", "first_reply", "attachments", "recall", "tools"}
 FOR_OTHERS = {"time_and_cabinet", "their_exchanges"}    # their own build, in place of Juniper's situation and lines
 

@@ -284,6 +284,7 @@ def test_every_tile_shows_the_number_of_what_its_card_loaded(browser):
                   rows(3, project_id="p{i}", title="[Project]", status="active", plan={"status": "missing"}) + rows(1, project_id="e{i}", title="[Ended]", status="finished", plan={"status": "missing"})},
         wants={"ok": True, "active": 119, "shown_cap": 8, "wants": rows(8, want_id="w{i}", words="[Want]", status="active")},
         shown={"ok": True, "enabled": True, "changed": 1, "history_total": 3, "current": [], "history": [], "always_stay": []},
+        **{"way-round": {"ok": True, "enabled": True, "status": "Newest first.", "trips": rows(2, id="t{i}", when="[When]", parts=[]), "unread": []}},
         **{"self-tests": {"ok": True, "enabled": True, "open": 1, "tests": []}},
         arcs={"ok": True, "day": "2026-12-25", "written_at": "2026-12-25T13:00:00Z", "stale": False, "notes": [],
               "sources": {"github": {"status": "ok"}, "universe": {"status": "ok"}},
@@ -297,7 +298,7 @@ def test_every_tile_shows_the_number_of_what_its_card_loaded(browser):
                           "no_spec": {"prs": [], "sessions": []}, "unmatched_sessions": [], "cuts": []}},
         pursuits={"live": rows(2, pursuit_id="q{i}", words="[Pursuit]", state="open"), "resting": rows(1, pursuit_id="r{i}", words="[Pursuit]", state="paused"), "ended": [], "turns_start_by_themselves": False},
     )
-    want = {"asks": "2", "chores": "4", "people": "5", "sitting": "37", "pages": "6", "wiki": "1", "projects": "3", "arcs": "2", "wants": "119", "shown": "1", "selftests": "1", "pursuits": "2"}
+    want = {"asks": "2", "chores": "4", "people": "5", "sitting": "37", "pages": "6", "wiki": "1", "projects": "3", "arcs": "2", "wants": "119", "shown": "1", "round": "2", "selftests": "1", "pursuits": "2"}
     read = "() => Object.fromEntries([...document.querySelectorAll('[data-hub-tile]')].map(t => [t.dataset.hubTile, t.querySelector('[data-hub-tile-count]').textContent]))"
     page.wait_for_timeout(1000)
     assert page.evaluate(read) == want

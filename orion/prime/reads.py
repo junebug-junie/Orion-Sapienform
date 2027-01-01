@@ -144,6 +144,7 @@ def possible_inputs(settings: Any) -> FrameInputs:
         processes=line if _text(settings, "PRIME_EXPLORER_URL") else None,
         looked=line if _on(settings, "PRIME_LOOK_ENABLED") else None,
         wants_menu=line if _on(settings, "PRIME_WANTS_MENU_ENABLED") else None,
+        worth_doing=line if _on(settings, "WAY_ROUND_ANSWERS_ENABLED") else None,
         pursuits=line,  # no switch: shown whenever Orion has one, so it is always listed
     )
 

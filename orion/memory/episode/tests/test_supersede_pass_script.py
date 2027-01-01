@@ -129,9 +129,11 @@ def test_gateway_ask_retries_a_transient_5xx(monkeypatch):
     import httpx
 
     calls = []
+    seen = []
 
     def handler(request):
         calls.append(1)
+        seen.append(request.headers.get("X-Orion-Caller"))
         if len(calls) < 3:
             return httpx.Response(502, json={})
         return httpx.Response(200, json={"choices": [{"message": {"content": "{\"ok\": 1}"}}]})
@@ -146,6 +148,7 @@ def test_gateway_ask_retries_a_transient_5xx(monkeypatch):
             return await P.gateway_ask(client, "http://gw", "memory_distill", "p", timeout=5)
 
     assert asyncio.run(run()) == "{\"ok\": 1}" and len(calls) == 3
+    assert seen == ["memory-supersede-pass"] * 3
 
 
 def _ask_with(handler, monkeypatch):

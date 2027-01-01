@@ -189,3 +189,9 @@ def test_second_hand_trail_uses_own_marker_and_not_marked_trail():
     text = trail_text(p, [moment("opened"), end], [])
     assert SECOND_HAND_TRAIL.format(p.pursuit_id) in text
     assert MARKED_TRAIL.format(p.pursuit_id) not in text
+
+
+def test_a_pursuit_that_code_opened_from_a_picture_run_says_so():
+    said = "in the picture run mind-understanding-3, and code opened it for you"
+    opened = pursuit().model_copy(update={"opened_turn_id": "mind-understanding-3"})
+    assert said in trail_text(opened, [moment("opened")], [step(1)]) and "code opened it" not in trail_text(pursuit(), [moment("opened")], [step(1)])

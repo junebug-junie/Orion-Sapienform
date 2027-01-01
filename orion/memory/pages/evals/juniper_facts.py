@@ -134,7 +134,8 @@ def _gateway_ask(url: str, route: str) -> Callable[[str], str]:
     from core_page_dry_run import call_gateway  # type: ignore
 
     def ask(prompt: str) -> str:
-        return str(call_gateway(url, route, prompt, max_tokens=200, timeout=300.0, temperature=0.0)["text"])
+        return str(call_gateway(url, route, prompt, max_tokens=200, timeout=300.0, temperature=0.0,
+                                headers={"X-Orion-Caller": "juniper-facts-eval"})["text"])
 
     return ask
 

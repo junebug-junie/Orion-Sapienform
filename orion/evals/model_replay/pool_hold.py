@@ -296,7 +296,13 @@ def gateway_headers(model: str, grant: Grant, holder: str = HOLDER) -> dict[str,
     from orion.schemas.gpu_pool import GpuLeaseRefV1
 
     ref = GpuLeaseRefV1(lease_id=grant.lease_id, generation=grant.generation, role=grant.role, holder=holder)
-    return {GPU_LEASE_HEADER: encode_gpu_lease_header(ref)}
+    from orion.evals.leased_llm import CALLER_HEADER, OPERATOR_HOLDER_HEADER, caller_name_from_holder
+
+    return {
+        GPU_LEASE_HEADER: encode_gpu_lease_header(ref),
+        OPERATOR_HOLDER_HEADER: holder,
+        CALLER_HEADER: caller_name_from_holder(holder),
+    }
 
 
 def gateway_route(model: str) -> str:

@@ -469,7 +469,8 @@ def render_report(rows: Sequence[Dict[str, Any]], summary: Dict[str, Any], meta:
 
 def _post_json(url: str, body: Dict[str, Any], timeout: float) -> Dict[str, Any]:
     req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"),
-                                 headers={"content-type": "application/json"}, method="POST")
+                                 headers={"content-type": "application/json",
+                                          "X-Orion-Caller": "eval-personality-naming"}, method="POST")
     with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - fixed local mesh URLs
         return json.loads(resp.read().decode("utf-8"))
 

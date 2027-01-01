@@ -222,7 +222,8 @@ def aggregates(report: Mapping[str, Any]) -> dict[str, Any]:
 
 def _gateway_ask(call_gateway: Callable[..., dict], url: str, route: str, *, temperature: float) -> Ask:
     def ask(prompt: str) -> tuple[str, str | None]:
-        got = call_gateway(url, route, prompt, max_tokens=300, timeout=300.0, temperature=temperature)
+        got = call_gateway(url, route, prompt, max_tokens=300, timeout=300.0, temperature=temperature,
+                           headers={"X-Orion-Caller": "origin-qa-eval"})
         return str(got.get("text") or ""), got.get("finish_reason")
 
     return ask

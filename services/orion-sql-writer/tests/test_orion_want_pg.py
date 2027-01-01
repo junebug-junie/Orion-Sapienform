@@ -18,6 +18,7 @@ REPO = Path(__file__).resolve().parents[3]
 MIGRATION = REPO / "services" / "orion-sql-db" / "manual_migration_orion_want_v1.sql"
 LIFE = MIGRATION.with_name("manual_migration_orion_want_life_v1.sql")
 ROLLBACK = MIGRATION.with_name("manual_migration_orion_want_life_v1_rollback.sql")
+SEATS = MIGRATION.with_name("manual_migration_way_round_seats_v1.sql")
 NEED = MIGRATION.with_name("manual_migration_orion_need_reach_v1.sql")
 NEED_ROLLBACK = MIGRATION.with_name("manual_migration_orion_need_reach_v1_rollback.sql")
 # What dig reads beside them: a want's pursuits, what Prime was shown, and the rises that made no offer.
@@ -215,6 +216,13 @@ def test_the_life_of_a_want_on_the_real_ddl():
         for _ in range(2):
             for path in (NEED, *READ_TOO):
                 _run(engine, path)
+        with pytest.raises(W.WantError, match="seats.about_ref.*way_round_seats_v1"):
+            W.require_life(Runner(), "seats")
+        with engine.begin() as c:
+            c.exec_driver_sql("CREATE TABLE experience_shown (shown_id text)")
+        for _ in range(2):  # before the writer that names the column in every mark
+            _run(engine, SEATS)
+        W.require_life(Runner(), "marks", "seats")
         (old,) = q(W.show_sql(wid))
         assert old["about"] == [] and old["wait_for"] is None and old["words"] == "a town"
 
@@ -267,6 +275,8 @@ def test_the_life_of_a_want_on_the_real_ddl():
         assert q(W.linked_sql(touch))[0]["want_id"] == wid
         assert [m["touch_id"] for m in q(W.life_sql(wid)["marks"])].count(touch) == 2
         assert q(W.life_sql("want_bbbbbbbbbbbb")["marks"]) == []
+        seat = W.cmd_seat("prior:self:a:b", "act:a1", False, Runner(), publish=write, turn_corr="t", sleep=lambda _s: None)[1]
+        assert q("SELECT row_to_json(m) FROM orion_want_touch_mark m WHERE about_ref IS NOT NULL")[0]["touch_id"] == seat["touch_id"]
         lines, full = W.cmd_show(wid, Runner(), now=datetime.now(timezone.utc))
         text = "\n".join(lines)
         assert full["unread"] == {} and [len(full[k]) for k in ("touches", "marks", "offers", "acts", "projects")] == [1, 4, 1, 1, 1]
@@ -330,6 +340,7 @@ def test_the_read_grant_names_every_column_of_the_tables_of_a_wants_life():
         _run(engine, MIGRATION)
         with engine.begin() as c:
             c.exec_driver_sql("CREATE TABLE orion_project (project_id text)")
+            c.exec_driver_sql("CREATE TABLE experience_shown (shown_id text)")
         for path in (LIFE, *later):
             _run(engine, path)
         with engine.connect() as c:

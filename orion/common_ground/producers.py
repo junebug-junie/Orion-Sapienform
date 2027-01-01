@@ -50,6 +50,7 @@ PRODUCERS: tuple[Producer, ...] = (
        "stance_inputs:words_juniper_brought"),
     _p("outreach_provenance", NOBODY, "Why Orion last wrote to her unasked.", "hub:outreach_provenance"),
     _p("game_sitting", NOBODY, "The open game sitting.", "hub:game_sitting"),
+    _p("held_wants", NOBODY, "Wants of Orion's that a stored link ties to this session (orion/way_round/lists.py).", "hub:held_wants"),
     _p("prime", NOBODY, "What Prime holds, asks and tends.",
        "hub:prime", "run_request:prime_block", "run_request:prime_block_dropped_lines", "run_request:prime_block_dropped_concerns",
        "run_request:prime_block_cut_concerns", "prompt:prime_block"),

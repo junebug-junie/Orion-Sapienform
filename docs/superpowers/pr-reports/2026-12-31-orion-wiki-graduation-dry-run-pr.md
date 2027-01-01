@@ -104,7 +104,7 @@ python3 scripts/check_postgres_table_writers.py --require-base -> ok
 python3 scripts/check_migration_required_by.py --base origin/main -> ok
 python3 scripts/check_env_template_parity.py -> PASS
 python3 scripts/sync_local_env_from_example.py --check -> exit 0
-  (ok for HEAD ae149f6a41)
+  (ok for HEAD 7afb8dcd78)
 ```
 
 ## Evals run

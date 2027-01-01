@@ -53,6 +53,9 @@ def test_index_has_button_section_table_and_script() -> None:
                        "devSessionsStatus", "devSessionsMapFrame", "devSessionsMapNote", "devSessionsMapLink"):
         assert f'id="{element_id}"' in INDEX, element_id
     assert 'src="/static/js/dev-sessions.js?v={{HUB_UI_ASSET_VERSION}}"' in INDEX
+    assert "Last typed" in INDEX
+    assert 'value="on-screen"' in INDEX
+    assert "last_typed_at" in TAB_JS
 
 
 def test_app_js_routes_hash_click_and_visibility() -> None:
@@ -146,6 +149,38 @@ def test_proxy_reads_sessions_json_and_marks_hub_unpaired(monkeypatch) -> None:
     assert "q=sky" in seen["url"] and "source=cursor" in seen["url"]
     assert seen["cookie"] is None  # Hub never carries a pairing cookie upstream
     assert body["paired"] is False and body["map_url"] == "http://map.test:8790"
+
+
+def test_hub_accepts_the_was_on_screen_filter(monkeypatch) -> None:
+    import inspect
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from scripts import dev_universe_routes as mod
+
+    pattern = inspect.signature(mod.dev_universe_sessions).parameters["live"].default
+    assert "on-screen" in str(getattr(pattern, "metadata", pattern))
+
+    def handler(seen):
+        def h(request: httpx.Request) -> httpx.Response:
+            seen["url"] = str(request.url)
+            return httpx.Response(200, json={"schema": "orion.dev_universe.sessions.v1", "paired": True, "sessions": []})
+        return h
+
+    seen = {}
+    real = httpx.AsyncClient
+
+    def factory(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(handler(seen))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(mod.httpx, "AsyncClient", factory)
+    monkeypatch.setattr(mod.settings, "HUB_DEV_UNIVERSE_URL", "http://map.test:8790/", raising=False)
+    monkeypatch.setattr(mod, "client_allowed", lambda host: True)
+    app = FastAPI()
+    app.include_router(mod.router)
+    resp = TestClient(app).get("/api/dev-universe/sessions?live=on-screen")
+    assert resp.status_code == 200
+    assert "live=on-screen" in seen["url"]
 
 
 def test_proxy_reports_an_unreachable_map_server(monkeypatch) -> None:

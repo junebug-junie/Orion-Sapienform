@@ -52,7 +52,7 @@
         '<td class="title"><b>' + esc(r.title) + '</b><span class="k">' + esc(r.id.slice(0, 8)) + ' · title from ' + esc(String(r.title_source).replace('_', ' ')) + '</span></td>' +
         '<td><span class="badge ' + esc(r.source) + '">' + esc(S.sourceName(r.source)) + '</span>' + (r.headless ? '<br><span class="badge headless" title="' + esc(r.kind_label || '') + '">headless · Orion run?</span>' : '') + '</td>' +
         '<td class="' + lv.cls + '">' + esc(lv.text) + (r.live.tmux ? '<br><code>' + esc(r.live.tmux) + '</code>' : '') + '</td>' +
-        '<td>' + esc(S.ago(r.last_at, now)) + '<br><span class="k">' + esc(S.local(r.last_at)) + '</span></td>' +
+        '<td>' + esc(r.last_typed_at ? S.ago(r.last_typed_at, now) : 'never typed') + '<br><span class="k">' + esc(r.last_typed_at ? S.local(r.last_typed_at) : '') + '</span></td>' +
         '<td><span class="k">' + esc(S.local(r.first_at)) + '</span></td>' +
         '<td>' + esc(r.workstream || '') + (r.branch ? '<br><span class="k">' + esc(r.branch) + '</span>' : '') + '</td>' +
         '<td class="k">' + esc(r.model || 'unknown') + '</td>' +

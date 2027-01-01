@@ -52,10 +52,12 @@ import aiohttp
 from aiohttp import WSMsgType, web
 
 from orion.dev_universe import live as live_mod
+from orion.dev_universe import on_screen as on_screen_mod
 from orion.dev_universe import resume as resume_mod
 from orion.dev_universe import sessions_table
 from orion.dev_universe import snapshot as snapshot_mod
 from orion.dev_universe import terminal as terminal_mod
+from orion.dev_universe import touched as touched_mod
 
 STATIC_DIR = Path(__file__).parent / "static"
 STATIC_FILES = {
@@ -84,6 +86,9 @@ KEY_WATCH_SECONDS = 1.0
 # transcript folder whose mtime moved), and the least time between two rebuilds it starts.
 WATCH_SECONDS = 2.0
 WATCH_MIN_REBUILD_SECONDS = 4.0
+# Scanning every cc-* tmux server takes about a second on athena, so the on-screen
+# save does not run on every freshness tick.
+ON_SCREEN_SAVE_SECONDS = 15.0
 WATCH_TASK = web.AppKey("watch_task", asyncio.Task)
 # The control plane (orion/dev_universe/control/server.py), loopback only. The map proxies
 # three of its reads and nothing else: no POST ever goes through this server.
@@ -337,7 +342,8 @@ def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str | Callable[
              resumed: Callable[[], dict] = live_mod.tmux_resumed, launcher=resume_mod.launch,
              folder_exists: Callable[[str], bool] = os.path.isdir,
              watch: FreshnessWatch | None = None, linger: bool | None = None,
-             control_url: str | None = CONTROL_URL) -> web.Application:
+             control_url: str | None = CONTROL_URL,
+             save_on_screen: Callable[[], Any] | None = None) -> web.Application:
     """allowed_origins: exact scheme://host:port values. A page on another port of the same
     host is same-site to the browser and gets the cookie, so the port must match too.
     key: the pairing key, or a callable that returns the current one (KeyFile.current).
@@ -411,7 +417,8 @@ def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str | Callable[
         return sessions_table.sessions_payload(
             snapshots.parsed(), lives.get(), resumed(), q=q, source=source, live_filter=live_filter,
             headless=headless, linger=linger,
-            limit=limit, paired=is_paired, folder_exists=folder_exists)
+            limit=limit, paired=is_paired, folder_exists=folder_exists,
+            history=touched_mod.HISTORY, state_dir=snapshots.state_dir)
 
     async def sessions_json(request):
         try:
@@ -622,11 +629,16 @@ def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str | Callable[
     async def watch_loop(app_):
         loop = asyncio.get_running_loop()
         last_build = 0.0
+        last_on_screen = 0.0
         pending = False
         while True:
             await asyncio.sleep(WATCH_SECONDS)
             try:
                 pending = await loop.run_in_executor(None, watch.changed) or pending
+                if time.time() - last_on_screen >= ON_SCREEN_SAVE_SECONDS:
+                    last_on_screen = time.time()
+                    saver = save_on_screen or (lambda: on_screen_mod.tick(snapshots.state_dir))
+                    await loop.run_in_executor(None, saver)
                 if pending and time.time() - last_build >= WATCH_MIN_REBUILD_SECONDS:
                     last_build = time.time()
                     await loop.run_in_executor(None, lambda: snapshots.get(refresh=True, min_age=0.0))

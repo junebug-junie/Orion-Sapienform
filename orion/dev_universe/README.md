@@ -25,7 +25,7 @@ It must run on the host. It reads `~/.claude/projects/*Orion-Sapienform*/*.jsonl
 
 ## Sessions table
 
-`/sessions` lists the newest 100 sessions (filter by words, by Claude or Cursor, by running or ended; up to 1000). Each row has the title, source, state, last active (relative, and in Mountain time), start time, worktree and branch, model, prompt count, PRs (with state) and issues, Claude Code's cost estimate (not a bill, never summed), and the last prompt. The data is `/sessions.json`, open like `/snapshot.json`.
+`/sessions` lists the newest 100 sessions (filter by words, by Claude or Cursor, by running, by the saved on-screen set, or by ended; up to 1000). Each row has the title, source, state, last typed (the last prompt she submitted, relative and in Mountain time), start time, worktree and branch, model, prompt count, PRs (with state) and issues, Claude Code's cost estimate (not a bill, never summed), and the last prompt. Last typed is not last active: a session file can keep changing while she has not typed. The data is `/sessions.json`, open like `/snapshot.json`.
 
 The last column gets you back in:
 
@@ -41,6 +41,19 @@ The last column gets you back in:
 
 **Hub.** Hub's **Sessions** tab shows the same table. Hub reads `/sessions.json` on its own server (`HUB_DEV_UNIVERSE_URL`), because Hub is https and this server is plain http, and a browser blocks that mix. Open and Resume in Hub open this server's `/sessions?focus=<id>` page in a new tab, where you click again: Hub never proxies `/term`, `/pair`, `/sessions/token` or `/resume`, and a cross-site link does not carry the pairing cookie. The 3D map frames in Hub only when Hub is opened over http. Hub listens on every interface, so its sessions route answers only loopback clients (`tailscale serve` forwards Hub's https address to 127.0.0.1) and Tailscale addresses, the same rule the map server keeps; a LAN address gets 403.
 
+## The terminals that had a window
+
+A dropped connection kills the laptop windows. The Claude sessions keep running on athena. While at least one cc-* window is attached, the map server writes that set to `~/.orion/dev-universe/on-screen.json`, about every 15 seconds. An empty set freezes the last names instead of clearing them, so a drop does not erase the save. Opening one window after a drop does not erase the other saved names while those sessions still run. Closing one window while others stay open drops that name. Run the list and restore commands on athena.
+
+```bash
+scripts/universe on-screen                 # the saved set, newest last-typed first
+scripts/universe on-screen save            # write the set that has a window now
+scripts/universe on-screen restore         # numbered list; pick one, and the list comes back
+scripts/universe on-screen restore --all   # one carbon-x1 window per saved session still running
+```
+
+The sessions table filter **was on screen** shows the same saved set.
+
 ## Which terminals Juniper last typed in
 
 ```bash
@@ -49,7 +62,7 @@ scripts/universe touched --days 2             # another window
 scripts/universe touched --orphans --days 5   # the rest: not typed in for 5 days, or never
 ```
 
-The ledger is Claude Code's own `~/.claude/history.jsonl`: one line per submitted prompt, with its time and session. Nothing writes a second copy, so it covers the months before this command existed. Slash commands and `exit` count as typing. These do not: text the control plane typed (`MACHINE_PREFIXES` in `control/budget.py`), and a prompt given on the command line (`claude "..."`), because other sessions start sessions that way. If she starts one like that herself, it counts from her next prompt.
+The ledger is Claude Code's own `~/.claude/history.jsonl`: one line per submitted prompt, with its time and session. Nothing writes a second copy, so it covers the months before this command existed. The sessions table uses the same ledger for **Last typed**. Slash commands and `exit` count as typing. These do not: text the control plane typed (`MACHINE_PREFIXES` in `control/budget.py`), and a prompt given on the command line (`claude "..."`), because other sessions start sessions that way. If she starts one like that herself, it counts from her next prompt.
 
 "Open" means a live cc-* tmux pane, including one where Claude has ended and the brief is still up (`ended`). `claude --bg` sessions with no terminal are not listed. It only lists. It closes nothing, and a terminal she never typed in can be a handoff successor that is working (`busy`). A terminal's session is found from Claude's live list, its own session file (also when the session was parked in the background), a `claude attach <id>` command line, and the `ended/` files. When none of those settles it, the terminal is listed as "could not be matched to a session", never as "never typed in"; a Cursor pane lands there too. The hook keeps the ids a terminal had before a `/clear`, but only in terminals started after that hook was installed, because a tracker runs the text it started with (`keeps=was` in the `ended/` file marks one that does). In an older one, `/clear` makes it read as never typed in until the next prompt, and both lists say how many of those there are. The output also gives the age of the newest prompt in the ledger: if Claude Code stops writing that file, only its age shows it. The ledger names sessions, not terminals, so two terminals on one session show the same time and name each other. A terminal whose tmux server does not answer is named at the top, because it is in no count. A ledger with no readable line is an error, and more than one unreadable line is said out loud. `--orphans` ends with how many prompts were not counted as her typing. `--json` gives the same rows with session ids. It needs no control plane.
 
@@ -106,7 +119,7 @@ Live state comes from `claude agents --json`, joined to tmux panes by process id
 
 ## Data and privacy
 
-The map and table are read-only. The only writes are `~/.orion/dev-universe/snapshot.json`, a parse cache, a GitHub title cache (`github.json`), the poke file, and the attach log. None is committed. Resume is the one action that starts something: a `claude` or `cursor-agent` process in tmux.
+The map and table are read-only. The only writes are `~/.orion/dev-universe/snapshot.json`, a parse cache, a GitHub title cache (`github.json`), the poke file, the attach log, and the on-screen set (`on-screen.json`). None is committed. Resume is the one action that starts something: a `claude` or `cursor-agent` process in tmux.
 
 Anyone who can reach the server can read three routes without pairing: `/snapshot.json`, `/sessions.json` and `/live.json`. They carry prompts (cut to 200 characters), folders, branches, transcript paths, cost estimates and the resume shell command. Hub's Sessions tab re-serves `/sessions.json` to loopback and tailnet clients. For headless runs (`claude -p`, such as Orion's PR keep-up, whose prompt is a long brief), an unpaired reader and Hub get the prompt and title cut to 80 characters. Pairing guards the terminal and Resume.
 

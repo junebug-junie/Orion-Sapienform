@@ -6,7 +6,7 @@ Served by serve.py as /sessions.json (data) and /sessions (page). Each row says:
 - what the session is (display title, source, workstream, branch, model, prompt count),
 - whether it runs now: "live" (Claude Code lists it, with idle or busy), "tmux" (its pane
   runs in a cc-* tmux server, for example after a resume), or "ended",
-- when it was last active and when it started,
+- when Juniper last typed a prompt, and when it started,
 - the PRs (with state) and issues it touched, and Claude Code's cost estimate (not a bill),
 - how to get back in: Open for a live cc-* session, Resume for an ended one, and always
   the plain shell command to copy.
@@ -17,14 +17,19 @@ parent's running total, so a sum counts the parent again.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
 import time
-from datetime import datetime
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable
 
 from orion.dev_universe.snapshot import is_headless
+from orion.dev_universe import cursor_sessions
+from orion.dev_universe import on_screen
+from orion.dev_universe import touched as touched_mod
 
 SESSION_ID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 DEFAULT_LIMIT = 100
@@ -135,14 +140,94 @@ def _is_headless(s: dict[str, Any]) -> bool:
             or (s.get("title_source") or "").startswith("headless"))
 
 
+_TYPED_CACHE: dict[tuple, tuple[float, dict[str, float]]] = {}
+_CURSOR_TYPED_CACHE: dict[str, tuple[float, str | None]] = {}
+
+
+def _iso_from_epoch(at: float | None) -> str | None:
+    if at is None:
+        return None
+    return datetime.fromtimestamp(at, tz=timezone.utc).isoformat()
+
+
+def claude_last_typed(history: Path | None, launched: dict[str, tuple[str, ...]] | None = None) -> dict[str, float]:
+    """session id -> epoch seconds of the last prompt a person submitted. Empty when the ledger cannot be read."""
+    if history is None:
+        return {}
+    try:
+        stamp = history.stat().st_mtime
+    except OSError:
+        return {}
+    launched = launched or {}
+    cache_key = (str(history), tuple(sorted((sid, args) for sid, args in launched.items())))
+    hit = _TYPED_CACHE.get(cache_key)
+    if hit and hit[0] == stamp:
+        return hit[1]
+    try:
+        rows, counts = touched_mod.read_ledger(history)
+        typed = {sid: item["at"] for sid, item in touched_mod.last_touches(rows, launched, counts).items()}
+    except (OSError, ValueError):
+        typed = {}
+    _TYPED_CACHE[cache_key] = (stamp, typed)
+    return typed
+
+
+def cursor_last_typed(path: str | None) -> str | None:
+    """ISO time of the last Cursor prompt Juniper typed, from the transcript's own timestamp tag."""
+    if not path:
+        return None
+    p = Path(path)
+    try:
+        stamp = p.stat().st_mtime
+    except OSError:
+        return None
+    hit = _CURSOR_TYPED_CACHE.get(str(p))
+    if hit and hit[0] == stamp:
+        return hit[1]
+    last = None
+    try:
+        with p.open(encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(obj, dict) or obj.get("role") != "user":
+                    continue
+                msg = obj.get("message") if isinstance(obj.get("message"), dict) else {}
+                content = msg.get("content")
+                if not cursor_sessions.typed_prompt(content):
+                    continue
+                text = cursor_sessions._text_of(content)
+                m = cursor_sessions._TIMESTAMP_RE.search(text)
+                parsed = cursor_sessions.parse_cursor_time(m.group(1)) if m else None
+                if parsed:
+                    last = parsed
+    except OSError:
+        last = None
+    _CURSOR_TYPED_CACHE[str(p)] = (stamp, last)
+    return last
+
+
 def build_rows(snapshot: dict[str, Any], live: dict[str, Any], resumed: dict[str, Any], *,
-               folder_exists: Callable[[str], bool] = os.path.isdir, now: float | None = None) -> list[dict[str, Any]]:
+               folder_exists: Callable[[str], bool] = os.path.isdir, now: float | None = None,
+               history: Path | None = None) -> list[dict[str, Any]]:
     live_by_id = {s["session_id"]: s for s in (live or {}).get("sessions") or [] if s.get("session_id")}
     live_status = (live or {}).get("status") or "unknown"
+    launched = {}
+    for s in (live or {}).get("sessions") or []:
+        sid, pid = s.get("session_id"), s.get("pid")
+        if isinstance(sid, str) and isinstance(pid, int):
+            launched[sid] = touched_mod.launch_args(pid)
+    typed = claude_last_typed(history, launched)
     rows = []
     for s in snapshot.get("sessions") or []:
         source = s.get("source") or "claude"
         headless = _is_headless(s)
+        if source == "cursor":
+            last_typed = cursor_last_typed(s.get("transcript_path"))
+        else:
+            last_typed = _iso_from_epoch(typed.get(s["id"]))
         row = {
             "id": s["id"],
             "source": source,
@@ -152,6 +237,7 @@ def build_rows(snapshot: dict[str, Any], live: dict[str, Any], resumed: dict[str
             "last_prompt": s.get("last_prompt"),
             "first_at": s.get("first_at"),
             "last_at": s.get("last_at"),
+            "last_typed_at": last_typed,
             "workstream": s.get("workstream"),
             "folder": s.get("cwd"),
             "worktree_path": (s.get("worktree_roots") or {}).get(s.get("workstream") or ""),
@@ -173,16 +259,19 @@ def build_rows(snapshot: dict[str, Any], live: dict[str, Any], resumed: dict[str
         }
         row["resume"] = resume_plan(row, folder_exists=folder_exists)
         rows.append(row)
-    rows.sort(key=lambda r: r["last_at"] or "", reverse=True)
+    rows.sort(key=lambda r: (r["last_typed_at"] or "", r["last_at"] or ""), reverse=True)
     return rows
 
 
 def filter_rows(rows: list[dict[str, Any]], *, q: str = "", source: str = "", live: str = "",
-                limit: int = DEFAULT_LIMIT, headless: str = "") -> list[dict[str, Any]]:
+                limit: int = DEFAULT_LIMIT, headless: str = "",
+                on_screen_names: set[str] | None = None) -> list[dict[str, Any]]:
     """q: every word must appear in the title, prompts, workstream, branch, id or PR/issue
-    numbers. source: claude or cursor. live: running (live or tmux) or ended.
+    numbers. source: claude or cursor. live: running (live or tmux), ended, or on-screen
+    (the saved set of terminals that had a window).
     headless: "" hides headless runs (the default), "show" includes them, "only" shows only them."""
     words = [w for w in (q or "").lower().split() if w]
+    saved = on_screen_names or set()
     out = []
     for r in rows:
         if source and r["source"] != source:
@@ -191,6 +280,8 @@ def filter_rows(rows: list[dict[str, Any]], *, q: str = "", source: str = "", li
             continue
         running = r["live"]["state"] in ("live", "tmux")
         if live == "running" and not running or live == "ended" and running:
+            continue
+        if live == "on-screen" and (r["live"].get("tmux") not in saved):
             continue
         if words:
             hay = " ".join(str(v or "") for v in (
@@ -207,9 +298,12 @@ def filter_rows(rows: list[dict[str, Any]], *, q: str = "", source: str = "", li
 def sessions_payload(snapshot: dict[str, Any], live: dict[str, Any], resumed: dict[str, Any], *,
                      q: str = "", source: str = "", live_filter: str = "", limit: int = DEFAULT_LIMIT,
                      paired: bool = False, folder_exists: Callable[[str], bool] = os.path.isdir,
-                     headless: str = "", linger: bool | None = None) -> dict[str, Any]:
-    rows = build_rows(snapshot, live, resumed, folder_exists=folder_exists)
-    shown = filter_rows(rows, q=q, source=source, live=live_filter, limit=limit, headless=headless)
+                     headless: str = "", linger: bool | None = None,
+                     history: Path | None = None, state_dir: Path | None = None) -> dict[str, Any]:
+    rows = build_rows(snapshot, live, resumed, folder_exists=folder_exists, history=history)
+    saved = set(on_screen.saved_names(state_dir)) if state_dir is not None else set()
+    shown = filter_rows(rows, q=q, source=source, live=live_filter, limit=limit, headless=headless,
+                        on_screen_names=saved)
     for r in shown:
         if r["resume"]["available"] and linger is False:
             r["resume"]["note"] = LINGER_OFF_NOTE
@@ -237,5 +331,6 @@ def sessions_payload(snapshot: dict[str, Any], live: dict[str, Any], resumed: di
         "linger": linger,
         "cost_note": COST_NOTE,
         "counts": counts,
+        "on_screen": sorted(saved),
         "sessions": shown,
     }

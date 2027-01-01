@@ -36,7 +36,8 @@ def _snapshot(tmp_path):
     }
 
 
-def _app(tmp_path, *, live_sessions=(), launches=None, events=None, watch=None, builder=None):
+def _app(tmp_path, *, live_sessions=(), launches=None, events=None, watch=None, builder=None,
+         save_on_screen=lambda: None):
     snap = _snapshot(tmp_path)
 
     def default_builder(*, state_dir, window_days):
@@ -51,7 +52,8 @@ def _app(tmp_path, *, live_sessions=(), launches=None, events=None, watch=None, 
     lives = serve.LiveCache(source=lambda: live)
     return serve.make_app(snapshots=snaps, lives=lives, key=KEY, allowed_hosts={"127.0.0.1", "localhost"},
                           allowed_origins={ORIGIN}, attach_log=(events.append if events is not None else None),
-                          resumed=lambda: {}, launcher=launcher if launches is not None else None, watch=watch)
+                          resumed=lambda: {}, launcher=launcher if launches is not None else None, watch=watch,
+                          save_on_screen=save_on_screen)
 
 
 def _run(app, fn):
@@ -167,6 +169,22 @@ def test_freshness_watch_rebuilds_after_a_poke(tmp_path, monkeypatch):
                 break
         assert len(builds) == before + 1
     _run(_app(tmp_path, watch=watch, builder=builder), fn)
+
+
+def test_freshness_watch_saves_the_on_screen_set(tmp_path, monkeypatch):
+    monkeypatch.setattr(serve, "WATCH_SECONDS", 0.05)
+    monkeypatch.setattr(serve, "ON_SCREEN_SAVE_SECONDS", 0.0)
+    saves = []
+    watch = serve.FreshnessWatch(tmp_path / "poke", lambda: [])
+
+    async def fn(c):
+        await c.get("/snapshot.json")
+        for _ in range(40):
+            await asyncio.sleep(0.05)
+            if saves:
+                break
+        assert saves
+    _run(_app(tmp_path, watch=watch, save_on_screen=lambda: saves.append(1)), fn)
 
 
 def test_poke_hook_touches_the_state_file(tmp_path):

@@ -15,6 +15,7 @@
     prime start                           start the one Prime seat
     touched [--days 5] [--orphans]        open terminals by when Juniper last typed in them (no control plane)
     close-old [--days 5] [--yes <code> [--only <name>...]]   old terminals that are safe to close; closes them only with --yes (no control plane)
+    on-screen [save|restore] [--all]      the terminals that had a window, by when she last typed (no control plane)
 
 Who is acting: the Prime seat (ORION_DEV_UNIVERSE_SEAT=prime) acts as prime with prime.token.
 Otherwise a Claude session acts as session:<id> (CLAUDE_CODE_SESSION_ID, or --session), and
@@ -43,6 +44,8 @@ from pathlib import Path
 from typing import Any
 
 from orion.dev_universe import close_old as close_mod
+from orion.dev_universe import live as live_mod
+from orion.dev_universe import on_screen as on_screen_mod
 from orion.dev_universe import touched as touched_mod
 from orion.dev_universe.control import find as find_mod
 from orion.dev_universe.control import flags as flags_mod
@@ -287,6 +290,10 @@ def build_parser() -> argparse.ArgumentParser:
     co.add_argument("--days", type=float, default=touched_mod.DEFAULT_DAYS)
     co.add_argument("--yes", metavar="CODE", help="the code the list printed. Only with Juniper's yes to that list")
     co.add_argument("--only", metavar="NAME", nargs="+", help="with --yes: close just these terminals from that list")
+    oc = sub.add_parser("on-screen", help="the terminals that had a window, saved across a dropped connection")
+    oc.add_argument("action", nargs="?", choices=["save", "restore"], help="save now, or restore the saved set")
+    oc.add_argument("--all", action="store_true", help="with restore: open a laptop window for every saved session still running")
+    oc.add_argument("--json", action="store_true")
     return ap
 
 
@@ -312,6 +319,60 @@ def _stop_report(r: dict, *, partial: bool) -> str:
     bits = [f"{s.get('tmux') or '?'} ({s.get('error') or 'still up'})" for s in failed]
     return (f"stopped successor tmux {names}. Could not stop: {', '.join(bits) or '(none named)'}. "
             f"{note}{extra}")
+
+
+def _on_screen(state: Path, args: argparse.Namespace, out) -> int:
+    if args.all and args.action != "restore":
+        raise CliError("--all only works with on-screen restore")
+    if args.action == "save":
+        panes = live_mod.tmux_panes()
+        if not on_screen_mod.attached_now(panes):
+            saved = on_screen_mod.load(state)
+            if args.json:
+                print(json.dumps(saved or {"sessions": []}, indent=2), file=out)
+            else:
+                print("No window is attached, so the last saved set was left as it was.", file=out)
+            return 0
+        saved = on_screen_mod.tick(state)
+        if args.json:
+            print(json.dumps(saved or {"sessions": []}, indent=2), file=out)
+        else:
+            print(f"saved {len(saved['sessions'])} terminals that had a window.", file=out)
+        return 0
+    report = on_screen_mod.restore_rows(state)
+    if args.action != "restore":
+        print(json.dumps(report, indent=2) if args.json else on_screen_mod.render(report), file=out)
+        return 0
+    living = [r["tmux"] for r in report["sessions"] if r.get("alive")]
+    if args.all:
+        if not living:
+            print("None of the saved terminals is still running.", file=out)
+            return 1
+        errors = on_screen_mod.open_laptop_windows(living)
+        print(f"opening {len(living)} laptop windows.", file=out)
+        for err in errors:
+            print(err, file=out)
+        return 1 if errors else 0
+    if args.json or not sys.stdin.isatty():
+        print(json.dumps(report, indent=2) if args.json else on_screen_mod.render(report), file=out)
+        return 0
+    while True:
+        print(on_screen_mod.render(report), file=out)
+        try:
+            pick = input("Open which one? ")
+        except EOFError:
+            return 0
+        if not pick.strip():
+            return 0
+        if not pick.isdigit() or not (1 <= int(pick) <= len(report["sessions"])):
+            print("Pick a number from the list, or Enter to stop.", file=out)
+            continue
+        row = report["sessions"][int(pick) - 1]
+        if not row.get("alive"):
+            print(f"{row['tmux']} is no longer running.", file=out)
+            continue
+        on_screen_mod.attach(row["tmux"])
+        report = on_screen_mod.restore_rows(state)
 
 
 def run(argv: list[str] | None = None, *, env: dict[str, str] | None = None, client: Client | None = None,
@@ -341,6 +402,8 @@ def run(argv: list[str] | None = None, *, env: dict[str, str] | None = None, cli
                 raise CliError(f"{exc}. Nothing was closed") from None
             print(text, file=out)
             return 0 if all_closed else 1
+        if args.cmd == "on-screen":  # a local read/write of the saved window set: no control plane
+            return _on_screen(state, args, out)
         actor, sid, token_name = who(args, env)
         if args.cmd == "handoff" and args.sub == "new":
             if not sid:

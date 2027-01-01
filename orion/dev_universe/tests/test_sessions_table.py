@@ -104,6 +104,7 @@ def test_filters_by_words_source_and_running():
     assert [r["id"] for r in st.filter_rows(rs, live="running")] == [CUR]
     assert len(st.filter_rows(rs, live="ended")) == 2
     assert len(st.filter_rows(rs, limit=1)) == 1
+    assert [r["id"] for r in st.filter_rows(rs, live="on-screen", on_screen_names={"cc-main-9f40"})] == [CUR]
 
 
 def test_payload_shape_counts_and_never_a_cost_total():
@@ -112,9 +113,31 @@ def test_payload_shape_counts_and_never_a_cost_total():
     assert p["counts"] == {"total": 3, "shown": 3, "claude": 2, "cursor": 1, "running": 0, "headless": 0}
     assert "Not a bill" in p["cost_note"]
     assert "total_cost" not in json.dumps(p) and "cost_total" not in json.dumps(p)
-    for key in ("id", "source", "title", "live", "last_at", "first_at", "workstream", "branch", "model", "prompts",
+    for key in ("id", "source", "title", "live", "last_at", "last_typed_at", "first_at", "workstream", "branch", "model", "prompts",
                 "prs", "issues", "cost_estimate_usd", "last_prompt", "resume", "folder"):
         assert key in p["sessions"][0], key
+
+
+def test_last_typed_comes_from_the_prompt_ledger_not_transcript_activity(tmp_path):
+    hist = tmp_path / "history.jsonl"
+    hist.write_text(json.dumps({"display": "typed this", "timestamp": 1_700_000_000_000, "sessionId": SID}) + "\n")
+    built = st.build_rows(snapshot(), {"status": "ok", "sessions": []}, {},
+                          folder_exists=lambda p: p in EXISTS, history=hist)
+    by = {r["id"]: r for r in built}
+    assert by[SID]["last_typed_at"].startswith("2023-11-14")
+    assert by[SID]["last_at"] == "2026-12-08T02:00:00Z"
+    assert by[SID2]["last_typed_at"] is None
+    assert [r["id"] for r in built][0] == SID
+
+
+def test_last_typed_skips_a_command_line_launch_prompt(tmp_path, monkeypatch):
+    hist = tmp_path / "history.jsonl"
+    hist.write_text(json.dumps({"display": "the brief", "timestamp": 1_700_000_000_000, "sessionId": SID}) + "\n")
+    monkeypatch.setattr(st.touched_mod, "launch_args", lambda pid: ("claude", "the brief"))
+    built = st.build_rows(snapshot(), {"status": "ok", "sessions": [{"session_id": SID, "pid": 9}]}, {},
+                          folder_exists=lambda p: p in EXISTS, history=hist)
+    by = {r["id"]: r for r in built}
+    assert by[SID]["last_typed_at"] is None
 
 
 def test_tmux_resumed_reads_resume_ids_from_pane_start_commands(tmp_path):

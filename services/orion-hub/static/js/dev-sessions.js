@@ -92,7 +92,7 @@
         '<td class="p-2 max-w-sm"><div class="text-gray-100 font-semibold">' + esc(r.title) + '</div><div class="text-gray-500">' + esc(r.id.slice(0, 8)) + " · title from " + esc(String(r.title_source || "").replace("_", " ")) + "</div></td>" +
         '<td class="p-2"><span class="' + (r.source === "cursor" ? "text-teal-300" : "text-indigo-300") + '">' + (r.source === "cursor" ? "Cursor" : "Claude") + "</span>" + (r.headless ? '<div class="text-amber-300" title="' + esc(r.kind_label || "") + '">headless · Orion run?</div>' : "") + "</td>" +
         '<td class="p-2 ' + (r.live && (r.live.state === "live" || r.live.state === "tmux") ? "text-emerald-300" : "text-gray-500") + '">' + esc(liveText(r)) + "</td>" +
-        '<td class="p-2">' + esc(ago(r.last_at, now)) + '<div class="text-gray-500">' + esc(local(r.last_at)) + "</div></td>" +
+        '<td class="p-2">' + esc(r.last_typed_at ? ago(r.last_typed_at, now) : "never typed") + '<div class="text-gray-500">' + esc(r.last_typed_at ? local(r.last_typed_at) : "") + "</div></td>" +
         '<td class="p-2 text-gray-400">' + esc(local(r.first_at)) + "</td>" +
         '<td class="p-2">' + esc(r.workstream || "") + (r.branch ? '<div class="text-gray-500">' + esc(r.branch) + "</div>" : "") + "</td>" +
         '<td class="p-2 text-gray-400">' + esc(r.model || "unknown") + "</td>" +

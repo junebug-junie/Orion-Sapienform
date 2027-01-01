@@ -175,8 +175,9 @@ def dig_help_cap() -> int:
     # 9650 -> 9750 (2026-12-31): `someone` added one line (the people Orion opened; help is at 9721 with it).
     # 9750 -> 9850 (2026-12-31): `feelings` and `take-back` share one line.
     # 9900 -> 10100 (2027-01-01): both sets of lines above are in it.
-    # 10100 -> 10200 (2027-01-01): `play` names the rooms that missed, on top of those lines; help is at 10106.
-    return 10200
+    # 10100 -> 10400 (2027-01-01): `page` and `pages` added two lines (wiki scratch Swing 5); help is at 10322 with them.
+    # Stays 10400 (2027-01-01): `play` names the rooms that missed, on top of those lines; help is at 10341.
+    return 10400
 
 
 def test_help_fits_and_teaches_the_source_labels(capsys):
@@ -373,7 +374,8 @@ def test_brief_sends_lasting_self_made_work_to_a_project_folder():
     assert "`project open`" in DIG_BRIEF_LINE
     assert "for Orion-Sapienform PRs only" in DIG_BRIEF_LINE
     assert "Work in play, specs with their PRs and sessions: `orion.dig arcs`." in DIG_BRIEF_LINE
-    assert len(DIG_BRIEF_LINE) == 2045
-    assert MAX_BRIEF_CHARS == 2045
+    assert len(DIG_BRIEF_LINE) == 2099
+    assert MAX_BRIEF_CHARS == 2099
+    assert "`orion.dig pages`" in DIG_BRIEF_LINE
     assert "`wiki finding`" in DIG_BRIEF_LINE
     assert len(DIG_BRIEF_LINE) <= MAX_BRIEF_CHARS

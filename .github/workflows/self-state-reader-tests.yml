@@ -43,6 +43,7 @@ on:
       - "orion/curiosity/self_showing_gather.py"
       - "orion/curiosity/tests/test_self_showing.py"
       - "orion/substrate/tests/test_felt_state_self_definition_lane.py"
+      - "orion/substrate/tests/test_felt_state_concept_page_titles.py"
       - "orion/hub/association.py"
       - "services/orion-mind/app/prime_loop.py"
       - "orion/schemas/operational_self.py"
@@ -97,6 +98,7 @@ on:
       - "orion/curiosity/self_showing_gather.py"
       - "orion/curiosity/tests/test_self_showing.py"
       - "orion/substrate/tests/test_felt_state_self_definition_lane.py"
+      - "orion/substrate/tests/test_felt_state_concept_page_titles.py"
       - "orion/hub/association.py"
       - "services/orion-mind/app/prime_loop.py"
       - "orion/schemas/operational_self.py"
@@ -177,6 +179,7 @@ jobs:
           python -m pytest -q -p no:cacheprovider orion/self_state/tests \
             orion/curiosity/tests/test_self_showing.py \
             orion/substrate/tests/test_felt_state_self_definition_lane.py \
+            orion/substrate/tests/test_felt_state_concept_page_titles.py \
             orion/substrate/tests/test_felt_state_lived_answers.py \
             orion/substrate/tests/test_felt_state_reader_no_superuser_fallback.py \
             tests/test_orion_readonly_temporal_self_progress_grant_sql.py

@@ -231,13 +231,21 @@ def _format_grounding_self_block(capsule: GroundingCapsuleV1) -> list[str]:
         lines.extend(f"- {item}" for item in capsule.relationship_summary)
     digest = (capsule.memory_digest or capsule.continuity_digest or "").strip()
     lately = _core_page(capsule, CORE_PAGE_LATELY)
-    if digest or lately is not None:
+    concept_titles = [str(t).strip() for t in (getattr(capsule, "concept_page_titles", None) or []) if str(t).strip()]
+    if digest or lately is not None or concept_titles:
         lines.append("DURABLE MEMORY / CONTINUITY")
     if lately is not None:
         stamp = f", written {lately.written_at}" if lately.written_at else ""
         lines.append(f"What has mattered lately, in my own words ({lately.concept_id} v{lately.version}{stamp}, "
                      f"from {lately.evidence_count} cited records):")
         lines.append(lately.text.strip())
+    if concept_titles:
+        shown = concept_titles[:20]
+        extra = f" and {len(concept_titles) - 20} more" if len(concept_titles) > 20 else ""
+        lines.append(
+            "Guarded concept pages (open with `orion.dig page <slug>`): "
+            + ", ".join(shown) + extra
+        )
     if digest:
         lines.append(digest)
     if policy:

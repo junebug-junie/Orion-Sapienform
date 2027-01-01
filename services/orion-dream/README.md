@@ -39,7 +39,7 @@ scripts/dream_hypothesis_scorecard.py compares adoption/support per arm.
 | Pairing (both arms) + LLM link prompt + hollow guard | `app/recombine.py` |
 | Orchestration + sleep loop | `app/cycle.py` |
 | Reads (4 producer tables, chat idle) / writes (v2 tables only) | `app/cycle_store.py` |
-| LLM gateway RPC (background lane) | `app/llm.py` |
+| Cortex verb `dream_recombine` (background lane) | `app/llm.py` |
 | Contract | `orion/schemas/dream_cycle.py` |
 | Offer / prompt section / scorecard | `orion/dream/hypotheses.py` |
 | Migration | `services/orion-sql-db/manual_migration_dream_cycle_v2.sql` |

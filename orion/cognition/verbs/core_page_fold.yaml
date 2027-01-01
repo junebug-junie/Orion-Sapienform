@@ -14,7 +14,8 @@ requires_gpu: true
 requires_memory: false
 recall_enabled: false
 
-timeout_ms: 605000
+# Covers CORE_PAGE_FOLD_TIMEOUT_SEC max 900 plus the caller's 30 s orch/exec margin.
+timeout_ms: 930000
 max_recursion_depth: 0
 
 services:

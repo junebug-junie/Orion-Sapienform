@@ -85,6 +85,18 @@ No Docker rebuild. Live hop UNVERIFIED until merge and the normal rebuild.
 - Finding: CI definition drift after durable-runs left gateway intake
   - Fix: re-locked `config/metrics/metric_definitions.lock.json`
   - Evidence: `python3 scripts/check_definition_drift.py --gate` PASS
+- Finding: verb timeout 605 s sat under the 900 s settings ceiling
+  - Fix: raised `core_page_fold` and `durable_frozen_evidence` to 930000 ms
+  - Evidence: verb YAML
+- Finding: gateway result catalog still named durable-runs
+  - Fix: dropped `orion-durable-runs` from that consumer list
+  - Evidence: `orion/bus/channels.yaml`
+- Finding: distill finish-reason test did not assert the GPU hold
+  - Fix: the test now asserts `gpu_lease` on the cortex request
+  - Evidence: `test_runner_memory_distill_finish_reason.py`
+- Finding: Orion asked for a test where the gateway block is missing but `final_text` is present
+  - Fix: fold and frozen-evidence callers refuse a reply with no gateway block
+  - Evidence: `test_a_reply_without_the_gateway_block_is_refused_even_with_final_text`, `test_final_text_without_the_gateway_reply_is_not_an_answer`
 
 ## Restart required
 

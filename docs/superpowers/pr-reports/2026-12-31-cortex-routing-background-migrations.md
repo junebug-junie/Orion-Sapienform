@@ -87,6 +87,18 @@ No Docker rebuild. Live hop UNVERIFIED until merge and the normal rebuild.
 - Finding: CI static gates failed metric definition drift after channel catalog edits
   - Fix: re-locked `config/metrics/metric_definitions.lock.json` for dream leaving gateway intake and memory-consolidation consuming cortex results
   - Evidence: `python3 scripts/check_definition_drift.py --gate` PASS
+- Finding: `dream_recombine` verb timeout 95 s cuts a default dream-carry hop (165 s). Cortex-exec waits the step timeout on a held call with no seat wait.
+  - Fix: raised `timeout_ms` to 185000
+  - Evidence: `services/orion-dream/tests/test_dream_carry.py::test_dream_recombine_verb_timeout_covers_default_carry_hop`
+- Finding: channel catalog still listed dream and memory-consolidation as gateway callers
+  - Fix: dropped those names from gateway intake producers and gateway result consumers
+  - Evidence: `tests/test_memory_consolidation_bus_catalog.py`
+- Finding: classifier and crystallization tests would stay green if the hop stayed on `llm.chat.request`
+  - Fix: those tests now assert channel, kind, and verb
+  - Evidence: `test_concept_relation_classifier.py`, `test_memory_crystallization_concept_relation.py`
+- Finding: dream empty-reply path never reported a cortex-exec failure
+  - Fix: empty text now asks `cortex_exec_failure_detail` before treating the hop as empty content
+  - Evidence: `test_gateway_error_reply_raises_instead_of_returning_empty_text`
 
 ## Restart required
 

@@ -40,9 +40,13 @@ def _runner(raw: dict) -> DurableRunner:
     ({"usage": {}}, None),
 ])
 def test_finish_reason_is_returned(raw, expected):
-    answer = asyncio.run(_runner(raw)._call_memory_distill_llm(
+    runner = _runner(raw)
+    answer = asyncio.run(runner._call_memory_distill_llm(
         "prompt", brief=BRIEF, run_id="memdistill-ep-1", correlation_id="ep-1", gpu_lease=HOLD))
     assert answer["finish_reason"] == expected
+    request = runner._bus.rpc_request.call_args.args[1]
+    assert request.payload["verb"] == "durable_frozen_evidence"
+    assert request.payload["options"]["gpu_lease"]["lease_id"] == "hold-d"
 
 
 def test_default_budget_fits_the_longest_observed_answer():

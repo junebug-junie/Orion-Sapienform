@@ -13,9 +13,9 @@ from orion.schemas.gpu_pool import GpuLeaseRefV1
 LEASE = GpuLeaseRefV1(lease_id="l", generation=1, role="agent", holder="h")
 
 
-def ask(message, raw=None):
+def ask(message, raw=None, reply=None):
     raw = raw or {"error": "upstream_http_5xx", "details": {"reason": "http_502", "message": message}}
-    payload = {"ok": False, "final_text": "",
+    payload = reply or {"ok": False, "final_text": "",
                "steps": [{"result": {"LLMGatewayService": {"content": "", "raw": raw}}}]}
 
     async def rpc_request(*_a, **_kw):
@@ -44,3 +44,13 @@ def test_a_cut_answer_is_not_reported_as_a_broken_server(message, says):
 def test_an_answer_with_no_text_says_whether_it_was_cut(finish, says):
     with pytest.raises(RuntimeError, match=says):
         ask("", raw={"choices": [{"finish_reason": finish}]})
+
+
+@pytest.mark.parametrize("reply, says", [
+    ({"ok": True, "final_text": '{"memories": []}', "steps": []}, "cortex_no_gateway_reply:no_reason"),
+    ({"ok": False, "status": "fail", "steps": [{"error": "rpc_timeout"}]}, "cortex_no_gateway_reply:rpc_timeout"),
+])
+def test_final_text_without_the_gateway_reply_is_not_an_answer(reply, says):
+    """finish_reason is only in the gateway's reply: without it nobody can say the answer is whole (PR #6132 Q4)."""
+    with pytest.raises(RuntimeError, match=says):
+        ask("", reply=reply)

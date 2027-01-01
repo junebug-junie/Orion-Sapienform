@@ -16,7 +16,10 @@ requires_gpu: true
 requires_memory: false
 recall_enabled: false
 
-timeout_ms: 95000
+# 5 s over the default dream-carry hop RPC (brief.timeout_sec 180 minus 15 s =
+# 165, plus the caller's 5 s orch/exec margin). Cortex-exec waits the step
+# timeout on the gateway hop when the caller holds the GPU and names no seat wait.
+timeout_ms: 185000
 max_recursion_depth: 0
 
 services:

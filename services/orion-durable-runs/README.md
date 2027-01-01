@@ -1204,7 +1204,8 @@ Not a durable run: it is one LLM call, so it is a tick (`app/core_page_fold.py`)
   is pinned while a record in the fold's sources holds it as her own words (a person fact, a stance, her chat
   prompt, or a memory's verified `chat_prompt` evidence quote) and no quote veto names it. It counts as kept
   only inside quotation marks, under a cite that holds it. The next prompt names the quote. Every real
-  attempt is stored in `memory_page_fold_attempt` (decision, error kinds, pin counts; no page text), and the
+  attempt is stored in `memory_page_fold_attempt` (decision, error kinds, pin counts; no page text). An
+  `llm_failed` row names why: `no_gpu_seat`, `llm_timeout`, `answer_cut_at_max_tokens`, `no_gateway_reply` or `llm_error`. The
   day's count is read back after a restart. A night the read of her verified words failed carries the error
   kind `her_words_unreadable` (the pin fell back to every quote a source holds, and the prompt does not call
   them hers). Every loop tick, attempt or not, upserts its decision into `memory_page_fold_tick` (page, Denver

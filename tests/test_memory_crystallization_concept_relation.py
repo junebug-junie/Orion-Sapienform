@@ -128,6 +128,10 @@ class TestResolveConceptRelation:
         assert decision.target_crystallization_id == "crys_x"
         assert decision.confidence == 0.8
         bus.rpc_request.assert_called_once()
+        channel, envelope = bus.rpc_request.call_args.args[:2]
+        assert channel == "orion:cortex:request"
+        assert envelope.kind == "cortex.orch.request"
+        assert envelope.payload["verb"] == "memory_concept_relation"
 
     @pytest.mark.asyncio
     async def test_malformed_json_degrades_to_unrelated(self):

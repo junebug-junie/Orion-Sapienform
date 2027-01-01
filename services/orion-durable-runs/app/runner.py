@@ -463,7 +463,9 @@ class DurableRunner:
         """Tool-free cortex call under the supplied hold; no recall changes frozen evidence."""
         import time
 
-        from orion.cognition.cortex_payload_extract import gateway_chat_fields_from_cortex_payload
+        from orion.cognition.cortex_payload_extract import (
+            cortex_exec_failure_detail, gateway_chat_fields_from_cortex_payload, has_gateway_chat_block,
+        )
         from orion.cognition.model_output import AnswerCutAtMaxTokens
         from orion.core.bus.bus_schemas import LLMMessage
 
@@ -505,6 +507,9 @@ class DurableRunner:
             payload.model_dump(mode="json"), timeout_sec=timeout + 30.0, label="durable_frozen_evidence",
             reply_name="frozen-evidence",
         )
+        if not has_gateway_chat_block(result):
+            # No finish_reason to read, so a cut answer would pass as a whole one (Orion, PR #6132 Q4).
+            raise RuntimeError(f"cortex_no_gateway_reply:{str(cortex_exec_failure_detail(result) or 'no_reason')[:200]}")
         fields = gateway_chat_fields_from_cortex_payload(result)
         raw = fields.get("raw") if isinstance(fields.get("raw"), dict) else {}
         if raw.get("error"):

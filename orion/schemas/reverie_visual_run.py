@@ -62,10 +62,17 @@ def reverie_visual_run_id(dispatch_id: str) -> str:
     return "reverie-visual-" + uuid5(NAMESPACE_URL, f"reverie.visual:{dispatch_id}").hex
 
 
+#: The painter's text encoder reads 256 tokens (DIFFUSION_MAX_SEQUENCE_LENGTH) and drops the rest without a word.
+#: Measured 2026-12-31 with its own T5 tokenizer: a dense art prompt reaches 256 at about 750 characters, plain
+#: English past 1000. An ask over this is refused with the count, before a run is queued. English only: other
+#: scripts take more tokens per character, and then only the diffusion host's log says the end was dropped.
+PAINT_PROMPT_MAX_CHARS = 700
+
+
 class TurnPaintV1(BaseModel):
     """A picture Orion asked for during a turn. Not a dream hop.
 
-    The prompt is already clipped (45 words). Thought paints it verbatim: no continuity, slot
+    The prompt is Orion's words, whole. Thought paints it verbatim: no continuity, slot
     rotation, or interpret rewrite. The chain row is marked ``asked_turn`` so the clock does not
     seed its next picture from this one, and does not treat it as the clock's last success.
     """

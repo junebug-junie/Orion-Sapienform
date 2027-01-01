@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 
 from orion.dig.body_move import hub_url
 from orion.dig.look import turn_id
-from orion.schemas.dream_carry import clip_image_prompt
+from orion.schemas.reverie_visual_run import PAINT_PROMPT_MAX_CHARS
 
 #: This file is the only client of the ask. Hub's `accept_paint` queues any prompt that is not empty, so a new
 #: client must refuse stray options itself, or the check has to move to Hub.
@@ -65,6 +65,12 @@ def _not_queued(reason: str) -> str:
     return f"not queued: {reason}"
 
 
+def _too_long(length: Any, limit: Any) -> str:
+    """The painter reads about this much. Orion shortens it; nothing cuts it for them."""
+    return _not_queued(f"the words are {length} characters and the painter reads {limit}. "
+                       "Nothing was cut or spent: ask again with fewer words")
+
+
 def _stray_flag(args: list[str]) -> str:
     """The first argument that is an option by itself (`--help`, `-h`, `--dig=x`), wherever it stands.
 
@@ -102,6 +108,8 @@ def render_ask(body: dict[str, Any]) -> str:
         return _not_queued("this only works inside a turn")
     if reason == "empty_prompt":
         return _not_queued("paint needs the words of the picture")
+    if reason == "prompt_too_long":
+        return _too_long(body.get("length"), body.get("max_chars"))
     if reason == "day_cap":
         count = body.get("count")
         count_line = f"\ncount: {count}" if count is not None else ""
@@ -175,9 +183,11 @@ def cmd_paint(
     tid = turn_id(env)
     if not tid:
         return _not_queued("this only works inside a turn")
-    prompt = " ".join(args).strip()
-    if not clip_image_prompt(prompt).strip():
+    prompt = " ".join(" ".join(args).split())
+    if not prompt:
         return _not_queued("paint needs the words of the picture")
+    if len(prompt) > PAINT_PROMPT_MAX_CHARS:
+        return _too_long(len(prompt), PAINT_PROMPT_MAX_CHARS)
     url = base + ASK_PATH
     try:
         body = (post or _post_json)(url, {"turn_id": tid, "prompt": prompt}, HTTP_TIMEOUT_SEC)

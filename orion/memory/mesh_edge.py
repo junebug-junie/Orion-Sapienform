@@ -98,7 +98,7 @@ CORE_PAGES_SQL = (
 # Bare table names on purpose (issue #3567): the governor reads as orion_readonly, whose search_path
 # is (orion_scope, public), so memory_crystallizations resolves to the AI-Town-filtered view
 # (scripts/sql/scope_orion_readonly_off_aitown.sql). AI Town stances are therefore not guarded there.
-# Stance rows go through ``strip_carried_text`` when they are indexed (``MeshEdgeGuard.from_texts``):
+# Stance rows go through ``strip_markdown_headings`` when they are indexed (``MeshEdgeGuard.from_texts``):
 # a summary that pastes in another author's report carries that report's titles, which are not speech.
 GUARD_MEMORY_SQL = (
     "SELECT 'episode_memory:' || memory_id::text AS source, statement AS text FROM episode_memory "
@@ -140,7 +140,11 @@ PERSON_NAMES_SQL = ("SELECT display_name AS text FROM person WHERE role IS DISTI
 # A rest note is Hub's own fixed text, sent when she presses a button. Rows without a source stay in: some are hers.
 # Somebody else's messages are as private as hers: they stay in too, under their own label.
 CHAT_MESSAGES_SQL = (f"SELECT prompt AS text, {words_are_junipers_sql()} AS hers FROM chat_history_log WHERE prompt IS NOT NULL "
-                     "AND source IS DISTINCT FROM 'hub_rest_note'")
+                     "AND source IS DISTINCT FROM 'hub_rest_note' "
+                     # Words she brought from other people (orion/schemas/carried.py) are kept apart from her prompt. As private.
+                     "UNION ALL SELECT part ->> 'text', false FROM chat_history_log, jsonb_array_elements("
+                     "CASE WHEN jsonb_typeof(client_meta -> 'carried' -> 'parts') = 'array' "
+                     "THEN client_meta -> 'carried' -> 'parts' ELSE '[]'::jsonb END) AS part")
 REVIEW_ASKS_SQL = ("SELECT substring(body from 'Her words: \"(.*)\"') AS text FROM orion_session_turn "
                    "WHERE strpos(body, 'Juniper asked in Hub chat at ') = 1 AND strpos(body, 'Her words: \"') > 0")
 # The short topics the turn read out of her messages ("a trip to X"), which Orion's timeline shows by name. Same rule as
@@ -258,7 +262,7 @@ _POINTER_TOKEN = re.compile(r"://|^www\.|/[^/\s]*/|\\|`|\w_\w|[A-Za-z0-9]\.[A-Za
 _MARKDOWN_HEADING = re.compile(r"^[ \t]*#{1,6}[ \t]+[^\n]*", re.MULTILINE)
 
 
-def strip_carried_text(text: str) -> str:
+def strip_markdown_headings(text: str) -> str:
     """A ``stance`` row's text without its markdown heading lines. Everything else is unchanged."""
     return _MARKDOWN_HEADING.sub(" ", str(text or ""))
 
@@ -437,7 +441,7 @@ class MeshEdgeGuard:
         for source, text in items:
             rows += 1
             if source.startswith("stance:"):
-                text = strip_carried_text(text)
+                text = strip_markdown_headings(text)
             for sent in sentences(text):
                 norm = normalize(sent)
                 words = norm.split()
@@ -948,5 +952,5 @@ __all__ = [
     "CARD_WORDS_SQL", "CORE_PAGES_SQL", "LeakHit", "MIN_WORDS", "MeshEdgeGuard", "MeshEdgeLeak", "MeshEdgeUnavailable",
     "REDACTION_MARKER", "SHINGLE_WORDS", "SHINGLE_WORDS_ENV_KEY", "check_outbound", "fold_words",
     "guard_texts_from_rows", "load_guard", "normalize", "prose_segments", "resolve_dsn", "sentences",
-    "shingle_words", "strip_carried_text",
+    "shingle_words", "strip_markdown_headings",
 ]

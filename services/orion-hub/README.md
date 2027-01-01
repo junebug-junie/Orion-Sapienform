@@ -1816,7 +1816,8 @@ they were lived, not lists by store and not counts:
   is one dated line in their own words, read from orion-durable-runs `GET /look-back/story`: never a declined one, never a second
   asking, no totals. Orion's words that quote chat are left out, and so is an answer that does nothing but quote it or does not fit whole; the
   text says how many. `story_refs` holds the id of each answer whose line stood in the text, and `dig look-back` shows it to Orion. Off, the text is the same byte for byte. It may be switched on only after this sitting's trial has closed
-  and step 9c is measured, with Juniper's own yes to the switch.
+  and step 9c is measured, with Juniper's own yes to the switch. Before 2027-01-09 in Denver the switch does nothing, and a warning says so
+  (`LOOK_BACK_STORY_NOT_BEFORE`): code cannot see the other three.
 - **When.** At most once in 24 hours, and only when a letter, a want or a chat is newer than the last answer. The first
   one needs a letter written after `LETTER_FIX_LIVE_AT`. Before noon in Denver it waits for yesterday's letter, or that
   day would be left out for good. With letters, wants and chats all empty or unreadable it is not
@@ -2886,6 +2887,22 @@ every clip, and `{"kind": "tts_finished"}` when no more clips will come, also af
   of `turns_resumed`: the page says "maybe read", then "answered below" or "not answered" when the turn ends. When Hub had not
   seen the old connection go (`waiting`), it says "not answered yet": the message can still get its own turn there.
 - Off switches: `HUB_QUICK_ACK_ENABLED` (also ends the mutters) and `HUB_INTERJECT_ENABLED`.
+
+**Other people's words** (`orion/schemas/carried.py`, `scripts/carried_words.py`, `static/js/carried-words.js`; design
+`docs/superpowers/specs/2026-12-30-someone-else-is-here-design.md`, "Said"):
+
+- The quote-mark button beside the paper clip opens one box per person: who, where, whether these are the exact words, and the
+  words. Her own line stays in the message box and is required. Nothing reads the text to find a name.
+- Her row's `prompt` is her own line alone. The parts are in `client_meta.carried`: `{carrier: "juniper", parts: [{n, speaker,
+  speaker_basis, words, text}]}`. `speaker` is `<platform>:<handle>` on her word, or `unknown`. `words` is `own`, `summary` or
+  `not_said` (the default). A new reader of chat that wants them must take them from there and label them.
+  A reader that shows Orion's reply without them uses `noted_reply` (it can repeat them).
+- Orion reads them beside her message in that turn (stance: `words_juniper_brought`; motor: after her message), and in the
+  turns after it as a line of their own (up to 6000 characters).
+- A message that cannot be kept whole is refused with a reason: another mode than Orion or Agent, the game page, no line of
+  hers, over 20 people or 20000 characters. It never joins a running turn. The page shows the button only when
+  `connection_ready.carried_words` says that this Hub can keep them and the governor's `/health` says `carried_words`.
+- Switch: `HUB_CARRIED_WORDS_ENABLED`, off by default. While orion-harness-governor is older or does not answer, there is no button, a message with parts is refused with the reason, and earlier parts are left out of the history (`carried_words_left_out` in the log). `carried_words_governor_too_old` in the log, and a failing `scripts/check_who_said_memories.py`, mean that one got through.
 
   ```bash
   docker logs orion-athena-hub 2>&1 | grep -E "quick_line_failed|quick_ack_failed|autopilot_lines_|interject_"
@@ -4751,6 +4768,41 @@ Trace per row: `door`, `door_reason`, `door_judged_at`, `door_judge_model`, `doo
 
 A garbage collection of 0.5 s or more is logged as `hub_gc_pause sec=<n> generation=<g> collected=<n>`.
 Every Hub page waits for that long. A freeze with no such line next to it has another cause.
+
+Hub keeps two whole concept graphs in memory, and a full collection used to walk all of it (8 to 19 s,
+issue #5131). Now a full collection of 0.25 s or more sets its survivors aside (`gc.freeze()`), so the
+next one does not walk them. What loaded before Hub's start, both graphs, is set aside before the first
+request. A short collection follows each set-aside: Python starts the next full one after a quarter of what
+the last one walked, and a quarter of the whole heap is a pause of over a second. They are still freed when nothing refers to them any more, except
+reference cycles. So every night at 11:30 UTC everything is let go and one full collection walks the
+whole heap: one pause of about 14 s (a guess from the live pauses). A thread inside Hub does it
+(`hub-gc-watch`), so it starts again with Hub and no host timer is involved.
+
+Lines to look for:
+
+- `hub_gc_watch installed` at the start.
+- `hub_gc_set_aside ... rss_mb= let_go_or_start=` each time. The last field is when the last let-go ran,
+  or when Hub started, so any later line proves that it ran.
+- `hub_gc_let_go sec= frozen= freed= ordinary= rss_mb_before= rss_mb= rising_nights=` once a night. `freed` is
+  what the set-aside had stranded; `ordinary` is garbage that was not set aside, collected just before. `frozen` is counted only here: counting it holds every thread for
+  about a seventh of a full collection, which on Hub is 1 to 3 s.
+
+Memory has failed when `rss_mb` after a let-go is over 16,000 (it was about 13,000 before this), or when
+`rising_nights` reaches 3 (each night 100 MB or more above the one before; then the line is a warning).
+
+Measure it: `python3 scripts/check_hub_freezes.py` (10 minutes, read-only, issue #5131). Run it on athena
+itself, not in a container: it needs `journalctl` and Hub's port. The journal is cut by size and held about
+18 hours on 2026-12-31, so read the nightly line between 11:35 UTC and about 05:00 UTC the next day. Nothing
+schedules it. It fails on a slow answer, a let-go that did not run, or failed memory. A slow answer that
+the let-go explains is counted as planned.
+
+A concept graph reload takes minutes. Never call `store.snapshot()` in an `async def` route:
+`scripts/check_async_routes_not_blocking.py` refuses it. That rule is narrow on purpose: only
+`snapshot()`, only the names Hub uses for the two stores, only `services/orion-hub/scripts`. It says
+nothing about other slow store calls. The region reads (`query_concept_region`) never reload the graph.
+
+At most four summaries wait for a reload (then `graph_reloading`), and at most four of `/structure`,
+`/neighborhood` and `/path` together run at a time (then `graph_busy`).
 
 ### Office visits get attention and one curious message (`scripts/office_reach_out.py`)
 

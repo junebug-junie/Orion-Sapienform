@@ -212,7 +212,7 @@ No service reads an `orion_scope` view that is new here.
 - Severity: low. If a pursuit is opened after the 20 second wait for cortex ran out, it stays held for up to 3 hours, until the existing sweep pauses it. The answer row says that it is unknown if it opened.
 - Severity: low. A belief that changes and changes back between two reads, up to an hour apart, leaves no row. Neither does a node with no id (12 today). A move in confidence alone is not a change of mind: that is Orion's own choice.
 - Severity: low. An older reader drops a `mind_change` item and only logs it (`temporal_now_item_dropped`); no table counts that. No such item exists while the switch is off.
-  - Mitigation: pull with every switch off, apply Orion's three read grants, then switch on. Orion asks for this order too.
+  - Mitigation: after the merge the four tables and Orion's three read grants go in first. Then the four switches (words, seats, answers, changes) are set to on in the live settings, with Juniper's yes, and the pull starts them. For some minutes of that pull an older reader can drop one item. The story and letter switches stay off until issue #5679 closes.
 - Severity: low. Articles that go against a belief are rare: 3 accepted ones on record. That source may never get a verdict.
 - Severity: low. A "not about" mark is in `dig round`, and not on the Hub card.
 - Severity: low. Two showings and 7 days are starting numbers, not findings.

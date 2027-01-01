@@ -636,6 +636,8 @@
           <div class="hub-composer">
         <div id="attachmentChipRow" class="hidden flex flex-wrap gap-2"></div>
         <div id="attachmentStatus" class="om-attach-status"></div>
+        <!-- Other people's words that go with her message, one box per person. static/js/carried-words.js -->
+        <div id="carriedPanel" class="cw-panel hidden" role="group" aria-label="Someone else's words"></div>
         <!-- Inner Sky pocket: things clicked on the sky, kept 24 h in this browser. Ask Orion inserts a
              "> sky:" quote into the chat box, never sends. static/js/sky-pocket.js -->
 <div id="skyPocketTray" class="sky-pocket-tray" aria-label="Pocket from the Inner Sky" hidden></div>
@@ -681,6 +683,20 @@
           >
             <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M21.44 11.05l-9.19 9.19a5 5 0 0 1-7.07-7.07l9.19-9.19a3.5 3.5 0 0 1 4.95 4.95l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
+            </svg>
+          </button>
+          <button
+            id="carriedButton"
+            type="button"
+            class="hidden bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-lg px-3 py-2 border border-gray-700"
+            title="Bring someone else's words, such as a Reddit thread"
+            aria-label="Bring someone else's words"
+            aria-controls="carriedPanel"
+            aria-expanded="false"
+          >
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M10 7H5v6h4c0 2-1 3.5-3 4"/>
+              <path d="M19 7h-5v6h4c0 2-1 3.5-3 4"/>
             </svg>
           </button>
           <!-- "Ask Orion" sits in the row under the message box: a catalog of things Orion can do, each one
@@ -5441,6 +5457,7 @@
   <script src="/static/js/vendor/dompurify-3.2.4.min.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/chat-markdown.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/chat-attachments.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/carried-words.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/hub-home.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/sitting.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/hub-ekg-drawer.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>

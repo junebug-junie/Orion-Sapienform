@@ -853,7 +853,9 @@ class HarnessRunner:
                 **({"resume_key": request.resume_key} if getattr(request, "resume_key", None) else {}),
                 **({"task_anchor": anchor} if (wonder_binding is None and (anchor := compose_task_anchor(
                     build_task_anchor(
-                        request.user_message, reading_only=bool(getattr(request, "reading_only", False)),
+                        # Her words alone: a thread she brought, or a retry's cut text, is not the request.
+                        request.user_message if getattr(request, "heard_message", None) is None else request.heard_message,
+                        reading_only=bool(getattr(request, "reading_only", False)),
                         utterance_origin=getattr(request, "utterance_origin", None)),
                     # A curiosity run that took a focus: the focus and its disposition instruction.
                     build_focus_anchor(getattr(request, "curiosity_focus", None)),

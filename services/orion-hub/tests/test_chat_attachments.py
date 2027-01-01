@@ -133,8 +133,8 @@ def test_paint_notice_stores_the_picture_where_the_chat_url_reads_it(store, monk
 
     data = make_png(8, 8)
     sha = paint_routes._attach(data)
-    body = chat_body("seen: blue glass", sha)
-    assert body.endswith(f"![painted](/api/chat/attachments/{sha})")
+    body = chat_body("a blue stair", sha, "blue glass")
+    assert body == f"![blue glass](/api/chat/attachments/{sha})\n\na blue stair"
 
     app = FastAPI()
     app.include_router(live.router)

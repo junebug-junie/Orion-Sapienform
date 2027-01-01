@@ -6,14 +6,18 @@ against the in-memory notice table.
 from __future__ import annotations
 
 import asyncio
+import shutil
+import subprocess
 from datetime import datetime, timedelta, timezone
+from html.parser import HTMLParser
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from orion.schemas.dream_carry import IMAGE_PROMPT_MAX_WORDS, clip_image_prompt
+from orion.schemas.reverie_visual_run import PAINT_PROMPT_MAX_CHARS
 from scripts import paint_routes as routes
 from scripts.paint_notice import (
     MAX_ASKS_PER_DENVER_DAY,
@@ -30,6 +34,7 @@ from scripts.paint_notice import (
 from scripts.paint_routes import MemoryPaintStore, PaintNoticeLoop, accept_paint
 
 UTC = timezone.utc
+PAGE_FIXTURE = Path(__file__).parent / "fixtures" / "painting_notice_chat.md"
 # 06:00 UTC is still the previous Denver date. 08:00 UTC is the next Denver morning.
 PREV_DENVER = datetime(2026, 12, 18, 6, 0, tzinfo=UTC)
 TODAY = datetime(2026, 12, 18, 8, 0, tzinfo=UTC)
@@ -78,63 +83,86 @@ def test_denver_day_boundary_used_by_the_cap():
     assert denver_day(TODAY).isoformat() == "2026-12-18"
 
 
-def test_notice_lines_quote_the_turn_and_cut_at_2000():
-    long = "x" * 2001
-    lines = notice_lines(
-        turn_id=TURN, prompt="a blue stair", quote=_quote(prompt=long, response="short"),
-        decision="send", caption="blue glass", failure_reason=None, file_path="/var/paint/pic.png",
-    )
-    text = "\n".join(lines)
-    assert text.splitlines()[0] == f"correlation id: {TURN}"
-    assert "Juniper: " + ("x" * 2000) in text
-    assert "(cut at 2000 characters)" in text
-    assert "Orion: short" in text
-    assert "prompt: a blue stair" in text
-    assert "seen: blue glass" in text
-    assert "file: /var/paint/pic.png" in text
-    assert "failed:" not in text
+def _lines(quote=None, **over):
+    args = dict(turn_id=TURN, prompt="a blue stair", quote=quote or _quote(), decision="send", caption="blue glass",
+                failure_reason=None, file_found=True, asked_at=datetime(2026, 12, 31, 8, 29, tzinfo=UTC))
+    args.update(over)
+    return notice_lines(**args)
 
 
-def test_a_failure_names_the_reason_and_does_not_present_a_file():
-    lines = notice_lines(
-        turn_id=TURN, prompt="a blue stair", quote=_quote(), decision="send",
-        caption=None, failure_reason="diffusion down", file_path="/var/paint/pic.png",
-    )
-    text = "\n".join(lines)
-    assert "failed: diffusion down" in text
-    assert "file:" not in text and "seen:" not in text
-    assert chat_body(text, None) == text
+def test_the_notice_is_orions_words_and_one_line_about_the_chat():
+    assert _lines(_quote(prompt="good morning!")) == [
+        "a blue stair",
+        "Seen in the finished picture: blue glass",
+        f'Orion asked for this painting during your "good morning!" chat, Dec 31, 1:29 AM. Turn {TURN}',
+    ]
 
 
-def test_a_missing_file_is_said_and_an_unfinished_turn_is_said():
-    missing = notice_lines(
-        turn_id=TURN, prompt="a blue stair", quote=_quote(), decision="send",
-        caption="blue glass", failure_reason=None, file_path=None,
-    )
-    assert "seen: blue glass" in missing
-    assert "file: the file was missing" in missing
-    unfinished = notice_lines(
-        turn_id=TURN, prompt="a blue stair",
-        quote=_quote(has_chat_row=False, prompt=None, response=None, workflow="curiosity"),
-        decision="unfinished", caption=None, failure_reason=None, file_path=None,
-    )
-    text = "\n".join(unfinished)
-    assert "the turn had not finished" in text
-    assert "there was no chat row for this turn" in text
-    assert "workflow: curiosity" in text
-    assert "Juniper: not stored yet" in text
-    assert "Orion: not stored yet" in text
-    assert "failed: no picture" in text
+def test_nothing_is_cut_and_the_reply_is_not_repeated():
+    """Live 2026-12-31: the notice pasted the whole turn like a transcript and cut Orion's reply at 2000 characters."""
+    long = "x" * 5000
+    text = "\n".join(_lines(_quote(prompt=long, response=long), prompt="p " * 400 + "end"))
+    assert "p " * 400 + "end" in text
+    assert "xx" not in text and "cut at" not in text
+    assert "Juniper:" not in text and "Orion:" not in text and "file:" not in text
+    assert "during your chat, Dec 31" in text
 
 
-def test_an_empty_reply_on_a_stored_row_says_not_stored_yet():
-    lines = notice_lines(
-        turn_id=TURN, prompt="a blue stair", quote=_quote(response="  "),
-        decision="send", caption="blue glass", failure_reason=None, file_path="/p.png",
-    )
-    assert "Juniper: paint the stair" in lines
-    assert "Orion: not stored yet" in lines
-    assert "there was no chat row for this turn" not in lines
+def test_a_failure_gives_its_name_and_never_the_raw_error():
+    raw = "generation_failed:cannot open /mnt/x on http://10.0.0.1:8014"
+    failed = _lines(caption=None, failure_reason=raw)
+    assert failed[0] == "The painting failed: generation_failed (the error text is kept with the picture run)"
+    assert failed[1] == "a blue stair" and "Seen in" not in "\n".join(failed)
+    assert _lines(caption=None, failure_reason="retry_window_expired")[0] == "The painting failed: retry_window_expired"
+    for prose in ("/mnt/x is gone", "disk is full on the big server", "Connection refused"):
+        assert _lines(caption=None, failure_reason=prose)[0] == "The painting failed: an error (its text is kept with the picture run)"
+    assert _lines(caption=None)[0] == "The painting failed: no picture"
+    assert _lines(file_found=False)[0] == "The painting was made, but its file is missing."
+    assert observe_terminal({"status": "failed", "error": raw}, NOW)["failure_reason"] == raw
+
+
+def test_a_turn_with_no_chat_and_an_unfinished_turn_are_said():
+    line = _lines(_quote(has_chat_row=False, prompt=None, response=None, workflow="curiosity"), decision="unfinished")[-1]
+    assert "during a turn with no saved chat (curiosity), Dec 31" in line
+    assert "That turn had not finished." in line and line.endswith(f"Turn {TURN}")
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node renders the chat markdown")
+def test_the_chat_renderer_shows_every_word_and_the_picture():
+    """Run the Hub's own markdown library: raw, `<open>` vanished and a stray backtick ate the picture."""
+    words = "1. a sign <open> & *bright* _low_ [door] `tick ~~gone~~ C:\\dir snake_case\n\n# not a heading\n\n- not a list"
+    marked = Path(__file__).resolve().parents[1] / "static/js/vendor/marked-15.0.7.min.js"
+    script = ("const {marked}=require(process.argv[1]);marked.setOptions({gfm:true,breaks:true});"
+              "process.stdout.write(marked.parse(require('fs').readFileSync(0,'utf8')))")
+    page = subprocess.run(["node", "-e", script, str(marked)], input=chat_body(words, SHA, "a sign `open <x> *y*"),
+                          capture_output=True, text=True, check=True).stdout
+    tags, shown = [], []
+    reader = HTMLParser()
+    reader.handle_starttag = lambda tag, attrs: tags.append((tag, dict(attrs).get("src")))
+    reader.handle_data = shown.append
+    reader.feed(page)
+    reader.close()
+    assert ("img", f"/api/chat/attachments/{SHA}") in tags and {tag for tag, _ in tags} <= {"p", "img", "br"}
+    assert "".join(shown).split() == words.split()
+
+
+def test_the_page_test_renders_the_real_message():
+    """static/js/chat-markdown.test.js renders this file through marked and DOMPurify. It must stay what chat_body makes."""
+    text = "\n\n".join(_lines(prompt="a sign <open> & *bright* [door] `tick", caption="a [red] sign `open <x>"))
+    assert chat_body(text, SHA, "a [red] sign `open <x>") == PAGE_FIXTURE.read_text(encoding="utf-8")
+
+
+def test_an_ordinary_sentence_is_stored_without_escapes():
+    line = _lines(_quote(prompt="good morning!"))[-1]
+    assert chat_body(line, None) == line
+
+
+def test_the_picture_comes_first_and_its_caption_cannot_break_the_image():
+    assert chat_body("words", SHA, "a [red]\ncar") == f"![a (red) car](/api/chat/attachments/{SHA})\n\nwords"
+    assert chat_body("words", None, "a car") == "words"
+    assert chat_body("words", SHA, "a sign reads `open").startswith("![a sign reads 'open](")
+    page = build_email(run_id=RUN, turn_id=TURN, text="words", jpeg=b"j", caption='a "car"').body_html
+    assert page.index("<img") < page.index("words") and 'alt="a &quot;car&quot;"' in page
 
 
 def test_delivery_waits_until_the_quotes_or_two_hours_after_the_picture_ended():
@@ -186,12 +214,7 @@ def test_observe_terminal_does_not_invent_a_failure_or_show_a_failed_file():
     }, NOW)
     assert deadline["caption"] is None and deadline["file_sha256"] is None
     assert deadline["failure_reason"] == "caption_empty"
-    words = "\n".join(notice_lines(
-        turn_id=TURN, prompt="a blue stair", quote=_quote(), decision="send",
-        caption=None, failure_reason=deadline["failure_reason"], file_path="/var/paint/pic.png",
-    ))
-    assert "failed: caption_empty" in words
-    assert "file:" not in words and "seen:" not in words
+    assert _lines(caption=None, failure_reason=deadline["failure_reason"])[0] == "The painting failed: caption_empty"
 
 
 def test_email_subject_and_attachment_only_when_there_is_a_jpeg():
@@ -255,20 +278,22 @@ def test_empty_prompt_and_a_blank_turn_submit_nothing():
     assert calls == [] and store.rows == {}
 
 
-def test_a_long_prompt_is_clipped_to_the_painter_word_cap():
-    words = " ".join(f"w{i}" for i in range(50))
+def test_a_long_prompt_is_painted_whole_and_one_past_the_limit_is_refused_not_cut():
+    """Live 2026-12-19 and 12-31: both real asks were cut at 45 words, mid-phrase."""
+    words = " ".join(f"w{i}" for i in range(100))
 
     async def go():
         store = MemoryPaintStore()
         calls, submit = _submit()
         body = await accept_paint(store, submit, turn_id=TURN, prompt=words, now=TODAY)
-        return body, calls
+        over = await accept_paint(store, submit, turn_id="turn-2", prompt="x" * (PAINT_PROMPT_MAX_CHARS + 1), now=TODAY)
+        return body, over, calls, store
 
-    body, calls = _run(go())
-    assert body["status"] == "queued"
-    assert body["prompt"] == clip_image_prompt(words)
-    assert len(body["prompt"].split()) == IMAGE_PROMPT_MAX_WORDS
-    assert calls[0].brief.turn_paint.prompt == body["prompt"]
+    body, over, calls, store = _run(go())
+    assert body["status"] == "queued" and body["prompt"] == words
+    assert calls[0].brief.turn_paint.prompt == words
+    assert (over["status"], over["reason"], over["length"]) == ("refused", "prompt_too_long", PAINT_PROMPT_MAX_CHARS + 1)
+    assert len(calls) == 1 and len(store.rows) == 1
 
 
 def test_the_seventh_denver_day_ask_is_refused_and_a_refusal_does_not_count():
@@ -440,18 +465,15 @@ def test_a_finished_picture_is_one_chat_and_one_email_with_the_same_words():
     note = notify.sent[0]
     assert note.title == f"Orion painted {TURN[:8]}"
     assert note.correlation_id == TURN
-    assert "correlation id: " + TURN in note.body_text
-    assert "Juniper: paint the stair" in note.body_text
-    assert "Orion: I queued a blue stair" in note.body_text
-    assert "prompt: a blue stair" in note.body_text
-    assert "seen: blue glass" in note.body_text
-    assert "file: /var/paint/pic.png" in note.body_text
+    assert note.body_text.startswith("a blue stair\n\nSeen in the finished picture: blue glass\n\nOrion asked for this painting during your \"paint the stair\" chat")
+    assert "Turn " + TURN in note.body_text and "I queued a blue stair" not in note.body_text
+    assert chats[0]["text"].endswith(note.body_text)
     assert note.attachments and note.attachments[0].mime_type == "image/jpeg"
     assert chats[0]["correlation_id"] == str(paint_notification_id(RUN))
     assert chats[0]["correlation_id"] != TURN
     assert chats[0]["client_meta"]["source"] == "orion_paint"
     assert chats[0]["client_meta"]["turn_correlation_id"] == TURN
-    assert "![painted](/api/chat/attachments/" + ("c" * 64) in chats[0]["text"]
+    assert chats[0]["text"].startswith("![blue glass](/api/chat/attachments/" + ("c" * 64) + ")")
     assert row["chat_sent_at"] == NOW and row["emailed_at"] == NOW
 
 
@@ -479,7 +501,7 @@ def test_a_copy_failure_says_the_picture_did_not_arrive_and_is_not_retried():
     store, notify, chats = _run(go())
     assert len(chats) == 1 and len(notify.sent) == 1
     assert "the picture did not arrive in this chat" in chats[0]["text"]
-    assert "![painted]" not in chats[0]["text"]
+    assert "![" not in chats[0]["text"]
     assert "the picture did not arrive by email" in notify.sent[0].body_text
     assert notify.sent[0].attachments is None
     assert store.rows[RUN]["chat_sent_at"] == NOW and store.rows[RUN]["emailed_at"] == NOW
@@ -497,9 +519,9 @@ def test_a_failure_notice_has_no_picture_and_a_missed_chat_still_emails():
 
     store, notify, chats = _run(go())
     assert len(notify.sent) == 1 and notify.sent[0].attachments is None
-    assert "failed: no picture" in notify.sent[0].body_text
+    assert "The painting failed: no picture" in notify.sent[0].body_text
     assert "file:" not in notify.sent[0].body_text
-    assert "![painted]" not in chats[0]["text"]
+    assert "![" not in chats[0]["text"]
     assert store.rows[RUN]["chat_sent_at"] is None
     assert store.rows[RUN]["emailed_at"] == NOW
 
@@ -627,11 +649,8 @@ def test_hub_starts_the_paint_loop_and_the_chat_kind_is_not_outreach():
     assert "unsolicited" not in branch
 
 
-def test_the_notice_names_juniper_only_for_her_words():
-    def lines(**asker):
-        return notice_lines(turn_id=TURN, prompt="a blue stair", quote={"prompt": "paint a stair", "response": "ok", "has_chat_row": True, **asker},
-                            decision="send", caption=None, failure_reason=None, file_path=None)
-
-    assert "Juniper: paint a stair" in lines() and lines() == lines(asker="Juniper")
-    assert "Someone at the car: paint a stair" in lines(asker="Someone at the car")
-    assert "Orion: (spoke first)" in lines(asker="Orion")
+def test_the_notice_says_your_chat_only_for_her_words():
+    assert _lines()[-1] == _lines(_quote(asker="Juniper"))[-1]
+    assert "during a chat with someone at the car, " in _lines(_quote(asker="Someone at the car"))[-1]
+    assert "in a chat where Orion spoke first, " in _lines(_quote(asker="Orion"))[-1]
+    assert "your" not in _lines(_quote(asker="Orion"))[-1]

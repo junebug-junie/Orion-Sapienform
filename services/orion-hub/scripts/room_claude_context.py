@@ -40,6 +40,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from scripts.chat_history_rehydrate import _is_error_shaped, _row_ts
 
+from orion.schemas.carried import noted_reply
 from orion.regulation.chat_asker import JUNIPER, ORION, chat_asker
 
 logger = logging.getLogger("orion-hub.room_claude_context")
@@ -124,7 +125,7 @@ def row_entries(row: Mapping[str, Any], *, claude_name: str = "Claude") -> List[
     if response and not _is_error_shaped(response):
         out.append({
             **base, "speaker_id": "orion", "speaker_name": ORION_NAME, "speaker_kind": "peer_ai",
-            "text": clip_long_text(response),
+            "text": clip_long_text(noted_reply({"response": response, "carried": meta.get("carried")})),
             "unprompted": meta.get("unsolicited") is True or str(meta.get("unsolicited")).lower() == "true",
         })
     return out

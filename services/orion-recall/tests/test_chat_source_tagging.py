@@ -95,3 +95,12 @@ class TestChatSourceTags:
         base = ["chat_timeline"]
         tagging.chat_source_tags(_aitown_client_meta(), base)
         assert base == ["chat_timeline"]
+
+
+def test_a_reply_to_a_message_that_brought_other_peoples_words_says_it_may_repeat_them():
+    meta = {"carried": {"carrier": "juniper", "parts": [
+        {"n": 1, "speaker": "reddit:pear_fan", "speaker_basis": "carrier_said", "words": "own", "text": "Pears rot."}]}}
+    for render in (tagging.render_labeled_chat_text, tagging.render_quoted_chat_text):
+        text = render("What do you make of this?", "They say pears rot.", meta)
+        assert "theirs, not hers.) They say pears rot." in text and "pear_fan" not in text
+        assert "theirs" not in render("What do you make of this?", "They say pears rot.", {})

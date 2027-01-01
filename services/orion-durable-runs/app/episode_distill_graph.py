@@ -45,6 +45,7 @@ from orion.memory.episode.distill import (
     merge_answers,
     parse_distillation,
     render_prompt,
+    can_split,
     split_point,
     template_prompt_version,
     turns_from_state,
@@ -229,7 +230,7 @@ def build_episode_distill_graph(load: LoadFn, call_llm: CallLlmFn, persist: Pers
         parts = progress["parts"]
         while (i := next((n for n, p in enumerate(parts) if "text" not in p), None)) is not None:
             start, end = parts[i]["start"], parts[i]["end"]
-            prompt = render_prompt(episode_id=brief.episode_id, turns=turns[start:end],
+            prompt = render_prompt(episode_id=brief.episode_id, turns=turns[start:end], whole=turns,
                                    candidate_referents=_keys_in_use(state, parts))
             try:
                 answer = await call_llm(prompt, brief=brief, run_id=state["run_id"],
@@ -239,8 +240,8 @@ def build_episode_distill_graph(load: LoadFn, call_llm: CallLlmFn, persist: Pers
                     # "distill_json_invalid:Expecting ',' delimiter" (12 of 12 calls on one episode, 2026-10-31).
                     raise AnswerCutAtMaxTokens(f"distill_truncated_at_max_tokens:{brief.max_tokens}")
             except AnswerCutAtMaxTokens:
-                if end - start < 2:
-                    raise  # one turn can not be split: a bounded attempt
+                if not can_split(turns[start:end]):
+                    raise  # one message, with what it brought, can not be split: a bounded attempt
                 mid = start + split_point(turns[start:end])
                 parts[i:i + 1] = [{"start": start, "end": mid}, {"start": mid, "end": end}]
                 progress["cut_answers"] = progress.get("cut_answers", 0) + 1

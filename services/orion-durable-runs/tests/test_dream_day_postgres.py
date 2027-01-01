@@ -38,7 +38,7 @@ CREATE TABLE dream_hypothesis (hypothesis_id text PRIMARY KEY, claim text, why t
 CREATE TABLE harness_turn_trace (correlation_id varchar PRIMARY KEY, workflow text, created_at timestamp,
     run_artifact jsonb);
 CREATE TABLE chat_history_log (id varchar PRIMARY KEY, correlation_id varchar, prompt text, response text,
-    speaker text, speaker_basis text, door text);
+    speaker text, speaker_basis text, door text, client_meta jsonb);
 CREATE TABLE external_room_messages (event_id varchar PRIMARY KEY, correlation_id varchar, delivery_ok boolean, skip_reason varchar);
 INSERT INTO temporal_self_event (event_id, source_kind, source_ref, label, verdict, payload_json) VALUES
     ('reverie_chain:r1', 'reverie_chain', 'r1', 'an open loop', NULL, '{"duration_sec": 3588.8}'),

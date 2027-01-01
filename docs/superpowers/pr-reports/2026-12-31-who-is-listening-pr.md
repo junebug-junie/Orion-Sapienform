@@ -27,8 +27,8 @@ Everything is behind one switch, `HUB_LISTENER_FENCE_ENABLED`, and it ships off.
 - At the car, Orion does not know who is there until somebody says so. The drive has its own conversation. Nothing said there shows up in Juniper's thread, and nothing of hers reaches it.
 - A person can say who they are, out loud. The model must say that somebody gave their own name, and quote the words. Hub believes it only when those words were really said. There is no list of phrases.
 - "I am Juniper" out loud does not open anything, and it makes nothing hers: the words are stored as unknown. Only the Talk panel opens her context: "Just me", a name, or "I don't know".
-- Right before anything is said aloud at the car, Hub asks again who is there. An answer that was for Juniper alone is not said when somebody else has spoken, or she changed the setting. She finds it on the panel for ten minutes.
-- "Don't keep what is said" stores nothing from then on, also not in the message copy or the working notes.
+- Right before anything is said aloud at the car, Hub asks again who is there. The car gets one part of an answer at a time. Once somebody else has spoken, or she changed the setting, Hub sends no more of an answer that was for Juniper alone and tells the car to stop it. She finds it on the panel for ten minutes. The car's program is deployed by itself: with the old one, the part that it is playing is heard to its end.
+- "Don't keep what is said": a turn that starts after the press leaves none of its words in a table, a file, the message copy, the vector store or a log. Pressed while Orion works on an answer, it stops the records that are not written yet. What was written before stays, and a stance that runs at that moment can still leave its own record.
 - A promise Orion makes to a guest is not put on the list of promises to Juniper. Nothing reminds Orion of it.
 - Orion tells each new person once per drive, in their own words, that Juniper can see what is said.
 
@@ -36,7 +36,7 @@ With it off, the car and the chat work as today. Three small fixes hold either w
 
 ## What this does not do
 
-- It does not turn the switch on. That needs four services deployed in order, and Juniper's yes.
+- It does not turn the switch on. **It must not go on yet.** That needs seven services deployed in order, the car's own program among them, and Juniper's yes.
 - It does not check a voice or a face. Somebody who says "I am Juniper" is somebody unknown.
 - A name at the car is only a name for that drive. It is not joined to a person record, a camera name or an earlier drive. That is for a later pull request.
 - An unknown person, and a drive that is not kept, have no memory from one message to the next.
@@ -93,14 +93,17 @@ One path built every turn, and assumed that Juniper hears the answer. The car sp
 - `services/orion-hub/scripts/`: the car door, the socket, the HTTP path, the panel route, the stored fields
 - `services/orion-hub/static/js/embodiment-panel.js`: who is at the car
 - `services/orion-thought/`, `services/orion-harness-governor/`, `services/orion-cortex-exec/`: their gates
-- `.github/workflows/common-ground-tests.yml`: the list and the markers, on every pull request that touches them
+- `services/orion-recall/`, `services/orion-llm-gateway/`, `orion/dig/know.py`: no record of a turn that is not kept
+- `services/orion-body-runtime/app/talk_client.py`: the car drops a reply when Hub says so
+- `.github/workflows/common-ground-tests.yml`: the list and the markers, and the walk of one planted word, on every pull request that touches them
 
 ## Schema / bus / API changes
 
 - Added: `ListenerV1`, `SpokenNameV1`, `AtTheDoorV1`; `listener`, `keep_nothing`, `asks_who_speaks` and `at_the_door` on the requests; `listener_applied` and `spoken_name` on the answers; the channel `orion:harness:run:request:fenced`; `GET` and `POST /api/embodiment/car-door`
+- Added for the press in between: op `keep_nothing` of `HarnessRunInterjectV1`; `keep` on `POST /lived/know`; on the socket to the car `tts_drop` and `ends_if_cut`
 - Removed: none
 - Renamed: none
-- Behavior changed: with the switch on, every mode of a message that is not Juniper's goes through the full turn, or is refused when that is off
+- Behavior changed: a car (not a page) gets the next part of a reply only after it reported the one before, when the switch is on. With the switch on, every mode of a message that is not Juniper's goes through the full turn, or is refused when that is off
 - Compatibility notes: every field is optional, and none is sent for Juniper. Deploy the services that read them before Hub
 
 ## Env/config changes
@@ -115,17 +118,22 @@ One path built every turn, and assumed that Juniper hears the answer. The car sp
 ## Tests run
 
 ```text
-With main merged at 6ac7f9a62d (PR #6115 in it), on 2027-01-01. "Same on main" was checked there on the earlier merge.
-  orion/common_ground, harness, thought, hub, schemas, regulation, cognition   2087 passed
-  orion-thought               802 passed, 1 failed, 36 skipped (test_reverie_question_cite_replay; same on main)
-  orion-harness-governor      256 passed
-  orion-hub                   8079 passed, 2 failed, 1056 skipped (same 2 on main: test_check_async_routes_not_blocking, test_energy_bill_routes)
-  orion-cortex-exec           1283 passed, 188 failed, 16 errors; no fence test among them. Without this pull request it had the same 188 and 16
-  orion-llm-gateway 839, orion-whisper-tts 15, bus mirror private payloads 11: all passed, before the last commits, which do not touch them
-  embodiment panel page       37 passed, with a page (jsdom), before the last merge, which does not touch it
+On 2027-01-01, on the last code of this branch. Newest main is in it.
+  orion/common_ground, harness, thought, hub, schemas, dig, fcc, core/bus   4000 passed, 5 skipped
+  orion-thought               771 passed, 36 skipped
+  orion-harness-governor      263 passed
+  orion-recall                843 passed, 16 skipped
+  orion-llm-gateway           839 passed
+  orion-body-runtime          528 passed
+  orion-whisper-tts           122 passed (test_heartbeat_chassis.py does not load here without PYTHONPATH)
+  orion-hub                   8129 passed, 2 failed, 1056 skipped (same 2 on main: test_check_async_routes_not_blocking, test_energy_bill_routes)
+  orion-cortex-exec           1286 passed, 188 failed, 16 errors; no fence test among them. Without this pull request it had the same 188 and 16
+  embodiment panel page       37 passed, with a page (jsdom)
+  the walk of one planted word   2 passed, also in a fresh environment with the packages that CI installs
   repo gates                  70 steps of orion-static-gates.yml passed here. Not run here: the watchdog step, the safe-sandbox step and the Hub page step, which install packages or need the CI's values
-After that main was merged once more (only the Hub README in common). Again: orion/common_ground, harness, hub and schemas 1763 passed;
-  the Hub files for the fence, the car, CallSyne, the lanes, brought words and the quick reply 238 passed.
+Each fix of the second review, taken back one file at a time (know.py, fcc_motor.py, recall main.py and worker.py, endogenous_runtime.py, chat_stance.py,
+  the governor's bus_listener.py, the gateway's main.py, talk_client.py): nine of nine caught.
+Before that round:
 Breaking the code on purpose: 60 changes in the first round (54 caught, the rest answered with a test or taken out).
 17 more for the fixes after the reviews: 14 caught. The other three showed a check that was there twice. One of the two is gone, and the change is caught now.
 4 more for the words Juniper brings: all 4 caught.
@@ -229,7 +237,35 @@ Orion's two review rounds showed more. Fixed:
 - Finding: the CI paths were too narrow, and the channel text was wrong.
   - Fix: both corrected.
 
-The code review skill was not run: this session may not start subagents.
+A second independent review, of commit 0b59a854ce, said that the pull request may leave draft with the switch off, and that the switch must wait for these:
+
+- Finding: with "Don't keep", her words still went into `recall_telemetry`, `attention_salience_trace` and `substrate_attention_schema`. The cause was a wrong belief here: that every record leaves a service as a publish on the shared bus.
+  - Fix: orion-recall, cortex-exec and the gateway ask `nothing_is_kept()` right before they write, and `know` tells recall not to store the question. A rejected answer is no longer shown in the log.
+  - Evidence: `test_not_kept_walk.py`. One planted word goes through Hub, orion-thought, cortex-exec, recall, the gateway and the governor, each as its own process on what the one before really sent. SQL, files, Redis, logs and the bus are watched. The same walk with the words kept must find it in the ten places that hold it today.
+- Finding, by that walk: the gateway ran the model call in a thread that lost the mark, and sent the small "what did she share" answer to the vector store. Four log lines in cortex-exec and the gateway held her words.
+  - Fix: the thread gets the context, and each of these asks first.
+  - Evidence: the same test fails with the old gateway file.
+- Finding: parts of a private answer that the car already had played on after somebody else spoke, and a part that was cut off played again.
+  - Fix: one part at a time, each after the car's report of the one before. `tts_drop` ends an answer at the car. `ends_if_cut` stops a private part when Talk is pressed, for good.
+  - Evidence: `test_the_car_has_one_part_at_a_time_and_is_told_to_drop_it`, `test_newer_words_end_a_private_reply_that_already_sounds_at_the_car`, and four tests in `test_talk_client.py`
+- Finding: "Don't keep", pressed while the run worked, did not stop the whole run record (`harness_turn_trace`).
+  - Fix: Hub tells the governor (`orion:harness:run:interject`, op `keep_nothing`). The run asks again before each record, also when it failed or a restart cut it. The panel says what stays, and says so when the governor did not confirm.
+  - Evidence: `test_do_not_keep_pressed_while_the_run_works_keeps_its_record_back`, `test_do_not_keep_pressed_while_a_turn_runs_reaches_the_governor`, and the walk
+
+What can write on the path of such a turn, and what it does now:
+
+| Where | Writes by itself | For a turn that is not kept |
+|---|---|---|
+| Hub | rows of the clock and the autopilot lines, log lines | no words, no line |
+| orion-thought | the stance artifact, mind enrichment | not sent |
+| orion-cortex-exec | `attention_salience_trace` (SQL), `orion:attention:schema` (own bus), the endogenous runtime file, traces, log lines | not written; log lines without words |
+| orion-recall | `recall_telemetry` (SQL), `recall.decision.v1`, debug log lines | not written |
+| orion-llm-gateway | spark candidate, embedding, latent vector, log lines | not sent; log lines without words |
+| governor and motor | run record, grammar events, working notes (file, Redis, row), mailbox file, turn-end file, references to the last turn (Redis), CLI transcript, session registry | none |
+| governor and motor | `last_tool_fetch` in Redis, for 10 minutes | the names of tools only |
+| a tool that Orion uses | whatever the tool does | **stays** |
+
+The code review skill was not run: this session may not start subagents. The coordinating session ran the reviews.
 
 - Finding: PR #6115 (words of other people that Juniper brings) merged while this was open. Its words were not on the producer list.
   - Fix: they are listed as `words_juniper_brought`, for Juniper alone. A turn somebody else hears gets none of them: not beside the message, not in the history, not on its stored row. The quick reply never reads them. A relayed room that sends such words is refused, and the car's clip loses them.
@@ -240,7 +276,8 @@ The code review skill was not run: this session may not start subagents.
 Nothing until the switch goes on. The merge itself deploys on the next pull:
 
 ```text
-orion-cortex-exec, orion-thought, orion-harness-governor, then orion-hub. In that order before the switch.
+orion-recall, orion-llm-gateway, orion-cortex-exec, orion-thought, orion-harness-governor, then orion-hub. In that order before the switch.
+orion-body-runtime on the car's own computer, also before the switch. It can go at any time: a new Hub works with an old one, and a new one with an old Hub.
 Then HUB_LISTENER_FENCE_ENABLED=true in services/orion-hub/.env, and a restart of Hub. Each needs Juniper's yes.
 ```
 
@@ -264,7 +301,7 @@ Then HUB_LISTENER_FENCE_ENABLED=true in services/orion-hub/.env, and a restart o
 
 - Severity: medium
 - Concern: with "Just me", nothing notices a second person who does not say a name. Orion answers them as Juniper.
-- Mitigation: any newer clip drops the answer before it. Set the panel to "I don't know" before a guest comes.
+- Mitigation: when a newer clip with words reaches Hub, no more of the answer before it is sent, and the car is told to stop it. Set the panel to "I don't know" before a guest comes.
 
 - Severity: medium
 - Concern: the spoken name is the model's reading, and was not measured on the real one.
@@ -275,12 +312,32 @@ Then HUB_LISTENER_FENCE_ENABLED=true in services/orion-hub/.env, and a restart o
 - Mitigation: none here. It needs a place for what is between Orion and a person, which is a later pull request.
 
 - Severity: low
-- Concern: with "Just me", speaking again before the answer comes leaves the first answer on the page only. A part the car already has plays to its end.
+- Concern: with "Just me", speaking again before the answer comes leaves the first answer on the page only.
 - Mitigation: the page shows the answer for ten minutes.
 
+- Severity: high, if the switch goes on before the car's program is deployed
+- Concern: an old orion-body-runtime does not know `tts_drop`. It plays the part that it has to the end, also when somebody else has come. If a press of Talk cut that part off, it plays that one part again from its start. Hub cannot prevent either.
+- Mitigation: deploy orion-body-runtime before the switch. At most one part is affected, because Hub sends one at a time.
+
 - Severity: low
-- Concern: "Don't keep" does not reach back. What was sent before the press stays in the message copy for about a day, a run that already started keeps its working notes, and what a tool does stays.
-- Mitigation: the panel says so.
+- Concern: between two parts there can be a short silence, because the next one waits for the car's report.
+- Mitigation: the next part is made while the one before plays. If the car reports nothing for 150 seconds, the rest is not said.
+
+- Severity: medium
+- Concern: "Don't keep" does not reach back. What was written or sent before the press stays, in the message copy for about a day. orion-thought and cortex-exec are not told of a press, so a stance that runs at that moment can still leave its record. What a tool does stays. An older governor does not know the word, and then the whole run record is stored.
+- Mitigation: the panel says so, also when the governor did not confirm.
+
+- Severity: medium
+- Concern: each service must ask by itself before it writes. New code that forgets is found only if the walk passes through it. The walk is one plain turn with stand-ins for the database and the model, and without tools.
+- Mitigation: it runs in CI on every change of the six services.
+
+- Severity: low
+- Concern: when a spoken name makes a turn start again, the first stance leaves its record.
+- Mitigation: none here.
+
+- Severity: low
+- Concern: if the model takes "this is great" for a name, a speaker `car:great` can appear. Nothing opens for them.
+- Mitigation: the eval below the tests must be run on the real model before the switch.
 
 - Severity: low
 - Concern: two people with the same name, with no press and nobody else speaking between them, still count as one.

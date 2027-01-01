@@ -2940,7 +2940,7 @@ With the switch on, `scripts/car_door.py` keeps who is at the car, for one lease
   is still who is there (`CarTurn.may_say`, `CarTurn.voice`). A newer clip with words in it ends "Just me" for the answer before it. An answer
   for Juniper alone that is not said stays on the panel for 10 minutes, in Hub's memory only.
 - **The car has one part of a reply at a time.** Hub sends the next part when the car reports that the one before has played
-  (`playback_done`), and waits for that at most 150 seconds. A page still gets every part at once. When the answer may not be said any more,
+  (`playback_done`), and waits for that at most 150 seconds; after that the rest is not said. A page still gets every part at once. When the answer may not be said any more,
   Hub sends `{"kind": "tts_drop", "correlation_id": …}`. The car then stops the part that sounds and plays nothing more of that reply. A part
   for Juniper alone also carries `ends_if_cut`: it ends when somebody presses Talk, and is not played again.
   **An older orion-body-runtime knows neither word.** It plays the part that it has to the end, and if a press of Talk cut that part off, it

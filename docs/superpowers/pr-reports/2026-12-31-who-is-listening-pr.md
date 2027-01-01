@@ -145,7 +145,7 @@ That round changed them only inside the part for a fenced turn or for the car.
 
 ```text
 orion/common_ground/evals/run_spoken_name_eval.py --lane agent --repeat 1, on 2027-01-01, real model. Result: exit 4, the bar is NOT met.
-  First run, 24 sentences: 7 of 8 introductions taken, no name made out of the 16 others ("this is great" included). Missed: "No, not Kit. I'm Sam."
+  First run, 24 sentences: 8 of 9 introductions taken, no name made out of the 15 others ("this is great" included). Missed: "No, not Kit. I'm Sam."
   Second run, two more sentences of that kind and another wording of the prompt: all three of them missed, the rest as before. That wording is taken out again.
   The model gives the right name and says "denied", because another name is turned down in the same words.
   One run per sentence. A run with three each was cut off after 5 tries: the GPU pool took the seat back.

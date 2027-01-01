@@ -162,11 +162,14 @@ Needs `services/orion-sql-db/manual_migration_reverie_question.sql`.
 `app/reverie_threads.py` (pure), run at the top of every poll, before the quiet gate. Off with
 `ORION_REVERIE_THREADS_ENABLED=false` (Patch 1 behavior).
 
-- **Waiting.** Hub turns a reverie question away while any focus is pending. Such a question is stored
-  `offer_status = waiting` (route note "waiting for the focus slot ..."). When the slot is free and the
-  24 h focus cap has room, the oldest waiting question is offered again: no model call, the quiet stretch is
-  not spent, the near-duplicate rule is checked again (a repeat becomes `dropped`). A question that waited
-  `ORION_REVERIE_THREAD_LAPSE_DAYS` becomes `lapsed`. Rows refused this way before Patch 3 are adopted.
+- **Waiting.** A focus-bound reverie question turned away because the focus slot is full or the 24 h focus
+  cap is reached is stored `offer_status = waiting` (route note "waiting for the focus slot ..." or
+  "waiting to be offered again: the daily cap is reached"). When the slot is free and the 24 h focus cap
+  has room, the oldest waiting question is offered again: no model call, the quiet stretch is not spent,
+  the near-duplicate rule is checked again (a repeat becomes `dropped`). A question that waited
+  `ORION_REVERIE_THREAD_LAPSE_DAYS` becomes `lapsed`. New focus-bound minting pauses once
+  `ORION_REVERIE_WAITING_BACKLOG_MAX` (default 3) are waiting (only while threads are on). Rows refused for
+  a full slot before Patch 3 are adopted on start; old cap-hit rows are not.
 - **Read-back.** When the curiosity run that took the focus ends, `reverie_question.outcome` is filled from
   `curiosity_focus_request` (status, disposition, run), `curiosity_finding_register` (register, reason,
   novelty), the run's finish state in `substrate_durable_run_state` (`continue_line`, finding text) and

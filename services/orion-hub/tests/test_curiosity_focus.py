@@ -725,7 +725,8 @@ def test_the_reverie_daily_cap_holds():
         assert out.ok is True
         table.rows[-1]["status"] = cf.RAN  # a run took it; the slot is free again
     third = _ask(listener, {"question": "a third question", "why": "w"}, binding=_reverie_binding("q2"))
-    assert third.ok is False and "cap is reached (2 of 2" in third.error
+    assert third.ok is False and third.error.startswith(cf.REVERIE_CAP_REFUSED)
+    assert "cap is reached (2 of 2" in third.error
     assert len(table.rows) == 2
 
 

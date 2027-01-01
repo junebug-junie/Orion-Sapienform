@@ -19,8 +19,11 @@ on:
       - "services/orion-cortex-exec/tests/test_exec_grammar_emit.py"
       - "services/orion-cortex-exec/tests/test_router_shed_grammar.py"
       - "services/orion-thought/app/reverie.py"
+      - "services/orion-thought/app/reverie_threads.py"
       - "services/orion-thought/app/chain.py"
       - "services/orion-thought/tests/test_reverie_questions.py"
+      - "services/orion-thought/tests/test_reverie_threads.py"
+      - "orion/reverie/questions.py"
       - ".github/workflows/shed-not-failure-tests.yml"
   push:
     branches: [main]
@@ -36,8 +39,11 @@ on:
       - "services/orion-cortex-exec/tests/test_exec_grammar_emit.py"
       - "services/orion-cortex-exec/tests/test_router_shed_grammar.py"
       - "services/orion-thought/app/reverie.py"
+      - "services/orion-thought/app/reverie_threads.py"
       - "services/orion-thought/app/chain.py"
       - "services/orion-thought/tests/test_reverie_questions.py"
+      - "services/orion-thought/tests/test_reverie_threads.py"
+      - "orion/reverie/questions.py"
       - ".github/workflows/shed-not-failure-tests.yml"
 
 permissions:
@@ -74,4 +80,4 @@ jobs:
         run: PYTHONPATH=${{ github.workspace }}/services/orion-cortex-exec:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_exec_grammar_emit.py tests/test_router_shed_grammar.py
       - name: reverie lane refusal handling (a refused lane writes no row and does not spend the stretch)
         working-directory: services/orion-thought
-        run: PYTHONPATH=${{ github.workspace }}/services/orion-thought:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_reverie_questions.py tests/test_reverie_thin_import_boundary.py
+        run: PYTHONPATH=${{ github.workspace }}/services/orion-thought:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_reverie_questions.py tests/test_reverie_threads.py tests/test_reverie_thin_import_boundary.py

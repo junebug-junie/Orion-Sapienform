@@ -9,8 +9,9 @@
 # window counts, but nothing says which verb asked or what came back.
 #
 # Verb names in llm_call_usage: the `verb` column holds two kinds of name, so read it with `holder`.
-#   holder = cortex-exec   the verb cortex-exec was running: a traced cortex hop. Two exceptions are its own
-#                          probes, which have no verb YAML: repair_pressure_probe, current_turn_signal_probe.
+#   holder = cortex-exec   the verb cortex-exec was running: a traced cortex hop. Three exceptions are its own
+#                          side calls, which have no verb YAML: repair_pressure_probe,
+#                          current_turn_signal_probe, journal_pageindex.
 #   any other holder       a label the caller wrote on its own direct gateway call (options.verb). No verb
 #                          ran and there is no cortex trace. "The gateway call names verb X" below means this.
 # One name can be both: auto_depth_select is a verb YAML and also the label on cortex-orch's router call.

@@ -132,6 +132,10 @@ No Docker rebuild. Live hop UNVERIFIED until merge and the normal rebuild.
   - Fix: a note in the registry header: count by holder and verb together
   - Evidence: `services/orion-llm-gateway/app/main.py` sets `holder` from the request's source and `verb` from `options.verb`
 
+- Finding (code review of the new header note): it named two cortex-exec side calls without a verb YAML; there are three
+  - Fix: added `journal_pageindex`
+  - Evidence: `services/orion-cortex-exec/tests/test_gateway_verb_passthrough.py` pins all three names
+
 ## Restart required
 
 ```text

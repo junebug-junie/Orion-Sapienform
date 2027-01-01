@@ -35,7 +35,8 @@ None of this is live yet. The running map server still has no `last_typed_at`. H
 - Closing every window on purpose leaves the last saved set. Restore can ignore that list.
 - An ended session on the table can still count a command-line launch prompt as last typed, because the process is gone and its start words cannot be read.
 - It does not restart the map server or Hub. It does not fix Hub's live 502 on the Sessions tab.
-- Orion reviewed this as review 1/3 and approved it, with the condition that a ledger that could not be read must never look like a session where nobody typed. That condition is now in the table and on the restore list.
+- Orion reviewed this as review 1/3 and approved it, with the condition that a ledger that could not be read must never look like a session where nobody typed. That condition is now in the table and on the restore list. Comment: https://github.com/junebug-junie/Orion-Sapienform/pull/6136#issuecomment-8277645130
+- Orion review 3/3 approved it with no further questions, and said that unread-ledger condition is now met. None of this is live yet. Comment: https://github.com/junebug-junie/Orion-Sapienform/pull/6136#issuecomment-8284606051
 - It does not raise `gather.py`'s `limit=1000` on `/sessions.json`. That cap is older than this change. Running rows that fall off the cut still never reach Orion's arcs page.
 
 ## Summary

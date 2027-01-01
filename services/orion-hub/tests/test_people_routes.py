@@ -31,7 +31,7 @@ ADMIN_DSN = os.environ.get("ORION_MEMORY_EPISODE_TEST_DATABASE_URL")
 SQL = REPO_ROOT / "services" / "orion-sql-db"
 MIGRATIONS = [SQL / f"manual_migration_{f}.sql" for f in (
     "walkway_camera_v1", "walkway_privacy_v2", "vision_confirm_asks_v1", "vision_ask_names_v1",
-    "vision_person_album_v1", "person_record_v1", "person_merge_v1", "vision_motion_story_v1", "vision_visit_belief_v1")]
+    "vision_person_album_v1", "person_record_v1", "person_merge_v1", "vision_motion_story_v1", "vision_visit_belief_v1", "orion_someone_v1")]
 needs_pg = pytest.mark.skipif(not ADMIN_DSN, reason="ORION_MEMORY_EPISODE_TEST_DATABASE_URL not set")
 JS = HUB_ROOT / "static" / "js" / "people.js"
 THUMB = "ab" * 32
@@ -261,6 +261,11 @@ def test_same_person_joins_two_names_moves_facts_and_closes_the_question() -> No
         assert r.status_code == 422 and r.json()["detail"] == "interlocutor_is_kept"   # her own card is kept
         r = await client.post("/api/people/p-ups/same-as", json={"into": "p-sam2"})
         assert r.status_code == 422 and r.json()["detail"] == "into_is_merged"
+        # Hers was folded under another name before that was a rule: that name can not be moved, and take her with it.
+        await pool.execute("UPDATE person SET merged_into = 'p-ups' WHERE person_id = 'r-you'")
+        r = await client.post("/api/people/p-ups/same-as", json={"into": "p-sam"})
+        assert r.status_code == 422 and r.json()["detail"] == "interlocutor_is_kept"
+        await pool.execute("UPDATE person SET merged_into = NULL WHERE person_id = 'r-you'")
         await pool.execute("UPDATE person SET status = 'not_a_person' WHERE person_id = 'p-typo'")
         r = await client.post("/api/people/p-ups/same-as", json={"into": "p-typo"})
         assert r.status_code == 422 and r.json()["detail"] == "into_is_not_a_person"
@@ -274,6 +279,98 @@ def test_same_person_joins_two_names_moves_facts_and_closes_the_question() -> No
         assert await pool.fetchval("SELECT merged_into FROM person WHERE person_id = 'p-sam2'") is None
     _run(body, published)
     assert [e.ask_id for e in published][:1] == ["ask-sam2"]
+
+
+async def _orion_says(pool, eid, a, b, action="apart", because="their voices are not the same", **more) -> None:
+    row = {"event_id": eid, "person_id": a, "other_person_id": b, "action": action, "because": because, **more}
+    await pool.execute(f"INSERT INTO orion_someone_event ({', '.join(row)}, at) VALUES ({', '.join(f'${i + 1}' for i in range(len(row)))}, now())", *row.values())
+
+
+@needs_pg
+def test_undo_frees_the_name_with_its_facts_and_whoever_was_joined_to_that_name() -> None:
+    """Review of PR #6116, 10: Undo freed only the one row, and left its facts behind."""
+    async def body(pool, client):
+        await _world(pool)
+        await pool.execute("INSERT INTO person (person_id, display_name) VALUES ('p-a', 'Ann'), ('p-b', 'Annie'), ('p-c', 'Anna')")
+        await pool.execute("INSERT INTO person_fact (fact_id, person_id, category, value_text, voice) VALUES ('fb', 'p-b', 'age', 'ten', 'hub_edit'), "
+                           "('fa', 'p-a', 'age', 'forty', 'hub_edit')")
+        merged = lambda: pool.fetch("SELECT person_id, merged_into FROM person WHERE person_id IN ('p-a', 'p-b', 'p-c')")  # noqa: E731
+        assert (await client.post("/api/people/p-c/same-as", json={"into": "p-b"})).status_code == 200
+        r = await client.post("/api/people/p-b/same-as", json={"into": "p-a"})
+        assert r.json()["facts_moved"] == 1 and dict(await merged()) == {"p-a": None, "p-b": "p-a", "p-c": "p-a"}
+        assert (await client.post("/api/people/p-c/same-as", json={"into": "p-sam"})).json()["detail"] == "is_joined_already"
+        assert (await client.post("/api/people/p-b/same-as", json={"into": None})).status_code == 200
+        assert dict(await merged()) == {"p-a": None, "p-b": None, "p-c": "p-b"}
+        assert dict(await pool.fetch("SELECT fact_id, person_id FROM person_fact WHERE fact_id IN ('fa', 'fb')")) == {"fa": "p-a", "fb": "p-b"}
+        # Her newer word is over her older one, and a name can be taken out from the middle of a group alone.
+        assert (await client.post("/api/people/p-b/same-as", json={"into": "p-a"})).status_code == 200
+        assert (await client.post("/api/people/p-c/same-as", json={"into": None})).status_code == 200
+        assert dict(await merged()) == {"p-a": None, "p-b": "p-a", "p-c": None}
+    _run(body)
+
+
+@needs_pg
+def test_orions_two_people_stands_and_juniper_reads_why() -> None:
+    """Review of PR #6116, 7 and 10."""
+    async def body(pool, client):
+        await _world(pool)
+        await pool.execute("INSERT INTO person (person_id, display_name) VALUES ('p-b', 'Bram')")
+        await pool.execute("INSERT INTO person_fact (fact_id, person_id, category, value_text, voice) VALUES ('fb', 'p-b', 'age', 'ten', 'hub_edit')")
+        assert (await client.post("/api/people/p-b/same-as", json={"into": "p-sam"})).status_code == 200
+        # As orion-sql-writer stores it (services/orion-sql-writer/tests/test_orion_someone_pg.py runs that half).
+        await _orion_says(pool, "e1", "p-sam", "p-b")
+        await pool.execute("UPDATE person SET merged_into = NULL WHERE person_id = 'p-b'")
+        await pool.execute("UPDATE person_fact SET person_id = 'p-b' WHERE fact_id = 'fb'")
+        got = (await client.get("/api/people")).json()
+        cards = {p["person_id"]: p for p in got["people"]}
+        (note,) = cards["p-sam"]["orion_says_two"]
+        assert note == cards["p-b"]["orion_says_two"][0] and got["joins_read"] is True
+        assert (note["name"], note["other"], note["because"], note["facts"]) == ("Bram", "Sam", "their voices are not the same", ["Age: ten"])
+        r = await client.post("/api/people/p-b/same-as", json={"into": "p-sam"})   # and it is not joined again over Orion's word
+        assert r.status_code == 409 and r.json()["detail"]["because"] == "their voices are not the same"
+        assert await pool.fetchval("SELECT merged_into FROM person WHERE person_id = 'p-b'") is None
+        assert (await client.post("/api/people/p-b/same-as", json={"into": None})).status_code == 200   # she has read it
+        assert not any(p["orion_says_two"] for p in (await client.get("/api/people")).json()["people"])
+    _run(body)
+
+
+@needs_pg
+def test_a_road_that_orion_said_is_not_theirs_refuses_the_join_too_and_who_orion_joined_is_seen() -> None:
+    async def body(pool, client):
+        await _world(pool)
+        await pool.execute("INSERT INTO person (person_id, display_name, status, said_name, merged_into) VALUES ('m-1', '', 'met', 'Moss', 'p-sam'), "
+                           "('m-2', '', 'met', NULL, NULL)")
+        await pool.execute("INSERT INTO person_link (link_id, person_id, source_kind, source_ref, decided_by) VALUES ('h1', 'm-2', 'handle', 'reddit:x', 'orion')")
+        await pool.execute("INSERT INTO person_fact (fact_id, person_id, category, value_text, voice) VALUES ('fm', 'm-1', 'age', 'old', 'hub_edit')")
+        await _orion_says(pool, "e0", "m-1", "p-sam", action="same")
+        await _orion_says(pool, "e1", "p-sam", None, road_kind="handle", road_ref="reddit:x")
+        assert (await client.post("/api/people/m-2/same-as", json={"into": "p-sam"})).status_code == 409
+        sam = next(p for p in (await client.get("/api/people")).json()["people"] if p["person_id"] == "p-sam")
+        assert sam["also_called"] == [{"person_id": "m-1", "name": "Moss", "by_orion": True}] and "old" in [f["value"] for f in sam["facts"]]
+        assert (await client.post("/api/people/p-sam/facts/fm/remove")).status_code == 200
+        assert (await client.post("/api/people/m-1/same-as", json={"into": None})).status_code == 200   # Juniper can say that they are two
+        assert await pool.fetchval("SELECT merged_into FROM person WHERE person_id = 'm-1'") is None
+    _run(body)
+
+
+@needs_pg
+def test_the_page_says_when_it_could_not_look_up_what_orion_took_apart() -> None:
+    async def body(pool, client):
+        await _world(pool)
+        await pool.execute("DROP TABLE person_join")
+        got = (await client.get("/api/people")).json()
+        assert got["joins_read"] is False and len(got["people"]) == 3
+    _run(body)
+
+
+def test_words_about_two_that_orion_took_apart() -> None:
+    note = {"name": "Bram", "other": "Sam", "because": "two voices", "facts": ["Age: ten"], "facts_known": True}
+    got = _node(f"""[api.twoLine({json.dumps(note)}), api.twoLine({json.dumps({**note, "facts": [], "facts_known": False})}),
+      api.refusal({{detail: {{code: "orion_said_two_people", because: "two voices"}}}}), api.refusal(null)]""")
+    assert got == [
+        'You joined Bram and Sam. Orion says they are two people: "two voices". What you had said about Bram is on their own card again: Age: ten.',
+        'You joined Bram and Sam. Orion says they are two people: "two voices". What you had said about Bram before the join may still be on the card of Sam.',
+        'Not joined. Orion says they are two people: "two voices".', "That did not save. Please try again."]
 
 
 async def _animals(pool) -> None:

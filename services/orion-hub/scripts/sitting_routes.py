@@ -220,7 +220,7 @@ WHERE p.status = 'active' AND p.merged_into IS NULL AND p.role NOT IN ('self', '
     OR EXISTS (SELECT 1 FROM person m WHERE m.merged_into = p.person_id) OR {said})
 ORDER BY lower(p.display_name), p.person_id
 """
-_EVERYBODY_SQL = "SELECT person_id, display_name, role, status, merged_into FROM person"
+_EVERYBODY_SQL = "SELECT person_id, display_name, role, status, merged_into FROM person WHERE status <> 'met'"  # 'met': opened by Orion, no camera name
 # Whom the name on a card means, also through "same person as".
 _PERSON_OF_NAME_SQL = """
 SELECT coalesce(merged_into, person_id) FROM person

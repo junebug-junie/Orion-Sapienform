@@ -75,6 +75,7 @@ from orion.grammar.act_cost_ids import (
 )
 from orion.grammar.act_energy_fill import act_energy_cost
 from orion.grammar.acts import ACT_NOTE_MAX, RESTING_VOID_NOTE
+from orion.schemas.orion_someone import SOMEONE_ACTOR, SOMEONE_EVENT_REF
 from orion.grammar.promise_acts import (
     EXPIRED_NOTE as PROMISE_EXPIRED_NOTE,
     PROMISE_SIGNAL,
@@ -1317,6 +1318,31 @@ def _ask_outcome(conn: Any, row: Any, now: datetime) -> ActOutcomeV1 | None:
                         note=grade.note)
 
 
+_SOMEONE_STORED_SQL = text("SELECT stored_at, refused FROM orion_someone_event WHERE event_id = :id")
+SOMEONE_UNSEEN_NOTE = "void:not_seen what Orion said about somebody was sent and is not in orion_someone_event (censored, not graded)"
+
+
+def _someone_outcome(conn: Any, row: Any, horizon_at: datetime) -> ActOutcomeV1:
+    """``dig someone`` closes its own act when it saw the row, and leaves it open when it did not. Here the row is looked for once more. It is
+    there: done, however late the writer was. It is not there, or can not be read: unknown, never a 0 of Orion's."""
+    nested = conn.begin_nested() if hasattr(conn, "begin_nested") else None
+    try:
+        found = conn.execute(_SOMEONE_STORED_SQL, {"id": str(row.get("test_before") or "").removeprefix(SOMEONE_EVENT_REF)}).mappings().first()
+        if nested is not None:
+            nested.commit()
+    except Exception:  # noqa: BLE001 -- no such table
+        if nested is not None:
+            nested.rollback()
+        logger.warning("someone_event_unread act_id=%s", row["act_id"])
+        found = None
+    if found is None:
+        return ActOutcomeV1(value=0.0, observed_at=horizon_at, source="expired", note=SOMEONE_UNSEEN_NOTE)
+    at = min(_aware(found["stored_at"]), horizon_at)
+    if found["refused"]:
+        return ActOutcomeV1(value=0.0, observed_at=at, source="resolver", note="stored, and could not be done; seen after the turn", ran=False)
+    return ActOutcomeV1(value=1.0, observed_at=at, source="resolver", note="stored; seen after the turn")
+
+
 _ASK_ACTS_SQL = text(
     """
     SELECT act_id, level, actor, verb, signal_id, direction, horizon_sec, expect_basis,
@@ -1598,6 +1624,12 @@ def resolve_due_acts(
                 if _one_close(conn, commit, persisted, persisted.act, persisted.act.outcome,
                               persisted.event_id):
                     recovered += 1
+                continue
+            if row["actor"] == SOMEONE_ACTOR:
+                outcome = _someone_outcome(conn, row, horizon_at)
+                if _one_close(conn, commit, None, act, outcome, f"resolver:{act.act_id}"):
+                    unseen = is_void_note(outcome.note)
+                    expired, recovered = expired + unseen, recovered + (not unseen)
                 continue
             if row["signal_id"] == PROMISE_SIGNAL:
                 # Settle classes first (#3595): a conditional promise whose condition never arose is

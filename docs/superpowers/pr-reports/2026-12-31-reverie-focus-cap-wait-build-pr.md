@@ -153,7 +153,11 @@ No image build. Runtime change is in thought and Hub; live deploy is held until 
   - Fix: `test_a_cap_waiter_is_sent_once_the_24h_count_has_room`.
   - Evidence: that test passed; `test_reverie_questions.py` and `test_reverie_threads.py` together, 112 passed.
 
-Minor notes left as they are: `focus_why` is not captured from a live Hub offer; Hub tab lapse still shows `route_note`.
+- Finding: a later review of this branch at `0e60508abf` found no Critical or Important code defect.
+  - Fix: none needed.
+  - Evidence: the drain test; Hub suite 62 passed; GitHub checks on this HEAD.
+
+Minor notes left as they are: no single test mints a cap waiter and later sends that same id; `focus_why` is not captured from a live Hub offer; Hub tab lapse still shows `route_note`.
 
 ## Restart required
 

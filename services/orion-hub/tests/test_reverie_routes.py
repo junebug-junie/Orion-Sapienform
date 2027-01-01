@@ -398,6 +398,7 @@ def test_the_retired_text_chain_endpoint_is_gone(client):
 
 
 def test_router_registered_on_api_routes():
+    pytest.importorskip("aiohttp")  # reading CI is a slim env; Hub's full suite still runs this
     _ensure_hub_scripts_import_path()
     from scripts import api_routes
 

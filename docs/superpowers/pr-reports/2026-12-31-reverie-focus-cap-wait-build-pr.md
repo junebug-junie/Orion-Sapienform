@@ -143,6 +143,10 @@ No image build. Runtime change is in thought and Hub; live deploy is held until 
   - Fix: none needed for the draft.
   - Evidence: unit tests above; Postgres sweep test `test_the_start_up_sweep_adopts_only_slot_full_rows`.
 
+- Finding: CI job `reading` failed because `test_reverie_routes.py` was added to that slim job, and `test_router_registered_on_api_routes` imports Hub's `api_routes`, which needs `aiohttp`.
+  - Fix: skip that one test when `aiohttp` is missing. Hub's full suite still runs it with Hub's own requirements.
+  - Evidence: with `aiohttp` blocked, that test skipped and the waiting-words test passed. With `aiohttp` present, 62 Hub tests passed.
+
 Minor notes left as they are: no single test lowers the 24 h count and then sends the waiter; `focus_why` is not captured from a live Hub offer; Hub tab lapse still shows `route_note`.
 
 ## Restart required

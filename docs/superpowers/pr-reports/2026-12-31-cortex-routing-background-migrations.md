@@ -99,18 +99,32 @@ No Docker rebuild. Live hop UNVERIFIED until merge and the normal rebuild.
 - Finding: dream empty-reply path never reported a cortex-exec failure
   - Fix: empty text now asks `cortex_exec_failure_detail` before treating the hop as empty content
   - Evidence: `test_gateway_error_reply_raises_instead_of_returning_empty_text`
+- Finding (blocker, code review): the gateway ignored the curiosity judge's route. Cortex-exec named the background lane, so the gateway served `metacog_background` (a 9B) instead of `agent`. That model is not in `PASSED_JUDGE_MODELS`, so every finding would have been stored without a label. Hub classify had the same swap, `quick` to `metacog_background`.
+  - Fix: both callers now name their LLM lane (`llm_lane` `agent` and `chat`), so the gateway keeps the route they ask for
+  - Evidence: `services/orion-lapilli-host/tests/test_cortex_round_trip.py::test_the_gateway_serves_the_route_the_caller_named`
+- Finding: unit tests made up the cortex reply by hand
+  - Fix: the four callers now read a reply built by the real cortex-orch plan and the real cortex-exec step
+  - Evidence: `test_cortex_round_trip.py`, 13 tests. Putting 95 s back in the verb file fails the timeout test.
+- Finding: a broken hop read as a JSON parse error or an empty answer in the other three callers
+  - Fix: the warning or `judge_error` now carries cortex's own reason
+  - Evidence: `test_a_pool_refusal_is_named_not_read_as_nothing_to_say`
 
 ## Restart required
 
 ```text
-No restart required until merge.
+After merge, rebuild orion-cortex-orch and every orion-cortex-exec lane first: the verb files are baked into their images.
+Then orion-dream, orion-hub and orion-memory-consolidation. A caller rebuilt before them asks for a verb they do not know and gets a refusal.
 ```
 
 ## Risks / concerns
 
 - Severity: medium
-- Concern: live hops UNVERIFIED; holder name in llm_call_usage changes to cortex-exec
-- Mitigation: unit tests assert cortex request shape and reply parsing
+- Concern: live hops UNVERIFIED. The holder name in llm_call_usage becomes cortex-exec, so filter by verb.
+- Mitigation: round-trip tests through the real orch plan, exec step and gateway route choice. Counting queries are in the answer to Orion on this pull request.
+- Concern: the two relation callers allow 2 s for the extra orch and exec hops. If that is too little, answers are lost.
+- Mitigation: a lost crystallization answer is stored as `unrelated` with confidence 0. There were 0 such rows in the 7 days to 2026-12-31, so any new one shows.
+- Concern: dream and both relation callers never sent a temperature, so the model server's default applied. Cortex-exec sends 0.7 when a caller names none.
+- Mitigation: none yet. The judge is not affected: it sends 0.
 
 ## PR link
 

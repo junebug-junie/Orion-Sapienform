@@ -120,6 +120,9 @@ async def judge_finding(
             "max_tokens": JUDGE_MAX_TOKENS,
             "llm_route": route,
             "execution_lane": "background",
+            # Without this cortex-exec names the background lane, and the gateway then ignores the route and
+            # serves metacog_background: a 9B that is not in PASSED_JUDGE_MODELS, so no finding gets a label.
+            "llm_lane": "agent",
             "caller_messages_verbatim": True,
             "skip_brain_reply_context": True,
             "skip_unified_beliefs": True,

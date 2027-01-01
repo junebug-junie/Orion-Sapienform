@@ -8,6 +8,15 @@
 # orion-llm-gateway still gets the gateway's own token row (llm_call_usage, with correlation id) and its
 # window counts, but nothing says which verb asked or what came back.
 #
+# Verb names in llm_call_usage: the `verb` column holds two kinds of name, so read it with `holder`.
+#   holder = cortex-exec   the verb cortex-exec was running: a traced cortex hop. Three exceptions are its own
+#                          side calls, which have no verb YAML: repair_pressure_probe,
+#                          current_turn_signal_probe, journal_pageindex.
+#   any other holder       a label the caller wrote on its own direct gateway call (options.verb). No verb
+#                          ran and there is no cortex trace. "The gateway call names verb X" below means this.
+# One name can be both: auto_depth_select is a verb YAML and also the label on cortex-orch's router call.
+# Count by (holder, verb), never by verb alone. check_verb_physiology.py reads verb YAMLs, not labels.
+#
 # HTTP caller identity (decision, ref: "#4260", Juniper, 2026-12-07): the OpenAI and Anthropic
 # doors record a client header, not one API key per caller. Send `X-Orion-Caller: <name>`
 # (letters, digits, `.`, `_`, `-`; 1-64 chars; must start with a letter or digit). The gateway
@@ -127,7 +136,7 @@ bypass:
   services/orion-agent-council/app/llm_client.py:
     rails: [bus_gateway]
     status: decided
-    reason: "Agent council stays off cortex: the container is up, and llm_call_usage shows 0 calls in the 7 days to 2026-12-31. It is a legacy deliberation service, not the live chat path. The gateway call names verb agent_council_generate so a later call is not blank."
+    reason: "Agent council stays off cortex: it is a legacy deliberation service, not the live chat path. It can still be reached: a chat request with mode council (or mode auto and a word like 'debate') goes cortex-orch, cortex-exec, then council. No Hub menu offers either mode and HUB_AUTO_DEFAULT_ENABLED is false, so a caller must send it by hand. llm_call_usage has no agent-council row since the table began on 2026-10-29 (read 2027-01-01). The gateway call names verb agent_council_generate so a later call is not blank."
     ref: "#4162"
     decided_by: juniper
     decided_on: "2026-12-31"
@@ -155,7 +164,7 @@ bypass:
   services/orion-juniper-affective-state/app/vision_backend.py:
     rails: [bus_gateway]
     status: decided
-    reason: "Juniper affect VL read stays off cortex: it sends clip-frame percept attachments, and cortex image pass-through is UNVERIFIED live (contracts.md / issue #4162), same decision as the foveal probe. Live 7 days to 2026-12-31: 0 calls. The gateway call names verb juniper_affect_vision."
+    reason: "Juniper affect VL read stays off cortex: it sends clip-frame percept attachments, and cortex image pass-through is UNVERIFIED live (contracts.md / issue #4162), same decision as the foveal probe. The service runs on circe, not athena, so athena's container list does not show it; its health check answered on 2027-01-01. Hub asks it for a read when Juniper speaks a turn (AFFECT_CHAT_TURN_SCOPE=voice) or uses the Vision panel. llm_call_usage has no row from it since the table began on 2026-10-29 (read 2027-01-01): no read is recorded as reaching the model, and why is not known. The gateway call names verb juniper_affect_vision."
     ref: "#4162"
     decided_by: juniper
     decided_on: "2026-12-31"

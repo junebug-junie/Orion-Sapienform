@@ -66,6 +66,9 @@ _SUMMARY_TRUNC_CHARS = 300
 # bounded per-pair structured judgment, not a conversational turn.
 _DEFAULT_ROUTE = "quick"
 _DEFAULT_MAX_TOKENS = 40
+# The gateway stops at timeout_sec. This caller waits this much longer, for the way through orch and exec
+# (up to 4.9 s in 42 live cortex calls, 2026-12-28 to 2027-01-01).
+CORTEX_HOP_MARGIN_SEC = 5.0
 
 
 class _RelationJudgment(BaseModel):
@@ -192,7 +195,7 @@ async def _classify_pair_async(
             request_channel,
             env,
             reply_channel=reply_channel,
-            timeout_sec=timeout_sec + 2.0,
+            timeout_sec=timeout_sec + CORTEX_HOP_MARGIN_SEC,
         )
         decoded = bus.codec.decode(msg.get("data"))
         if not decoded.ok:

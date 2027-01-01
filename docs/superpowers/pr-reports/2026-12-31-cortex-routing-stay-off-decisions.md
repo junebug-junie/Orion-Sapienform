@@ -125,6 +125,17 @@ No Docker rebuild. Live hop UNVERIFIED until merge and the normal rebuild.
   - Fix: report now says 91
   - Evidence: pytest run of the two hub files
 
+- Finding (Orion, review 2): the affect and council rows rested on "0 calls", which a reader would misread
+  - Fix: the affect row says where the service runs and that the cause of no rows is not known; the council row names the path that still reaches it
+  - Evidence: `curl http://circe:32799/health` returned ok on 2027-01-01; `_build_plan_for_mode` with mode council returns a `CouncilService` step; `DecisionRouter.route` with mode auto and "please debate this" returns mode council
+- Finding (Orion, review 2): nothing durable said how to tell a gateway label from a cortex verb
+  - Fix: a note in the registry header: count by holder and verb together
+  - Evidence: `services/orion-llm-gateway/app/main.py` sets `holder` from the request's source and `verb` from `options.verb`
+
+- Finding (code review of the new header note): it named two cortex-exec side calls without a verb YAML; there are three
+  - Fix: added `journal_pageindex`
+  - Evidence: `services/orion-cortex-exec/tests/test_gateway_verb_passthrough.py` pins all three names
+
 ## Restart required
 
 ```text
@@ -136,6 +147,10 @@ No restart required until merge. After merge, rebuild the touched services in th
 - Severity: low
 - Concern: live `llm_call_usage.verb` for these callers is UNVERIFIED until rebuild
 - Mitigation: unit tests assert the request carries the verb
+
+- Severity: low
+- Concern: the affect service on circe is up, but `llm_call_usage` has no row from it since 2026-10-29. Whether nobody asked or reads fail before the model is UNVERIFIED: `orion_readonly` cannot read `juniper_multimodal_affect_log`.
+- Mitigation: none in this pull request. The registry row says the cause is not known.
 
 ## PR link
 

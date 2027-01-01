@@ -89,8 +89,8 @@ _AT_RISK_MIN_AGE_SECONDS = 3600.0
 # contradicts/refines) per ingestion call. Each classified pair costs one
 # bounded LLM RPC (see concept_relation_classifier.py), so this directly
 # bounds the added route latency: worst case (every RPC timing out at
-# HUB_LLM_GATEWAY_TIMEOUT_SEC, default 5s) is roughly
-# _RELATION_CLASSIFICATION_PAIR_CAP * 5s of extra route time. Picked at the
+# HUB_LLM_GATEWAY_TIMEOUT_SEC, default 5s, plus 5s for the cortex hop) is roughly
+# _RELATION_CLASSIFICATION_PAIR_CAP * 10s of extra route time. Picked at the
 # low end of the task's suggested 10-20 range for that reason -- this is a
 # manual, operator-triggered route (not a hot path), but an unbounded or
 # high cap could still make one ingest call take minutes.

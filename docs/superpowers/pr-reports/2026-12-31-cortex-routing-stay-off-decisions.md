@@ -6,7 +6,7 @@ Thirteen model callers still have no written decision: they skip cortex, and nob
 
 ## The broader arc
 
-Issue #4162: the cortex bypass list needs an order, an owner, and a date. The unreviewed count has to reach 0. This slice is the stay-off half. The remaining six callers move onto cortex in follow-up pull requests.
+Issue #4162: the cortex bypass list needs an order, an owner, and a date. The unreviewed count has to reach 0. This pull request started as the stay-off half. Juniper merged PR #6131 into this branch, so the four background migrations now ride here too. Durable-runs stays on PR #6132.
 
 ## What came before
 
@@ -18,17 +18,17 @@ The bypass list still has unreviewed callers that need a decision or a move onto
 
 ## What this changes
 
-Seven callers that skip cortex now have a written stay-off decision. Each of those gateway calls names a verb, except mind, which already named `mind_*` verbs. After this pull request the unreviewed count is 6. The live system is not changed until merge and the normal rebuild. Live proof after that is UNVERIFIED.
+Seven callers that skip cortex now have a written stay-off decision. Each of those gateway calls names a verb, except mind, which already named `mind_*` verbs. After PR #6131 merged into this branch, dream, crystallization concept-relation, Hub concept-relation classify, and the curiosity finding judge also run as cortex verbs. After this pull request the unreviewed count is 2. The live system is not changed until merge and the normal rebuild. Live proof after that is UNVERIFIED.
 
 ## What this does not do
 
-Dream, durable-runs, Hub concept-relation classify, curiosity finding register, and crystallization concept-relation still skip cortex. Those six stay `unreviewed` until the follow-up migrations. Issue #4162 stays open. Nothing is deployed.
+Durable-runs core page fold and frozen-evidence calls still skip cortex. Those two stay `unreviewed` until PR #6132. Issue #4162 stays open. Nothing is deployed. This pull request does not grant Orion a SELECT on Juniper's affect history.
 
 ## Summary
 
 - Mark decided, with named verbs: mind, auto-depth router, memory-card annotation, retro planner, retro watch, affect VL, agent council.
-- Leave six callers unreviewed for the cortex migrations.
-- Unreviewed count on this branch: 6. Issue #4162 stays open.
+- After PR #6131 merged here: four background callers run as cortex verbs.
+- Unreviewed count on this branch: 2. Issue #4162 stays open.
 
 ## Outcome moved
 
@@ -140,7 +140,7 @@ No Docker rebuild. Live hop UNVERIFIED until merge and the normal rebuild.
   - Evidence: Hub logs, Redis `EXISTS orion:juniper_affect:latest` = 0, live `AFFECT_CHAT_TURN_SCOPE=voice`
 - Finding (Orion, review 3): a post-deploy blank verb row could be logged as a failure even when the caller cannot fire
   - Fix: the check below names which holder/verb pairs should stay empty and why
-  - Evidence: `AUTO_ROUTER_LLM_ENABLED=false`; council has no live caller; affect is not asked on typed turns
+  - Evidence: `AUTO_ROUTER_LLM_ENABLED=false`; council is reached only if a caller sends mode council by hand; affect is not asked on typed turns
 
 ## Restart required
 

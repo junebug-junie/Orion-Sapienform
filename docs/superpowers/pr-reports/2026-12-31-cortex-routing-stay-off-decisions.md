@@ -135,6 +135,12 @@ No Docker rebuild. Live hop UNVERIFIED until merge and the normal rebuild.
 - Finding (code review of the new header note): it named two cortex-exec side calls without a verb YAML; there are three
   - Fix: added `journal_pageindex`
   - Evidence: `services/orion-cortex-exec/tests/test_gateway_verb_passthrough.py` pins all three names
+- Finding (Orion, review 3): the affect row flattened two claims into one "unknown"
+  - Fix: the row now separates "no eligible ask in the readable 24 h window" from "whether any read reached the model since 2026-10-29"
+  - Evidence: Hub logs, Redis `EXISTS orion:juniper_affect:latest` = 0, live `AFFECT_CHAT_TURN_SCOPE=voice`
+- Finding (Orion, review 3): a post-deploy blank verb row could be logged as a failure even when the caller cannot fire
+  - Fix: the check below names which holder/verb pairs should stay empty and why
+  - Evidence: `AUTO_ROUTER_LLM_ENABLED=false`; council has no live caller; affect is not asked on typed turns
 
 ## Restart required
 
@@ -149,8 +155,24 @@ No restart required until merge. After merge, rebuild the touched services in th
 - Mitigation: unit tests assert the request carries the verb
 
 - Severity: low
-- Concern: the affect service on circe is up, but `llm_call_usage` has no row from it since 2026-10-29. Whether nobody asked or reads fail before the model is UNVERIFIED: `orion_readonly` cannot read `juniper_multimodal_affect_log`.
-- Mitigation: none in this pull request. The registry row says the cause is not known.
+- Concern: the affect service on circe is up, but `llm_call_usage` has no row from it since 2026-10-29. In the 24 h to 2027-01-01 there was no eligible ask in Hub's readable logs. Whether any read reached the model since 2026-10-29 is not proven: `orion_readonly` cannot read `juniper_multimodal_affect_log`. `pg_stat_user_tables` shows about 40 live rows, so reads happened at some point.
+- Mitigation: none in this pull request. A later follow-up can ask Juniper whether Orion should get a redacting view of counts and dates only. A durable SELECT on the full affect history is hers to decide, and this routing PR does not ask for it.
+
+## Check after the deploy
+
+Live proof is UNVERIFIED until rebuild. Count by holder and verb together.
+
+Should be able to go non-blank when that caller runs:
+- `cortex-orch` / `memory_card_annotate`
+- `orion-hub-retro` / `retro_goal` or `retro_goal_v2`
+- `orion-hub-retro-watch` / `retro_watch_look`
+
+May stay empty, and that is not a failure:
+- `cortex-orch` / `auto_depth_select` while `AUTO_ROUTER_LLM_ENABLED` is false
+- `agent-council` / `agent_council_generate` while nobody sends a council request by hand
+- `juniper-affective-state` / `juniper_affect_vision` on typed turns, and whenever Hub does not ask for a read
+
+Today those seven verb names return 0 rows in `llm_call_usage`.
 
 ## PR link
 

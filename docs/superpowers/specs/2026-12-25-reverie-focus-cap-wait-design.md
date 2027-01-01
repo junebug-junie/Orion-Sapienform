@@ -1,6 +1,6 @@
 # Reverie questions that miss the daily focus cap wait, and minting pauses at 3
 
-Status: DESIGN. Proposal mode. Nothing here is built.
+Status: BUILT (not deployed; deploy not before 2027-01-09 04:21Z).
 Date: 2026-12-25. Numbers refreshed 2026-12-26.
 Builds on: `docs/superpowers/specs/2026-11-18-reverie-questions-design.md` (Patches 1–3).
 Related: PR #5960 merged 2026-12-26 (rehearse uses Juniper's last turn only). This design sits on that main.

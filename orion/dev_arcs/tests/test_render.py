@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+
 from orion.dev_arcs.group import build_payload
 from orion.dev_arcs.render import render_lines
 
@@ -150,6 +152,43 @@ def test_unknown_session_is_not_printed_as_ended():
     assert "unknown" in text
     assert "ended" not in text
     assert "session running" not in text
+
+
+def test_render_prints_universe_snapshot_age_when_the_read_succeeds():
+    payload = {
+        **PAYLOAD,
+        "sources": {
+            "github": {"status": "ok"},
+            "universe": {
+                "status": "ok",
+                "snapshot_built_at": "2026-12-25T14:50:00+00:00",
+                "snapshot_age_seconds": 600,
+            },
+        },
+    }
+    written = datetime(2026, 12, 25, 15, tzinfo=timezone.utc)
+    text = "\n".join(render_lines(payload, written_at="2026-12-25T15:00:00Z",
+                                  stale=False, write_enabled=True, now=written))
+    assert "universe snapshot 2026-12-25T14:50:00+00:00" in text
+    assert "600 s old" in text
+    assert "universe UNREAD" not in text
+    later = "\n".join(render_lines(payload, written_at="2026-12-25T15:00:00Z",
+                                   stale=False, write_enabled=True,
+                                   now=datetime(2026, 12, 25, 16, tzinfo=timezone.utc)))
+    assert "4200 s old" in later
+    assert "600 s old" not in later
+    github_down = {
+        **payload,
+        "sources": {
+            "github": {"status": "UNREAD", "reason": "github down"},
+            "universe": payload["sources"]["universe"],
+        },
+    }
+    unread = "\n".join(render_lines(github_down, written_at="2026-12-25T15:00:00Z",
+                                    stale=False, write_enabled=True, now=written))
+    assert "github UNREAD" in unread
+    assert "universe snapshot 2026-12-25T14:50:00+00:00" in unread
+    assert "600 s old" in unread
 
 
 def test_arc_lists_pr_and_session_fields():

@@ -13,6 +13,8 @@ Each Claude session Juniper starts from her shell on athena runs in its own term
 | see which old ones are safe to close | `scripts/universe close-old` |
 | find a running or ended session by its title, name, folder or last prompt, and open or resume it | `claude-reopen <words>` |
 | pick from the 20 newest | `claude-reopen` |
+| list the terminals that had a window, by when she last typed | `scripts/universe on-screen` (on athena) |
+| open that saved set again | `scripts/universe on-screen restore` or `scripts/universe on-screen restore --all` (on athena) |
 
 `cc` and `claude-reopen` are shell functions, so they work in her shell and not in an agent's. An agent runs `scripts/universe touched`. Outside the repo, use the full path: `/mnt/scripts/Orion-Sapienform/scripts/universe`.
 

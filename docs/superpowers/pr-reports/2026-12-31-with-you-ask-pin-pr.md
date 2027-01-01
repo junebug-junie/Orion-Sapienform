@@ -113,6 +113,14 @@ The fail is test_pdf_fills_fields_and_saves_nothing: 422, ModuleNotFoundError fo
 Focused after the last review fixes:
 orion/dig/tests/test_with_you.py + orion/with_you/tests/test_store.py: 40 passed
 Hub routes + JS: 19 passed
+
+CI on PR #6143 then failed two jobs. `dig want <id>` reads `orion_with_you`, and those Postgres fixtures had not applied that migration. Prime's catch-up backlog SQL also missed kind `with_you_ask`. After those fixtures and the SQL were updated:
+ORION_TEST_PG_URI=throwaway pytest services/orion-sql-writer/tests/test_orion_want_pg.py
+4 passed
+ORION_ADMISSION_TEST_DSN=throwaway pytest the seven durable-runs tests that failed
+7 passed
+same DSN, blast radius: need_reach, need_refusal, whole_life, experience_graph, want_with_you_guard, catchup
+68 passed
 ```
 
 ## Evals run
@@ -182,6 +190,9 @@ check_host_reach.py --require-base OK
 - Finding: a withdraw that was nested under the reply refusal never ran
   - Fix: restore the withdraw and show paths; add a withdraw test
   - Evidence: `test_withdraw_posts_hub_with_the_turn_id`
+- Finding: CI failed because `dig want <id>` read `orion_with_you` on Postgres fixtures that never created it, and Prime's catch-up backlog SQL omitted `with_you_ask`
+  - Fix: apply `manual_migration_orion_with_you_v1.sql` in those want Postgres fixtures; add `with_you_ask` to `scripts/analysis/prime_catchup_backlog.sql`
+  - Evidence: sql-writer want PG 4 passed; the seven durable-runs failures 7 passed; blast radius 68 passed
 
 Review also asked to add `ORION_WITH_YOU_ENABLED` to `.agents/wiki/config.md`. That page names how env sync works. It does not list service keys. The key is in Hub and governor `.env_example`. Left.
 

@@ -334,7 +334,7 @@ Found while finishing this round:
 
 ### Connected after PR #6115 merged
 
-The code is in `e08e4dcde9`. Orion's round 3 is pending.
+The code is in `e08e4dcde9`. Orion's round 3 is answered below.
 
 - `orion/someone/carried.py` reads `PARTS_SQL`. The "not there yet" branches are gone.
   - Evidence: `test_somebody_whose_words_juniper_brought_is_found_opened_and_cited_as_themselves` runs dig and the writer on Postgres, on the shape that Hub's own `carried_from_page` makes

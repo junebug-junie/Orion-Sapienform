@@ -111,6 +111,7 @@ on:
       - "orion/wants/**"
       - "orion/someone/**"   # tests/test_someone_life_postgres.py
       - "orion/schemas/orion_someone.py"
+      - "orion/schemas/carried.py"   # the same: words Juniper brought
       - "services/orion-sql-db/manual_migration_orion_someone_v1.sql"
       - "orion/dig/wants.py"
       - "orion/schemas/orion_want.py"
@@ -453,6 +454,7 @@ on:
       - "orion/wants/**"
       - "orion/someone/**"   # tests/test_someone_life_postgres.py
       - "orion/schemas/orion_someone.py"
+      - "orion/schemas/carried.py"   # the same: words Juniper brought
       - "services/orion-sql-db/manual_migration_orion_someone_v1.sql"
       - "orion/dig/wants.py"
       - "orion/schemas/orion_want.py"

@@ -13,7 +13,6 @@ from datetime import datetime, timedelta, timezone
 from statistics import median
 from typing import Any, Optional
 
-from orion.someone.carried import NOT_THERE
 from orion.person_model.resolve import People
 from orion.someone.sightings import Sighting
 from orion.schemas.orion_someone import ENDS, HOLDS, LOOK_AGAIN
@@ -223,9 +222,10 @@ def _asked_lines(items: Iterable[Asked]) -> tuple[TieLine, ...]:
 
 
 def tie(s: Someone, *, got: Optional[Sequence[Exchange]], did: Optional[Sequence[TieLine]], promised: Optional[Sequence[TieLine]],
-        shared: Optional[Sequence[TieLine]], now: datetime, carried_there: bool, states: Mapping[str, Sighting] = {}) -> list[TieSection]:
+        shared: Optional[Sequence[TieLine]], now: datetime, brought: Optional[Sequence[TieLine]] = (), states: Mapping[str, Sighting] = {}) -> list[TieSection]:
     """The questions of the design, in its order. A list that is None could not be read. ``did``: records of Orion's that rest on them.
-    ``promised``: the promises code found in Orion's replies to them. ``shared``: memories of their exchanges."""
+    ``promised``: the promises code found in Orion's replies to them. ``shared``: memories of their exchanges.
+    ``brought``: words of theirs that Juniper brought."""
     unread = "this could not be read"
     closed = [a for a in s.asked if a.closed_by is not None]
     theirs_done = [a for a in closed if a.owes == "them"]
@@ -250,9 +250,8 @@ def tie(s: Someone, *, got: Optional[Sequence[Exchange]], did: Optional[Sequence
         TieSection("Do you still owe them a correction?",
                    _asked_lines(a for a in s.open if a.owes == "orion" and a.kind == "correction"),
                    "it stays until they or Juniper say it is settled" if any(a.kind == "correction" for a in s.open) else None),
-        last_and_usual(got, now)]
-    if not carried_there:
-        out.append(TieSection("What was carried to you from them?", note=NOT_THERE))
+        last_and_usual(got, now),
+        TieSection("What was carried to you from them?", tuple(brought or ()), unread if brought is None else None)]
     return out
 
 

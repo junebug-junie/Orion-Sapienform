@@ -20,7 +20,7 @@ T = datetime(2027, 1, 5, 12, 0, tzinfo=timezone.utc)
 D, H = timedelta(days=1), timedelta(hours=1)
 TABLES = """
 CREATE TABLE chat_history_log (id text PRIMARY KEY, correlation_id text, reply_turn_id text, created_at timestamp, prompt text, response text,
-  speaker text, speaker_basis text, door text);
+  speaker text, speaker_basis text, door text, client_meta jsonb);
 CREATE TABLE harness_turn_trace (correlation_id text, run_artifact jsonb);
 CREATE TABLE grammar_acts (act_id text, test_before text, closed_at timestamptz, outcome_value double precision, outcome_note text);
 CREATE TABLE experience_edge (from_ref text, to_ref text, kind text, observed_at timestamptz);
@@ -68,6 +68,15 @@ class World:
     def chat(self, n, speaker, prompt="hello", at=T - H, basis="login", door="hub"):
         self.sql("INSERT INTO chat_history_log VALUES (:i, :c, NULL, :a, :p, 'an answer', :s, :b, :d)", i=f"row-{n}", c=f"corr-{n}",
                  a=at.replace(tzinfo=None), p=prompt, s=speaker, b=basis, d=door)
+
+    def brought(self, n, *parts, at=T - H, own="look at this thread"):
+        """Juniper's own line with other people's words beside it, stored as Hub stores it. A part: (platform, handle, words, text)."""
+        from orion.schemas.carried import CARRIED_KEY, carried_from_page
+
+        self.chat(n, "juniper", own, at=at, basis="assumed")
+        page = {"parts": [dict(zip(("platform", "handle", "words", "text"), p)) for p in parts]}
+        self.sql("UPDATE chat_history_log SET client_meta = CAST(:m AS jsonb) WHERE id = :i", i=f"row-{n}",
+                 m=json.dumps({"door": "hub", CARRIED_KEY: carried_from_page(page, own_words=own).model_dump(mode="json")}))
 
     def opened(self, n=1, handle="reddit:mossy", *more):
         self.dig("open", "--kind", "ai", "--handle", handle, "--cite", f"exchange:corr-{n}", "--because", "they", "asked", *more)
@@ -133,6 +142,75 @@ def test_orion_opens_somebody_juniper_never_named_and_says_they_matter(w):
         w.dig("matters", pid, "--because", "x", "--cite", "exchange:corr-1")
 
 
+def test_somebody_whose_words_juniper_brought_is_found_opened_and_cited_as_themselves(w):
+    """One message with five people. Only exact words are theirs, and none of them are ever Juniper's."""
+    from orion.dig.someone import SomeoneError
+
+    w.brought(1, ("reddit", "u/Tarn", "own", "what do you keep when nobody asks?"), ("in_person", "the poet's sister", "own", "I read it twice"),
+              ("reddit", "fenn", "summary", "fenn disagreed with all of it"), ("discord", "ode", "not_said", "it was fine"), ("other", "", "own", "who wrote this?"))
+    seen = w.dig("exchanges")
+    for line in ('Juniper brought words of reddit:Tarn, their exact words: "what do you keep when nobody asks?"\n  cite: carried:corr-1#1',
+                 "words of in_person:the poet's sister, their exact words", 'reddit:fenn, a summary, not their exact words: "fenn disagreed with all of it"\n  cite: told_about:carried:corr-1#3',
+                 "discord:ode, Juniper did not say whether", "brought words of unknown, their exact words"):
+        assert line in seen, line
+    assert "look at this thread" not in seen            # her own line is hers
+
+    def open_by(cite, *more):
+        return w.dig("open", "--kind", "human", *more, "--cite", cite, "--because", "the question stayed")
+
+    for cite, why in (("carried:corr-1#1", "add --handle reddit:Tarn"), ("carried:corr-1#3", "a summary, not their exact words.*told_about:carried:corr-1#3"),
+                      ("carried:corr-1#4", "did not say whether"), ("carried:corr-1#9", "no carried words"), ("carried:corr-1", "no carried words"),
+                      ("exchange:corr-1", "Juniper said that.*an id of their own")):
+        with pytest.raises(SomeoneError, match=why):
+            open_by(cite)
+    with pytest.raises(SomeoneError, match="reddit:Tarn said that"):        # somebody else's words
+        open_by("carried:corr-1#1", "--handle", "reddit:fenn")
+    assert not w.sql("SELECT 1 FROM orion_someone_event")
+
+    open_by("carried:corr-1#1", "--handle", "reddit:Tarn")
+    pid = w.last.person_id
+    (cite,) = w.sql("SELECT cites FROM orion_someone_event")[0]["cites"]
+    assert cite == {"kind": "carried", "ref": "carried_part:corr-1#1", "speaker": "reddit:Tarn"}
+    assert w.person(pid)["opened_from"] == "carried_part:corr-1#1" and w.last.known_through is None
+    w.dig("matters", "reddit:Tarn", "--because", "they asked what I keep", "--cite", "carried:corr-1#1")
+    page = w.dig(pid)
+    assert "What was carried to you from them?" in page and "(their exact words; cite carried:corr-1#1)" in page and "too few to know a usual gap (1 so far)" in page
+    assert "fenn" not in page and "somebody else said that" not in page and "NOT READ" not in page
+    with pytest.raises(SomeoneError, match="reddit:fenn|summary"):
+        w.dig("still", pid, "--because", "x", "--cite", "carried:corr-1#3")
+    with pytest.raises(SomeoneError, match="the poet's sister said that"):
+        w.dig("still", pid, "--because", "x", "--cite", "carried:corr-1#2")
+
+    # A name as Juniper typed it, with spaces and a quote mark, is a road too.
+    open_by("carried:corr-1#2", "--handle", "in_person:the", "poet's", "sister")
+    sister = w.last.person_id
+    assert w.sql("SELECT source_ref FROM person_link WHERE person_id = :p", p=sister) == [{"source_ref": "in_person:the poet's sister"}]
+    assert "I read it twice" in w.dig(sister)
+    # A summary is Juniper's description of them.
+    assert "known through: juniper" in open_by("told_about:carried:corr-1#3", "--handle", "reddit:fenn")
+    fenn = w.dig(w.last.person_id)
+    assert "told about them, not their own words: carried_part:corr-1#3" in w.dig(w.last.person_id) + w.dig("matters", w.last.person_id, "--because", "why", "--cite", "told_about:carried:corr-1#3") + w.dig(w.last.person_id)
+    assert "a summary, not their exact words; cite told_about:carried:corr-1#3" in fenn and "no stored exchange with them" in fenn
+    with pytest.raises(SomeoneError, match="not their exact words"):
+        w.dig("asked", w.last.person_id, "--owes", "me", "--what", "question", "--words", "why", "--cite", "carried:corr-1#3")
+    # Somebody Juniper could not name: theirs to judge, and no road comes of it.
+    open_by("carried:corr-1#5")
+    assert not w.sql("SELECT 1 FROM person_link WHERE person_id = :p", p=w.last.person_id)
+
+
+def test_words_that_juniper_brought_join_nobody_in_their_name(w):
+    from orion.dig.someone import SomeoneError
+
+    w.chat(1, "reddit:mossy")
+    pid = w.opened()
+    w.brought(2, ("reddit", "mossy", "own", "I am tarn on discord too"))
+    for who in ("themself", "juniper"):
+        with pytest.raises(SomeoneError, match="on her word"):
+            w.dig("same", pid, "--handle", "discord:tarn", "--said-by", who, "--cite", "carried:corr-2#1", "--because", "they said")
+    w.dig("same", pid, "--handle", "discord:tarn", "--cite", "carried:corr-2#1", "--because", "I read it so")
+    assert {r["source_ref"] for r in w.sql("SELECT source_ref FROM person_link WHERE person_id = :p", p=pid)} == {"reddit:mossy", "discord:tarn"}
+
+
 def test_a_redelivered_act_changes_nothing(w):
     w.chat(1, "reddit:mossy")
     pid = w.opened()
@@ -147,7 +225,7 @@ def test_every_cite_points_at_a_stored_row_and_says_what_it_is(w):
     w.chat(2, "reddit:mossy")
     w.sql("INSERT INTO episode_memory (memory_id, statement, voice) VALUES ('m1', 'a poet reads at the library', 'juniper_said')")
     for cite, why in (("exchange:corr-9", "no stored exchange"), ("exchange:corr-1", "Juniper said that"), ("told_about:memory:m9", "nothing stored"),
-                      ("sighting:b9", "no camera record"), ("carried:p1", "not stored anywhere yet"), ("rumor:1", "not a kind")):
+                      ("sighting:b9", "no camera record"), ("carried:p1", "no carried words"), ("rumor:1", "not a kind")):
         with pytest.raises(SomeoneError, match=why):
             w.dig("open", "--kind", "human", "--cite", cite, "--because", "why")
     with pytest.raises(SomeoneError, match="add --handle reddit:mossy"):

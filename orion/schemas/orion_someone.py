@@ -26,7 +26,9 @@ ORION_SOMEONE_CHANNEL = "orion:dig:someone"
 
 EVENT_ID_RE = re.compile(r"someoneev_[0-9a-f]{12}")
 PERSON_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,55}")  # "someone:<id>" fits in a want's wait_for (64)
-HANDLE_RE = re.compile(r"[a-z][a-z0-9_]{0,31}:[^\s\\'\"]{1,200}")  # <platform>:<handle>, as a chat row's speaker has it
+# <platform>:<handle>, as a chat row's speaker has it, or as Juniper named somebody whose words she brought ("in_person:the poet's sister"). One line,
+# no space at either end, and no backslash: dig's reader refuses every statement with one.
+HANDLE_RE = re.compile(r"[a-z][a-z0-9_]{0,31}:(?! )(?:[^\s\\]| ){1,200}(?<! )")
 SOMEONE_REF = "someone:"
 SOMEONE_REF_RE = re.compile(r"someone:([A-Za-z0-9][A-Za-z0-9_-]{0,55})")
 MAX_TEXT_CHARS = 1000

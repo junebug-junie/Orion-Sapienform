@@ -77,8 +77,7 @@ class Seen:
 
 async def their_rows(conn: Any, where: str, **params: Any) -> list[dict]:
     rows = await _rows(conn, THEIR_ROWS_SQL.format(where=where), **params)
-    if carried.SOURCE is not None:
-        rows += await _rows(conn, carried.own_words_sql(carried.SOURCE, where=where), **params)
+    rows += await _rows(conn, carried.own_words_sql(where=where), **params)
     return sorted(rows, key=lambda r: (as_time(r["at"]), r["ref"]))
 
 
@@ -92,7 +91,7 @@ class SomeoneLife:
         self.errors: dict[str, int] = {}
 
     def health(self) -> dict[str, Any]:
-        return {"state": self.state, "since_boot": dict(self.totals), "errors": dict(self.errors), "carried_words": "there" if carried.SOURCE else "not there"}
+        return {"state": self.state, "since_boot": dict(self.totals), "errors": dict(self.errors)}
 
     def _error(self, where: str, exc: BaseException) -> None:
         key = f"{where}:{type(exc).__name__}"

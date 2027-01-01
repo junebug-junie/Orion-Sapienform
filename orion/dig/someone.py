@@ -29,7 +29,7 @@ from orion.person_model.record import minted_person_id
 from orion.person_model.resolve import PERSONS_SQL, ROADS_SQL, People
 from orion.privacy.public_text import public_handles
 from orion.someone.sightings import Sighting, beliefs_sql, judge
-from orion.someone.someone import THEIR_ROWS_SQL, Exchange, Someone, TieLine, cite_words, exchanges, fold, not_theirs, roads_left, tie
+from orion.someone.someone import THEIR_ROWS_SQL, Exchange, Someone, TieLine, as_time, cite_words, exchanges, fold, not_theirs, roads_left, tie
 from orion.schemas.orion_someone import (
     HANDLE_RE, LOOK_AGAIN, MAX_CITES, MAX_TEXT_CHARS, NO_ROAD, ORION_SOMEONE_CHANNEL, ORION_SOMEONE_KIND, OrionSomeoneEventV1, new_event_id, someone_ref,
 )
@@ -117,9 +117,8 @@ def _states(runner: PsqlRunner, cites: Iterable[Mapping[str, Any]]) -> dict[str,
 
 def _their_rows(runner: PsqlRunner, where: str) -> list[dict[str, Any]]:
     rows = _rows(runner, THEIR_ROWS_SQL.format(where=where) + " ORDER BY at")
-    if carried.SOURCE is not None:
-        rows += _rows(runner, carried.own_words_sql(carried.SOURCE, where=where))
-    return rows
+    rows += _rows(runner, carried.own_words_sql(where=where))
+    return sorted(rows, key=lambda r: (as_time(r["at"]), str(r["ref"])))
 
 
 def _who(people: People, text: str) -> str:
@@ -161,15 +160,15 @@ def _cite(runner: PsqlRunner, text: str) -> tuple[dict[str, Any], dict[str, Any]
             raise SomeoneError(f"{rest} has no speaker on record, or nobody but you spoke in it, so it is no exchange with somebody. Nothing was sent.")
         return {"kind": kind, "ref": f"chat_history_log:{row['id']}", "speaker": row["speaker"]}, row
     if kind == "carried" or (kind == "told_about" and rest.startswith("carried:")):
-        if carried.SOURCE is None:
-            raise SomeoneError(f"{carried.NOT_THERE}. Nothing was sent. What the carrier wrote to you can be cited as told_about:chat:<turn id>.")
-        found = _rows(runner, carried.one_part_sql(carried.SOURCE, _lit(rest.removeprefix("carried:"))))
+        found = _rows(runner, carried.all_parts_sql(where=f"id = {_lit(rest.removeprefix('carried:'))}"))
         if not found:
-            raise SomeoneError(f"no carried words {quote(rest, 80)!r} are stored. Nothing was sent.")
-        if kind == "carried" and not found[0]["own"]:
-            raise SomeoneError(f"{rest} is a summary and not their own words. Cite it as told_about:carried:<id>. Nothing was sent.")
-        said_by_them = {"speaker": found[0]["s"]} if kind == "carried" and found[0]["s"] else {}
-        return {"kind": kind, "ref": f"carried_part:{found[0]['id']}", **said_by_them}, {**found[0], "speaker": found[0]["s"]}
+            raise SomeoneError(f"no carried words {quote(rest, 80)!r} are stored. The id is <turn id>#<number>, from {DIG} exchanges. Nothing was sent.")
+        part = found[0]
+        if kind == "told_about":
+            return {"kind": kind, "ref": part["ref"]}, {"through": SPEAKER_JUNIPER}
+        if part["how"] != carried.OWN:
+            raise SomeoneError(f"{rest}: {carried.how_words(part['how'])}, so it can not be cited as what they said. Cite it as {carried.cite_of(part['id'], part['how'])}. Nothing was sent.")
+        return {"kind": kind, "ref": part["ref"], "speaker": part["s"]}, {**part, "speaker": part["s"]}
     if kind == "told_about":
         table, _, row_id = rest.partition(":")
         if table == "chat" and row_id:
@@ -203,7 +202,7 @@ def _check_theirs(cite: Mapping[str, Any], row: Mapping[str, Any], people: Peopl
     speaker = str(row["speaker"] or "")
     who = people.who(speaker)
     if speaker == SPEAKER_JUNIPER and (pid is None or people.role(pid) != "interlocutor"):
-        raise SomeoneError("Juniper said that, so it is no exchange with them. If she told you about them, cite it as told_about:chat:<turn id>. Nothing was sent.")
+        raise SomeoneError(f"Juniper said that, so it is no exchange with them. If she told you about them, cite it as told_about:chat:<turn id>. Words of theirs that she brought have an id of their own, in {DIG} exchanges. Nothing was sent.")
     if speaker == SPEAKER_UNKNOWN or (who is not None and who == pid) or speaker in roads:
         return
     if speaker in NO_ROAD:  # one turn answered several people of a room at once
@@ -393,7 +392,9 @@ def _same(f: dict, flags: Mapping[str, str], pairs: list, people: People, events
         ids = ids | people.ids(other)
     spoke = said_by([r for c, r in pairs if "speaker_basis" in r], people, ids | ({f["road_ref"]} if f.get("road_ref") else set())) & {by}
     if by != "orion" and not spoke:
-        raise SomeoneError(f"no row you cited was said by {'Juniper' if by == JUNIPER else 'them'}. Nothing was sent.")
+        brought = " Words that Juniper brought are theirs on her word, and that does not join anybody in their name. It can be your own reading: leave --said-by out." if any(
+            c["kind"] == "carried" for c, _ in pairs) else ""
+        raise SomeoneError(f"no row you cited was said by {'Juniper' if by == JUNIPER else 'them'} to you.{brought} Nothing was sent.")
     if f["action"] == "same" and f.get("road_ref"):
         owner = people.who(f["road_ref"])
         if owner is not None:
@@ -555,15 +556,19 @@ def _all(runner: PsqlRunner) -> tuple[list[str], dict[str, Any]]:
 
 def _exchanges(runner: PsqlRunner) -> tuple[list[str], dict[str, Any]]:
     people = read_people(runner)
-    rows = _their_rows(runner, f"s <> {_lit(SPEAKER_JUNIPER)} AND at > now() - interval '60 days'")[-MAX_ROWS:]
+    lately = f"s <> {_lit(SPEAKER_JUNIPER)} AND at > now() - interval '60 days'"
+    rows = _rows(runner, THEIR_ROWS_SQL.format(where=lately)) + _rows(runner, carried.all_parts_sql(where=lately))
+    rows = sorted(rows, key=lambda r: (as_time(r["at"]), str(r["ref"])))[-MAX_ROWS:]
     lines = []
     for r in reversed(rows):
         who = people.who(r["s"])
-        lines.append(f"{stamp(r['at'])} {called(people, who) + ' (' + who + ')' if who else r['s']}: \"{quote(r['words'], 200)}\"\n  cite: {r['kind']}:{r['corr'] or r['id']}")
+        name = called(people, who) + " (" + who + ")" if who else r["s"]
+        if r["kind"] == "carried":
+            lines.append(f"{stamp(r['at'])} Juniper brought words of {name}, {carried.how_words(r['how'])}: \"{quote(r['words'], 200)}\"\n  cite: {carried.cite_of(r['id'], r['how'])}")
+        else:
+            lines.append(f"{stamp(r['at'])} {name}: \"{quote(r['words'], 200)}\"\n  cite: {r['kind']}:{r['corr'] or r['id']}")
     if not rows:
-        lines = ["nobody but Juniper has a stored exchange with you in the last 60 days"]
-    if carried.SOURCE is None:
-        lines.append(carried.NOT_THERE)
+        lines = ["nobody but Juniper has a stored exchange with you in the last 60 days, and she brought nobody's words"]
     return lines, {"rows": rows}
 
 
@@ -614,6 +619,13 @@ def _shared(runner: PsqlRunner, row_ids: list[str]) -> list[TieLine]:
                 f"GROUP BY m.memory_id ORDER BY max(coalesce(m.occurred_at, m.created_at)) DESC LIMIT {MAX_ROWS}")]
 
 
+def _brought(runner: PsqlRunner, speakers: Sequence[str]) -> list[TieLine]:
+    """What Juniper brought from them, newest first, with what she said the words are."""
+    parts = sorted(_rows(runner, carried.all_parts_sql(where=f"s = ANY ({_array(speakers)})")), key=lambda r: (as_time(r["at"]), str(r["ref"])), reverse=True)
+    lines = [TieLine(f"{stamp(p['at'])}: \"{quote(p['words'], 200)}\" ({carried.how_words(p['how'])}; cite {carried.cite_of(p['id'], p['how'])})", (p["ref"],)) for p in parts[:MAX_ROWS]]
+    return lines + ([TieLine(f"and {len(parts) - MAX_ROWS} older", (parts[MAX_ROWS]["ref"],))] if len(parts) > MAX_ROWS else [])
+
+
 def _one(runner: PsqlRunner, who: str, now: datetime) -> tuple[list[str], dict[str, Any]]:
     require_ready(runner)
     people, events = read_people(runner), read_events(runner)
@@ -626,7 +638,7 @@ def _one(runner: PsqlRunner, who: str, now: datetime) -> tuple[list[str], dict[s
     corrs = list(dict.fromkeys(str(r["corr"]) for r in chat if r["corr"]))
     states = _states(runner, [c for e in s.events for c in e.get("cites") or ()])
     sections = tie(s, got=got, did=_read(unread, "did", lambda: _did(runner, people.ids(pid), corrs)), promised=_read(unread, "promised", lambda: _promised(runner, corrs)),
-                   shared=_read(unread, "shared", lambda: _shared(runner, [str(r["id"]) for r in chat])), now=now, carried_there=carried.SOURCE is not None, states=states)
+                   shared=_read(unread, "shared", lambda: _shared(runner, [str(r["id"]) for r in chat])), now=now, brought=_read(unread, "brought", lambda: _brought(runner, people.speakers(pid))), states=states)
     lines = [f"{pid}: {s.name or NO_NAME}" + (f", {s.kind.replace('_', ' ')}" if s.kind else "")
              + (f". You opened them on {stamp(s.opened['at'])}: \"{quote(s.opened['because'], 300)}\"" if s.opened else ". They were on record before you opened anybody")]
     if s.known_through:

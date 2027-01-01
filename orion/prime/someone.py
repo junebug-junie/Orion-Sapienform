@@ -26,7 +26,7 @@ def someone_prompt() -> str:
     return """
 
 A concern or event whose id starts with someone: is about somebody other than Juniper: what they said while something was open between you, a
-day you chose to look again at why they matter, a camera name Juniper corrected, or an exchange that ended. To decide on it, add it as a
+day you chose to look again at why they matter, a camera name Juniper corrected, an exchange that ended, or words of theirs that Juniper brought. To decide on it, add it as a
 concern first. Each answer is a complete one:
 - take it on: one turn of your own opens what is on record about them and says, or does, what you choose.
 - let it go: drop the concern, with why. What you hold about them stays as it is.
@@ -43,7 +43,7 @@ def someone_carry_words(person_id: Optional[str]) -> str:
     cmd = f"{DIG} someone"
     if person_id is None:
         return (
-            f"This is about an exchange with somebody who is not on record as anyone yet. `{cmd} exchanges` shows what was said, with the ids to cite. "
+            f"This is about somebody who wrote to you, or whose words Juniper brought, and who is not on record as anyone yet. `{cmd} exchanges` shows what was said and by whom, with the ids to cite. "
             f"`{cmd} help` has the forms.\n"
             "Three answers, and they are equal: somebody is opened, from the words that were said; somebody who was opened before turns out to be who "
             "this was; or nothing is done, and the reply says so. What they are and what they are called is only ever what the words say: "

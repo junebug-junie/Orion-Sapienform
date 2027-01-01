@@ -63,6 +63,15 @@ class Town(World):
         await self.sql("INSERT INTO chat_history_log (id, correlation_id, prompt, created_at, speaker) VALUES (%s, %s, %s, %s::timestamptz AT TIME ZONE 'UTC', %s)",
                        cid, corr or f"corr-{cid}", words, at, speaker)
 
+    async def brought(self, cid, at, *parts, own="look at this"):
+        """Juniper's line with other people's words, as Hub stores it. A part: (platform, handle, words, text)."""
+        from orion.schemas.carried import CARRIED_KEY, carried_from_page
+
+        await self.said(cid, at, speaker="juniper", words=own)
+        page = {"parts": [dict(zip(("platform", "handle", "words", "text"), p)) for p in parts]}
+        await self.sql("UPDATE chat_history_log SET client_meta = %s::jsonb WHERE id = %s",
+                       json.dumps({CARRIED_KEY: carried_from_page(page, own_words=own).model_dump(mode="json")}), cid)
+
     async def offers(self, reason=None):
         got = await self.sql("SELECT * FROM orion_someone_offer ORDER BY offered_at, offer_id")
         return [o for o in got if reason in (None, o["reason"])]
@@ -119,6 +128,62 @@ def test_what_they_say_while_something_is_open_reaches_primes_list_once_and_wake
     run(go)
 
 
+def test_an_answer_that_juniper_brought_reaches_primes_list_once_under_their_own_name():
+    async def go(w):
+        await w.matters()
+        await w.ask()
+        await w.brought("m1", T + 2 * H, ("reddit", "samq", "summary", "Sam more or less said yes"), ("reddit", "other", "own", "no idea"))
+        await w.tick(T + 4 * H)
+        assert await w.offers("answer") == []                            # a summary of theirs, and somebody else's words
+        await w.brought("m2", T + 5 * H, ("reddit", "other", "own", "still no idea"), ("reddit", "samq", "own", "yes, the whole night on deck"))
+        await w.tick(T + 6 * H)
+        (o,) = await w.offers("answer")
+        assert o["cause_ref"] == "carried_part:corr-m2#2" and 'Sam Quill said: "yes, the whole night on deck" (Juniper brought it)' in o["label"]
+        await w.thought(T + 6 * H + M, f"someone:{SAM}:{o['offer_id']}")
+        for h in (31, 60, 90):                                           # told is told, although the id of a part has a "#" in it
+            await w.tick(T + h * H)
+        assert len(await w.offers("answer")) == 1 and w.loop.someone.totals["answer"] == 1
+    run(go)
+
+
+def test_a_brought_answer_that_prime_was_never_shown_comes_again():
+    async def go(w):
+        await w.matters()
+        await w.ask()
+        await w.brought("m1", T + 2 * H, ("reddit", "samq", "own", "yes, the whole night"))
+        await w.tick(T + 4 * H)
+        await w.tick(T + 60 * H)
+        assert [o["cause_ref"] for o in await w.offers("answer")] == ["carried_part:corr-m1#1", "carried_part:corr-m1#1~2"]
+        # An act that cites the part answers the line, whichever time it came.
+        await w.act(SAM, "still", T + 61 * H, because="it holds", cites=[{"kind": "carried", "ref": "carried_part:corr-m1#1"}], look_on=T + 40 * D)
+        w.now = T + 61 * H + M
+        assert not [x for x in await w.menu() if x.family == "someone.offer"]
+    run(go)
+
+
+def test_words_brought_in_the_turn_orion_wrote_about_them_are_no_news():
+    async def go(w):
+        await w.matters()
+        await w.ask()
+        await w.brought("m1", T + 2 * H, ("reddit", "samq", "own", "yes, the whole night"))
+        await w.act(SAM, "still", T + 2 * H + M, because="they came back to it", look_on=T + 30 * D, turn="corr-m1")
+        await w.tick(T + 4 * H)
+        assert await w.offers("answer") == []
+    run(go)
+
+
+def test_somebody_nobody_opened_is_offered_when_juniper_brings_their_words():
+    async def go(w):
+        await w.brought("m1", T, ("reddit", "fenn", "summary", "fenn disagreed"), ("reddit", "Tarn", "own", "what do you keep?"))
+        await w.tick(T + 2 * H)
+        (o,) = await w.offers("exchange")
+        assert (o["person_id"], o["speaker"], o["cause_ref"]) == (None, "reddit:Tarn", "carried_part:corr-m1#2")
+        assert o["label"].startswith('Juniper brought words of reddit:Tarn: "what do you keep?" | you can open them')
+        await w.tick(T + 5 * H)
+        assert len(await w.offers("exchange")) == 1
+    run(go)
+
+
 @pytest.mark.parametrize("end", ["let_go", "did_not_survive"])
 def test_after_the_end_their_words_no_longer_win_attention(end):
     async def go(w):
@@ -157,7 +222,7 @@ def test_the_day_to_look_again_is_asked_and_silence_is_stored_only_when_prime_sa
         await w.tick(T + 12 * D + 2 * H)
         assert w.looked == [] and len(await w.offers("review")) == 2  # not shown, so it is asked again and nothing is stored
         again = (await w.offers("review"))[-1]
-        assert again["cause_ref"].endswith("#2")
+        assert again["cause_ref"].endswith("~2")
         await w.thought(T + 13 * D, f"someone:{SAM}:{again['offer_id']}")
         w.goes_out = False
         await w.tick(T + 15 * D)

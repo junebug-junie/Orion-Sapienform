@@ -76,10 +76,10 @@ def test_offered_is_not_told_until_prime_was_shown_it():
         had = [stored(first, T + 3 * H)]
         assert make(had, T + 30 * H) is None                       # there is still time for it to be shown
         again = make(had, T + 52 * H)
-        assert again.cause_ref == first.cause_ref + "#2" and again.offer_id != first.offer_id
+        assert again.cause_ref == first.cause_ref + "~2" and again.offer_id != first.offer_id
         assert make(had, T + 52 * H, {first.offer_id}) is None      # told
         both = [*had, stored(again, T + 52 * H)]
-        assert make(both, T + 60 * H) is None and make(both, T + 101 * H).cause_ref.endswith("#3")
+        assert make(both, T + 60 * H) is None and make(both, T + 101 * H).cause_ref.endswith("~3")
 
 
 def test_words_in_the_turn_orion_wrote_about_them_in_are_no_news():
@@ -98,7 +98,7 @@ def test_a_review_that_was_shown_is_not_asked_again_while_the_silence_is_being_s
     first = so.review(s, {}, [], [], now)
     had, later = [stored(first, now)], now + 3 * D
     assert so.review(s, {}, [], had, later, {first.offer_id}) is None
-    assert so.review(s, {}, [], had, later).cause_ref.endswith("#2")
+    assert so.review(s, {}, [], had, later).cause_ref.endswith("~2")
     assert first.since == now and so.review(s, {}, [], had, later).since == now + 2 * D  # behind those that were never offered
     said = so.looked(s, had, {first.offer_id}, later)
     assert said.action == "looked" and said.because == "" and said.cites == [] and said.event_id == so.looked(s, had, {first.offer_id}, later + H).event_id
@@ -122,6 +122,16 @@ def test_a_turn_that_answered_several_people_is_nobodys_exchange():
     with pytest.raises(SomeoneError, match="add --handle callsyne:42"):
         _check_theirs({"kind": "exchange"}, {"speaker": "callsyne:42"}, PEOPLE, None, [])
     assert HANDLE_RE.fullmatch("callsyne:42")
+
+
+def test_two_parts_without_a_name_are_not_taken_for_one_person():
+    rows = [{**row(n, T, s="unknown"), "kind": "carried", "ref": f"carried_part:c1#{n}"} for n in (1, 2)]
+    had, causes = [], []
+    for day in (1, 2):
+        o = so.after_exchange(rows, PEOPLE, {}, had, T + day * H)
+        causes.append(o.cause_ref)
+        had.append(o.row(T + day * H))
+    assert causes == ["carried_part:c1#1", "carried_part:c1#2"] and "Juniper brought words of somebody unknown" in had[0]["label"]
 
 
 def test_the_line_after_an_exchange_names_no_reason_and_skips_what_was_cited():

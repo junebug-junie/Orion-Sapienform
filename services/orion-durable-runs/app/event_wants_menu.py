@@ -67,7 +67,7 @@ SOMEONE_TABLE_SQL = ("SELECT coalesce(has_table_privilege(to_regclass('orion_som
 # A line is over once Orion did anything about that somebody after it, or cited what it was about ("open" cites the exchange).
 SOMEONE_LABELS_SQL = """SELECT o.offer_id, o.label FROM orion_someone_offer o WHERE o.offer_id = ANY(%(ids)s::text[]) AND NOT EXISTS (
   SELECT 1 FROM orion_someone_event e WHERE e.stored_at > o.offered_at AND e.refused IS NULL
-     AND (e.person_id = o.person_id OR e.cites @> jsonb_build_array(jsonb_build_object('ref', split_part(o.cause_ref, '#', 1)))
+     AND (e.person_id = o.person_id OR e.cites @> jsonb_build_array(jsonb_build_object('ref', split_part(o.cause_ref, '~', 1)))
        OR EXISTS (SELECT 1 FROM person p WHERE p.person_id = e.person_id AND p.merged_into = o.person_id)))"""
 LATEST_EVENT_DECISIONS_SQL = """
 SELECT * FROM (

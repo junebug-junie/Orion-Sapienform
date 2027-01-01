@@ -7,7 +7,7 @@ Pure: rows in, decisions out. The loop is services/orion-durable-runs/app/someon
   for the end, so "hi, are you there?" does not use up the line and leave out what they said ten minutes later. Code never says that it IS the
   answer: ``dig someone answered`` is Orion's.
 * ``review``: the day to look again came. Any act answers it. Nothing said is stored as ``looked``, and only when Prime was really shown it.
-* ``exchange``: an exchange with somebody ended. Once for each, and never when Orion has cited it already.
+* ``exchange``: an exchange with somebody ended, or Juniper brought their own words. Once for each, and never when Orion has cited it already.
 
 A ruling, an answer and a review that Prime was never shown (prime_thought_attention) are brought again after two days: offered is not told.
 At most three lines a day are about people, of the six that wants, needs and people share, and what has waited longest goes first.
@@ -77,7 +77,8 @@ def _offer(person_id: Optional[str], reason: str, cause: str, label: str, speake
 
 
 def _cause(o: Mapping[str, Any]) -> str:
-    return str(o["cause_ref"]).split("#")[0]
+    """Without the mark of a repeat. It is a "~", because the id of a part that Juniper brought has a "#" in it."""
+    return str(o["cause_ref"]).split("~")[0]
 
 
 def _told(offers: Iterable[Mapping[str, Any]], shown: Collection[str], now: datetime) -> list[Mapping[str, Any]]:
@@ -94,7 +95,7 @@ def _waits_since(first: Optional[datetime], cause: str, offers: Iterable[Mapping
 def _again(cause: str, offers: Iterable[Mapping[str, Any]]) -> str:
     """A cause that Prime never saw is offered again under an id of its own."""
     before = sum(_cause(o) == cause for o in offers)
-    return f"{cause}#{before + 1}" if before else cause
+    return f"{cause}~{before + 1}" if before else cause
 
 
 def clip(text: Any, limit: int) -> str:
@@ -142,8 +143,9 @@ def answer(s: Someone, rows: Iterable[Mapping[str, Any]], offers: Iterable[Mappi
     open_then = [a for a in s.open if a.asked_at < x.ended]
     if not open_then:
         return None
-    words = max((str(r["words"]) for r in x.rows), key=len)  # not their first words: a greeting says nothing. All of it is in dig someone <who>
-    more = f" ({len(x.rows)} messages)" if len(x.rows) > 1 else ""
+    longest = max(x.rows, key=lambda r: len(str(r["words"])))  # not their first words: a greeting says nothing. All of it is in dig someone <who>
+    words = str(longest["words"])
+    more = (" (Juniper brought it)" if longest.get("kind") == "carried" else "") + (f" ({len(x.rows)} messages)" if len(x.rows) > 1 else "")
     return _offer(s.person_id, "answer", _again(x.first_ref, mine), f"{_named(s)} said: \"{clip(words, 70)}\"{more} | {_open_words(open_then)}", since=_waits_since(new[0].ended, x.first_ref, mine))
 
 
@@ -204,14 +206,15 @@ def after_exchange(rows: Iterable[Mapping[str, Any]], people: People, known: Map
     if sum(now - as_time(o["offered_at"]) < OFFER_LIFE for o in offers) >= EXCHANGE_LINES_A_DAY:
         return None
     had = {o["cause_ref"] for o in offers} | {c["ref"] for s in known.values() for e in s.events for c in e.get("cites") or ()}
-    by: dict[tuple[Optional[str], str], list] = {}
+    by: dict[tuple[Optional[str], str, str], list] = {}
     for r in rows:
         if r["s"] in NO_ROAD and r["s"] != SPEAKER_UNKNOWN:  # "several" is no one somebody, and dig opens nobody from it
             continue
         pid = people.who(r["s"])
         if pid is None or people.role(pid) not in ("interlocutor", "self"):
-            by.setdefault((pid, "" if pid else r["s"]), []).append(r)
-    found = [(x, pid, speaker) for (pid, speaker), said in by.items() for x in exchanges(said)
+            # Two parts that Juniper brought without a name may be two people.
+            by.setdefault((pid, "" if pid else r["s"], r["ref"] if r["s"] == SPEAKER_UNKNOWN and r.get("kind") == "carried" else ""), []).append(r)
+    found = [(x, pid, speaker) for (pid, speaker, _), said in by.items() for x in exchanges(said)
              if EXCHANGE_GAP <= now - x.ended <= EXCHANGE_OLD and not had & {r["ref"] for r in x.rows}
              and not (pid in known and known[pid].matters)]
     if not found:
@@ -219,7 +222,8 @@ def after_exchange(rows: Iterable[Mapping[str, Any]], people: People, known: Map
     x, pid, speaker = min(found, key=lambda f: (f[0].ended, f[0].first_ref))
     who = clip(people.name(pid) or "somebody with no name", 40) if pid else "somebody unknown" if speaker == "unknown" else clip(speaker, 40)
     can = "you can say what they are to you" if pid else "you can open them"
-    return _offer(pid, "exchange", x.first_ref, f"an exchange with {who} ended: \"{clip(x.rows[0]['words'], 60)}\" | {can}, or say nothing. Nothing is a full answer",
+    what = f"Juniper brought words of {who}" if all(r.get("kind") == "carried" for r in x.rows) else f"an exchange with {who} ended"
+    return _offer(pid, "exchange", x.first_ref, f"{what}: \"{clip(x.rows[0]['words'], 60)}\" | {can}, or say nothing. Nothing is a full answer",
                   None if pid else speaker, since=x.ended)
 
 

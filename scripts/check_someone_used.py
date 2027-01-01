@@ -96,19 +96,14 @@ def read(dsn: str, since: datetime, until: datetime) -> dict[str, Any]:
     with psycopg.connect(dsn, row_factory=dict_row) as conn:
         conn.read_only = True
         parts = conn.execute(THEIR_ROWS_SQL.format(where="s <> 'juniper'")).fetchall()
-        if carried.SOURCE is not None:
-            parts += conn.execute(carried.own_words_sql(carried.SOURCE, where="s <> 'juniper'")).fetchall()
+        parts += conn.execute(carried.own_words_sql(where="s <> 'juniper'")).fetchall()
         return judge(conn.execute(EVENTS_SQL).fetchall(), People(conn.execute(PERSONS_SQL).fetchall(), conn.execute(ROADS_SQL).fetchall()), parts,
                      conn.execute(WANTS_SQL).fetchall(), since, until)
 
 
 def words(got: Mapping[str, Any]) -> list[str]:
-    from orion.someone import carried
-
     out = [f"{got['result'].upper()}: {len(got['mattered'])} mattered, {len(got['found'])} later record(s) about them"]
     out += [f"  {f['person_id']}: said {f['said']}, then {f['then']}" for f in got["found"]]
-    if carried.SOURCE is None:
-        out.append(f"  carried words: {carried.NOT_THERE}")
     if got["result"] == "failed":
         out.append("  Not read here: a letter or a card addressed to them. Look for one by hand first.")
     if got["result"] == "not used":

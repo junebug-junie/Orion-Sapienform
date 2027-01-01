@@ -1,8 +1,8 @@
 # With-you asks, the red Hub pin, and tries
 
-Status: DESIGN. Juniper asked for this page on 2026-12-25. Nothing here is built.
-Date: 2026-12-25.
-Proposal mode: this changes autonomy, social continuity, and a cognition loop. No code until she says to build it.
+Status: BUILD. Juniper asked for this page on 2026-12-25 and said to build it. The code is on this branch. Live pin, grants, and one real answer stay unverified until deploy.
+Date: 2026-12-25. Build started 2026-12-31.
+Proposal mode: this changes autonomy, social continuity, and a cognition loop. Juniper said to build it.
 
 Juniper's words (2026-12-25): "i get too many notifications and such. if orion wants to do something with me, then I want it to pin at the bottom of the hub chat in a little modal thingie like the other things do (claude consult) and in red color. I can then reply, click no with a reason why, etc. it should include provenance to trace back tot he try."
 
@@ -119,7 +119,7 @@ Every step is one new row in `orion_with_you_event`, written in the same transac
 
 **The now carries it too.** Each event is one `TemporalSourceKind.with_you_ask` experience. The now alone is not enough to deliver an answer: durable-runs reads its sources with a lag (`TEMPORAL_SELF_READ_LAG_SEC=300`), a label is at most 200 characters (`NOW_LABEL_MAX`), and an organ gets at most 2 rows (`NOW_MAX_PER_ORGAN`). A turn that starts seconds after her Reply would miss it.
 
-The always-on dig brief is not a delivery path. It is a fixed line that only names commands (`MAX_BRIEF_CHARS = 2045` in `orion/dig/brief.py`).
+The always-on dig brief is not a delivery path. It is a fixed line that only names commands (`MAX_BRIEF_CHARS` in `orion/dig/brief.py`).
 
 `dig with-you <id>` opens the whole record at any later time. Reply also lands in chat as her message, tagged with the ask id. Yes and No need no chat line.
 
@@ -241,7 +241,7 @@ HTTP: the Hub routes above, and `POST /api/with-you` (open) and `POST /api/with-
 
 Dig:
 
-- `with-you open|reply|withdraw` writes; `with-you <id>` and `with-you list` read
+- `with-you open|withdraw` writes; `with-you <id>` and `with-you list` read. Reply is Juniper's, on the Hub card.
 
 Experience: `TemporalSourceKind.with_you_ask`, one per `orion_with_you_event` row. New organ `with_you` with acts for open and close. Reads of the now: the next turn after any of those writes. The build adds this kind as an additive `TemporalSourceKind` value, and deploys the now's readers before the first write, same rule as `orion_want`.
 
@@ -257,7 +257,7 @@ Grants: `orion_readonly` SELECT on `orion_with_you` and `orion_with_you_event`, 
 
 - `docs/superpowers/specs/2026-12-25-with-you-ask-and-try-design.md` (this)
 - `services/orion-sql-db/manual_migration_orion_with_you_v1.sql`
-- `scripts/sql/2026-12-26_grant_orion_readonly_with_you.sql`
+- `scripts/sql/2026-12-31_grant_orion_readonly_with_you.sql`
 - `orion/schemas/orion_with_you.py`
 - `orion/schemas/registry.py`
 - `orion/dig/with_you.py`, `orion/dig/__main__.py`, `orion/dig/README.md`

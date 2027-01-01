@@ -2823,12 +2823,14 @@ async def _publish_unified_turn_chat_history(
         session,
         source_label,
     )
-    try:
-        from orion.with_you.turn import mark_told_after_reply
+    # A fenced turn is not shown the untold block, so it must not use those events up.
+    if open_say_act:
+        try:
+            from orion.with_you.turn import mark_told_after_reply
 
-        await mark_told_after_reply(correlation_id=persist_id, saved_now=saved_now)
-    except Exception:  # noqa: BLE001 -- a failed mark leaves the events untold; the next turn can still see them
-        logger.warning("with_you_mark_told_failed corr=%s", persist_id, exc_info=True)
+            await mark_told_after_reply(correlation_id=persist_id, saved_now=saved_now)
+        except Exception:  # noqa: BLE001 -- a failed mark leaves the events untold; the next turn can still see them
+            logger.warning("with_you_mark_told_failed corr=%s", persist_id, exc_info=True)
     if open_say_act:
         await _publish_reply_say_act(
             bus,

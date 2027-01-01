@@ -37,9 +37,13 @@
     const bits = [];
     if (ask.want_id) bits.push(ask.want_id);
     if (ask.source_ref) bits.push(ask.source_ref);
+    if (ask.want_state === "met") bits.push("the want was met");
+    else if (ask.want_state === "dropped") bits.push("the want was dropped");
+    else if (ask.want_state === "changed") bits.push("the want was changed");
     if (ask.try_event_id) {
-      if (ask.try_unread) bits.push("the try could not be read");
-      else if (ask.try_open) bits.push("try " + ask.try_event_id + " is open");
+      if (ask.try_unread || ask.try_state === "unread") bits.push("the try could not be read");
+      else if (ask.try_state === "replaced") bits.push("try " + ask.try_event_id + ": a newer try took its place");
+      else if (ask.try_open || ask.try_state === "open") bits.push("try " + ask.try_event_id + " is open");
       else bits.push("try " + ask.try_event_id + " was answered");
     }
     return bits.join(" · ");
@@ -156,10 +160,15 @@
     if (!doc || !fetchFn) return 0;
     try {
       const resp = await fetchFn("/api/with-you?waiting=1");
-      const data = resp && resp.ok ? await resp.json() : { asks: [], enabled: true };
+      if (!resp || !resp.ok) {
+        showError(doc, pinEl(doc), "Hub could not read the with-you pin.");
+        return 0;
+      }
+      const data = await resp.json();
       paint(doc, fetchFn, chat, (data && data.asks) || [], data && data.enabled);
       return ((data && data.asks) || []).length;
     } catch (_e) {
+      showError(doc, pinEl(doc), "Hub could not read the with-you pin.");
       return 0;
     }
   }

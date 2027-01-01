@@ -128,6 +128,16 @@ def run() -> int:
             check(br > 150 and bg > 80 and bb < 120, f"consult brief stays amber ({border})")
         pin.locator("button", has_text="Reply").click()
         check(pin.locator("textarea.with-you-reply-box").count() == 1, "Reply opens a box")
+        posted = []
+
+        def on_request(req):
+            if req.method == "POST" and "/api/with-you/" in req.url and req.url.endswith("/decision"):
+                posted.append(req.post_data)
+
+        page.on("request", on_request)
+        pin.locator("button", has_text="Yes").click()
+        page.wait_for_timeout(300)
+        check(any(p and '"yes"' in p for p in posted), "Yes posts a yes")
         browser.close()
     return 1 if failures else 0
 

@@ -17,6 +17,10 @@ on:
       - "orion/memory/mesh_edge.py"
       - "orion/schemas/carried.py"
       - "services/orion-sql-db/manual_migration_orion_consult_*.sql"
+      - "services/orion-hub/scripts/with_you_store.py"
+      - "services/orion-hub/tests/test_with_you_store_pg.py"
+      - "services/orion-sql-db/manual_migration_orion_with_you_v1.sql"
+      - "orion/with_you/**"
       - "orion/consult/**"
       - "orion/dig/consults.py"
       - "services/orion-recall/sql/memory_cards.sql"
@@ -36,6 +40,10 @@ on:
       - "orion/memory/mesh_edge.py"
       - "orion/schemas/carried.py"
       - "services/orion-sql-db/manual_migration_orion_consult_*.sql"
+      - "services/orion-hub/scripts/with_you_store.py"
+      - "services/orion-hub/tests/test_with_you_store_pg.py"
+      - "services/orion-sql-db/manual_migration_orion_with_you_v1.sql"
+      - "orion/with_you/**"
       - "orion/consult/**"
       - "orion/dig/consults.py"
       - "services/orion-recall/sql/memory_cards.sql"
@@ -96,7 +104,8 @@ jobs:
           python -m pytest -q -rs -p no:cacheprovider --timeout=180 \
             tests/test_consult_belief_store_sql.py \
             tests/test_consult_ticket_store_sql.py \
-            tests/test_callsyne_brought_words_pg.py | tee /tmp/consult_pg.out
+            tests/test_callsyne_brought_words_pg.py \
+            tests/test_with_you_store_pg.py | tee /tmp/consult_pg.out
           if grep -qi "skipped" /tmp/consult_pg.out; then echo "Hub Consult Postgres test skipped" >&2; exit 1; fi
 
   recall-cards-pg:

@@ -24,6 +24,35 @@ def _row(record) -> dict[str, Any]:
     return dict(record) if record is not None else {}
 
 
+def try_state_now(
+    want_id: Optional[str],
+    events: Optional[list[dict[str, Any]]],
+    *,
+    unread: bool,
+    try_event_id: Optional[str] = None,
+) -> Optional[str]:
+    """open, answered, replaced, or unread. None when the ask named no try."""
+    if not try_event_id:
+        return None
+    if unread:
+        return "unread"
+    tried = open_try(events or [])
+    if tried and str(tried.get("event_id")) == str(try_event_id):
+        return "open"
+    if tried:
+        return "replaced"
+    return "answered"
+
+
+def want_state_now(events: Optional[list[dict[str, Any]]]) -> Optional[str]:
+    """met, dropped, or changed when that is the want's latest act. None while the want is still open."""
+    if not events:
+        return None
+    latest = sorted(events, key=lambda e: (str(e.get("stored_at") or e.get("at") or ""), str(e.get("event_id") or "")))[-1]
+    action = str(latest.get("action") or "")
+    return action if action in ("met", "dropped", "changed") else None
+
+
 def try_open_now(
     want_id: Optional[str],
     events: Optional[list[dict[str, Any]]],
@@ -32,12 +61,12 @@ def try_open_now(
     try_event_id: Optional[str] = None,
 ) -> Optional[bool]:
     """True only when open_try() still names the try this ask stored. None when the events could not be read."""
-    if unread:
+    state = try_state_now(want_id, events, unread=unread, try_event_id=try_event_id)
+    if state is None:
+        return False if not unread else None
+    if state == "unread":
         return None
-    if not want_id or not try_event_id:
-        return False
-    tried = open_try(events or [])
-    return bool(tried and str(tried.get("event_id")) == str(try_event_id))
+    return state == "open"
 
 
 class PostgresStore:
@@ -96,12 +125,14 @@ class PostgresStore:
         row = await self.with_store(lambda store: store.reply(ask_id, text))
         return await self._card(row)
 
-    async def decide(self, ask_id: str, *, decision: str, reason: Optional[str]) -> dict[str, Any]:
-        row = await self.with_store(lambda store: store.decide(ask_id, decision=decision, reason=reason))
+    async def decide(self, ask_id: str, *, decision: str, reason: Optional[str], enabled: bool = True) -> dict[str, Any]:
+        row = await self.with_store(
+            lambda store: store.decide(ask_id, decision=decision, reason=reason, enabled=enabled)
+        )
         return await self._card(row)
 
-    async def withdraw(self, ask_id: str, *, opened_corr: str) -> dict[str, Any]:
-        row = await self.with_store(lambda store: store.withdraw(ask_id, opened_corr=opened_corr))
+    async def withdraw(self, ask_id: str, *, opened_corr: str, enabled: bool = True) -> dict[str, Any]:
+        row = await self.with_store(lambda store: store.withdraw(ask_id, opened_corr=opened_corr, enabled=enabled))
         return await self._card(row)
 
     async def tick_clock(self, *, enabled: bool) -> None:
@@ -163,7 +194,7 @@ class PostgresStore:
         found, copied = await self._lookup_source(conn, kind, ref)
         if found:
             store.sources[(kind, ref)] = copied
-        want = want_id or copied
+        want = copied or want_id
         if want:
             try:
                 rows = await conn.fetch(
@@ -201,9 +232,24 @@ class PostgresStore:
                     return (True, None)
                 return (False, None)
             if kind == "other":
-                if not (ref or "").strip():
+                named = ref.split(":", 1)[1] if ref.startswith("other:") else ref
+                named = (named or "").strip()
+                if not named:
                     return (False, None)
-                return (True, None)
+                row = await conn.fetchrow(
+                    """
+                    SELECT 1 AS ok FROM episode_memory_referent WHERE referent_key = $1
+                    UNION ALL
+                    SELECT 1 FROM temporal_self_event WHERE subject_ref = $1 OR event_id = $1
+                    UNION ALL
+                    SELECT 1 FROM grammar_acts WHERE act_id = $1
+                    UNION ALL
+                    SELECT 1 FROM episode_memory WHERE episode_id = $1
+                    LIMIT 1
+                    """,
+                    named,
+                )
+                return (row is not None, None)
         except Exception as exc:  # noqa: BLE001
             raise StoreError(f"the source record could not be read ({exc})") from exc
         return (False, None)
@@ -226,7 +272,13 @@ class PostgresStore:
                     events = [dict(r) for r in fetched]
             except Exception:
                 unread = True
-        out["try_open"] = try_open_now(want_id, events, unread=unread, try_event_id=row.get("try_event_id"))
+        state = try_state_now(want_id, events, unread=unread, try_event_id=row.get("try_event_id"))
+        out["try_state"] = state
+        out["try_open"] = None if state == "unread" else state == "open"
         if unread:
             out["try_unread"] = True
+        elif want_id:
+            closed = want_state_now(events)
+            if closed:
+                out["want_state"] = closed
         return out

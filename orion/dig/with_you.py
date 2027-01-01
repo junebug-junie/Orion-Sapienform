@@ -4,12 +4,14 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import urllib.error
 import urllib.request
 from typing import Any, Callable, Mapping, Optional
 
 logger = logging.getLogger("orion.dig.with_you")
 
+from orion.schemas.orion_want import WANT_ID_RE
 from orion.wants.story import open_try
 
 GRANT = "scripts/sql/2026-12-31_grant_orion_readonly_with_you.sql"
@@ -19,6 +21,7 @@ HUB_URL_ENV = "ORION_DIG_HUB_URL"
 TURN_ID_ENV = "ORION_TURN_CORRELATION_ID"
 ACTOR = "orion.with_you"
 ACT_VERB = "infer"
+ASK_ID = re.compile(r"^with_[0-9a-f]{12}$")
 
 PostFn = Callable[[str, Mapping[str, Any]], tuple[int, dict[str, Any]]]
 
@@ -68,10 +71,16 @@ def _rows(runner, sql: str) -> list[dict[str, Any]]:
         raise WithYouError(msg) from exc
 
 
+def _check_ask_id(ask_id: str) -> str:
+    if not ASK_ID.fullmatch(ask_id or ""):
+        raise WithYouError(f"a with-you ask id is with_ and 12 hex digits, not {ask_id!r}")
+    return ask_id
+
+
 def _ask_sql(ask_id: Optional[str] = None, *, waiting: bool = False) -> str:
     where = "TRUE"
     if ask_id:
-        where = f"ask_id = '{ask_id.replace(chr(39), '')}'"
+        where = f"ask_id = '{_check_ask_id(ask_id)}'"
     elif waiting:
         where = "status = 'waiting'"
     return (
@@ -82,8 +91,14 @@ def _ask_sql(ask_id: Optional[str] = None, *, waiting: bool = False) -> str:
     )
 
 
+def _check_want_id(want_id: str) -> str:
+    if not WANT_ID_RE.fullmatch(want_id or ""):
+        raise WithYouError(f"a want id is want_ and 12 hex digits, not {want_id!r}")
+    return want_id
+
+
 def _want_events_sql(want_id: str) -> str:
-    safe = want_id.replace("'", "")
+    safe = _check_want_id(want_id)
     return (
         "SELECT row_to_json(t) FROM (SELECT event_id, action, status, at, stored_at, expect "
         f"FROM orion_want_event WHERE want_id = '{safe}') t"
@@ -190,10 +205,9 @@ def _file_act(ask_id: str, turn_id: str) -> None:
         common = {"source_service": ACT_SOURCE_SERVICE, "source_component": "dig.with_you",
                   "session_id": turn_id, "at": datetime.now(timezone.utc)}
         opened = act_opened_event(filed, **common)
-        closed = act_closed_event(filed, produced=True, ran=False, note=f"stored, in turn {turn_id}", **common)
-        from orion.dig.wants import _publish_bus
-        _publish_bus(opened)
-        _publish_bus(closed)
+        closed = act_closed_event(filed, produced=True, note=f"stored, in turn {turn_id}", **common)
+        from orion.dig.look import _publish_bus
+        _publish_bus([opened, closed])
     except Exception:
         logger.warning("with_you_act_not_filed ask_id=%s turn=%s", ask_id, turn_id, exc_info=True)
 
@@ -208,7 +222,7 @@ def run_with_you(
     env = environ if environ is not None else os.environ
     post = post or _default_post
     if not args:
-        raise WithYouError("usage: with-you list | with-you <id> | with-you open|reply|withdraw ...")
+        raise WithYouError("usage: with-you list | with-you <id> | with-you open|withdraw ...")
     verb = args[0]
     if verb == "open":
         parsed = _parse_open(args[1:])
@@ -241,28 +255,19 @@ def run_with_you(
                 lines.append(f"  {row.get('ask_id')}: {row.get('status')} {row.get('decision_reason') or ''}".rstrip())
         return lines, {"ask": ask, "standing_noes": noes}
     if verb == "reply":
-        if len(args) < 3:
-            raise WithYouError("usage: with-you reply <id> <words>")
-        turn_id = str(env.get(TURN_ID_ENV) or "").strip()
-        if not turn_id:
-            raise WithYouError(f"refused outside a turn (no {TURN_ID_ENV})")
-        hub = str(env.get(HUB_URL_ENV) or DEFAULT_HUB_URL).rstrip("/")
-        status, payload = post(f"{hub}/api/with-you/{args[1]}/reply", {"text": " ".join(args[2:])})
-        if status != 200 or not payload.get("ok"):
-            raise WithYouError(str(payload.get("detail") or status))
-        ask = payload.get("ask") or {}
-        return _print_ask(ask, _want_events_for(runner, ask, want_events)), payload
+        raise WithYouError("Reply is Juniper's. She answers on the Hub card.")
     if verb == "withdraw":
         if len(args) != 2:
             raise WithYouError("usage: with-you withdraw <id>")
+        ask_id = _check_ask_id(args[1])
         turn_id = str(env.get(TURN_ID_ENV) or "").strip()
         if not turn_id:
             raise WithYouError(f"refused outside a turn (no {TURN_ID_ENV})")
         hub = str(env.get(HUB_URL_ENV) or DEFAULT_HUB_URL).rstrip("/")
-        status, payload = post(f"{hub}/api/with-you/{args[1]}/withdraw", {"turn_id": turn_id})
+        status, payload = post(f"{hub}/api/with-you/{ask_id}/withdraw", {"turn_id": turn_id})
         if status != 200 or not payload.get("ok"):
             raise WithYouError(str(payload.get("detail") or status))
-        _file_act(args[1], turn_id)
+        _file_act(ask_id, turn_id)
         ask = payload.get("ask") or {}
         return _print_ask(ask, _want_events_for(runner, ask, want_events)), payload
     if verb == "list":
@@ -274,7 +279,7 @@ def run_with_you(
             lines.extend(_print_ask(row, _want_events_for(runner, row, want_events)))
             lines.append("")
         return lines, {"asks": rows}
-    ask_id = verb
+    ask_id = _check_ask_id(verb)
     rows = _rows(runner, _ask_sql(ask_id))
     if not rows:
         raise WithYouError(f"no with-you ask {ask_id}")

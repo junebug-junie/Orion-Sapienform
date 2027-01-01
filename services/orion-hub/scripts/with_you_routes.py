@@ -98,7 +98,7 @@ async def for_want(request: Request, want_id: str) -> dict:
         ask = await store.for_want(want_id)
     except StoreError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    return {"ask": ask}
+    return {"ask": ask, "enabled": _enabled()}
 
 
 @router.get("/api/with-you/{ask_id}")
@@ -107,8 +107,11 @@ async def get_with_you(request: Request, ask_id: str) -> dict:
     try:
         ask = await store.get_card(ask_id)
     except StoreError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return {"ask": ask}
+        msg = str(exc)
+        if msg.startswith("no with-you ask"):
+            raise HTTPException(status_code=404, detail=msg) from exc
+        raise HTTPException(status_code=503, detail=msg) from exc
+    return {"ask": ask, "enabled": _enabled()}
 
 
 @router.post("/api/with-you")
@@ -146,7 +149,7 @@ async def decide_with_you(request: Request, ask_id: str, body: DecisionBody) -> 
         raise HTTPException(status_code=422, detail="no_because_needs_a_reason")
     store = _store(request)
     try:
-        ask = await store.decide(ask_id, decision=body.decision, reason=reason)
+        ask = await store.decide(ask_id, decision=body.decision, reason=reason, enabled=_enabled())
     except StoreError as exc:
         raise _err(exc) from exc
     await loop.push_ask(ask)
@@ -163,7 +166,7 @@ async def withdraw_with_you(request: Request, ask_id: str, body: WithdrawBody) -
     _require_live_orion_turn(turn_id)
     store = _store(request)
     try:
-        ask = await store.withdraw(ask_id, opened_corr=turn_id)
+        ask = await store.withdraw(ask_id, opened_corr=turn_id, enabled=_enabled())
     except StoreError as exc:
         raise _err(exc) from exc
     await loop.push_ask(ask)

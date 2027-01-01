@@ -124,11 +124,17 @@ class MemoryStore:
         if (source_kind, source_ref) not in self.sources:
             raise StoreError(f"no source {source_ref}: the record is not on file. Not opened.")
         known = self.sources[(source_kind, source_ref)]
-        want_id = want_id or known
         if source_kind == "want":
             if not source_ref.startswith("want:") or (known and source_ref != f"want:{known}"):
                 raise StoreError("a want source is want:<id>")
             want_id = known or source_ref.split(":", 1)[1]
+        elif known:
+            # The source record names the want. A different --want must not skip a standing no.
+            want_id = known
+        else:
+            want_id = want_id or known
+        if want_id and want_id in self.want_events and not self.want_events[want_id]:
+            raise StoreError(f"no want {want_id}: the record is not on file. Not opened.")
         try_event_id = self._open_try_id(want_id)
         waiting = [r for r in self.asks.values() if r["status"] == "waiting"]
         same = [r for r in waiting if self._same(r, source_kind, source_ref, want_id)]
@@ -141,6 +147,7 @@ class MemoryStore:
         if len(waiting) >= MAX_WAITING:
             ids = ", ".join(r["ask_id"] for r in sorted(waiting, key=lambda r: r["opened_at"]))
             raise StoreError(f"three with-you asks are already waiting ({ids}). Not opened.")
+        self.tick_clock(enabled=enabled)
         now = self.clock()
         ask_id = new_ask_id()
         row = {
@@ -174,7 +181,7 @@ class MemoryStore:
         self._event(row, "replied", words=text, at=now)
         return deepcopy(row)
 
-    def decide(self, ask_id: str, *, decision: str, reason: Optional[str]) -> dict[str, Any]:
+    def decide(self, ask_id: str, *, decision: str, reason: Optional[str], enabled: bool = True) -> dict[str, Any]:
         row = self._waiting(ask_id)
         if decision not in DECISIONS:
             raise StoreError("decision is yes, no, or no_because")
@@ -188,9 +195,10 @@ class MemoryStore:
         self._free_pin(row)
         self._event(row, "answered", words=reason, decision=decision, at=now)
         self._pin_next(now)
+        self.tick_clock(enabled=enabled)
         return deepcopy(row)
 
-    def withdraw(self, ask_id: str, *, opened_corr: str) -> dict[str, Any]:
+    def withdraw(self, ask_id: str, *, opened_corr: str, enabled: bool = True) -> dict[str, Any]:
         row = self._waiting(ask_id)
         now = self.clock()
         row["status"] = "withdrawn"
@@ -198,6 +206,7 @@ class MemoryStore:
         self._free_pin(row)
         self._event(row, "withdrawn", words=opened_corr, at=now)
         self._pin_next(now)
+        self.tick_clock(enabled=enabled)
         return deepcopy(row)
 
     def tick_clock(self, *, enabled: bool) -> None:

@@ -83,6 +83,16 @@ def test_unread_want_events_refuse_the_open_and_never_say_no_try():
         open_ask(s)
 
 
+def test_a_named_want_with_no_events_is_refused():
+    s = store(
+        sources={("chat", "chat:corr-1"): None, ("project", "project:guess"): None},
+        want_events={"want_deadbeefdead": []},
+    )
+    with pytest.raises(StoreError, match="want_deadbeefdead"):
+        s.open(words=WORDS, why_juniper=WHY, source_kind="chat", source_ref="chat:corr-1",
+               opened_corr="turn-1", want_id="want_deadbeefdead")
+
+
 def test_a_missing_source_is_refused():
     s = store(sources={})
     with pytest.raises(StoreError, match="source"):
@@ -117,6 +127,48 @@ def test_after_no_the_same_want_through_a_project_is_refused():
     with pytest.raises(StoreError, match="no"):
         s.open(words=WORDS, why_juniper=WHY, source_kind="project", source_ref="project:guess",
                opened_corr="turn-2")
+
+
+def test_after_no_the_same_want_through_chat_is_refused():
+    s = store(sources={
+        ("want", f"want:{WANT}"): WANT,
+        ("chat", "chat:corr-1"): None,
+    })
+    row = open_ask(s)
+    s.decide(row["ask_id"], decision="no", reason=None)
+    with pytest.raises(StoreError, match="no"):
+        s.open(words=WORDS, why_juniper=WHY, source_kind="chat", source_ref="chat:corr-1",
+               opened_corr="turn-2", want_id=WANT)
+
+
+def test_a_project_keeps_its_own_want_when_another_want_is_named():
+    s = store(sources={
+        ("want", f"want:{WANT}"): WANT,
+        ("want", f"want:{OTHER}"): OTHER,
+        ("project", "project:guess"): WANT,
+    })
+    row = open_ask(s)
+    s.decide(row["ask_id"], decision="no_because", reason="not tonight")
+    with pytest.raises(StoreError, match="no"):
+        s.open(words=WORDS, why_juniper=WHY, source_kind="project", source_ref="project:guess",
+               opened_corr="turn-2", want_id=OTHER)
+
+
+def test_a_later_withdraw_of_a_bypassed_ask_cannot_lift_the_no():
+    s = store(sources={
+        ("want", f"want:{WANT}"): WANT,
+        ("want", f"want:{OTHER}"): OTHER,
+        ("project", "project:guess"): WANT,
+    })
+    row = open_ask(s)
+    s.decide(row["ask_id"], decision="no_because", reason="not tonight")
+    with pytest.raises(StoreError, match="no"):
+        bypass = s.open(words=WORDS, why_juniper=WHY, source_kind="project", source_ref="project:guess",
+                        opened_corr="turn-2", want_id=OTHER)
+        s.withdraw(bypass["ask_id"], opened_corr="turn-3")
+    with pytest.raises(StoreError, match="no"):
+        s.open(words=WORDS, why_juniper=WHY, source_kind="project", source_ref="project:guess",
+               opened_corr="turn-4")
 
 
 def test_yes_does_not_block_a_later_open():
@@ -211,6 +263,38 @@ def test_seven_days_alone_marks_stale_and_keeps_the_pin():
     assert s.get(a["ask_id"])["pin_stale_at"] == T + PIN_WAIT
 
 
+def test_open_moves_a_seven_day_pin_even_if_the_minute_tick_has_not():
+    s = store(sources={
+        ("want", f"want:{WANT}"): WANT,
+        ("want", f"want:{OTHER}"): OTHER,
+        ("chat", "chat:c1"): None,
+    })
+    a = open_ask(s)
+    s._clock_box["t"] = T + timedelta(minutes=1)
+    b = open_ask(s, kind="want", ref=f"want:{OTHER}", corr="t2")
+    s._clock_box["t"] = T + PIN_WAIT
+    c = open_ask(s, kind="chat", ref="chat:c1", corr="t3")
+    assert s.get(a["ask_id"])["pin_held"] is False
+    assert s.get(a["ask_id"])["pin_lost_at"] == T + PIN_WAIT
+    assert s.get(b["ask_id"])["pin_held"] is True
+    assert c["pin_held"] is False
+
+
+def test_withdraw_marks_a_seven_day_pin_stale_even_if_the_minute_tick_has_not():
+    s = store(sources={
+        ("want", f"want:{WANT}"): WANT,
+        ("want", f"want:{OTHER}"): OTHER,
+    })
+    a = open_ask(s)
+    s._clock_box["t"] = T + timedelta(minutes=1)
+    b = open_ask(s, kind="want", ref=f"want:{OTHER}", corr="t2")
+    s._clock_box["t"] = T + PIN_WAIT
+    s.withdraw(b["ask_id"], opened_corr="t3")
+    got = s.get(a["ask_id"])
+    assert got["pin_held"] is True
+    assert got["pin_stale_at"] == T + PIN_WAIT
+
+
 def test_a_new_ask_on_a_stale_pin_takes_it_in_the_same_open():
     s = store(sources={
         ("want", f"want:{WANT}"): WANT,
@@ -246,6 +330,21 @@ def test_switch_off_refuses_open_keeps_reads_and_withdraw_and_freezes_the_clock(
     s._clock_box["t"] = T + timedelta(days=8, minutes=1)
     s.withdraw(a["ask_id"], opened_corr="t3")
     assert s.get(a["ask_id"])["status"] == "withdrawn"
+
+
+def test_after_eight_days_off_the_pin_keeps_its_full_seven():
+    s = store()
+    a = open_ask(s)
+    s._clock_box["t"] = T + timedelta(days=8)
+    s.tick_clock(enabled=False)
+    s._clock_box["t"] = T + timedelta(days=8, minutes=1)
+    s.tick_clock(enabled=True)
+    got = s.get(a["ask_id"])
+    assert got["pin_held"] is True and got["pin_stale_at"] is None
+    s._clock_box["t"] = T + timedelta(days=15, minutes=1)
+    s.tick_clock(enabled=True)
+    assert s.get(a["ask_id"])["pin_held"] is True
+    assert s.get(a["ask_id"])["pin_stale_at"] == T + timedelta(days=15, minutes=1)
 
 
 def test_untold_events_stay_untold_until_a_stored_reply():

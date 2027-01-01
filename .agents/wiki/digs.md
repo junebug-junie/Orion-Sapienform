@@ -82,7 +82,7 @@ Most commands only read. These leave something lasting, in Orion's voice or on O
 - `paint` queues a picture from this turn. `paint last` only reads the newest one back. The command is a writer because the prompt form leaves a picture.
 - `wiki` is a writer because `wiki <slug>` appends the open log. `wiki write`, `wiki skill`, `wiki finding`, `wiki way`, `wiki about`, `wiki wrong`, and `wiki map quiet|speak|sitting` keep lasting pages, ties, way events, and sitting state; `wiki worked` says a skill page worked. `wiki finding` keeps what Orion found out about how they work. Given an emergence unlock or a pursuit it came from, it looks that up first, and writes nothing when it could not check.
 - `someone` keeps what Orion says about somebody they met: that they open them, that they matter, that they let them go. Each is an act under Orion's name. With no words, or with a person to show, it only reads. Nobody opens a person for Orion, not as a test either.
-- `with-you open|reply|withdraw` writes a with-you ask Hub pins in red. `with-you list` and `with-you <id>` only read. Reply is not Yes.
+- `with-you open|withdraw` writes a with-you ask Hub pins in red. `with-you list` and `with-you <id>` only read. Reply is Juniper's, on the Hub card. Reply is not Yes.
 - `felt` saves Orion's own words for a change in them that the turn was shown.
 - `take-back` takes back Orion's words for a feeling, or a "was it worth doing?" answer. The words stay on record, and no reader shows them as theirs any more.
 - `look-back write` saves Orion's answer to "was it worth doing?" and `look-back choose` picks an act to be asked about. `look-back` alone only reads.

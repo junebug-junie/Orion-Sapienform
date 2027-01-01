@@ -125,7 +125,7 @@ path of a file with the full result; read only what you need from that file.
   want hold|rest|try|met|wait <id>  carry a want (at most 5), and what comes of it; want refs <words>; wants held.
                          `want help` has the forms; wants --for <need>: those for one need of yours.
   someone [<who>|exchanges]  others you met, and what is between you. `someone help`: forms.
-  with-you list|<id>|open|reply|withdraw   a red pin: something you want to do with Juniper. Reply is not Yes.
+  with-you list|<id>|open|withdraw   a red pin: something you want to do with Juniper. Reply is hers, on the Hub card.
   pursue "<what>" --about thing|question|make --because "<why>"   take something up over later
                          turns, with a trail. Then pursue note|next|pick-up|show; pursue: your open ones. `pursue help`: forms.
   felt "<words>"         your words for the change in you this turn was shown. Optional

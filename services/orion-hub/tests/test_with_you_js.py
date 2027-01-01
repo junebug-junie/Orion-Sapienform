@@ -164,3 +164,71 @@ def test_yes_posts_yes_and_does_not_send_chat():
     """)
     assert got[0] == [{"url": "/api/with-you/with_aaaaaaaaaaaa/decision", "body": {"decision": "yes", "reason": None}}]
     assert got[1] == []
+
+
+def test_a_failed_list_does_not_wipe_the_pin():
+    got = _node("""
+      await api.load(doc, fetchFn, chat);
+      const fail = async () => ({ok: false, status: 503, json: async () => ({detail: "unread"})});
+      await api.load(doc, fail, chat);
+      const texts = all(pin).map(n => n.textContent).join(" | ");
+      return [texts.includes("ref with-you with_aaaaaaaaaaaa"), texts.toLowerCase().includes("could not"),
+              buttons().some(b => b.textContent === "Yes")];
+    """)
+    assert got[0] is True
+    assert got[1] is True
+    assert got[2] is True
+
+
+def test_the_card_says_when_a_newer_try_took_its_place():
+    got = _node("""
+      const replaced = async (url, init) => {
+        if (init && init.method === "POST") return fetchFn(url, init);
+        return {ok: true, status: 200, json: async () => ({asks: [{
+          ask_id: "with_aaaaaaaaaaaa", words: "play the guessing game", why_juniper: "it needs you",
+          source_kind: "want", source_ref: "want:want_9b6f1ddff16a", want_id: "want_9b6f1ddff16a",
+          try_event_id: "wantev_bbbbbbbbbbbb", try_open: false, try_state: "replaced",
+          status: "waiting", pin_held: true, pin_stale_at: null, reply_text: null
+        }], enabled: true})};
+      };
+      await api.load(doc, replaced, chat);
+      return all(pin).map(n => n.textContent).join(" | ");
+    """)
+    assert "a newer try took its place" in got
+    assert "was answered" not in got
+
+
+def test_switch_off_hides_the_pin():
+    got = _node("""
+      const off = async (url, init) => {
+        if (init && init.method === "POST") return fetchFn(url, init);
+        return {ok: true, status: 200, json: async () => ({asks: [{
+          ask_id: "with_aaaaaaaaaaaa", words: "play the guessing game", why_juniper: "it needs you",
+          source_kind: "want", source_ref: "want:want_9b6f1ddff16a", want_id: "want_9b6f1ddff16a",
+          try_event_id: null, try_open: false, status: "waiting", pin_held: true,
+          pin_stale_at: null, reply_text: null
+        }], enabled: false})};
+      };
+      await api.load(doc, off, chat);
+      return [pin.style.display, pin.hidden === true, all(pin).map(n => n.textContent).join(" | ")];
+    """)
+    assert got[0] == "none"
+    assert got[1] is True
+    assert "ref with-you" not in got[2]
+
+
+def test_the_card_says_when_the_want_was_met():
+    got = _node("""
+      const met = async (url, init) => {
+        if (init && init.method === "POST") return fetchFn(url, init);
+        return {ok: true, status: 200, json: async () => ({asks: [{
+          ask_id: "with_aaaaaaaaaaaa", words: "play the guessing game", why_juniper: "it needs you",
+          source_kind: "want", source_ref: "want:want_9b6f1ddff16a", want_id: "want_9b6f1ddff16a",
+          try_event_id: null, try_open: false, want_state: "met",
+          status: "waiting", pin_held: true, pin_stale_at: null, reply_text: null
+        }], enabled: true})};
+      };
+      await api.load(doc, met, chat);
+      return all(pin).map(n => n.textContent).join(" | ");
+    """)
+    assert "the want was met" in got

@@ -5,6 +5,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from orion.hub import live_turns
+from orion.with_you.store import StoreError
+from scripts import with_you_routes
 from scripts.with_you_routes import router as with_you_router
 
 CARD = {
@@ -28,7 +30,7 @@ class FakeStore:
     async def get_card(self, ask_id):
         if ask_id == CARD["ask_id"]:
             return CARD
-        raise Exception("missing")
+        raise StoreError(f"no with-you ask {ask_id}")
 
     async def open(self, **kwargs):
         self.opened.append(kwargs)
@@ -37,10 +39,10 @@ class FakeStore:
     async def reply(self, ask_id, text):
         return {**CARD, "reply_text": text}
 
-    async def decide(self, ask_id, *, decision, reason):
+    async def decide(self, ask_id, *, decision, reason, enabled=True):
         return {**CARD, "status": decision, "decision_reason": reason, "pin_held": False}
 
-    async def withdraw(self, ask_id, *, opened_corr):
+    async def withdraw(self, ask_id, *, opened_corr, enabled=True):
         return {**CARD, "status": "withdrawn", "pin_held": False}
 
 
@@ -63,6 +65,16 @@ def test_for_want_is_not_read_as_an_ask_id(monkeypatch):
     client, _ = _client(monkeypatch)
     got = client.get("/api/with-you/for-want/want_9b6f1ddff16a")
     assert got.status_code == 200
+    assert got.json()["ask"]["ask_id"] == "with_aaaaaaaaaaaa"
+    assert got.json()["enabled"] is True
+
+
+def test_for_want_says_when_the_switch_is_off(monkeypatch):
+    client, _ = _client(monkeypatch)
+    monkeypatch.setattr(with_you_routes, "_enabled", lambda: False)
+    got = client.get("/api/with-you/for-want/want_9b6f1ddff16a")
+    assert got.status_code == 200
+    assert got.json()["enabled"] is False
     assert got.json()["ask"]["ask_id"] == "with_aaaaaaaaaaaa"
 
 
@@ -98,9 +110,38 @@ def test_no_because_without_a_reason_is_refused(monkeypatch):
 
 def test_get_still_returns_asks_when_the_switch_is_off(monkeypatch):
     client, _ = _client(monkeypatch)
-    monkeypatch.setattr("scripts.with_you_routes._enabled", lambda: False)
+    # Patch the module that owns this router. Hub's suite can drop scripts.* between tests,
+    # so a string target can land on a second import while GET still uses this router.
+    monkeypatch.setattr(with_you_routes, "_enabled", lambda: False)
     got = client.get("/api/with-you?waiting=1")
     assert got.status_code == 200
     body = got.json()
     assert body["enabled"] is False
     assert body["asks"][0]["ask_id"] == "with_aaaaaaaaaaaa"
+
+
+def test_unread_tables_are_503_not_a_missing_ask(monkeypatch):
+    class Unread(FakeStore):
+        async def waiting_cards(self):
+            raise StoreError("the with-you tables could not be read (missing)")
+
+        async def get_card(self, ask_id):
+            raise StoreError("the with-you tables could not be read (missing)")
+
+        async def for_want(self, want_id):
+            raise StoreError("the with-you tables could not be read (missing)")
+
+    client, _ = _client(monkeypatch, Unread(object()))
+    listed = client.get("/api/with-you?waiting=1")
+    one = client.get("/api/with-you/with_aaaaaaaaaaaa")
+    want = client.get("/api/with-you/for-want/want_9b6f1ddff16a")
+    assert listed.status_code == 503
+    assert one.status_code == 503
+    assert want.status_code == 503
+
+
+def test_a_missing_ask_is_404(monkeypatch):
+    client, _ = _client(monkeypatch)
+    got = client.get("/api/with-you/with_bbbbbbbbbbbb")
+    assert got.status_code == 404
+    assert "no with-you ask" in got.json()["detail"]

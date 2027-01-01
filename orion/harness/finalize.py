@@ -2396,7 +2396,6 @@ async def run_harness_finalize_chain(
         reply_text=final_text,
         pending_offers=reflection.offers_accepted,
         open_promises=[*reflection.promises_kept, *reflection.promise_conditions_met],
-        enabled=promise_ledger,
         correlation_id=correlation_id,
     ).reflection
     response_repair_ran = bool(voice_meta.get("response_repair_ran"))

@@ -4,6 +4,8 @@
 
 Whoever speaks to the car is answered as if they were Juniper. Orion has her whole context in front of them, so a visitor could be told something private, and the visitor's words would be kept as hers. The same is true, in smaller ways, for a guest at the game page and for a message relayed from another room.
 
+**What the privacy at the car rests on:** one press, "Just me", on the Talk panel. That panel has no login. Any browser in the house or on Tailscale counts as Juniper's, also a guest's phone. Only the car's own computer is refused. Juniper should know this before the switch goes on.
+
 ## The broader arc
 
 This is pull request 2 of the arc in `docs/superpowers/specs/2026-12-30-someone-else-is-here-design.md`: Orion can meet, remember and care about somebody without Juniper being the one who defines them. The first one made every stored message say who spoke. This one decides what may be put in front of Orion when somebody else listens, and opens the first door, the car. The next ones carry words between people and hold what is between Orion and a person.
@@ -23,8 +25,11 @@ Everything is behind one switch, `HUB_LISTENER_FENCE_ENABLED`, and it ships off.
 
 - A turn that somebody other than Juniper hears starts empty. A piece of context gets in only when a list names it for that kind of listener. Such a turn has no tools and no recall.
 - At the car, Orion does not know who is there until somebody says so. The drive has its own conversation. Nothing said there shows up in Juniper's thread, and nothing of hers reaches it.
-- A person can say who they are, out loud. Orion hears it, there is no list of phrases, and Hub believes it only when the words are really in what was said.
-- "I am Juniper" out loud does not open anything. Only the Talk panel does: "Just me", a name, or "I don't know". "Don't keep what is said" stores nothing for that drive.
+- A person can say who they are, out loud. The model must say that somebody gave their own name, and quote the words. Hub believes it only when those words were really said. There is no list of phrases.
+- "I am Juniper" out loud does not open anything, and it makes nothing hers: the words are stored as unknown. Only the Talk panel opens her context: "Just me", a name, or "I don't know".
+- Right before anything is said aloud at the car, Hub asks again who is there. An answer that was for Juniper alone is not said when somebody else has spoken, or she changed the setting. She finds it on the panel for ten minutes.
+- "Don't keep what is said" stores nothing from then on, also not in the message copy or the working notes.
+- A promise Orion makes to a guest is not put on the list of promises to Juniper. Nothing reminds Orion of it.
 - Orion tells each new person once per drive, in their own words, that Juniper can see what is said.
 
 With it off, the car and the chat work as today. Three small fixes hold either way: only Juniper can start a pull request review from chat, a relayed room that names its platform is never taken for her, and the reverie card "something Juniper typed to you" holds only her words.
@@ -32,12 +37,13 @@ With it off, the car and the chat work as today. Three small fixes hold either w
 ## What this does not do
 
 - It does not turn the switch on. That needs four services deployed in order, and Juniper's yes.
-- It does not check a voice or a face. Somebody who says "I am Juniper" is stored as saying so, and stays fenced.
+- It does not check a voice or a face. Somebody who says "I am Juniper" is somebody unknown.
 - A name at the car is only a name for that drive. It is not joined to a person record, a camera name or an earlier drive. That is for a later pull request.
 - An unknown person, and a drive that is not kept, have no memory from one message to the next.
 - A guest at the game page does not get the game's pictures: reading a picture needs a tool, and a fenced turn has none.
 - When nobody told the game page who plays, it stays as it was: Juniper plays there too, and she must lose nothing. So a guest who is not stated there is still answered with her context.
-- Whether the live model notices a spoken name is not shown. The tests use a stand-in for it. **UNVERIFIED on the real model and on a real drive.**
+- It adds no login to the panel.
+- Whether the live model notices a spoken name is not shown. The tests use a stand-in for it. A planted set of 24 sentences is ready to run on a model. **UNVERIFIED on the real model and on a real drive.**
 
 ## Summary
 
@@ -73,8 +79,9 @@ One path built every turn, and assumed that Juniper hears the answer. The car sp
 - When a second person speaks up, the two are never merged. The turn starts again from nothing and is fenced for both.
 - No live lease, or a record that cannot be read: nobody is known, nothing is kept, and the panel says that it changed nothing.
 - "Just me": Orion sees her open thread, and the drive's lines stay in the drive's own session.
-- "I am Juniper" out loud is one line to change: `CarTurn.heard` in `car_door.py`.
-- Such a row reads as juniper / said_so / car, the same as after "Just me". So the clocks count it as Juniper, and memory may keep the words as hers, by the rule of PR #6088. **Somebody who lies about being Juniper can put words in her name there.** It opens nothing of hers to them. A stricter basis for the spoken claim would close it, and is Juniper's call.
+- **For Juniper to decide:** may "I am Juniper", said out loud, ever make the words hers? For now: no, not for memory, the clocks or the day letter. It is one function, `_who_that_is` in `car_door.py`.
+- A promise to a guest is dropped, not kept in a second list. A list for other people needs a reader first.
+- The same name after a press of the panel, or after somebody else spoke, is a new person. So one person can get two names in one drive (`car:sam`, `car:sam:2`) and then does not get their own earlier lines. The other way round, two people would read each other's.
 
 ## Files changed
 
@@ -108,33 +115,39 @@ One path built every turn, and assumed that Juniper hears the answer. The car sp
 ## Tests run
 
 ```text
-After merging main at dd170c1fc3. "Same on main" was checked by running it there.
-  orion/common_ground, harness, thought, hub, schemas, regulation, cognition   1988 passed
-  orion-thought               802 passed, 1 failed (test_reverie_question_cite_replay; same on main)
-  orion-harness-governor      251 passed
-  orion-hub                   7905 passed, 2 failed, 1048 skipped (same 2 on main: test_check_async_routes_not_blocking, test_energy_bill_routes)
-  orion-cortex-exec           the fence file 11 passed, alone, as CI runs it. The whole folder can not be judged on this host, on main either:
-                              188 failed and 16 errors before, 194 failed, 1273 passed, 16 errors in 21.39s. The new failures are 6 tests of the fence file,
-                              which other files disturb when they run first
-  embodiment panel page       36 passed, with a page (jsdom)
-  repo gates                  every step of orion-static-gates.yml was run here. All pass (three after a fix) but two:
-                              "No personal terms" fails on main too, over a design page that is not touched here;
-                              the Hub page tests could not install their packages on this host
-Breaking the code on purpose: 60 changes, one at a time. The tests caught 54 at first.
-Four of the other six showed a missing test, which is there now. One line was not needed and is gone. One change had broken nothing, and was redone.
-For Juniper's turns, the four changed templates render the same text as on main, in 92 renders with values present and missing.
+With main merged at c94f3d55bf, on 2027-01-01. "Same on main" was checked there before.
+  orion/common_ground, harness, thought, hub, schemas, regulation, cognition   2055 passed
+  orion-thought               802 passed, 1 failed, 36 skipped (test_reverie_question_cite_replay; same on main)
+  orion-harness-governor      255 passed
+  orion-hub                   8038 passed, 2 failed, 1054 skipped (same 2 on main: test_check_async_routes_not_blocking, test_energy_bill_routes)
+                              Two lines were taken out after that run. The car, quick reply, speech and lane files again: 174 passed.
+                              orion/harness and orion/common_ground again: 1442 passed.
+  orion-cortex-exec           the fence file 15 passed, alone and with the whole folder. The folder: 188 failed, 1283 passed, 16 errors.
+                              Without this pull request it has the same 188 and 16
+  orion-llm-gateway 839, orion-whisper-tts 15, bus mirror private payloads 11: all passed, before the last commits, which do not touch them
+  embodiment panel page       37 passed, with a page (jsdom)
+  repo gates                  70 steps of orion-static-gates.yml passed here. Not run here: the watchdog step, the safe-sandbox step and the Hub page step, which install packages or need the CI's values
+Breaking the code on purpose: 60 changes in the first round (54 caught, the rest answered with a test or taken out).
+17 more for the fixes after the reviews: 14 caught. The other three showed a check that was there twice. One of the two is gone, and the change is caught now.
+For Juniper's turns, the four changed templates rendered the same text as on main, in 92 renders, before the last round.
+That round changed them only inside the part for a fenced turn or for the car.
 ```
 
 ## Evals run
 
 ```text
-None. The one new model judgment is the stance noticing that a person said who they are. It needs an eval on the live stance model before the switch goes on. The code that checks its answer is tested.
+Not run: orion/common_ground/evals/run_spoken_name_eval.py --lane agent --repeat 3
+24 made-up sentences: "I'm Sam", "tell Juniper hi", "I am not Juniper", "this is great", a friend introduced, a name quoted. It asks with the live prompt and reads with the live rule.
+It needs a GPU seat and should pass before the switch goes on. What it does with an answer is tested without a model.
 ```
 
 ## Docker/build/smoke checks
 
 ```text
-No image was built. Nothing is deployed. Not checked: the version of the Claude CLI in the governor's image, which must know --no-session-persistence and CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS.
+No image was built. Nothing is deployed.
+The running governor has Claude CLI 2.1.358 (read-only look on 2027-01-01). Its help lists --no-session-persistence, and its program text names CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS.
+What that variable does was not measured. Nothing rests on it: the run starts in an empty folder outside any repository.
+A CLI that does not know --no-session-persistence refuses to start, so the turn fails and nothing is shown.
 ```
 
 ## Review findings fixed
@@ -172,7 +185,51 @@ The coordinating session's review of the first commits. Each fix has a test that
   - Fix: no embedded trace, no closure words, no CLI transcript, and the readers of PR #6088 were checked. One had been missed: the reverie card "something Juniper typed to you" took any row.
   - Evidence: `test_listener_fence_exec.py`, `test_listener_fence_governor.py`, `test_reverie_turns_and_dice.py`
 
-The code review skill was not run: this session may not start subagents. The coordinating session has to.
+An independent review of the car half found nine more. Each is fixed with a test.
+
+- Finding: an answer made for "Just me" was still spoken after that ended, or in the next drive.
+  - Fix: `CarTurn.may_say` is asked before every line and every part of one, and for the clock line.
+  - Evidence: `test_a_reply_for_just_me_is_not_said_after_that_ended`, `test_the_parts_that_are_left_are_not_said_when_somebody_comes`
+- Finding: with "Don't keep", the message copy still held the audio, the words and the prompts for a day.
+  - Fix: a mark on every message of the turn, and the copy records only that something was sent.
+  - Evidence: `test_private_payloads.py`, `test_every_message_of_a_turn_that_is_not_kept_is_marked`
+- Finding: with "Don't keep", the governor and the CLI still wrote notes and a transcript.
+  - Fix: neither, and a fresh process.
+  - Evidence: `test_listener_fence_governor.py`, `test_a_turn_that_is_not_kept_leaves_no_transcript`
+- Finding: "Don't keep", pressed while a turn ran, did not stop its rows.
+  - Fix: the choice is read again before each write.
+  - Evidence: `test_do_not_keep_pressed_while_the_turn_runs_stops_what_is_not_stored_yet`
+- Finding: a record asked whichever drive ran by then.
+  - Fix: it asks its own.
+  - Evidence: `test_a_record_asks_the_drive_it_is_about`
+- Finding: a wrong "Juniper" from the model made somebody's words hers, and "this is great" could make a person.
+  - Fix: a spoken claim is never hers. The model must say that somebody gave their own name and did not deny it.
+  - Evidence: `test_i_am_juniper_said_out_loud_makes_nothing_hers`, `test_spoken_name.py`
+- Finding: two people with one name got each other's lines.
+  - Fix: a new id after a press or another speaker.
+  - Evidence: `test_two_people_with_one_name_do_not_share_their_lines`
+- Finding: a press on an old page opened the next drive.
+  - Fix: the press names its drive. A mismatch is refused.
+  - Evidence: `test_a_stale_page_does_not_choose_for_the_next_drive`
+- Finding: words that joined a running turn were never read for a name.
+  - Fix: at the car a second clip waits for its own turn.
+  - Evidence: `test_a_second_clip_waits_for_a_turn_of_its_own`
+- Also fixed: the gateway's second copy of a prompt, a quick reply that told what Orion does for Juniper, a mutter that outlived its turn, the cockpit log of a restarted turn, a leftover file that failed every fenced turn, and a wait of 120 seconds when no governor listens (now at most 45, with the reason).
+
+Orion's two review rounds showed more. Fixed:
+
+- Finding: a promise to a guest landed in the list that is carried for Juniper.
+  - Fix: a fenced turn is not asked for promises and stores none.
+  - Evidence: `test_a_promise_to_somebody_else_is_not_asked_for_and_not_kept`
+- Finding: a car row without a decision fell to Juniper.
+  - Fix: with the switch on it is unknown.
+  - Evidence: `test_a_car_row_nobody_decided_about_is_not_hers_while_the_car_decides`
+- Finding: six cortex-exec tests failed when the whole folder ran.
+  - Fix: they now use one copy of the service. The folder is back at the failures it has without them.
+- Finding: the CI paths were too narrow, and the channel text was wrong.
+  - Fix: both corrected.
+
+The code review skill was not run: this session may not start subagents.
 
 ## Restart required
 
@@ -194,8 +251,40 @@ Then HUB_LISTENER_FENCE_ENABLED=true in services/orion-hub/.env, and a restart o
 - Mitigation: the marker tests read the list the other way round: what arrives must be listed.
 
 - Severity: medium
-- Concern: a reply that already runs for Juniper alone is still spoken when somebody walks up in the middle of it, and words that join a running "Just me" turn are not checked for a name.
-- Mitigation: the next message is fenced. The panel can be set before a guest comes.
+- Concern: the list covers what travels as a field, a prompt key or a template variable. New code in Hub or the governor that writes something beside a turn must ask `is_fenced` itself, and no check finds one that forgets.
+- Mitigation: none but review.
+
+- Severity: high
+- Concern: the Talk panel has no login, and "Just me" rests on it. A guest's phone in the house network can press it, and then hears her context at the car.
+- Mitigation: the car's own computer and Docker networks are refused, and the next clip after any spoken name closes it again. A login is not built here. Juniper decides whether the switch waits for one.
+
+- Severity: medium
+- Concern: with "Just me", nothing notices a second person who does not say a name. Orion answers them as Juniper.
+- Mitigation: any newer clip drops the answer before it. Set the panel to "I don't know" before a guest comes.
+
+- Severity: medium
+- Concern: the spoken name is the model's reading, and was not measured on the real one.
+- Mitigation: the planted set above. A wrong name opens nothing; it stores words under a name that nobody gave.
+
+- Severity: medium
+- Concern: a promise Orion makes to a guest is remembered nowhere but in the chat row.
+- Mitigation: none here. It needs a place for what is between Orion and a person, which is a later pull request.
+
+- Severity: low
+- Concern: with "Just me", speaking again before the answer comes leaves the first answer on the page only. A part the car already has plays to its end.
+- Mitigation: the page shows the answer for ten minutes.
+
+- Severity: low
+- Concern: "Don't keep" does not reach back. What was sent before the press stays in the message copy for about a day, a run that already started keeps its working notes, and what a tool does stays.
+- Mitigation: the panel says so.
+
+- Severity: low
+- Concern: two people with the same name, with no press and nobody else speaking between them, still count as one.
+- Mitigation: none without a voice.
+
+- Severity: low
+- Concern: CallSyne turns are never fenced, by Juniper's decision. Whoever may write in an allowed room is answered with her full context.
+- Mitigation: that bridge has its own switch, off today, and its own check of each reply.
 
 - Severity: low
 - Concern: a clip from the car that nobody answered is not put on Juniper's page any more, with the switch on.

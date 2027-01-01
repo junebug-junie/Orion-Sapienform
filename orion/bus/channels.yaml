@@ -3401,7 +3401,7 @@ channels:
     single_consumer: true
     stability: "experimental"
     since: "2026-07-05"
-    description: "listener (ListenerV1, 2026-12-31) says who hears the turn: a consumer that ignores it loads Juniper's context for somebody else, so consumers deploy before Hub's HUB_LISTENER_FENCE_ENABLED goes on. The same field is on orion:harness:run:request and orion:harness:run:request:agent."
+    description: "listener (ListenerV1, 2026-12-31) says who hears the turn: a consumer that ignores it loads Juniper's context for somebody else, so consumers deploy before Hub's HUB_LISTENER_FENCE_ENABLED goes on. It is set only for a turn that somebody other than Juniper hears. No run request on orion:harness:run:request or orion:harness:run:request:agent ever carries one: such a run goes to orion:harness:run:request:fenced."
 
   - name: "orion:thought:result:*"
     kind: "result"

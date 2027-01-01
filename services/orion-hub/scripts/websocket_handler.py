@@ -813,7 +813,7 @@ def dispatch_tts_reply(
     `workflow_metadata_only` value) without hardcoding classic-lane
     vocabulary here.
 
-    ``may_say`` (the car, scripts/car_door.py CarTurn.may_say): asked here, before and after each part is made, and when it leaves.
+    ``may_say`` (the car, scripts/car_door.py CarTurn.may_say): asked here, before each part is made, and when it leaves.
 
     Returns whether a synthesis task was actually dispatched -- the classic
     lane's own tts_debug payload branch needs this to decide whether to
@@ -1126,7 +1126,7 @@ async def run_tts_remote(
                     chunk_index=index,
                     chunk_total=total,
                 )
-                if not result or (may_say is not None and not may_say()):
+                if not result:
                     return
                 if aside and "tts_error" in result:
                     return    # it is on the page; a voice that failed on a small line is not worth a warning there
@@ -1397,7 +1397,7 @@ async def websocket_endpoint(websocket: WebSocket):
         def kind(m: LaneMessage) -> tuple:
             return (str(m.data.get("session_id") or ""), str(m.data.get("mode") or "").strip().lower(),
                     bool(m.data.get("no_write", settings.HUB_DEFAULT_NO_WRITE)), m.origin, m.listener)
-        return not running.door and not waiting.door and not running.stopped and not running.answered and _is_orion_chat(running.data) and kind(running) == kind(waiting)
+        return not running.stopped and not running.answered and _is_orion_chat(running.data) and kind(running) == kind(waiting)
 
     def _say_aside(line: str, aside: str, *, session_id: Any, may_say: Optional[Callable[[], bool]] = None) -> None:
         if tts_client is not None:

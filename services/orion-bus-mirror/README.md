@@ -53,7 +53,8 @@ shrink.
 
 `MIRROR_PATTERN=orion:*` records every channel, so every model request and reply on the bus is in here with its full text.
 
-**One exception:** what the body car saw, and which place it was. Orion can forget or refuse a place, so those messages
+**Two exceptions.** A message of a turn that is not kept ("Don't keep" on Hub's Talk panel): its sender marks it
+(`orion/core/bus/not_kept.py`), and the row says only that it was sent. And what the body car saw, and which place it was. Orion can forget or refuse a place, so those messages
 are recorded without it (`app/private_payloads.py` names the channels and the fields that stay).
 
 - **As a row:** 24 h to about 28 h, as above.

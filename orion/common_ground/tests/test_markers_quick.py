@@ -50,4 +50,4 @@ async def test_for_anybody_else_none_does_and_there_is_no_mutter(prompts, kind):
     assert await ack(listener) == ("Mm.", None)
     assert await mutter(listener) is None
     (prompt,) = prompts
-    assert "MARK" not in prompt and "THE MESSAGE" in prompt and "JUNIPER SAYS" not in prompt and "reddit:somebody" not in prompt
+    assert "MARK" not in prompt and "THE MESSAGE" in prompt and "juniper" not in prompt.lower().replace("(not juniper)", "") and "reddit:somebody" not in prompt

@@ -8,7 +8,14 @@ on:
   pull_request:
     paths:
       - "orion/common_ground/**"
+      - "orion/core/bus/not_kept.py"
+      - "orion/bus/channels.yaml"
+      - "orion/cognition/prompt_render.py"
+      - "orion/fcc/**"
       - "orion/schemas/listener.py"
+      - "orion/schemas/said.py"
+      - "orion/schemas/context_exec.py"
+      - "orion/schemas/pre_turn_appraisal.py"
       - "orion/schemas/thought.py"
       - "orion/schemas/harness_finalize.py"
       - "orion/harness/**"
@@ -19,6 +26,7 @@ on:
       - "services/orion-thought/**"
       - "services/orion-cortex-exec/app/**"
       - "services/orion-cortex-exec/tests/test_listener_fence_exec.py"
+      - "services/orion-cortex-exec/tests/conftest.py"
       - ".github/workflows/common-ground-tests.yml"
   workflow_dispatch:
 

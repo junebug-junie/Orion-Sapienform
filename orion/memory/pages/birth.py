@@ -309,18 +309,45 @@ served AS (
       AND r.lived_status = 'ok'
       AND elem LIKE 'episode_memory:%'
 ),
-by_referent AS (
+opened AS (
+    SELECT
+        r.turn_id::text AS corr_id,
+        replace(r.concept_id, 'page:concept:', '') AS slug
+    FROM memory_page_read r
+    CROSS JOIN window_start w
+    WHERE r.read_at >= w.since_ts
+      AND r.source_kind = 'dig.page'
+      AND r.concept_id LIKE 'page:concept:%'
+      AND r.turn_id IS NOT NULL
+),
+demand_turns AS (
     SELECT
         emr.referent_key,
-        count(DISTINCT CASE WHEN st.corr_id IS NOT NULL THEN sv.corr_id END)::int AS all_hub_turns,
-        count(DISTINCT CASE WHEN js.corr_id IS NOT NULL THEN sv.corr_id END)::int AS juniper_spoke_turns,
-        count(DISTINCT sv.memory_id)::int AS distinct_memories
+        sv.corr_id,
+        sv.memory_id
     FROM served sv
     JOIN episode_memory_referent emr ON emr.memory_id::text = sv.memory_id
-    LEFT JOIN sighting_turns st ON st.corr_id = sv.corr_id
-    LEFT JOIN juniper_spoke js ON js.corr_id = sv.corr_id
+    UNION
+    SELECT
+        emr.referent_key,
+        op.corr_id,
+        NULL::text AS memory_id
+    FROM opened op
+    JOIN episode_memory_referent emr
+      ON regexp_replace(emr.referent_key, '^[^:]+:', '') = op.slug
+      OR emr.referent_key = op.slug
+),
+by_referent AS (
+    SELECT
+        dt.referent_key,
+        count(DISTINCT CASE WHEN st.corr_id IS NOT NULL THEN dt.corr_id END)::int AS all_hub_turns,
+        count(DISTINCT CASE WHEN js.corr_id IS NOT NULL THEN dt.corr_id END)::int AS juniper_spoke_turns,
+        count(DISTINCT dt.memory_id)::int AS distinct_memories
+    FROM demand_turns dt
+    LEFT JOIN sighting_turns st ON st.corr_id = dt.corr_id
+    LEFT JOIN juniper_spoke js ON js.corr_id = dt.corr_id
     WHERE st.corr_id IS NOT NULL OR js.corr_id IS NOT NULL
-    GROUP BY emr.referent_key
+    GROUP BY dt.referent_key
 )
 SELECT referent_key, all_hub_turns, juniper_spoke_turns, distinct_memories
 FROM by_referent
@@ -400,7 +427,8 @@ ON CONFLICT (concept_id) DO UPDATE SET
 """
 
 # Concept-page archive candidates: non-core page:concept:* with no Juniper-spoke dig.page open
-# and no write in the last $1 days. dig.pages, dig.know, and prompt_slot never reset the clock.
+# in the last $1 days. A rewrite does not reset the clock. Never-opened pages use the first write
+# as the start. dig.pages, dig.know, and prompt_slot never reset the clock.
 ARCHIVE_CANDIDATES_SQL = """
 WITH cutoff AS (
     SELECT now() - make_interval(days => $1::int) AS ts
@@ -413,7 +441,7 @@ juniper_spoke AS (
       AND coalesce(btrim(c.prompt), '') <> ''
 ),
 latest_page AS (
-    SELECT concept_id, max(created_at) AS last_written
+    SELECT concept_id, min(created_at) AS born_at
     FROM self_concept_history
     WHERE concept_id LIKE 'page:concept:%'
     GROUP BY concept_id
@@ -432,7 +460,7 @@ LEFT JOIN latest_open lo ON lo.concept_id = lp.concept_id
 LEFT JOIN memory_page_status st ON st.concept_id = lp.concept_id
 CROSS JOIN cutoff c
 WHERE coalesce(st.status, 'active') <> 'archived'
-  AND greatest(lp.last_written, coalesce(lo.last_open, lp.last_written)) <= c.ts
+  AND coalesce(lo.last_open, lp.born_at) <= c.ts
 ORDER BY lp.concept_id
 """
 

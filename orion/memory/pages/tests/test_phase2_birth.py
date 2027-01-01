@@ -128,6 +128,12 @@ def test_archive_sql_pins_dig_page_and_excludes_core_pages():
     assert "page:juniper" not in sql
     assert "dig.pages" not in sql
     assert "dig.know" not in sql
+    # A rewrite must not keep a page alive. Survival is the last dig.page open,
+    # or the first write when the page has never been opened.
+    assert "greatest(" not in sql
+    assert "last_written" not in sql
+    assert "min(created_at)" in sql
+    assert "coalesce(lo.last_open, lp.born_at)" in sql
 
 
 def test_birth_demand_sql_counts_juniper_spoke_apart_from_all_hub():
@@ -138,6 +144,8 @@ def test_birth_demand_sql_counts_juniper_spoke_apart_from_all_hub():
     assert "all_hub_turns" in sql
     assert "emr.memory_id::text = sv.memory_id" in sql
     assert "chat_quick" not in sql
+    assert "source_kind = 'dig.page'" in sql
+    assert "memory_page_read" in sql
 
 
 def test_slug_from_referent_strips_the_kind_prefix():

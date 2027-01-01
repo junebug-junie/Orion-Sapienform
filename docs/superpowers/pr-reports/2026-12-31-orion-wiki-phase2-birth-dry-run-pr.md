@@ -99,22 +99,26 @@ PYTHONPATH=<worktree> pytest orion/memory/pages/tests
   orion/memory/episode/tests/test_name_aliases.py
   -> 371 passed
 
-PYTHONPATH=<worktree> pytest orion/dig/tests tests/test_agents_wiki.py
+PYTHONPATH=<worktree> pytest orion/dig/tests/test_page_cmd.py
+  orion/dig/tests/test_dig.py tests/test_agents_wiki.py
   tests/test_d1_swing1_role_sql.py tests/test_d1_swing3_role_sql.py
   tests/test_d1_swing4_role_sql.py tests/test_sql_grant_scan.py
-  -> 1362 passed, 5 skipped
+  -> 175 passed
 
 (cd services/orion-durable-runs) pytest tests/test_concept_birth_dry_run.py
   tests/test_core_page_fold.py tests/test_core_page_fold_referents.py
-  tests/test_core_page_fold_removed_facts.py -> 80 passed
-(cd services/orion-cortex-exec) pytest tests/test_core_page_grounding.py
-  tests/test_concept_page_titles.py tests/test_grounding_capsule_assembly.py
-  tests/test_lived_relevance_evals.py tests/test_substrate_felt_state_reader.py
-  -> 65 passed
-(cd services/orion-hub) pytest tests/test_memory_page_dig_routes.py
-  tests/test_orion_abilities_catalog.py -> 13 passed
+  tests/test_core_page_fold_removed_facts.py -> 82 passed
+(cd services/orion-cortex-exec) pytest tests/test_concept_page_titles.py
+  tests/test_core_page_grounding.py -> 15 passed
+(cd services/orion-hub) pytest tests/test_memory_pages_ui.py
+  tests/test_memory_page_dig_routes.py tests/test_orion_abilities_catalog.py
+  -> 23 passed
+(cd services/orion-hub) pytest tests -> 7944 passed, 1056 skipped, 2 failed
+  locally: test_the_real_repo_is_clean needs repo-root cwd (passed from root);
+  test_pdf_fills_fields_and_saves_nothing fails ModuleNotFoundError pypdfium2
+  on this venv, same failure on origin/main.
 (cd services/orion-recall) pytest tests/test_know_page_read.py
-  tests/test_lived_know_and_status.py -> 36 passed
+  tests/test_lived_know_and_status.py -> 38 passed
 
 python3 scripts/check_postgres_table_writers.py --require-base -> ok
 python3 scripts/check_migration_required_by.py --base origin/main -> ok
@@ -159,6 +163,20 @@ Not run. No deploy. Live dry-run UNVERIFIED.
 - Finding: felt-state full hydrate now queries concept-page titles, and the self-definition retry count did not include that read.
   - Fix: count the one cached title failure, and add a hydrate test that lists active concept slugs.
   - Evidence: `test_a_failing_query_emits_read_failed_for_self_definition_and_caches_retry` failed 23 != 22; after the count fix the core-memory-pages unit set passed 371. Breaking the slug strip made `test_hydrate_lists_active_concept_slugs_only` fail.
+- Finding: Hub route pin still listed the old five memory-page routes.
+  - Fix: pin `/api/memory-pages/dig/open` and `/api/memory-pages/dig/list`.
+  - Evidence: `test_routes_are_mounted_on_the_hub_app` failed on those two extra paths, then passed.
+- Finding: a missing wiki folder returned an empty slug set, so a colliding scratch slug could look eligible.
+  - Fix: missing folder raises, and the dry-run skips the ladder.
+  - Evidence: `test_missing_wiki_dir_does_not_mark_candidates_eligible` failed before the fix; restoring the empty-set return made it fail again.
+- Finding: archive survival used the last write as well as the last `dig.page` open.
+  - Fix: survive on last `dig.page` open, or on first write if never opened.
+  - Evidence: `test_archive_sql_pins_dig_page_and_excludes_core_pages` failed when last-write `greatest(...)` was put back.
+- Finding: birth demand counted recall serves only, not Juniper-spoke `dig.page` opens.
+  - Fix: demand SQL unions `memory_page_read` rows with `source_kind='dig.page'`.
+- Finding: a `dig know` timeout or error still wrote a miss row.
+  - Fix: skip the read log when status is `timeout` or `error`.
+  - Evidence: `test_know_endpoint_error_does_not_log_a_miss` failed before the skip, and failed again when the skip was removed.
 
 ## Restart required
 

@@ -89,13 +89,15 @@ def test_psycopg_sql_escapes_like_percents_and_swaps_placeholders():
 
 
 def test_dry_run_upserts_ladder_and_writes_no_concept_page(tmp_path):
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
     pool = FakePool()
     settings = Settings.model_construct(
         memory_page_birth_apply=False,
         postgres_uri="postgresql://unused",
-        emergence_projector_wiki_dir=str(tmp_path / "wiki"),
+        emergence_projector_wiki_dir=str(wiki),
     )
-    runner = ConceptBirthDryRunner(settings=settings, pool=pool, wiki_root=tmp_path / "wiki")
+    runner = ConceptBirthDryRunner(settings=settings, pool=pool, wiki_root=wiki)
     report = asyncio.run(runner.run_once(now=datetime(2026, 12, 31, 8, 5, tzinfo=timezone.utc)))
     assert report.after_denylist == 1
     sqls = " ".join(sql for sql, _ in pool.calls)
@@ -104,14 +106,48 @@ def test_dry_run_upserts_ladder_and_writes_no_concept_page(tmp_path):
     assert "INSERT INTO self_concept_history" not in sqls
 
 
+def test_missing_wiki_dir_does_not_mark_candidates_eligible(tmp_path):
+    pool = FakePool()
+    missing = tmp_path / "wiki"
+    settings = Settings.model_construct(
+        memory_page_birth_apply=False,
+        postgres_uri="postgresql://unused",
+        emergence_projector_wiki_dir=str(missing),
+    )
+    runner = ConceptBirthDryRunner(settings=settings, pool=pool, wiki_root=missing)
+    report = asyncio.run(runner.run_once(now=datetime(2026, 12, 31, 8, 5, tzinfo=timezone.utc)))
+    assert report.after_denylist == 0
+    sqls = " ".join(sql for sql, _ in pool.calls)
+    assert "INSERT INTO memory_page_birth_dry_run" not in sqls
+
+
+def test_scratch_slug_blocks_a_colliding_referent(tmp_path):
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    (wiki / "drag-race.md").write_text("wiki:drag-race v1\nDrag race\nA Saturday run.\n", encoding="utf-8")
+    pool = FakePool()
+    settings = Settings.model_construct(
+        memory_page_birth_apply=False,
+        postgres_uri="postgresql://unused",
+        emergence_projector_wiki_dir=str(wiki),
+    )
+    runner = ConceptBirthDryRunner(settings=settings, pool=pool, wiki_root=wiki)
+    report = asyncio.run(runner.run_once(now=datetime(2026, 12, 31, 8, 5, tzinfo=timezone.utc)))
+    assert report.after_denylist == 0
+    assert report.candidates[0].scratch_collision is True
+    assert report.candidates[0].eligible is False
+
+
 def test_apply_true_is_still_refused_in_this_patch(tmp_path):
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
     pool = FakePool()
     settings = Settings.model_construct(
         memory_page_birth_apply=True,
         postgres_uri="postgresql://unused",
-        emergence_projector_wiki_dir=str(tmp_path / "wiki"),
+        emergence_projector_wiki_dir=str(wiki),
     )
-    runner = ConceptBirthDryRunner(settings=settings, pool=pool, wiki_root=tmp_path / "wiki")
+    runner = ConceptBirthDryRunner(settings=settings, pool=pool, wiki_root=wiki)
     asyncio.run(runner.run_once(now=datetime(2026, 12, 31, 8, 5, tzinfo=timezone.utc)))
     sqls = " ".join(sql for sql, _ in pool.calls)
     assert "INSERT INTO self_concept_history" not in sqls

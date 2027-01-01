@@ -47,9 +47,12 @@ def _psycopg_sql(sql: str) -> str:
 
 
 def scratch_slugs_from_wiki(wiki_root: Path) -> set[str]:
-    """Scratch slugs and their leaf names, so a birth cannot steal a slug graduation may claim."""
+    """Scratch slugs and their leaf names, so a birth cannot steal a slug graduation may claim.
+
+    A missing folder is unreadable, not empty: fail closed so a collision cannot hide.
+    """
     if not wiki_root.is_dir():
-        return set()
+        raise FileNotFoundError(f"wiki folder unreadable: {wiki_root}")
     slugs: set[str] = set()
     for path in wiki_root.rglob("*.md"):
         if path.name.startswith(".") or path.name.endswith(".v1.md"):
@@ -114,7 +117,14 @@ class ConceptBirthDryRunner:
                     raw_ge_min=0, after_min_memories=0, after_denylist=0,
                 )
 
-            scratch = scratch_slugs_from_wiki(self.wiki_root) if self.wiki_root else set()
+            try:
+                scratch = scratch_slugs_from_wiki(self.wiki_root)
+            except OSError as exc:
+                logger.warning("memory_page_birth_wiki_unreadable err=%s wiki=%s", type(exc).__name__, self.wiki_root)
+                return BirthDryRunReport(
+                    run_date=run_date, all_hub_total_turns=0, juniper_spoke_total_turns=0,
+                    raw_ge_min=0, after_min_memories=0, after_denylist=0,
+                )
             report = evaluate_birth_candidates(
                 demand_rows,
                 run_date=run_date,

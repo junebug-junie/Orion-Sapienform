@@ -30,6 +30,7 @@ from orion.llm.routes import (
 )
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import AttachmentRefV1, BaseEnvelope, ChatRequestPayload, LLMMessage, ServiceRef
+from orion.core.bus.not_kept import nothing_is_kept
 from orion.core.bus.rpc_degraded import note_degraded
 from orion.schemas.llm_inference_projection import REFUSAL_CLASSES, REQUEST_INVALID_CLASSES
 from orion.core.contracts.recall import RecallQueryV1
@@ -395,7 +396,7 @@ def _log_grounding_snapshot(
     payload_text: str,
     recall_included: bool,
 ) -> None:
-    snippet = _truncate_text(payload_text or "", 220) or ""
+    snippet = "" if nothing_is_kept() else _truncate_text(payload_text or "", 220) or ""
     scaffolding_markers = _detect_internal_scaffolding_markers(payload_text or "")
     logger.info(
         "grounding_snapshot component=%s corr_id=%s trace_id=%s session_id=%s text_source=%s text_head=%r prior_step_results_count=%s recall_included=%s scaffolding_markers=%s",

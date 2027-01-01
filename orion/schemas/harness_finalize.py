@@ -581,12 +581,15 @@ class HarnessInterjectionV1(BaseModel):
 
 
 class HarnessRunInterjectV1(BaseModel):
-    """Hub asks the governor to put a message where the running turn reads it at its next step, or to take it back."""
+    """Hub asks the governor to put a message where the running turn reads it at its next step, or to take it back.
+
+    keep_nothing: "Don't keep what is said" was pressed while this turn runs, or just before it starts. From here on the governor stores
+    nothing of it. There is no way back within the turn. ``message_id`` is then the turn's own chat id."""
 
     schema_version: Literal["harness.run.interject.v1"] = "harness.run.interject.v1"
     # The chat message the running turn answers. A durable attempt has another turn id; this one stays the same.
     chat_correlation_id: str = Field(..., min_length=1)
-    op: Literal["put", "withdraw"]
+    op: Literal["put", "withdraw", "keep_nothing"]
     message_id: str = Field(..., min_length=1, max_length=128)
     # Set for "put".
     message: HarnessInterjectionV1 | None = None
@@ -594,7 +597,8 @@ class HarnessRunInterjectV1(BaseModel):
 
 class HarnessRunInterjectResultV1(BaseModel):
     """put: accepted = the turn will be offered it. That it was READ is only known from HarnessRunV1.interjections.
-    withdraw: accepted = the turn will not read it."""
+    withdraw: accepted = the turn will not read it.
+    keep_nothing: accepted = the governor knows; an older one says invalid."""
 
     schema_version: Literal["harness.run.interject.result.v1"] = "harness.run.interject.result.v1"
     chat_correlation_id: str

@@ -12,6 +12,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable
 
 from orion.cockpit.markers import COCKPIT_MOTOR_BOOT_MARKER, COCKPIT_WORKING_NOTES_MARKER
 from orion.common_ground.fence import fence_run_request, is_fenced
+from orion.core.bus.not_kept import nothing_is_kept
 from orion.harness import working_notes
 from orion.fcc.context_budget import (
     apply_context_overflow_hint,
@@ -502,6 +503,10 @@ class HarnessRunner:
                 if notes.suspicious:
                     logger.warning("fcc_working_notes_suspicious corr=%s lines=%s", correlation_id,
                                    notes.suspicious)
+                if nothing_is_kept():
+                    notes = None    # the file is gone; its lines go to no later turn and to no record
+                    notes_file = None
+                    return
                 if notes.carried:
                     logger.info("fcc_working_notes_carried corr=%s kept=%s", correlation_id, len(notes.kept))
                 if notes.raw_text.strip():
@@ -561,7 +566,7 @@ class HarnessRunner:
         # it in exactly the direction that hides a budget problem.
         fcc_started = time.monotonic()
         fenced = is_fenced(getattr(request, "listener", None))
-        keep_nothing = getattr(request, "keep_nothing", False) is True
+        keep_nothing = getattr(request, "keep_nothing", False) is True or nothing_is_kept()
         if fenced:
             request = fence_run_request(request, request.listener, gate="motor")
         thought = request.thought_event
@@ -926,7 +931,9 @@ class HarnessRunner:
                             tool_failure_streak = 1
                             _last_tool_failure_kind = kind
                         tool_failure_streak_max = max(tool_failure_streak_max, tool_failure_streak)
-                    summary = wonder_pointer if wonder_pointer else summarize_harness_step(step, index=step_count)
+                    # Asked at each step: "Don't keep" can be pressed while the motor runs.
+                    step_pointer = wonder_pointer or (f"not_kept:{request.correlation_id}" if nothing_is_kept() else None)
+                    summary = step_pointer if step_pointer else summarize_harness_step(step, index=step_count)
                     if not progress_frame:
                         last_recorded_step_order = step_count + 1
                         collector.record_step_started(order=step_count + 1, summary=summary)
@@ -953,12 +960,12 @@ class HarnessRunner:
                     if not progress_frame:
                         collector.record_step_completed(order=step_count)
                     try:
-                        if wonder_pointer:
+                        if step_pointer:
                             # Section 9: cockpit_turn_sighting and step bus messages carry only the pointer.
                             step_for_record = {
                                 "type": tool_name or "step",
-                                "wonder_turn_ref": wonder_pointer,
-                                "summary": wonder_pointer,
+                                "wonder_turn_ref": step_pointer,
+                                "summary": step_pointer,
                                 "redacted": True,
                             }
                         else:

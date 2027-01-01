@@ -953,6 +953,10 @@ def _build_subprocess_env(
     # comes through recall instead. Investigation turns keep it. Popped rather
     # than left alone otherwise, so a container-wide value cannot silently
     # change investigation turns too.
+    if no_transcript:
+        env["ORION_TURN_NOT_KEPT"] = "1"    # Orion's own lookups store their words (orion/dig/know.py); not in this turn
+    else:
+        env.pop("ORION_TURN_NOT_KEPT", None)
     if no_tools or no_transcript or (chat_reply and chat_auto_memory_disabled()):
         env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
     else:

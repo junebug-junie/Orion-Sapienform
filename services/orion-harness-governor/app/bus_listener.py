@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
-from orion.core.bus.not_kept import handling
+from orion.core.bus.not_kept import from_here_on, handling, nothing_is_kept
 from orion.common_ground.fence import FENCED_RUN_REQUEST_CHANNEL, fence_run_request, fenced_cortex_client, is_fenced
 from orion.common_ground.keep_nothing import quiet, quiet_cortex_client
 from orion.common_ground.prompt import door_lines
@@ -60,6 +60,7 @@ from orion.llm.routes import DEEP_THINKER_ROUTE, turn_route_for_model_label
 from orion.schemas.harness_finalize import FIRST_REPLY_MAX_CHARS, HarnessInterjectionV1, HarnessRunRequestV1, HarnessRunV1
 
 from . import feeling_offers
+from .not_kept_turns import was_told
 from .settings import settings
 
 logger = logging.getLogger("orion-harness-governor.bus")
@@ -569,9 +570,11 @@ async def handle_harness_run_request(
     fenced = is_fenced(request.listener)
     if fenced:
         request = fence_run_request(request, request.listener, gate="governor")
-    if request.keep_nothing:
-        # The step records go on: Hub reads them as a sign of life, and they hold no words (orion/harness/runner.py).
-        bus = quiet(bus, answers=frozenset({reply_to, settings.channel_harness_run_step}))
+    # Asked again at every record: "Don't keep" can be pressed while this runs (app/not_kept_turns.py).
+    unkept = _keeps_nothing(request)
+    from_here_on(unkept)
+    # The step records go on: Hub reads them as a sign of life, and they hold no words (orion/harness/runner.py).
+    bus = quiet(bus, answers=frozenset({reply_to, settings.channel_harness_run_step}), when=unkept)
     recall_debug, memory_digest = _recall_fields_from_thought(request.thought_event)
 
     refusal = validate_harness_run_request(request)
@@ -617,8 +620,7 @@ async def handle_harness_run_request(
     )
     if cortex_client is not None and hasattr(cortex, "otel_trace_id"):
         cortex.otel_trace_id = bound_trace_id
-    if request.keep_nothing:
-        cortex = quiet_cortex_client(cortex)
+    cortex = quiet_cortex_client(cortex, when=unkept)
     substrate = substrate_client or HarnessSubstrateClient(
         bus,
         request_channel=settings.channel_finalize_appraisal_request,
@@ -635,7 +637,7 @@ async def handle_harness_run_request(
     # Turn-end review (issue #4769): the Stop hook's per-turn record, written before the motor starts.
     # Skipped for wonder sittings (section 9: no prompt or reply words leave wonder_turn).
     # A turn that is not kept leaves none of these behind either: each is a file with its words.
-    leaves_records = not fenced and not request.keep_nothing
+    leaves_records = not fenced and not unkept()
     if getattr(request, "wonder_binding", None) is None and leaves_records:
         await _write_turn_end_record(request)
     await _open_mailbox(request)
@@ -1063,13 +1065,20 @@ def _chat_id(request: Any) -> str:
     return str(getattr(request, "chat_correlation_id", None) or getattr(request, "correlation_id", None) or "")
 
 
+def _keeps_nothing(request: Any) -> Callable[[], bool]:
+    """Whether nothing of this turn may be stored, as a question for right before something is."""
+    from_the_start = getattr(request, "keep_nothing", False) is True or nothing_is_kept()
+    chat_id = _chat_id(request)
+    return lambda: from_the_start or was_told(chat_id)
+
+
 def _reads_interjections(request: Any) -> bool:
     from orion.fcc.turn_end_review_hook import REVIEWED_KINDS
 
     if is_fenced(getattr(request, "listener", None)):
         return False    # a message of Juniper's is not read into a turn somebody else hears
     if getattr(request, "keep_nothing", False) is True:
-        return False    # the mailbox is a file, and her messages stand in it
+        return False    # the mailbox is a file, and her messages stand in it. Pressed later: this turn still hands them back and drops it
     return (getattr(request, "workflow", None) in REVIEWED_KINDS and getattr(request, "wonder_binding", None) is None
             and bool(_chat_id(request)) and bool(getattr(request, "correlation_id", None)))
 
@@ -1077,7 +1086,7 @@ def _reads_interjections(request: Any) -> bool:
 async def _open_mailbox(request: Any) -> None:
     """From here on a message Juniper sends can reach this turn (orion/fcc/interject.py). Never raises: without a mailbox
     her message waits and runs as its own turn."""
-    if not _reads_interjections(request):
+    if not _reads_interjections(request) or _keeps_nothing(request)():
         return
     try:
         await asyncio.to_thread(interject.open_mailbox, str(request.correlation_id), _chat_id(request))
@@ -1282,12 +1291,16 @@ async def _reply_and_artifact(
     if task is not None:
         _replied_tasks.add(task)
     await bus.publish(reply_to, envelope)
-    await bus.publish(settings.channel_harness_run_artifact, artifact_envelope)
+    # The whole run, with the prompt and the answer (harness_turn_trace). Asked here and not only when the turn started, and on every path
+    # that ends a turn: a failed one and one that a restart cut come here with the plain bus.
+    kept = not _keeps_nothing(request)()
+    if kept:
+        await bus.publish(settings.channel_harness_run_artifact, artifact_envelope)
     logger.info(
         "harness run complete corr=%s reply=%s artifact=%s finalize_ran=%s",
         corr,
         reply_to,
-        settings.channel_harness_run_artifact,
+        settings.channel_harness_run_artifact if kept else "not_kept",
         run.finalize_ran,
     )
 

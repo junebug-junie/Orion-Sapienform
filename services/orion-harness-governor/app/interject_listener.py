@@ -18,6 +18,7 @@ from orion.core.bus.resilience import run_subscription
 from orion.fcc import interject
 from orion.schemas.harness_finalize import HarnessRunInterjectResultV1, HarnessRunInterjectV1
 
+from .not_kept_turns import stop_keeping
 from .settings import settings
 
 logger = logging.getLogger("orion-harness-governor.interject")
@@ -30,6 +31,9 @@ def apply_interject(request: HarnessRunInterjectV1) -> HarnessRunInterjectResult
                                            message_id=request.message_id, accepted=accepted, reason=reason)
 
     chat_id, message_id = request.chat_correlation_id, request.message_id
+    if request.op == "keep_nothing":
+        stop_keeping(chat_id)
+        return result(True)
     if request.op == "withdraw":
         if interject.withdraw(chat_id, message_id):
             return result(True)

@@ -10,7 +10,7 @@ import logging
 import os
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, get_args
+from typing import Any, Callable, Dict, List, Optional, Tuple, get_args
 from weakref import WeakKeyDictionary
 
 from fastapi import WebSocket, WebSocketDisconnect
@@ -815,7 +815,7 @@ def dispatch_tts_reply(
     `workflow_metadata_only` value) without hardcoding classic-lane
     vocabulary here.
 
-    ``may_say`` (the car, scripts/car_door.py CarTurn.may_say): asked here, before each part is made, and when it leaves.
+    ``may_say`` (the car, scripts/car_door.py Voice): asked here, before each part is made, and when it leaves.
 
     Returns whether a synthesis task was actually dispatched -- the classic
     lane's own tts_debug payload branch needs this to decide whether to
@@ -1052,6 +1052,34 @@ def chunk_text_for_speech(
     return chunks
 
 
+# At a door (``may_say``) the car holds one part of a reply at a time. What it holds it can play after somebody else has come, and an older
+# car obeys no "drop this". So the next part leaves only when the car has said that it is done with the one before.
+_CAR_PARTS: "Dict[Tuple[str, int], asyncio.Future]" = {}
+_CAR_PART_WAIT_SEC = 150.0    # the car ends a clip after 120 s (CLIP_MAX_SEC * 4 in its talk_client.py)
+_CAR_PART_LOOK_SEC = 0.2    # how long after somebody spoke, or a press of the panel, the car is told to drop it
+
+
+def _car_part_reported(data: Dict[str, Any]) -> None:
+    """playback_done from the car: it played this part to its end, could not play it, or dropped it."""
+    index = data.get("chunk_index")
+    waits = _CAR_PARTS.get((str(data.get("correlation_id") or ""), index)) if isinstance(index, int) else None
+    if waits is not None and not waits.done():
+        waits.set_result(str(data.get("reason") or ""))
+
+
+async def _car_is_done_with(part: Tuple[str, int], may_say: Callable[[], bool]) -> bool:
+    """False: the rest of this reply may not be said, or the car dropped this part, or it said nothing in time."""
+    waits, until = _CAR_PARTS[part], perf_counter() + _CAR_PART_WAIT_SEC
+    while may_say():
+        done, _ = await asyncio.wait({waits}, timeout=_CAR_PART_LOOK_SEC)
+        if done:
+            return waits.result() != "dropped"
+        if perf_counter() > until:
+            logger.warning("car_part_not_reported corr=%s part=%s", *part)
+            return False
+    return False
+
+
 # One reply is spoken to its end before the next one starts. Two lanes can finish
 # together, and both push chunks onto the same socket's queue.
 _SPEECH_LOCKS: "WeakKeyDictionary[asyncio.Queue, asyncio.Lock]" = WeakKeyDictionary()
@@ -1082,6 +1110,9 @@ async def run_tts_remote(
 
     Set HUB_TTS_STREAM_ENABLED=false to fall back to one synthesis of the
     whole reply (the pre-2026-09-02 behavior).
+
+    ``may_say`` (the car, scripts/car_door.py Voice): asked before each part is made, when it leaves, and while the car has it. When the
+    answer is no, the car is told to drop the reply (``tts_drop``).
     """
     from orion.hub.chat_turn_idempotency import (
         EFFECT_TTS,
@@ -1113,11 +1144,15 @@ async def run_tts_remote(
         chunks = [text]
 
     total = len(chunks)
+    part: Optional[Tuple[str, int]] = None    # what the car has now
+    speech = _SPEECH_LOCKS.setdefault(queue, asyncio.Lock())
+    if aside and may_say is not None and speech.locked():
+        return    # the car would skip it too: Orion is speaking there
     try:
-        async with _SPEECH_LOCKS.setdefault(queue, asyncio.Lock()):
+        async with speech:
             for index, chunk in enumerate(chunks):
                 if may_say is not None and not may_say():
-                    return
+                    break
                 result = await synthesize_tts_reply(
                     chunk,
                     tts_client,
@@ -1128,6 +1163,9 @@ async def run_tts_remote(
                     chunk_index=index,
                     chunk_total=total,
                 )
+                # The next part is made already, so there is no gap when the car is done with this one.
+                if part is not None and not await _car_is_done_with(part, may_say):
+                    break
                 if not result:
                     return
                 if aside and "tts_error" in result:
@@ -1137,6 +1175,8 @@ async def run_tts_remote(
                     msg["aside"] = aside
                 if may_say is not None:
                     msg["may_say"] = may_say    # drain_queue takes it out again
+                    if getattr(may_say, "private", False):
+                        msg["ends_if_cut"] = True
                 # Chunk position rides the frame so a device report can say WHICH part
                 # of the reply it covers (review round 3: one spoken reply is several
                 # chunks, and per-chunk rows alone cannot answer "did she hear the
@@ -1161,11 +1201,24 @@ async def run_tts_remote(
                     msg["text"] = chunk
                     await queue.put(msg)
                     return
+                if may_say is not None:
+                    _CAR_PARTS.pop(part, None)
+                    part = (str(correlation_id), index)
+                    _CAR_PARTS[part] = asyncio.get_running_loop().create_future()
                 await queue.put(msg)
+            else:
+                if part is None or await _car_is_done_with(part, may_say):
+                    return
+            if hasattr(may_say, "stop"):
+                may_say.stop()
+            if part is not None:
+                await queue.put({"kind": "tts_drop", "correlation_id": correlation_id})
     except Exception:
         if bus is not None:
             await release_chat_turn_effect(bus, effect=EFFECT_TTS, chat_correlation_id=correlation_id)
         raise
+    finally:
+        _CAR_PARTS.pop(part, None)
 
 
 async def websocket_endpoint(websocket: WebSocket):
@@ -1455,7 +1508,7 @@ async def websocket_endpoint(websocket: WebSocket):
             if spoken and not data.get("disable_tts", False):
                 message.replied = True    # no chime after it
                 _say_aside(line, "ack", session_id=data.get("session_id"),
-                           may_say=(lambda: door.may_say(to_anybody=True)) if door else None)
+                           may_say=door.voice(to_anybody=True) if door else None)
         except Exception:  # noqa: BLE001
             logger.warning("quick_ack_failed corr=%s", chat_id, exc_info=True)
 
@@ -1488,7 +1541,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 speech = _SPEECH_LOCKS.get(tts_q)
                 if spoken and not (speech is not None and speech.locked()) and not (
                         explore_talk.is_car_socket(connection_id) and explore_talk.car_is_speaking()):
-                    _say_aside(line, "mutter", session_id=session_id, may_say=door.may_say if door is not None else None)
+                    _say_aside(line, "mutter", session_id=session_id, may_say=door.voice() if door is not None else None)
             except Exception:  # noqa: BLE001 -- the turn goes on
                 logger.warning("quick_mutter_failed corr=%s", chat_id, exc_info=True)
 
@@ -1787,6 +1840,8 @@ async def websocket_endpoint(websocket: WebSocket):
             }
             # A voice message was given its id when it was heard (_hear): its continuer already carries it.
             trace_id = message.turn_id or str(uuid.uuid4())
+            if message.door is not None:
+                car_door.runs(message.door, trace_id)
             her_item["turn_id"] = trace_id    # as its saved row (merge_live_lines)
             elsewhere = []
             # What was said before, for this turn, and where its own lines go. A turn somebody else hears starts from nothing, and
@@ -1902,7 +1957,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         explore_talk.note_car_turn_dispatch(connection_id, dispatch_tts_reply(
                             text=text, disable_tts=disable_tts, tts_client=tts_client, tts_q=tts_q, correlation_id=trace_id,
                             session_id=session_id, lane="pr_claim",
-                            may_say=(lambda door=message.door, words=text: door.may_say(words)) if message.door is not None else None), correlation_id=trace_id)
+                            may_say=message.door.voice(text) if message.door is not None else None), correlation_id=trace_id)
                         if message.door is None:
                             _tell_open_pages(history, her_item, session_id=session_id, turns=turns)
                     trim_history_window(thread, turns)
@@ -2178,8 +2233,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         lane=client_mode,
                         # A durable message can be delivered again after a restart: it is spoken once.
                         bus=bus if durable_frames is not None else None,
-                        may_say=(lambda door=message.door, words=orion_final_text or "": door.may_say(words))
-                        if message.door is not None else None,
+                        may_say=message.door.voice(orion_final_text or "") if message.door is not None else None,
                     )
                     explore_talk.note_car_turn_dispatch(connection_id, _orion_will_tts, correlation_id=trace_id)
                 reply_text = extract_unified_turn_final_text(orion_turn_frames)
@@ -2951,7 +3005,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 session_id=session_id,
                 lane="classic",
                 extra_gate=not workflow_metadata_only,
-                may_say=(lambda door=message.door, words=orion_response_text or "": door.may_say(words)) if message.door is not None else None,
+                may_say=message.door.voice(orion_response_text or "") if message.door is not None else None,
                 log_extra={"workflow_metadata_only": workflow_metadata_only},
             )
             explore_talk.note_car_turn_dispatch(
@@ -3072,6 +3126,8 @@ async def websocket_endpoint(websocket: WebSocket):
             if (str(data.get("audio_origin") or "").strip() == "car"
                     or explore_talk.is_car_socket(connection_id)):
                 if str(data.get("type") or "").strip() == "playback_done":
+                    if explore_talk.is_car_socket(connection_id):
+                        _car_part_reported(data)
                     if quick_ack.is_speech_id(data.get("correlation_id")):
                         pass    # an ack or a mutter: no part of a reply, so it starts no quiet
                     elif continuers.is_id(data.get("correlation_id")):
@@ -3088,6 +3144,7 @@ async def websocket_endpoint(websocket: WebSocket):
                             chunk_index=_chunk_int("chunk_index"),
                             chunk_total=_chunk_int("chunk_total"),
                             device=str(data.get("device") or "").strip() or None,
+                            failed_because="dropped" if data.get("reason") == "dropped" else "aplay_failed",
                             # Her turn cleared the quiet clock. An older reply still playing must not
                             # start it again under her; it starts when her turn is over.
                             start_quiet=lanes.idle,
@@ -3352,7 +3409,7 @@ async def run_car_clock_line(
             return False
         will_tts = dispatch_tts_reply(
             text=text, disable_tts=False, tts_client=tts_client, tts_q=entry["tts_q"], correlation_id=correlation_id,
-            session_id=session_id, lane="car_clock", may_say=(lambda: door.may_say(text)) if door else None)
+            session_id=session_id, lane="car_clock", may_say=door.voice(text) if door else None)
         # Review round 3 (Q1): register the line the moment it is dispatched.
         # If the car process dies before reporting even one chunk, the socket
         # drop still resolves this correlation_id as playback_line_unresolved
@@ -3364,6 +3421,8 @@ async def run_car_clock_line(
             explore_talk.expect_playback_report(connection_id, correlation_id)
         return will_tts
 
+    if door is not None:
+        car_door.runs(door, correlation_id)
     with not_kept.keeping_nothing(door.not_kept if door else False):
         frames = await run_unified_turn(
             websocket,

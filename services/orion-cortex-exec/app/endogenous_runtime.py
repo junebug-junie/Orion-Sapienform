@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
+from orion.core.bus.not_kept import nothing_is_kept
 from orion.core.schemas.endogenous import EndogenousTriggerDecisionV1, EndogenousTriggerRequestV1
 from orion.core.schemas.endogenous_runtime import (
     EndogenousRuntimeAuditV1,
@@ -404,6 +405,8 @@ class EndogenousRuntimeAdoptionService:
         ]
 
     def _persist_record(self, record: EndogenousRuntimeExecutionRecordV1) -> bool:
+        if nothing_is_kept():
+            return False    # a file of this service (JSONL), and the record holds what the turn was about
         try:
             self._store.write(record)
             return True

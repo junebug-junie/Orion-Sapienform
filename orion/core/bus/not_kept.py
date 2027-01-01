@@ -1,10 +1,14 @@
 """The mark on every message of a turn whose words may not be stored ("Don't keep what is said", the Talk panel).
 
 It is ``trace["keep_nothing"]`` of the envelope, so it needs no field in any payload, and an older service lets it pass. Whoever starts
-such a turn says so once (``keeping_nothing``). From then on every envelope that is sent from there is marked, whichever client
-sends it, and also from a task that was started there. A service that takes in a marked message does its work the same way
-(``handling``), so its own requests and its answer are marked too. orion-bus-mirror, which records every message, then records only
-that there was one (services/orion-bus-mirror/app/private_payloads.py)."""
+such a turn says so once (``keeping_nothing``). From then on every envelope that is sent from there through ``OrionBusAsync`` is marked,
+and also from a task that was started there. A service that takes in a marked message does its work the same way (``handling``), so its
+own requests and its answer are marked too. orion-bus-mirror, which records every message, then records only that there was one
+(services/orion-bus-mirror/app/private_payloads.py).
+
+A mark stops nothing by itself. A publisher that does not use ``OrionBusAsync``, a direct SQL write, a file, a Redis key and a log line
+have no mark, and orion-sql-writer does not read it. Whatever writes words of a turn in one of those ways asks ``nothing_is_kept()``
+first. A worker thread sees it through ``asyncio.to_thread``; a bare ``run_in_executor`` needs ``contextvars.copy_context()``."""
 
 from __future__ import annotations
 

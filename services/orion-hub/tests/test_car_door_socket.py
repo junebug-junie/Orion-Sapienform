@@ -16,7 +16,7 @@ from orion.schemas.listener import ListenerV1, juniper_alone
 from test_car_door import claim
 from test_durable_chat_delivery import _hers, _one_set_of_modules, durable  # noqa: F401 -- durable is a fixture, the other runs for every test
 from test_quick_ack_socket import motor, small  # noqa: F401 -- fixtures
-from test_turn_lanes import _item, _lines, _msg, _quiet, _until, hub, wh  # noqa: F401 -- hub is the fixture
+from test_turn_lanes import _item, _lines, _msg, _Page, _quiet, _until, hub, wh  # noqa: F401 -- hub is the fixture
 from test_voice_continuer import CAR_CLIP, CAR_HELLO, _continuers, _spoken, car, talk  # noqa: F401 -- fixtures
 
 UNKNOWN = ListenerV1(kind="unknown")
@@ -36,8 +36,15 @@ def door(monkeypatch, on, car):  # noqa: F811
     from test_durable_chat_turn_patch1 import _FakeRedis
 
     car_door, redis = wh.car_door, _FakeRedis()
-    world = SimpleNamespace(door=car_door, lease="lease-1", pages=car)
-    for name in ("_drives", "_shown"):
+    world = SimpleNamespace(door=car_door, lease="lease-1", pages=car, car_plays=True)
+    shown = _Page.send_json
+
+    async def send_json(page, frame):
+        await shown(page, frame)
+        if frame.get("audio_response") and world.car_plays:
+            page.send(playback_done(frame))
+    monkeypatch.setattr(_Page, "send_json", send_json)
+    for name in ("_drives", "_shown", "_turn_ids"):
         monkeypatch.setattr(car_door, name, {})
     monkeypatch.setattr(car_door, "_unsaid", deque())
     world.choose = lambda **kw: car_door.choose(drive_id=world.lease, **kw)    # a page that shows the drive that runs
@@ -45,6 +52,12 @@ def door(monkeypatch, on, car):  # noqa: F811
     monkeypatch.setattr(car_door, "_redis", lambda: redis)
     monkeypatch.setattr(car_door, "_lease", lambda: world.lease)
     return world
+
+
+def playback_done(frame, **more):
+    """What the car says when it has played a part (services/orion-body-runtime/app/talk_client.py)."""
+    return {"type": "playback_done", "audio_origin": "car", "ok": True,
+            **{k: frame[k] for k in ("correlation_id", "chunk_index", "chunk_total") if k in frame}, **more}
 
 
 def hears(asked):
@@ -261,7 +274,8 @@ def test_a_second_clip_waits_for_a_turn_of_its_own(talk, door, small, motor, cha
         page.send({**CAR_CLIP, "audio": "again", "client_turn_id": "car-2"})
         await _until(lambda: len(small.acks) == 2)
         await _quiet()
-        assert motor.asked == [] and model.started == ["words of car"]
+        assert [a for a in motor.asked if a.op == "put"] == [] and model.started == ["words of car"]
+        assert [a.chat_correlation_id for a in motor.asked] == ([model.corr["words of car"]] if change == "silent" else [])
         model.finish("words of car", "one")
         await _until(lambda: len(model.started) == 2)
     talk.run(scenario)
@@ -314,16 +328,140 @@ def test_the_parts_that_are_left_are_not_said_when_somebody_comes(monkeypatch, a
 
     async def run():
         queue = asyncio.Queue()
-        await wh.run_tts_remote("one two three", object(), queue, may_say=lambda: holds["it"])
+        speaks = asyncio.create_task(wh.run_tts_remote("one two three", object(), queue, may_say=lambda: holds["it"]))
+        await _quiet()
         if after == "while_it_waits_to_leave":
-            assert queue.qsize() == 3
+            assert queue.qsize() == 1, "one part at a time, however many are made"
             holds["it"] = False
         leaves = asyncio.create_task(wh.drain_queue(Socket(), queue, None))
+        await asyncio.wait_for(speaks, 5)
         await asyncio.wait_for(queue.join(), 5)
         leaves.cancel()
     asyncio.run(run())
-    assert sent == []
-    assert made == {"before_the_first": [], "while_the_second_is_made": ["one", "two"], "while_it_waits_to_leave": ["one", "two", "three"]}[after]
+    assert [f.get("kind") for f in sent] == ([] if after == "before_the_first" else ["tts_drop"]), "no sound left"
+    assert made == {"before_the_first": [], "while_the_second_is_made": ["one", "two"], "while_it_waits_to_leave": ["one", "two"]}[after]
+
+
+class _CarVoice:
+    """Voice (car_door.py), with the answer in the test's hand."""
+    private = True
+
+    def __init__(self):
+        self.holds, self.stopped = True, 0
+
+    def __call__(self):
+        return self.holds
+
+    def stop(self):
+        self.stopped += 1
+
+
+@pytest.mark.parametrize("ends", ["played", "somebody_speaks", "dropped_by_the_car", "no_report", "the_last_part"])
+def test_the_car_has_one_part_at_a_time_and_is_told_to_drop_it(monkeypatch, ends):  # noqa: F811
+    """What the car has, it can play after somebody else spoke: a part that waits, and the one that a press of Talk cut off."""
+    async def make(chunk, *_a, correlation_id, **_k):
+        return {"audio_response": chunk, "correlation_id": correlation_id}
+    monkeypatch.setattr(wh, "synthesize_tts_reply", make)
+    monkeypatch.setattr(wh, "chunk_text_for_speech", lambda *_a, **_k: ["one", "two", "three"])
+
+    async def run():
+        queue, voice, got = asyncio.Queue(), _CarVoice(), []
+        speaks = asyncio.create_task(wh.run_tts_remote("one two three", object(), queue, correlation_id="c-1", may_say=voice))
+
+        async def part():
+            frame = await asyncio.wait_for(queue.get(), 5)
+            await _quiet()
+            assert queue.empty(), "the next one waits until the car is done with this one"
+            got.append(frame.get("audio_response") or frame)
+            return frame
+        first = await part()
+        assert first["ends_if_cut"] is True
+        wh._car_part_reported({"correlation_id": "c-1", "chunk_index": [0]})
+        wh._car_part_reported({"correlation_id": "another", "chunk_index": 0})
+        if ends == "no_report":
+            monkeypatch.setattr(wh, "_CAR_PART_WAIT_SEC", 0.3)
+        wh._car_part_reported(playback_done(first))
+        second = await part()
+        if ends == "somebody_speaks":
+            voice.holds = False
+        elif ends == "dropped_by_the_car":
+            wh._car_part_reported(playback_done(second, ok=False, reason="dropped"))
+        elif ends != "no_report":
+            wh._car_part_reported(playback_done(second))
+            third = await part()
+            if ends == "played":
+                wh._car_part_reported(playback_done(third))
+            else:
+                voice.holds = False
+        if ends != "played":
+            await part()
+        await asyncio.wait_for(speaks, 5)
+        drop = {"kind": "tts_drop", "correlation_id": "c-1"}
+        assert got == {"played": ["one", "two", "three"], "the_last_part": ["one", "two", "three", drop]}.get(ends, ["one", "two", drop])
+        assert voice.stopped == (ends != "played") and wh._CAR_PARTS == {} and queue.empty()
+    asyncio.run(run())
+
+
+def test_a_page_gets_every_part_at_once_as_before(monkeypatch):  # noqa: F811
+    async def make(chunk, *_a, **_k):
+        return {"audio_response": chunk}
+    monkeypatch.setattr(wh, "synthesize_tts_reply", make)
+    monkeypatch.setattr(wh, "chunk_text_for_speech", lambda *_a, **_k: ["one", "two", "three"])
+
+    async def run():
+        queue = asyncio.Queue()
+        await asyncio.wait_for(wh.run_tts_remote("one two three", object(), queue), 5)
+        assert queue.qsize() == 3 and not any(k in queue.get_nowait() for k in ("may_say", "ends_if_cut"))
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("who", ["just_me", "unknown"])
+def test_newer_words_end_a_private_reply_that_already_sounds_at_the_car(talk, door, small, motor, monkeypatch, who):  # noqa: F811
+    monkeypatch.setattr(wh, "chunk_text_for_speech", lambda text, **_k: text.split("|"))
+
+    async def scenario(page, model):
+        await door.choose(who=who)
+        small.line = None
+        door.car_plays = False
+        page.send(CAR_CLIP)
+        await _until(lambda: model.started)
+        model.finish("words of car", "P1|P2|P3")
+        parts = lambda: [f for f in page.frames if f.get("audio_response")]  # noqa: E731
+        await _until(lambda: len(parts()) == 1)
+        page.send(playback_done(parts()[0]))
+        await _until(lambda: len(parts()) == 2)
+        # Somebody presses Talk in the middle of part 2. The car cuts it off, and says nothing of it yet.
+        page.send({**CAR_CLIP, "audio": "again", "client_turn_id": "car-2"})
+        await _until(lambda: "words of again" in str(page.frames))
+        drops = lambda: [f["correlation_id"] for f in page.frames if f.get("kind") == "tts_drop"]  # noqa: E731
+        if who == "just_me":
+            await _until(drops)
+            assert drops() == [model.corr["words of car"]] and len(parts()) == 2
+            assert [line["content"] for line in (await door.door.state())["unsaid"]] == ["P1|P2|P3"], "the whole of it is on her page"
+        else:
+            await _quiet()
+            assert drops() == [], "nothing in it is private"
+            page.send(playback_done(parts()[1]))
+            await _until(lambda: len(parts()) == 3)
+            assert "ends_if_cut" not in parts()[2]
+    talk.run(scenario)
+
+
+@pytest.mark.parametrize("governor_knows", [True, False])
+def test_do_not_keep_pressed_while_a_turn_runs_reaches_the_governor(talk, door, small, motor, governor_knows):  # noqa: F811
+    async def scenario(page, model):
+        motor.takes = governor_knows
+        page.send(CAR_CLIP)
+        await _until(lambda: model.started)
+        assert (await door.choose(keep=False))["told"] is governor_knows, "her page says it when the run may still be stored"
+        asked = [(a.op, a.chat_correlation_id) for a in motor.asked]
+        assert asked == [("keep_nothing", model.corr["words of car"])]
+        model.finish("words of car", "The answer.")
+        await _until(lambda: "car-1" in page.closed())
+        assert (await door.choose(keep=False))["told"] is True and len(motor.asked) == 1, "the run is over"
+        await door.choose(keep=True)
+        assert len(motor.asked) == 1
+    talk.run(scenario)
 
 
 def test_a_part_leaves_without_the_question_it_was_asked():
@@ -478,16 +616,17 @@ def test_playback_and_the_quiet_work_without_her_thread(talk, door, monkeypatch)
     monkeypatch.setattr(et.clock, "_quiet_sec", lambda: 300.0)
 
     async def scenario(page, model):
+        door.car_plays = False
         page.send(CAR_HELLO)
         await _until(lambda: page.closed() == [None])
         page.send(CAR_CLIP)
         await _until(lambda: model.started)
         model.finish("words of car", "The answer.")
-        await _until(lambda: any(f.get("kind") == "tts_finished" for f in page.frames) and "car-1" in page.closed())
+        await _until(lambda: any(f.get("chunk_total") for f in page.frames) and "car-1" in page.closed())
         assert talk.voice.spoken == ["The answer."] and et.clock._timer is None
-        page.send({"type": "playback_done", "audio_origin": "car", "ok": True, "correlation_id": model.corr["words of car"],
-                   "chunk_index": 0, "chunk_total": 1})
-        await _until(lambda: et.clock._timer is not None)
+        assert not any(f.get("kind") == "tts_finished" for f in page.frames), "the car has not said that it is done"
+        page.send(playback_done(next(f for f in page.frames if f.get("chunk_total"))))
+        await _until(lambda: et.clock._timer is not None and any(f.get("kind") == "tts_finished" for f in page.frames))
         et.clock.detach_car_socket()
     talk.run(scenario)
 

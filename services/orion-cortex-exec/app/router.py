@@ -1583,7 +1583,7 @@ class PlanRunner:
         ):
             overall_status = "fail"
             empty_output_reason = _empty_structured_output_reason(step_results, final_text_diag)
-            preview = str(final_text_diag.get("structured_rejection_preview") or "")[:240]
+            preview = "" if nothing_is_kept() else str(final_text_diag.get("structured_rejection_preview") or "")[:240]
             logger.error(
                 "===MEMGRAPH_SUGGEST_TRACE=== structured_empty_terminal_output corr_id=%s verb=%s "
                 "structured_output_rejected=%s preview=%r candidates=%s rejected=%s",

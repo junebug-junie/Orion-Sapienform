@@ -72,7 +72,7 @@ def test_new_kinds_never_fold_into_an_arc():
                                        "camera_switch", "integration_measure", "choice_sitting",
                                        "name_told", "name_correction", "who_told",
                                        "camera_answer", "understanding_version", "way_moment", "wonder_sitting", "look_back_day",
-                                       "autopilot_turn", "feeling_noticed"}
+                                       "autopilot_turn", "feeling_noticed", "someone_moment"}
     for k in S.EXPERIENCE_ONLY_KINDS:
         assert k not in PROCESS_KINDS and k not in CONTEXT_KINDS and k not in CONSTRAINT_KINDS
 
@@ -81,7 +81,7 @@ def test_peoples_names_stay_out_of_the_game_comments_now():
     """Hub puts play's now into the comment prompt of a game (retro_commentary.py), and a guest can be the one playing."""
     from orion.temporal_self.now import HELD_FROM_READERS
 
-    assert {"name_told", "name_correction", "who_told"} <= HELD_FROM_READERS["play"]
+    assert {"name_told", "name_correction", "who_told", "someone_moment"} <= HELD_FROM_READERS["play"]
 
 
 CAMERA_ANSWER = {"look_id": "look_" + "a" * 16, "camera": "office", "stream_id": "cam0", "question": "Is there a red box on the shelf?",
@@ -212,6 +212,8 @@ def test_experience_only_tables_are_exactly_the_new_kinds_tables():
                     "correlation_id": "c", "seq": 2, "told_at": T, "traced_at": T}
         if kind == "pursuit_moment":
             return {"moment_id": "pmoment_1", "pursuit_id": "pursuit_aaaaaaaaaaaa", "words": "a small bridge", "verdict": "opened", "at": T}
+        if kind == "someone_moment":
+            return {"event_id": "someoneev_1", "person_id": "person-a", "action": "open", "because": "they wrote to me", "at": T}
         if kind == "way_moment":
             return {"moment_id": "check-pr@v1:born", "slug": "check-pr", "version": 1, "verdict": "born", "title": "Always check", "at": T}
         if kind == "autopilot_turn":

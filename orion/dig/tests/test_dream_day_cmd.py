@@ -9,6 +9,27 @@ from orion.dig import __main__ as dig
 from orion.dig.tests.test_digs import CORR, DAY, HELP_PROMPT, _event, _res, _Runner, _use, _write_transcript
 from orion.schemas.dream_day import DreamDayReadV1, DreamDayTotalsV1
 
+PERSON = "someone moment: I said that somebody matters to me (Quillon): they asked what I would keep"
+
+
+def test_what_orion_said_about_somebody_is_on_the_page_also_when_the_roundup_is_cut(tmp_path, monkeypatch) -> None:
+    from orion.dig import organs
+
+    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path / "dighome"))
+    people = [f'  "{PERSON}" [experience:someone_moment:1] salience none', f"  3 more {organs.PEOPLE_MORE}"]
+    lines = [f"organ {n}: 1 experiences" for n in range(60)]
+    monkeypatch.setattr(organs, "read_sync", lambda day, *_a, **_k: organs.Roundup(day=day.isoformat(), lines=[*lines, *people]))
+    runner = _Runner({"FROM cockpit_turn_sighting": EMPTY_COCKPIT, "unnest(ARRAY": LOOKUP})
+    text = dig.cmd_dream_day(DAY, dig.Out("t"), runner=runner, claude_home=tmp_path / "claude")
+    assert all(text.count(x) == 1 for x in people) and "from the part that was cut" in text
+    shown = text.split("of 62 lines; the rest is in the file")
+    assert len(shown) == 2 and "organs-2026-11-16-2026-11-16" in shown[1]          # how much is cut, and where all of it is
+    # Nothing was cut: said once, in its own place.
+    monkeypatch.setattr(organs, "read_sync", lambda day, *_a, **_k: organs.Roundup(day=day.isoformat(), lines=people))
+    text = dig.cmd_dream_day(DAY, dig.Out("t"), runner=runner, claude_home=tmp_path / "claude")
+    assert all(text.count(x) == 1 for x in people) and "from the part that was cut" not in text
+
+
 LOOKUP = ("correlation_id,workflow,traced,chat_id,session_id\n"
           f"{CORR},pr_field_note,t,,\n")
 EMPTY_COCKPIT = "ts,correlation_id,id,command,has_result,is_error,result,chat_id,session_id\n"

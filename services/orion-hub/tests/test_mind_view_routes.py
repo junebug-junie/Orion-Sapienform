@@ -172,10 +172,13 @@ def test_a_part_lists_what_it_can_and_names_the_table_it_could_not_read(client, 
     def rows(sql, params, *_a):
         if "FROM person_link" in sql:
             raise mr.HTTPException(503, "x")
+        if "FROM temporal_self_event" in sql:
+            assert params["kinds"] == ["someone_moment"]      # what Orion said about somebody they opened
+            return []
         return [{"t": T, "label": "a fact"}]
     monkeypatch.setattr(mr, "_rows", rows)
     got = client.get("/api/mind-view/part/people").json()
-    assert [r["feed"] for r in got["rows"]] == ["person_fact"] and got["failed"] == ["person_link"]
+    assert [r["feed"] for r in got["rows"]] == ["person_fact", "orion_someone_event"] and got["failed"] == ["person_link"]
 
 
 def test_each_built_join_is_counted_from_rows_and_a_failed_read_is_not_zero(monkeypatch):

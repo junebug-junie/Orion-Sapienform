@@ -18,9 +18,9 @@ def test_turn_prompts_keep_the_banned_words_out():
     ]
     texts = [
         w.turn1_prompt(threads),
-        w.turn2_prompt(last_page="A page.", last_day="2026-12-01", surprise="An old letter.", surprise_day="2026-11-01",
+        w.turn2_prompt(thread_words="What is it to be alive?", said="I began.", last_page="A page.", last_day="2026-12-01", surprise="An old letter.", surprise_day="2026-11-01",
                        voice=None, challenge="What did you leave out?"),
-        w.turn3_prompt(),
+        w.turn3_prompt(thread_words="What is it to be alive?", said=("I began.", "I went on.")),
         w.meet_prompt(holds="I stay.", so="I finish what I start.", day="2026-12-01",
                       choices=["You picked the town. You passed over paint."]),
         w.stand_prompt(n_words=4, thread_words="What is it to be alive?", pages=["A page."], prior=None),

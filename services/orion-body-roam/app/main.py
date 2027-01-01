@@ -83,10 +83,11 @@ async def lifespan(app: FastAPI):
         """The routes again from the stored rows. A stretch that came late is in it now."""
         async with map_lock:
             stored = await asyncio.to_thread(map_store.read)
-            before = route_rows(keeper.routes)
+            before, blur_before = route_rows(keeper.routes), keeper.routes.into_blur
             keeper.take_routes(stored.all_routes())
             after = route_rows(keeper.routes)
-            if {_key(r): r["tries"] for r in before} != {_key(r): r["tries"] for r in after}:
+            if {_key(r): r["tries"] for r in before} != {_key(r): r["tries"] for r in after} \
+                    or blur_before != keeper.routes.into_blur:
                 logger.warning("house_map_routes_differ live=%s reread=%s", len(before), len(after))
             await asyncio.to_thread(lambda: map_store.save_routes(after, replace=True))
         await keeper.refresh_use()

@@ -36,11 +36,12 @@ def _kinds():
 KINDS = _kinds()
 
 
-def goes_to_somebody(channel: str) -> bool:
-    """A request or its answer. Everything else on the bus is a record: some service stores it."""
+def goes_to_somebody(channel: str, data: str) -> bool:
+    """An answer, or a request whose sender waits for the answer. Everything else on the bus is a record: some service stores it. A request
+    that names nobody to answer is one too (``orion:embedding:generate`` ends in the vector store)."""
     for name, kind in KINDS.items():
         if name == channel or (name.endswith("*") and channel.startswith(name[:-1])):
-            return kind in ("request", "result")
+            return kind == "result" or (kind == "request" and bool(json.loads(data).get("reply_to")))
     return channel.startswith("back")
 
 
@@ -51,7 +52,8 @@ def stage(name, given, tmp_path):
     env = {k: v for k, v in os.environ.items() if k in ("PATH", "LANG", "VIRTUAL_ENV")}
     env.update(PYTHONDONTWRITEBYTECODE="1", PYTHONPATH=str(ROOT), POSTGRES_URI="postgresql://walk.invalid/x", DATABASE_URL="postgresql://walk.invalid/x",
                SUBSTRATE_FELT_STATE_DATABASE_URL="postgresql://walk.invalid/x", ENABLE_CHAT_ATTENTION_SALIENCE_TRACE="true",
-               RECALL_DEBUG_DUMP_TOP_N="5", LOG_LEVEL="DEBUG", ORION_BUS_ENABLED="false")
+               ORION_CURIOSITY_FRAME_ENABLED="true", DEBUG_THOUGHT_PROCESS="true", GPU_POOL_CONFIG_PATH=str(ROOT / "config/gpu_pool.yaml"),
+               LLM_PROFILES_CONFIG_PATH=str(ROOT / "config/llm_profiles.yaml"), RECALL_DEBUG_DUMP_TOP_N="5", LOG_LEVEL="DEBUG", ORION_BUS_ENABLED="false")
     done = subprocess.run([sys.executable, str(ROOT / "orion/common_ground/tests/walk_stage.py"), name, str(folder / "in.json"), str(folder / "out.json")],
                           cwd=ROOT / "services" / FOLDER[name], env=env, capture_output=True, text=True, timeout=240)
     assert done.returncode == 0, done.stderr[-4000:]
@@ -60,16 +62,19 @@ def stage(name, given, tmp_path):
 
 def leaves(out) -> set[str]:
     """Where the word stays after the turn."""
-    found = {f"{way}: {where[:90]}" for way in ("sql", "file", "redis", "log") for where, what in out[way] if WORD in f"{where} {what}"}
-    return found | {f"bus: {channel}" for channel, data in out["bus"] if WORD in data and not goes_to_somebody(channel)}
+    found = {f"{way}: {where[:90]}" for way in ("sql", "file", "redis", "log") for where, what in out[way] if WORD in f"{where} {what}".lower()}
+    return found | {f"bus: {channel}" for channel, data in out["bus"] if WORD in data.lower() and not goes_to_somebody(channel, data)}
 
 
-def asked(out, part: str):
-    """The request this service sent on, as it went over the bus."""
-    return next(json.loads(body) for channel, body, _marked in out["asked"] if part in channel.lower() and WORD in body)
+def asked(out, part: str) -> list:
+    """The requests this service sent on, as they went over the bus."""
+    found = [json.loads(body) for channel, body, _marked in out["asked"] if part in channel.lower() and WORD in body]
+    assert found, f"nothing went to {part} with the word in it"
+    return found
 
 
-async def walk(monkeypatch, drive, tmp_path, *, keep):  # noqa: F811
+async def walk(monkeypatch, drive, tmp_path, caplog, capsys, *, keep):  # noqa: F811
+    caplog.set_level(0)
     await drive.choose(who="just_me", keep=keep)
     hub, _ = await at_the_car(monkeypatch, drive, user_message=MESSAGE)
     assert WORD in hub.stance.model_dump_json() and WORD in hub.run.user_message
@@ -77,15 +82,18 @@ async def walk(monkeypatch, drive, tmp_path, *, keep):  # noqa: F811
     def sent(kind, model):
         return BaseEnvelope(kind=kind, source=ServiceRef(name="hub"), correlation_id="00000000-0000-4000-8000-0000000000c1", reply_to="back:1",
                             payload=model.model_dump(mode="json"), trace={} if keep else {"keep_nothing": True}).model_dump(mode="json")
-    found = {"hub": {f"bus: {channel}" for channel, e in hub.published if WORD in e.model_dump_json()}}
+    said = "\n".join([*(r.getMessage() for r in caplog.records), capsys.readouterr().out])
+    found = {"hub": {f"bus: {channel}" for channel, e in hub.published if WORD in e.model_dump_json()} | ({"log: hub"} if WORD in said else set())}
     asks = sent("stance.react.request.v1", hub.stance)
     for stand_in in ("curiosity_run", "recall"):    # test_listener_fence_hub puts a mark where Hub puts her words for the lookup
         asks = json.loads(json.dumps(asks).replace(mark(stand_in), MESSAGE))
     outs = {"thought": stage("thought", asks, tmp_path)}
-    outs["cortex"] = stage("cortex", asked(outs["thought"], "cortex"), tmp_path)
-    outs["recall"] = stage("recall", asked(outs["cortex"], "recall"), tmp_path)
-    outs["gateway"] = stage("gateway", asked(outs["cortex"], "llm"), tmp_path)
-    outs["governor"] = stage("governor", sent("harness.run.request.v1", hub.run), tmp_path)
+    outs["cortex"] = stage("cortex", asked(outs["thought"], "cortex")[-1], tmp_path)
+    outs["recall"] = stage("recall", asked(outs["cortex"], "recall")[-1], tmp_path)
+    calls = asked(outs["cortex"], "llm")    # the small "what did she share" call, and the stance
+    assert len(calls) == 2
+    outs["gateway"] = stage("gateway", calls, tmp_path)
+    outs["governor"] = stage("governor", sent("harness.run.request.v1", hub.run.model_copy(update={"workspace": None})), tmp_path)
     for name, out in outs.items():
         for channel, body, marked in out["asked"]:
             if marked is not None:
@@ -94,16 +102,16 @@ async def walk(monkeypatch, drive, tmp_path, *, keep):  # noqa: F811
 
 
 @pytest.mark.asyncio
-async def test_nothing_that_outlives_the_turn_holds_the_word(monkeypatch, drive, tmp_path):  # noqa: F811
-    found, _outs = await walk(monkeypatch, drive, tmp_path, keep=False)
+async def test_nothing_that_outlives_the_turn_holds_the_word(monkeypatch, drive, tmp_path, caplog, capsys):  # noqa: F811
+    found, _outs = await walk(monkeypatch, drive, tmp_path, caplog, capsys, keep=False)
     assert {name: sorted(where) for name, where in found.items() if where} == {}
 
 
 @pytest.mark.asyncio
-async def test_the_same_walk_finds_it_when_the_words_are_kept(monkeypatch, drive, tmp_path):  # noqa: F811
-    found, _outs = await walk(monkeypatch, drive, tmp_path, keep=True)
-    print({k: sorted(v) for k, v in found.items()})
+async def test_the_same_walk_finds_it_when_the_words_are_kept(monkeypatch, drive, tmp_path, caplog, capsys):  # noqa: F811
+    found, _outs = await walk(monkeypatch, drive, tmp_path, caplog, capsys, keep=True)
     everywhere = " ".join(f"{name} {where}" for name, places in found.items() for where in places)
     for record in ("hub bus: orion:chat:history:turn", "recall sql: INSERT INTO recall_telemetry", "cortex sql: INSERT INTO attention_salience_trace",
-                   "cortex bus: orion:attention:schema", "governor bus: orion:harness:run:artifact"):
+                   "cortex bus: orion:attention:schema", "gateway bus: orion:embedding:generate", "gateway bus: orion:spark:introspect:candidate",
+                   "gateway log: print", "governor bus: orion:harness:run:artifact"):
         assert record in everywhere, record

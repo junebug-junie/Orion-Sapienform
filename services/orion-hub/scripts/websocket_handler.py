@@ -306,7 +306,12 @@ def _debug_snippet(value: Any, max_len: int = 200) -> str:
 def _preview_text(value: str | None, limit: int = 220) -> str:
     if not value:
         return ""
-    return repr(value[:limit])
+    return repr(_log_head(value, limit))
+
+
+def _log_head(words: str | None, limit: int) -> str:
+    """The start of somebody's words for a log line. Nothing of a turn that is not kept."""
+    return "" if not_kept.nothing_is_kept() else (words or "")[:limit]
 
 
 def _coerce_metacog_trace(trace: Any) -> Optional[MetacognitiveTraceV1]:
@@ -402,7 +407,7 @@ def _log_hub_route_decision(
         "force_agent_chain": bool(route_debug.get("force_agent_chain")),
         "supervised": bool(route_debug.get("supervised")),
         "diagnostic": bool(route_debug.get("diagnostic")),
-        "last_user_head": (user_prompt or "")[:120],
+        "last_user_head": _log_head(user_prompt, 120),
     }
     logger.info("hub_route_egress %s", json.dumps(summary, sort_keys=True, default=str))
 
@@ -2352,7 +2357,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 session_id,
                 len(history),
                 len(transcript or ""),
-                (transcript or "")[:120],
+                _log_head(transcript, 120),
             )
             logger.info(
                 "hub_egress corr=%s sid=%s mode=%s verb=%s route_intent=%s allowed_verbs=%s packs=%s",
@@ -2482,7 +2487,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 mode=mode,
                 use_recall=use_recall,
                 recall_profile=recall_payload.get("profile"),
-                user_head=(transcript or "")[:80],
+                user_head=_log_head(transcript, 80),
                 no_write=no_write,
             )
             # Publish the inbound user message into chat history

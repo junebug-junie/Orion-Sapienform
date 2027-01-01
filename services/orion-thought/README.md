@@ -27,6 +27,14 @@ LISTEN orion:thought:request
   → PUBLISH orion:thought:artifact
 ```
 
+When `StanceReactRequestV1.listener` says that somebody other than Juniper hears the turn, `run_fenced_stance` writes the stance
+from the message and what `orion/common_ground/producers.py` lists for them: no Mind, no cues, no prepared context, no capsule. If
+orion-cortex-exec still sends a capsule back, or does not return the `listener_applied` it was asked for, it runs older code, and the turn
+ends with `listener_fence_not_applied_by_cortex_exec`. The thought carries `listener_applied` back to Hub for the same reason. At the car
+(`asks_who_speaks`) the stance may also return `spoken_name`: a name and the exact words that gave it. With `keep_nothing` no artifact
+is published and Mind does not run.
+`docker logs <this container> 2>&1 | grep listener_fence` names what each such turn went without.
+
 An admitted turn supplies optional `StanceReactRequestV1.gpu_lease` (the durable run's GPU pool
 hold ref, `GpuLeaseRefV1`). Hub sends the same hold the turn's motor runs under; Thought forwards it
 in the Cortex Exec context and sets both `llm_route` and `llm_lane` to `agent` (the hold's work

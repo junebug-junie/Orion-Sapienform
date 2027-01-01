@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -259,7 +259,7 @@ def test_files_of_a_killed_turn_go_after_a_day(tmp_path):
 def felt(tmp_path, monkeypatch, capsys):
     from orion.dig.__main__ import main
 
-    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path / "elsewhere"))    # the words go where the hook looks, not here
+    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
     monkeypatch.setattr("orion.harness.working_notes.keep_shown_marks", lambda *a, **k: True)
     root = tmp_path / "self/feelings"
     monkeypatch.setattr(h, "DEFAULT_ROOT", root)
@@ -270,6 +270,26 @@ def felt(tmp_path, monkeypatch, capsys):
         return code, "".join(capsys.readouterr())
 
     return root, call
+
+
+def test_on_a_copy_felt_writes_nothing_and_the_real_take_back_stays(felt, tmp_path, monkeypatch):
+    root, call = felt
+    run(root)
+    h.write_offer(won(), root=root)
+    h.take("r1", now=m(7), root=root)
+    assert call("r1", "invented one")[0] == 0
+    h.take_back(TID, "r1", root=root)
+    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path / "copy"))
+    code, said = call("r1", "invented two")
+    assert code == 1 and "copy" in said and list(h.taken_back(root)[0]) == [TID]
+    assert h.read_json(offers(root) / "words.json")["text"] == "invented one"
+
+
+def test_a_folder_of_take_backs_that_cannot_be_listed_is_not_an_empty_one(tmp_path):
+    assert h.taken_back(tmp_path) == ({}, [])            # no folder: nothing was taken back
+    (tmp_path / "taken_back").write_text("not a folder")
+    with pytest.raises(OSError):
+        h.taken_back(tmp_path)
 
 
 def test_the_words_are_kept_as_they_came(felt):
@@ -295,6 +315,26 @@ def test_the_words_of_another_turn_stay(felt):
     assert h.take("r1", now=m(7), root=root) and h.take("c1", now=m(7), root=root)
     assert call("r1", "invented one")[0] == 0 and call("c1", "invented two")[0] == 1 and call("r1", "invented three")[0] == 0
     assert h.read_json(offers(root) / "words.json")["text"] == "invented three"
+
+
+def test_a_take_back_at_the_same_moment_as_new_words_is_not_lost(felt, monkeypatch):
+    root, call = felt
+    run(root)
+    h.write_offer(won(), root=root)
+    h.take("r1", now=m(7), root=root)
+    write, other = h.write_json, []
+
+    def write_and_be_met(path, data):
+        write(path, data)
+        if path.name == "words.json" and not other:        # another turn takes them back before the words' own turn is done
+            other.append(pool.submit(h.take_back, TID, "r2", root=root))
+            wait(other, timeout=0.3)                       # without the lock it is on file by now, and would be removed
+    monkeypatch.setattr(h, "write_json", write_and_be_met)
+    with ThreadPoolExecutor(1) as pool:
+        assert call("r1", "invented")[0] == 0
+        at = other[0].result(timeout=10)
+    assert h.taken_back(root) == ({TID: at}, []) and h.drop_said_again(root) == set()
+    assert (root / "taken_back" / f"{h.safe_id(TID)}.json").exists()
 
 
 def test_the_words_can_come_in_on_stdin(felt, monkeypatch):

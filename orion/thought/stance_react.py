@@ -7,7 +7,10 @@ from datetime import datetime, timezone
 from typing import Any, Literal, cast
 from uuid import uuid4
 
+from pydantic import ValidationError
+
 from orion.thought.json_extract import extract_first_json_object_text
+from orion.schemas.listener import SpokenNameV1
 from orion.schemas.pre_turn_appraisal import TurnAppraisalBundleV1
 from orion.schemas.thought import (
     HubAssociationBundleV1,
@@ -218,6 +221,10 @@ def normalize_stance_react_raw(raw: dict[str, Any]) -> dict[str, Any]:
         # The bet is optional: a malformed one must never fail or defer the stance turn.
         logger.warning("stance_self_prediction_dropped corr=%s", correlation_id, exc_info=True)
         data["self_prediction"] = None
+    try:
+        data["spoken_name"] = SpokenNameV1.model_validate(data["spoken_name"]) if data.get("spoken_name") else None
+    except ValidationError:
+        data["spoken_name"] = None    # optional: a malformed one never fails the stance
     return data
 
 
@@ -330,6 +337,8 @@ def parse_stance_react_payload(
     raw.pop("day_citations", None)
     # And for the mark of a failed stance call: a stance that parsed did not fail.
     raw.pop("stance_failed", None)
+    # And for the listener a stance was fenced for: orion-thought says it, not the model.
+    raw.pop("listener_applied", None)
     # Record identity is owned by the transport, never the stance LLM: it has no
     # clock and no id source, and invents plausible values when asked.
     raw.pop("event_id", None)

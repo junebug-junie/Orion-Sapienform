@@ -40,20 +40,26 @@ class SaidV1:
 
 def said_at_door(
     *, source: Optional[str], prompt: Optional[str], turn_origin: Optional[str] = None,
-    client_meta: Optional[Mapping[str, Any]] = None,
+    client_meta: Optional[Mapping[str, Any]] = None, decided: Optional[SaidV1] = None, fence_on: bool = False,
 ) -> SaidV1:
-    """The Said fields of a Hub chat row, from what the door knows. Pure."""
+    """The Said fields of a Hub chat row, from what the door knows. Pure. ``decided``: a door that keeps who is there itself (the car,
+    services/orion-hub/scripts/car_door.py) gives its own answer, the same one the listener came from. ``fence_on`` (HUB_LISTENER_FENCE_ENABLED):
+    the car always decides then, so a car row without a decision is a mistake, and it is never stored under Juniper's name."""
     origin = str(turn_origin or "").strip()
     meta = client_meta if isinstance(client_meta, Mapping) else {}
     door: Door = "car" if origin in (CAR_VOICE_ORIGIN, CAR_CLOCK_ORIGIN) else "hub"
     unasked = meta.get("unsolicited") is True or str(meta.get("unsolicited")).lower() == "true"
     if origin == CAR_CLOCK_ORIGIN or unasked or not str(prompt or "").strip():
         return SaidV1(speaker=SPEAKER_ORION, speaker_basis="none", door=door)     # Orion spoke first
+    if decided is not None:
+        return decided
     if source == GAME_GUEST_SOURCE:
         return SaidV1(speaker=SPEAKER_UNKNOWN, speaker_basis="none", door="game")
     room = meta.get("external_room")
     if isinstance(room, Mapping) and room.get("platform") == CALLSYNE_PLATFORM:
         return _said_on_callsyne(meta)
+    if door == "car" and fence_on:
+        return SaidV1(speaker=SPEAKER_UNKNOWN, speaker_basis="none", door=door)
     return SaidV1(speaker=SPEAKER_JUNIPER, speaker_basis="assumed", door=door)
 
 

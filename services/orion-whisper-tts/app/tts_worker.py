@@ -10,6 +10,7 @@ from typing import Any, Callable, Dict, Optional, cast
 
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+from orion.core.bus.not_kept import handling
 from orion.core.bus.resilience import run_subscription
 from orion.schemas.tts import TTSRequestPayload, TTSResultPayload
 
@@ -296,9 +297,10 @@ async def listener_worker(bus: OrionBusAsync, *, stop: asyncio.Event | None = No
 
             # Process asynchronously (fire and forget task to not block listener).
             # Returns None, not the task: run_subscription awaits a returned awaitable.
-            task = asyncio.create_task(
-                process_tts_request(bus, decoded.envelope, decoded.raw)
-            )
+            with handling(decoded.envelope):    # the task takes it along
+                task = asyncio.create_task(
+                    process_tts_request(bus, decoded.envelope, decoded.raw)
+                )
             _inflight.add(task)
             task.add_done_callback(_inflight.discard)
 

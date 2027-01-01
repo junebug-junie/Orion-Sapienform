@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
 import re
+import shutil
 import signal
 import sys
 import tempfile
@@ -15,7 +17,7 @@ import urllib.error
 import urllib.request
 from contextlib import suppress
 from pathlib import Path
-from typing import Any, AsyncIterator, Dict, Iterable, List, Mapping, Optional, Tuple
+from typing import Any, AsyncIterator, Dict, Iterable, Iterator, List, Mapping, Optional, Tuple
 
 
 from orion.fcc.claude_spawn import ATTRIBUTION_BLANK, claude_permission_argv, extend_mcp_argv, fcc_agents_argv, setting_sources_argv
@@ -801,6 +803,8 @@ def _build_subprocess_env(
     gh_read_only: bool = False,
     gh_no_merge: bool = False,
     max_output_tokens: Optional[int] = None,
+    no_tools: bool = False,
+    no_transcript: bool = False,
 ) -> Dict[str, str]:
     env = os.environ.copy()
     if max_output_tokens:
@@ -876,7 +880,7 @@ def _build_subprocess_env(
     else:
         env.pop("CLAUDE_CODE_DISABLE_BUNDLED_SKILLS", None)
     _fcc_context_env(env, n_ctx=n_ctx)
-    if _env_truthy("HARNESS_FCC_CONTEXT_MODE_HOOKS_ENABLED"):
+    if _env_truthy("HARNESS_FCC_CONTEXT_MODE_HOOKS_ENABLED") and not no_transcript:
         # Point the context-mode plugin's hooks + MCP server at the same
         # storage root the standalone stage would use.
         env["CONTEXT_MODE_PLATFORM"] = "claude-code"
@@ -949,10 +953,17 @@ def _build_subprocess_env(
     # comes through recall instead. Investigation turns keep it. Popped rather
     # than left alone otherwise, so a container-wide value cannot silently
     # change investigation turns too.
-    if chat_reply and chat_auto_memory_disabled():
+    if no_transcript:
+        env["ORION_TURN_NOT_KEPT"] = "1"    # Orion's own lookups store their words (orion/dig/know.py); not in this turn
+    else:
+        env.pop("ORION_TURN_NOT_KEPT", None)
+    if no_tools or no_transcript or (chat_reply and chat_auto_memory_disabled()):
         env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
     else:
         env.pop("CLAUDE_CODE_DISABLE_AUTO_MEMORY", None)
+    if no_tools:
+        # Without this the CLI puts the branch, the changed files and the newest commit titles of its folder in front of the model.
+        env["CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS"] = "1"
     # DOCKER_HOST is not set per turn: the governor container's own env points every docker
     # call at Orion's Docker door, and the container has no socket (spec 2026-12-03, A1).
     # A2: cold/spawn path stamps X-Orion-Turn via DOCKER_CONFIG (warm path sets a
@@ -964,6 +975,20 @@ def _build_subprocess_env(
     else:
         env.pop("DOCKER_CONFIG", None)
     return env
+
+
+@contextlib.contextmanager
+def empty_folder() -> Iterator[Path]:
+    """Where a turn somebody other than Juniper hears runs: the CLI tells the model its folder, and in a git repo also what is in it.
+    A new one for each turn, removed after it, so what one process left there is not in front of the next. Raises when it would be inside
+    a repo: such a turn fails and does not start in the wrong place."""
+    folder = Path(tempfile.mkdtemp(prefix="orion-empty-turn-")).resolve()
+    try:
+        if any((parent / ".git").exists() for parent in folder.parents):
+            raise RuntimeError("the folder for a turn without tools is inside a git repo")
+        yield folder
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 TURN_CLOCK_ENV_KEYS = ("ORION_TURN_BUDGET_SEC", "ORION_TURN_DEADLINE_EPOCH", "ORION_TURN_STEP_STALL_SEC")
@@ -1188,8 +1213,16 @@ async def run_fcc_turn(
     gh_no_merge: bool = False,
     max_output_tokens: int | None = None,
     reply_cap: Dict[str, Any] | None = None,
+    no_tools: bool = False,
+    no_transcript: bool = False,
 ) -> AsyncIterator[Dict[str, object]]:
     """Orion capability: the actual FCC-Claude process.
+
+    ``no_transcript``: a turn that is not kept ("Don't keep what is said", the Talk panel). A fresh process that writes no transcript and
+    no memory, and loads no settings, whose plugins keep notes of their own. So nothing can resume it. Its tools work.
+
+    ``no_tools``: a turn somebody other than Juniper hears (orion/common_ground). A fresh process with no tool, no MCP server, no
+    settings or CLAUDE.md, no memory folder and none of Orion's credentials; a call written as text is not resumed.
 
     ``max_output_tokens``: this turn's cap on one model reply, thinking included, in place of
     HARNESS_FCC_MAX_OUTPUT_TOKENS, on a window of LONG_REPLY_MIN_WINDOW_TOKENS or more. Spawned turns only: a warm chat process keeps the one it started with.
@@ -1306,7 +1339,11 @@ async def run_fcc_turn(
     fallback_reason: Optional[str] = None
     from orion.harness.fcc_warm_pool import get_warm_pool
 
-    if wonder_binding is not None:
+    if no_tools:
+        warm_decision = "spawn:no_tools"
+    elif no_transcript:
+        warm_decision = "spawn:no_transcript"
+    elif wonder_binding is not None:
         warm_decision = "spawn:wonder"
     elif not chat_reply:
         warm_decision = "spawn:not_chat_reply"
@@ -1394,7 +1431,7 @@ async def run_fcc_turn(
     try:
         from orion.fcc.mcp_config import McpPreflightError
 
-        mcp_config_path = _maybe_render_mcp_config(
+        mcp_config_path = None if no_tools else _maybe_render_mcp_config(
             correlation_id=correlation_id,
             **({"wonder_binding": wonder_binding} if wonder_binding is not None else {}),
             **({"reading_binding": reading_binding, "reading_only": reading_only}
@@ -1407,7 +1444,7 @@ async def run_fcc_turn(
     # A durable run's retry picks its killed session back up (session_resume.py).
     # Spawn path only: chat replies are warm-pooled and have no resume key.
     session_plan = None
-    if resume_key and not chat_reply:
+    if resume_key and not chat_reply and not no_tools and not no_transcript:
         from orion.harness import session_resume
 
         try:
@@ -1458,10 +1495,12 @@ async def run_fcc_turn(
         wonder_only=wonder_binding is not None,
         mcp_config_path=mcp_config_path,
         session_plan=session_plan,
-        task_anchor=None if wonder_binding is not None else task_anchor,
+        task_anchor=None if wonder_binding is not None or no_tools else task_anchor,
         gh_read_only=gh_read_only,
+        no_tools=no_tools,
+        no_transcript=no_transcript,
     )
-    if task_anchor:
+    if task_anchor and not no_tools:
         logger.info("fcc_task_anchor corr=%s chars=%s", correlation_id, len(task_anchor))
         drive_kwargs["task_anchor_chars"] = len(task_anchor)
     spawn_env = _build_subprocess_env(
@@ -1474,7 +1513,9 @@ async def run_fcc_turn(
         auth_token=auth_token,
         # Already loaded above for the model label; passed on so the
         # curiosity credentials reach the subprocess too.
-        fcc_env=None if reading_only else env,
+        fcc_env=None if reading_only or no_tools else env,
+        no_tools=no_tools,
+        no_transcript=no_transcript,
         turn_budget_sec=float(timeout_sec),
         turn_deadline_epoch=deadline_epoch,
         turn_step_stall_sec=stall_timeout_sec,
@@ -1482,36 +1523,37 @@ async def run_fcc_turn(
         gh_no_merge=gh_no_merge,
         max_output_tokens=max_output_tokens,
     )
-    io = _SpawnTurnIO(argv, cwd=workspace, env=spawn_env, limit=stream_read_limit, claude_bin=claude_bin)
-    held_final: Optional[Dict[str, object]] = None
-    words = _WonderWords(wonder_binding) if wonder_binding is not None else None
-    async for frame in _drive_fcc_turn(
-        io=io, outcome={"retry_spawn": False}, mcp_config_path=mcp_config_path, **drive_kwargs
-    ):
-        if words is not None:
-            frame = words.take(frame)
-        if _resume_need(frame, reading_only=reading_only) is not None:
-            # The session's end is recorded on whichever frame finally leaves (below), so a resume
-            # that is killed reads `interrupted` and a durable retry picks the session back up.
-            held_final = frame
-            continue
-        if session_plan is not None and frame.get("type") in ("final", "error"):
-            frame = _record_session_end(frame, resume_key=str(resume_key), plan=session_plan)
-        yield frame
-    if held_final is None:
-        return
-    async for frame in _resume_held_final(
-        held_final,
-        correlation_id=correlation_id, reading_only=reading_only, reading_binding=reading_binding,
-        deadline=deadline, started=started, stall_timeout_sec=stall_timeout_sec, claude_bin=claude_bin,
-        model_id=model_id, task_anchor=task_anchor, workspace=workspace, stream_read_limit=stream_read_limit,
-        drive_kwargs=drive_kwargs, spawn_env=spawn_env, gh_read_only=gh_read_only, wonder_binding=wonder_binding,
-    ):
-        if words is not None:
-            frame = words.take(frame, resumed=True)
-        if session_plan is not None and frame.get("type") in ("final", "error"):
-            frame = _record_session_end(frame, resume_key=str(resume_key), plan=session_plan)
-        yield frame
+    with empty_folder() if no_tools else contextlib.nullcontext(workspace) as cwd:
+        io = _SpawnTurnIO(argv, cwd=str(cwd), env=spawn_env, limit=stream_read_limit, claude_bin=claude_bin)
+        held_final: Optional[Dict[str, object]] = None
+        words = _WonderWords(wonder_binding) if wonder_binding is not None else None
+        async for frame in _drive_fcc_turn(
+            io=io, outcome={"retry_spawn": False}, mcp_config_path=mcp_config_path, **drive_kwargs
+        ):
+            if words is not None:
+                frame = words.take(frame)
+            if not no_tools and not no_transcript and _resume_need(frame, reading_only=reading_only) is not None:
+                # The session's end is recorded on whichever frame finally leaves (below), so a resume
+                # that is killed reads `interrupted` and a durable retry picks the session back up.
+                held_final = frame
+                continue
+            if session_plan is not None and frame.get("type") in ("final", "error"):
+                frame = _record_session_end(frame, resume_key=str(resume_key), plan=session_plan)
+            yield frame
+        if held_final is None:
+            return
+        async for frame in _resume_held_final(
+            held_final,
+            correlation_id=correlation_id, reading_only=reading_only, reading_binding=reading_binding,
+            deadline=deadline, started=started, stall_timeout_sec=stall_timeout_sec, claude_bin=claude_bin,
+            model_id=model_id, task_anchor=task_anchor, workspace=workspace, stream_read_limit=stream_read_limit,
+            drive_kwargs=drive_kwargs, spawn_env=spawn_env, gh_read_only=gh_read_only, wonder_binding=wonder_binding,
+        ):
+            if words is not None:
+                frame = words.take(frame, resumed=True)
+            if session_plan is not None and frame.get("type") in ("final", "error"):
+                frame = _record_session_end(frame, resume_key=str(resume_key), plan=session_plan)
+            yield frame
 
 
 class _WonderWords:
@@ -1860,6 +1902,8 @@ def build_claude_argv(
     task_anchor: Optional[str] = None,
     resume_session_id: Optional[str] = None,
     gh_read_only: bool = False,
+    no_tools: bool = False,
+    no_transcript: bool = False,
 ) -> List[str]:
     """The ``claude`` argv for one FCC turn.
 
@@ -1895,25 +1939,28 @@ def build_claude_argv(
     if task_anchor:
         # System-prompt text is never rewritten by CLI compaction (orion/harness/task_anchor.py).
         argv.extend(["--append-system-prompt", task_anchor])
-    if wonder_only:
+    if wonder_only or no_tools:
         # Wonder sitting (design section 3): zero built-in tools (no Bash, no Read, no Web, no Task),
-        # strict MCP config with ONLY the wonder hands server.
+        # strict MCP config with ONLY the wonder hands server. ``no_tools``: no server either.
         argv.extend(["--tools", "", "--strict-mcp-config", "--setting-sources", ""])
     elif reading_only:
         # Source models can fetch/search, but cannot reach shell, filesystem,
         # graph tools, memory writers or operator-installed MCP servers/plugins.
         argv.extend(["--tools", ",".join(READING_ONLY_TOOLS), "--strict-mcp-config", "--setting-sources", ""])
     else:
-        argv.extend(setting_sources_argv("HARNESS_FCC_SETTING_SOURCES"))
+        argv.extend(["--setting-sources", ""] if no_transcript else setting_sources_argv("HARNESS_FCC_SETTING_SOURCES"))
         # Orion's repo sub-agent (#3650): project scope stays off, so pass the agent itself.
         argv.extend(fcc_agents_argv("HARNESS_FCC_REPO_AGENT_ENABLED"))
-    if not wonder_only:
+    if no_tools or no_transcript:
+        # No transcript of it on disk: nothing resumes such a turn, and no later one may find it.
+        argv.append("--no-session-persistence")
+    if not wonder_only and not no_tools:
         argv.extend(repeat_failure_breaker_argv(
             correlation_id=correlation_id, reading_only=reading_only, gh_read_only=gh_read_only,
         ))
     if mcp_config_path is not None:
         extra_allowed_tools: Optional[List[str]] = None
-        if not reading_only and not wonder_only and _env_truthy("HARNESS_FCC_CONTEXT_MODE_HOOKS_ENABLED"):
+        if not reading_only and not wonder_only and not no_transcript and _env_truthy("HARNESS_FCC_CONTEXT_MODE_HOOKS_ENABLED"):
             # Claude Code 2.1 pre-approval pattern is the bare server name,
             # mirroring mcp_allowed_tool_patterns; the plugin-owned server is
             # not in the rendered config, so pre-approve it explicitly.

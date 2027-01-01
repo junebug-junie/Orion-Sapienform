@@ -10,6 +10,7 @@ from orion.gpu_pool.client import (
     durable_run_holder,
     validate_hold_ref,
 )
+from orion.schemas.listener import juniper_alone
 from orion.schemas.reading_turn import (
     READING_TURN_CHANNEL,
     READING_TURN_REPLY_PREFIX,
@@ -204,6 +205,7 @@ class ReadingTurnListener:
             frames = await asyncio.wait_for(
                 execute_unified_turn(
                     reading_only=True,
+                    listener=juniper_alone(),    # Orion's own reading: nobody else hears it
                     bus=self.bus,
                     correlation_id=request.correlation_id,
                     session_id=brief.session_id,

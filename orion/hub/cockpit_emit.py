@@ -43,9 +43,12 @@ def begin_cockpit_timeline(
     correlation_id: str,
     *,
     ingress: dict[str, Any],
+    again: bool = False,
 ) -> list[dict[str, Any]]:
-    """Reset Hub seq ownership and emit the real ingress (user intake) hop once."""
-    reset_seq(correlation_id)
+    """Reset Hub seq ownership and emit the real ingress (user intake) hop once. ``again``: the turn starts over under the same id. Its
+    lines go behind the first start's: orion-sql-writer keeps the first line of each number, so counting anew would mix the two."""
+    if not again:
+        reset_seq(correlation_id)
     return [
         _hop_frame(
             correlation_id,

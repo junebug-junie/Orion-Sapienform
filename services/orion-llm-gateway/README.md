@@ -31,6 +31,10 @@ Fix: `llm_backend.py`'s `_served_model()` now prefers the backend's own echoed m
 
 `route_catalog.py`'s `GET /routes` got the equivalent point-in-time fix: `_probe_model()` does a live `/v1/models` read against each route's backend (only when its `/health` probe is up) and surfaces the real id as the `model` field, cached with the same 15s TTL as route health. `services/orion-cortex-exec`'s situation brief reads this endpoint to tell Orion what it's currently running on -- see that service's README, "Situation brief" section.
 
+**A call of a turn that is not kept** ("Don't keep" on Hub's Talk panel, `orion/core/bus/not_kept.py`) sends its answer and nothing else: no
+spark candidate, no `orion:embedding:generate`, no latent vector, and no words in the log. The worker thread gets the mark with the context
+(`_run_on_grant`).
+
 ### Consumed Channels
 | Channel | Env Var | Kind | Description |
 | :--- | :--- | :--- | :--- |

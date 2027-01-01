@@ -26,3 +26,9 @@ def test_who_spoke_on_callsyne(meta, speaker, basis):
 def test_the_other_rooms_read_as_before():
     said = said_at_door(source="hub_orion", prompt="hello", client_meta={"external_room": {"platform": "hub"}})
     assert (said.speaker, said.door) == ("juniper", "hub")
+
+
+@pytest.mark.parametrize("origin, fence_on, speaker", [("car_voice", False, "juniper"), ("car_voice", True, "unknown"), (None, True, "juniper")])
+def test_a_car_row_nobody_decided_about_is_not_hers_while_the_car_decides(origin, fence_on, speaker):
+    said = said_at_door(source="hub_orion", prompt="hello", turn_origin=origin, fence_on=fence_on)
+    assert said.speaker == speaker and words_are_junipers(speaker=said.speaker, speaker_basis=said.speaker_basis, door=said.door) is (origin is None)

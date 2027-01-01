@@ -366,6 +366,7 @@ class HarnessAttachmentV1(BaseModel):
 
 from orion.schemas.reading import ReadingToolBindingV1
 from orion.schemas.gpu_pool import GpuLeaseRefV1
+from orion.schemas.listener import AtTheDoorV1, ListenerV1
 from orion.schemas.curiosity_focus import CuriosityFocusAnchorV1
 
 
@@ -550,6 +551,15 @@ class HarnessRunRequestV1(BaseModel):
     # sandbox instead of the project folder. Only paths under /mnt/orion-fcc/projects/ are accepted
     # (orion.dig.project.assert_workdir_under_root in default_fcc_runner); anything else raises.
     workspace: str | None = Field(default=None, max_length=500)
+    # Who hears the reply. None = everything is loaded, as before this field. Anything but Juniper alone: no tools, and only the
+    # producers orion/common_ground/producers.py lists for that listener. Set by Hub only (HUB_LISTENER_FENCE_ENABLED). An older
+    # governor drops the key and gives the turn everything: deploy the governor before Hub sets it.
+    listener: ListenerV1 | None = None
+    # The person at the car, as far as Hub knows (services/orion-hub/scripts/car_door.py). Read only when ``listener`` fences the turn.
+    at_the_door: AtTheDoorV1 | None = None
+    # Nothing of this turn's words may be stored: no run record with text, no step record, no closure excerpt. ``no_write`` stops the
+    # chat rows only.
+    keep_nothing: bool = False
 
 
 class HarnessRunCancelV1(BaseModel):
@@ -571,12 +581,15 @@ class HarnessInterjectionV1(BaseModel):
 
 
 class HarnessRunInterjectV1(BaseModel):
-    """Hub asks the governor to put a message where the running turn reads it at its next step, or to take it back."""
+    """Hub asks the governor to put a message where the running turn reads it at its next step, or to take it back.
+
+    keep_nothing: "Don't keep what is said" was pressed while this turn runs, or just before it starts. From here on the governor stores
+    nothing of it. There is no way back within the turn. ``message_id`` is then the turn's own chat id."""
 
     schema_version: Literal["harness.run.interject.v1"] = "harness.run.interject.v1"
     # The chat message the running turn answers. A durable attempt has another turn id; this one stays the same.
     chat_correlation_id: str = Field(..., min_length=1)
-    op: Literal["put", "withdraw"]
+    op: Literal["put", "withdraw", "keep_nothing"]
     message_id: str = Field(..., min_length=1, max_length=128)
     # Set for "put".
     message: HarnessInterjectionV1 | None = None
@@ -584,7 +597,8 @@ class HarnessRunInterjectV1(BaseModel):
 
 class HarnessRunInterjectResultV1(BaseModel):
     """put: accepted = the turn will be offered it. That it was READ is only known from HarnessRunV1.interjections.
-    withdraw: accepted = the turn will not read it."""
+    withdraw: accepted = the turn will not read it.
+    keep_nothing: accepted = the governor knows; an older one says invalid."""
 
     schema_version: Literal["harness.run.interject.result.v1"] = "harness.run.interject.result.v1"
     chat_correlation_id: str
@@ -644,6 +658,8 @@ class HarnessRunV1(BaseModel):
     # fcc_stream_stalled, fcc_nonzero_exit, ...), else None. None also on records
     # from governors that predate this field: absent means unknown, never "outside".
     stop_reason: str | None = None
+    # The listener kind the governor fenced this run for. Hub gives out no reply of a fenced turn without it.
+    listener_applied: str | None = None
     # HarnessRunRequestV1.workflow, copied by the governor (bus_listener._reply_and_artifact).
     # None on records from a Hub or governor that predates the field: absent means unknown.
     # No consumer validates this model with extra="forbid", so old readers drop the key.

@@ -1,4 +1,5 @@
-# Workflow: Hub consult belief & ticket SQL tests against a real throwaway Postgres (issue #5308).
+# Workflow: Hub consult belief & ticket SQL tests against a real throwaway Postgres (issue #5308), and the words Juniper brought
+# against a CallSyne reply that repeats them (PR #6125).
 # The hub full-suite job has no database, so these tests skip there; here they must not skip.
 
 name: orion-hub-consult-pg
@@ -10,6 +11,11 @@ on:
       - "services/orion-hub/scripts/consult_tickets.py"
       - "services/orion-hub/tests/test_consult_belief_store_sql.py"
       - "services/orion-hub/tests/test_consult_ticket_store_sql.py"
+      - "services/orion-hub/scripts/callsyne_turn.py"
+      - "services/orion-hub/scripts/room_outgoing.py"
+      - "services/orion-hub/tests/test_callsyne*.py"
+      - "orion/memory/mesh_edge.py"
+      - "orion/schemas/carried.py"
       - "services/orion-sql-db/manual_migration_orion_consult_*.sql"
       - "orion/consult/**"
       - "orion/dig/consults.py"
@@ -24,6 +30,11 @@ on:
       - "services/orion-hub/scripts/consult_tickets.py"
       - "services/orion-hub/tests/test_consult_belief_store_sql.py"
       - "services/orion-hub/tests/test_consult_ticket_store_sql.py"
+      - "services/orion-hub/scripts/callsyne_turn.py"
+      - "services/orion-hub/scripts/room_outgoing.py"
+      - "services/orion-hub/tests/test_callsyne*.py"
+      - "orion/memory/mesh_edge.py"
+      - "orion/schemas/carried.py"
       - "services/orion-sql-db/manual_migration_orion_consult_*.sql"
       - "orion/consult/**"
       - "orion/dig/consults.py"
@@ -84,7 +95,8 @@ jobs:
           set -o pipefail
           python -m pytest -q -rs -p no:cacheprovider --timeout=180 \
             tests/test_consult_belief_store_sql.py \
-            tests/test_consult_ticket_store_sql.py | tee /tmp/consult_pg.out
+            tests/test_consult_ticket_store_sql.py \
+            tests/test_callsyne_brought_words_pg.py | tee /tmp/consult_pg.out
           if grep -qi "skipped" /tmp/consult_pg.out; then echo "Hub Consult Postgres test skipped" >&2; exit 1; fi
 
   recall-cards-pg:

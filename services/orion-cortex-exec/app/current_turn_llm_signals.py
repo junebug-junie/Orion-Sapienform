@@ -60,6 +60,7 @@ from uuid import uuid4
 from orion.cognition.fast_chat_verbs import FAST_SINGLE_PASS_CHAT_VERBS
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import BaseEnvelope, ChatRequestPayload, LLMMessage, ServiceRef
+from orion.core.bus.not_kept import nothing_is_kept
 
 from .settings import settings
 
@@ -300,6 +301,11 @@ def parse_current_turn_llm_signals(raw_text: str) -> list[dict[str, str]] | None
     return None if read is None else read["signals"]
 
 
+def _for_the_log(words: str) -> str:
+    """Words of the message. A turn that is not kept leaves only their number (orion/core/bus/not_kept.py)."""
+    return f"[not kept: {len(words)} characters]" if nothing_is_kept() else words
+
+
 def _candidate_array(text: str) -> list | None:
     data: list | None = None
     for span in _balanced_json_spans(text, "[", "]"):
@@ -372,7 +378,7 @@ def _filter_candidates(data: list) -> list[dict[str, str]]:
         if is_bare_word and (type_hint not in {"person", "place"} or not looks_like_a_name):
             logger.debug(
                 "current_turn_llm_signal_dropped_bare_word phrase=%r type=%s",
-                phrase, type_hint,
+                _for_the_log(phrase), type_hint,
             )
             continue
         if is_bare_word:
@@ -394,7 +400,7 @@ def _filter_candidates(data: list) -> list[dict[str, str]]:
             # does start happening -- instrumentation first, per that gate.
             logger.info(
                 "current_turn_llm_signal_bare_word_name_accepted phrase=%r type=%s",
-                phrase, type_hint,
+                _for_the_log(phrase), type_hint,
             )
         entry = {"phrase": phrase[:_MAX_PHRASE_LEN], "type": type_hint}
         raw_question = item.get("question")
@@ -501,7 +507,7 @@ async def populate_current_turn_llm_signals(ctx: dict[str, Any]) -> None:
     if read is None:
         logger.warning(
             "current_turn_llm_signals_malformed_output raw_preview=%s",
-            raw_text[:120],
+            _for_the_log(raw_text[:120]),
         )
         return
 

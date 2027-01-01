@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import dataclasses
 import logging
 import os
@@ -15,6 +16,7 @@ from pydantic import ValidationError
 
 # [FIX] Added ServiceRef to imports
 from orion.core.bus.bus_schemas import BaseEnvelope, ChatRequestPayload, ChatResultPayload, Envelope, ServiceRef
+from orion.core.bus.not_kept import nothing_is_kept
 from orion.core.bus.bus_service_chassis import ChassisConfig, Rabbit
 from orion.core.bus.rpc_degraded import note_degraded
 from orion.bus.consumer_readiness import bus_consumer_readiness_v1, check_bus_consumer_readiness
@@ -63,14 +65,14 @@ def _debug_len(value: Any) -> int:
 
 
 def _debug_snippet(value: Any, max_len: int = 200) -> str:
-    text = str(value or "").strip()
+    text = "" if nothing_is_kept() else str(value or "").strip()
     if len(text) <= max_len:
         return text
     return f"{text[:max_len]}…"
 
 
 def _preview_text(value: str | None, limit: int = 220) -> str:
-    if not value:
+    if not value or nothing_is_kept():
         return ""
     return repr(value[:limit])
 
@@ -186,7 +188,7 @@ async def _maybe_publish_latent_upsert(
     session_id: Optional[str],
     user_id: Optional[str],
 ) -> None:
-    if not spark_vector:
+    if not spark_vector or nothing_is_kept():
         return
     if backend not in ("vllm", "llama-cola"):
         return
@@ -350,7 +352,8 @@ async def _run_on_grant(plan: ChatDispatchPlan, lease: Lease, read_timeout_s: fl
     )
     loop = asyncio.get_running_loop()
     handle = upstream_cancel.UpstreamCancel(lease_id=lease.lease_id)
-    future = loop.run_in_executor(pool_placement.executor_for(grant.url), upstream_cancel.run_cancellable,
+    # run_in_executor does not carry the context, and the worker asks whether this call may leave a record (orion/core/bus/not_kept.py).
+    future = loop.run_in_executor(pool_placement.executor_for(grant.url), contextvars.copy_context().run, upstream_cancel.run_cancellable,
                                   handle, run_llm_chat, run_body, run_plan)
     watch = asyncio.ensure_future(pool_placement.wait_lease_revoked(lease))
     # The upstream client floors its read timeout at 30s; the caller may have less. Hold the whole
@@ -741,7 +744,8 @@ async def handle_chat(env: BaseEnvelope) -> BaseEnvelope:
         flush=True,
     )
     # skip_embedding_publish: the caller's reply stays out of the vector store (Prime's answer about a value, orion-mind app/prime_values_side.py).
-    if (bus_handle and text and not NOT_EMBEDDED_ROUTES & {typed_req.payload.route, route_used}
+    # The vector store keeps what it is asked to embed, so a turn that is not kept does not ask.
+    if (bus_handle and text and not nothing_is_kept() and not NOT_EMBEDDED_ROUTES & {typed_req.payload.route, route_used}
             and (typed_req.payload.options or {}).get("skip_embedding_publish") is not True):
         doc_id = str(typed_req.correlation_id or env.id)
         try:

@@ -34,7 +34,9 @@ import logging
 import os
 import subprocess
 import tempfile
+import threading
 import time
+from collections import deque
 from typing import Any, Callable, Optional
 
 logger = logging.getLogger("orion-body.talk_client")
@@ -180,6 +182,8 @@ async def pump_replies(ws: Any, play_fn: Callable[[str], Any], stop: asyncio.Eve
             if msg.get("audio_response") or msg.get("kind") == "tts_finished":
                 player.add(msg)
                 await asyncio.sleep(0)  # the player gets its turn, however fast frames come
+            elif msg.get("kind") == "tts_drop":
+                player.drop(msg.get("correlation_id"))
             elif msg.get("error"):
                 logger.info("talk_client_hub_error error=%r", msg.get("error"))
     except asyncio.CancelledError:
@@ -209,12 +213,21 @@ class _Player:
         self._items: asyncio.Queue = asyncio.Queue()
         self._clips_waiting = 0
         self._left_out: Any = None
+        self._dropped: deque = deque(maxlen=50)    # replies Hub took back, and private ones that were cut off
+        self._sounding: Any = None
         self._speaker = _Speaker()
 
     def add(self, msg: Optional[dict]) -> None:
         if msg is not None and msg.get("audio_response"):
             self._clips_waiting += 1
         self._items.put_nowait((msg, time.monotonic()))
+
+    def drop(self, corr: Any) -> None:
+        """Hub: nothing more of this reply may be heard here. What waits is not played, what sounds stops, what was cut off stays off."""
+        if corr:
+            self._dropped.append(corr)
+            if self._sounding == corr:
+                _silence.set()
 
     async def run(self) -> None:
         try:
@@ -246,7 +259,7 @@ class _Player:
         between_parts = self._speaker.held
         # The next part of the same line is nothing newer, and after a part that was left out the rest makes no sense.
         more, left_out = _more_parts(msg), self._left_out == corr and bool(msg.get("chunk_index"))
-        skip = "part_left_out" if continuer and left_out else _continuer_skip_reason(
+        skip = "dropped" if continuer and corr in self._dropped else "part_left_out" if continuer and left_out else _continuer_skip_reason(
             msg, waited=time.monotonic() - arrived, newer_clip=self._clips_waiting > (1 if more else 0))
         if msg.get("aside") and not skip and between_parts:
             skip = "speaker_busy"    # never between the parts of a reply
@@ -256,17 +269,31 @@ class _Player:
             report["reason"] = skip
             logger.info("talk_client_continuer_skipped reason=%s", skip)
         else:
-            # A reply is never dropped. It waits for the reply before it, and for her to finish speaking.
+            # A reply waits for the reply before it, and for her to finish speaking. Only Hub drops one, and a part for Juniper alone
+            # (``ends_if_cut``) ends when somebody presses Talk: who speaks then can be somebody else.
             while True:
-                while not continuer and (mic_open.is_set() or not self._speaker.take()):
-                    await asyncio.sleep(_SPEAKER_LOOK_S)
+                while not continuer and corr not in self._dropped:
+                    talks = mic_open.is_set()
+                    if talks and msg.get("ends_if_cut"):
+                        self._dropped.append(corr)
+                    elif not talks and self._speaker.take():
+                        break
+                    else:
+                        await asyncio.sleep(_SPEAKER_LOOK_S)
+                if corr in self._dropped:
+                    report["reason"] = "dropped"
+                    break
                 if await self._sound(msg, report):
                     break
                 if continuer:
-                    report["reason"] = "mic_open"
+                    report["reason"] = "dropped" if corr in self._dropped else "mic_open"
                     break
+                if msg.get("ends_if_cut"):
+                    self._dropped.append(corr)
                 # She pressed Talk while this part sounded. It plays again, from its start, when she has finished.
-            if not (between_parts if continuer else _more_parts(msg)):
+            if report.get("reason") == "dropped":
+                logger.info("talk_client_reply_dropped part=%s", msg.get("chunk_index"))
+            if report.get("reason") == "dropped" or not (between_parts if continuer else _more_parts(msg)):
                 self._speaker.release()
         if continuer and report.get("reason"):
             self._left_out = corr
@@ -275,10 +302,15 @@ class _Player:
         except Exception as exc:  # noqa: BLE001
             logger.warning("talk_client_playback_report_failed err=%s", exc)
         if self._on_played is not None:
-            self._on_played(msg, report["ok"])
+            if report.get("reason") == "dropped" and not continuer:
+                self._on_played({"correlation_id": corr}, True)    # the speaker did not fail, and the answer was not played to its end
+            else:
+                self._on_played(msg, report["ok"])
 
     async def _sound(self, msg: dict, report: dict) -> bool:
-        """False when it was cut off because she started to speak."""
+        """False when it was cut off because she started to speak, or Hub dropped it."""
+        _silence.clear()
+        self._sounding = msg.get("correlation_id")
         # Play, then tell Hub whether aplay accepted the bytes.
         # Hub starts the quiet on that report, not on its own send.
         # Accepted is still not proof she heard it.
@@ -302,6 +334,8 @@ class _Player:
             raise
         except Exception as exc:  # noqa: BLE001
             logger.warning("talk_client_playback_failed err=%s", exc)
+        finally:
+            self._sounding = None
         return True
 
 
@@ -396,10 +430,11 @@ class _Mic:
 
 _MIC_LOOK_S = 0.05
 mic_open = _Mic()
+_silence = threading.Event()    # the clip that sounds now was dropped. One speaker, so one clip at a time
 
 
 class CutOff(Exception):
-    """The mic opened while this clip sounded."""
+    """The mic opened while this clip sounded, or Hub dropped it."""
 
 
 # As long as Hub's page waits (static/js/quick-ack.js): an ack for the voice that speaks, a mutter for nothing.
@@ -488,7 +523,7 @@ def _aplay_b64(audio_b64: str) -> str:
             break
         except subprocess.TimeoutExpired:
             data = None    # aplay has it already
-        cut = mic_open.is_set()
+        cut = mic_open.is_set() or _silence.is_set()
         if cut or time.monotonic() > until:
             proc.kill()
             proc.wait()

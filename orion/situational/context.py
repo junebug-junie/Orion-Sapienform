@@ -1484,6 +1484,22 @@ def _record_cabinet_sound_status(ctx: CabinetContextV1, diagnostics: SituationDi
     )
 
 
+async def time_and_cabinet_text(runtime_settings: Any, *, cabinet: bool) -> str:
+    """The Situation block for a turn somebody other than Juniper hears (orion/common_ground): date and time, and for people
+    Orion knows the air in the cabinet Orion's machines stand in. Its own small build: nothing about home, weather, who is home,
+    the cameras or the sound in the rooms, and nothing read from or written to the session's cache."""
+    cfg = settings_from_runtime(runtime_settings)
+    now = _build_time_context(cfg, SituationDiagnosticsV1())
+    lines = [f"Situation: it is {now.weekday} {now.local_date}, {now.local_time} ({now.time_of_day_label})."]
+    if cabinet:
+        air = await _build_cabinet_context(cfg, SituationDiagnosticsV1())
+        measured = [text.format(value) for value, text in (
+            (air.temp_c, "{:.1f} °C"), (air.humidity_pct, "{:.0f} % humidity")) if value is not None]
+        if air.available and measured:
+            lines.append(f"The cabinet your machines stand in: {', '.join(measured)}.")
+    return "\n".join(lines)
+
+
 async def _build_cabinet_context(
     cfg: SituationSettings, diagnostics: SituationDiagnosticsV1
 ) -> CabinetContextV1:

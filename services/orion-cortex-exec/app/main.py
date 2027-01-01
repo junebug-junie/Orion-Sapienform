@@ -19,6 +19,7 @@ from pydantic import Field, ValidationError
 # IMPORTS UPDATED: Added Envelope for generic typing
 from orion.core.bus.bus_schemas import BaseEnvelope, Envelope, ServiceRef, CausalityLink
 from orion.core.bus.bus_service_chassis import ChassisConfig, Rabbit, Hunter
+from orion.core.bus.not_kept import nothing_is_kept
 from orion.core.bus.rpc_degraded import (
     begin_collecting,
     current_degraded_reason,
@@ -195,6 +196,9 @@ async def _publish_cognition_trace_for_plan_result(
     assert svc is not None, "Rabbit service not initialized"
     extra = req_extra or {}
     ctx = ctx or {}
+    if ctx.get("keep_nothing") is True:
+        logger.info("trace_not_kept corr=%s verb=%s", corr_id, res.verb_name)
+        return    # "Don't keep what is said" (the Talk panel): the trace holds the prompt and the answer
 
     packs_used = extra.get("packs") or []
     if isinstance(packs_used, str):
@@ -230,6 +234,8 @@ async def _publish_cognition_trace_for_plan_result(
     logger.info("Published CognitionTrace to %s", settings.channel_cognition_trace_pub)
     if is_autopilot_verb(res.verb_name):
         return    # stored and embedded below as Orion's reasoning, and it is not
+    if ctx.get("listener") is not None:
+        return    # somebody else's turn (orion/common_ground): embedded, it would come back by recall in Juniper's
 
     reasoning_trace = next(
         (
@@ -682,7 +688,7 @@ async def handle(env: BaseEnvelope) -> BaseEnvelope:
                 reasoning_content = res_payload.get("reasoning_content") if isinstance(res_payload, dict) else None
                 reasoning_trace = res_payload.get("reasoning_trace") if isinstance(res_payload, dict) else None
                 trace_content = reasoning_trace.get("content") if isinstance(reasoning_trace, dict) else None
-                preview_text = repr(str((reasoning_content if isinstance(reasoning_content, str) else None) or trace_content or "")[:220])
+                preview_text = "" if nothing_is_kept() else repr(str((reasoning_content if isinstance(reasoning_content, str) else None) or trace_content or "")[:220])
                 print(
                     "===THINK_HOP=== hop=exec_out "
                     f"corr={corr_id} "

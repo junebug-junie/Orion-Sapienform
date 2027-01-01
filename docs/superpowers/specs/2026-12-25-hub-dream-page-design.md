@@ -1,6 +1,6 @@
 # Hub Dream page: last night as a loop, not a sleep dump
 
-**Date:** 2026-12-25. Contrastive review 2026-12-31, against current main and live reads.
+**Date:** 2026-12-25. Contrastive review 2026-12-31, against current main and live reads. Live snapshot refreshed 2027-01-01 1:11 AM Denver.
 **Status:** DESIGN. Nothing here is built.
 **Asked for by:** Juniper, 2026-12-25. She asked for a fresh Hub Dream page with the night-loop write-up. On 2026-12-31 she asked for a contrastive review before the pull request.
 **Builds on:** the current operator tab (`#dream`), `services/orion-hub/scripts/dream_routes.py`, `services/orion-hub/static/js/dream-tab.js`, `2026-12-25-night-ideation-loop-design.md`.
@@ -11,7 +11,7 @@ This page is for Juniper and for coding sessions. It is not Orion’s view. Read
 
 Burn the idea that a longer dump of sleeps is a better Dream page.
 
-The live tab, re-read 2026-12-31 evening Denver, already tells the truth in one line and then hides the rest. Every recent sleep button reads `completed · 12 replayed · 0 links`. The newest sleep is `dc-d2fbbe45939d`. The detail pane can show the four declined pairs. The scorecard read failed: `GET /api/dream/scorecard` returned 503 `dream_worldview_unavailable`. The graph is up. The query fails because one Prior stores `formed_from` as a list. The day dream is absent from the tab. The last written `dream_day` is 2026-12-25. 2026-12-24 failed on a stale day-read receipt. 2026-12-26 through 2026-12-30 failed with `workflow_deadline`. The carry after the newest sleep stopped at hop 1. The footer still talks about compaction requests and resonance alerts, which have had no producer since 2026-11-24.
+The live tab, re-read 2027-01-01 1:11 AM Denver, already tells the truth in one line and then hides the rest. Every recent sleep button reads `completed · 12 replayed · 0 links`. The newest sleep is `dc-de10dc5721fc`. The detail pane can show the four declined pairs. The scorecard read failed: `GET /api/dream/scorecard` returned 503 `dream_worldview_unavailable`. The graph is up. The query fails because one Prior stores `formed_from` as a list. The day dream is absent from the tab. The last written `dream_day` is 2026-12-25. 2026-12-24 failed on a stale day-read receipt. 2026-12-26 through 2026-12-30 failed with `workflow_deadline`. The day-dream run for 2026-12-31 started at 1:05 AM Denver and had not written a row. The last finished carry stopped at hop 1. The carry after the newest sleep was still running. The footer still talks about compaction requests and resonance alerts, which have had no producer since 2026-11-24.
 
 A fresh page answers four questions, in this order:
 
@@ -43,7 +43,7 @@ Hub reads Postgres with its own URI. That login can see arms. Orion’s `orion_r
 
 **What the page does not show.** The day dream. Whether last night’s tray was all alarms. A failed scorecard as a first-class night fact, beyond “Scorecard unavailable.” Whether carry started from a claim. Whether a held claim was tested.
 
-**Live, 2026-12-31 evening, re-read 2027-01-01 12:32 AM Denver.** Last seven sleeps: 12 replayed, 0 links, 4 no-link. Newest sleep tray: 6 metacog, 4 arcs, 2 walkway. Newest sleep is still `dc-d2fbbe45939d`. Scorecard unavailable, graph up, query type mismatch. Day dream written for 2026-12-25. Failed for 2026-12-24 and for 2026-12-26 through 2026-12-30. Denver day 2026-12-31 has closed; its day-dream window had not started at the re-read. Newest carry stopped at hop 1. After midnight, the page default “Denver day that just ended” is 2026-12-31, a day with no sleep. The newest sleep belongs to Denver evening 2026-12-30.
+**Live, 2027-01-01 1:11 AM Denver.** Recent sleeps: 12 replayed, 0 links, 4 no-link. Newest sleep `dc-de10dc5721fc` tray: 6 metacog, 4 arcs, 2 walkway. Scorecard unavailable, graph up, query type mismatch. Day dream written for 2026-12-25. Failed for 2026-12-24 and for 2026-12-26 through 2026-12-30. The 2026-12-31 day-dream run started at 1:05 AM Denver and had not written a row. Last finished carry stopped at hop 1. Carry after the newest sleep was still running. After midnight, the page default “Denver day that just ended” is 2026-12-31, a day with no sleep. The newest sleep belongs to 2027-01-01 12:57 AM Denver.
 
 **Existing eval.** `services/orion-hub/evals/dream_browser.cjs` checks deep link, gates, pair answers, XSS escape, carry strip, empty and unavailable states, GET only.
 

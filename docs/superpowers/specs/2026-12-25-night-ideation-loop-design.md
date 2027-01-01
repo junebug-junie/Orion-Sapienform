@@ -1,9 +1,9 @@
 # Night ideation loop: sleep recombines a lived day, waking tests the claims
 
-**Date:** 2026-12-25. Contrastive review 2026-12-31, against current main and live reads.
+**Date:** 2026-12-25. Contrastive review 2026-12-31, against current main and live reads. Live snapshot refreshed 2027-01-01 1:11 AM Denver.
 **Status:** DESIGN. Proposal mode. Nothing here is built.
 **Asked for by:** Juniper, 2026-12-25. She asked for the big slice of dream-cycle ideation, then asked for this write-up. On 2026-12-31 she asked for a contrastive review before the pull request, because a week had passed.
-**Builds on:** `2026-10-09-dream-sleep-pressure-novelty-design.md`, `2026-10-10-dream-carry-through-design.md`, `2026-11-17-nightly-day-dream-design.md`, coincidence pairing (#3664), the blind restart (#4914).
+**Builds on:** `2026-10-09-dream-sleep-pressure-novelty-design.md`, `2026-10-10-dream-carry-through-design.md`, `2026-11-17-nightly-day-dream-design.md`, coincidence pairing (issue #3664), the blind restart (issue #4914).
 **Companion:** `2026-12-25-hub-dream-page-design.md`.
 
 This document does not claim Orion is sentient. It designs a night loop that can propose, test, and keep.
@@ -14,7 +14,7 @@ Juniper’s earlier answers stand as the defaults in “Missing questions,” un
 
 Burn the idea that a louder dream prompt will make night think.
 
-The newest sleep at the 2026-12-31 review, `dc-d2fbbe45939d` (2026-12-31 00:03 UTC, 2026-12-30 5:03 PM Denver), replayed 12 items: 6 critical metacog alarms, 4 arcs, 2 walkway grades. It asked 3 dream pairs and 1 control pair. All 4 answers were no link. The Hub Dream tab still lists every recent sleep as `0 links`. At the 2027-01-01 12:32 AM Denver re-read, no later sleep had started. Pressure was then 6.0 against 3.0, and Hub reported `should_sleep` true. The model ran. The tray is still an alarm log. An honest judge declines a join between an alarm and a walkway miss. Issue #3412 closed on that finding: a fake link is worse than a decline. Issue #4331 stays open because the same silence is still live.
+The newest sleep at the 2027-01-01 1:11 AM Denver re-read, `dc-de10dc5721fc` (2027-01-01 07:57 UTC, 12:57 AM Denver), replayed 12 items: 6 critical metacog alarms, 4 arcs, 2 walkway grades. It asked 3 dream pairs and 1 control pair. All 4 answers were no link. The Hub Dream tab still lists every recent sleep as `0 links`. After that sleep, pressure was 0.0 against 3.0. The earlier sleep `dc-d2fbbe45939d` had the same tray shape and the same four declines. The model ran. The tray is still an alarm log. An honest judge declines a join between an alarm and a walkway miss. Issue #3412 closed on that finding: a fake link is worse than a decline. Issue #4331 stays open because the same silence is still live.
 
 The later organs already exist. Curiosity can offer a hypothesis once, arm hidden. Carry paints a story after sleep. The day dream writes memories from the whole day. What night lacks is lived material, and a path from a kept claim into the next day’s work. The week since the first write-up added more lived organs. It did not put them in the tray.
 
@@ -35,26 +35,26 @@ Science this sits on: complementary learning systems (McClelland, McNaughton, O�
 
 ## Current architecture
 
-Live reads, 2026-12-31 evening Denver (2027-01-01 UTC), unless a line says otherwise. Pressure and the 2026-12-31 day-dream reason were re-read at 2027-01-01 12:32 AM Denver.
+Live reads, 2027-01-01 1:11 AM Denver, unless a line says otherwise.
 
 **Sleep cycle** (`services/orion-dream/app/cycle.py`). Pressure, idle, and a 6-hour gap start a sleep. Code picks 12 replay items. `dream_pairs` in `recombine.py` keeps different `source_kind`s within 120 minutes. Defaults: 3 dream pairs, 1 control pair. Each pair is one background gateway call from `services/orion-dream/app/llm.py`. That caller is listed in `config/integration/cortex_routing.yaml` as `unreviewed`. The sleep writes `dream_cycle`, `dream_replay_item`, and `dream_hypothesis`. Each pressure check also writes `dream_pressure_observation`. It does not change canonical memory. The dream service logs in as `orion_dream` (`scripts/sql/2026-12-11_create_role_orion_dream.sql`). `orion_dream` still cannot `SELECT` the six life-source tables named below.
 
-**Replay sources today.** `ReplaySourceKind` is still `metacog`, `compaction_request`, `resonance`, `crystallization`, `arc`, `walkway`. Compaction and resonance have had no producer since 2026-11-24. Pressure counts new metacog and crystallization keys only. Arcs and walkway are replay-only. The per-source cap is 6 of 12, so metacog can fill half the tray. Every sleep from 2026-12-26 through 2026-12-30 did: metacog 6. Pursuit arcs are now excluded from replay (`ARC_EXCLUDED_KINDS` in `replay.py`); whether sleep should replay one is not decided. Hub pressure at the 2026-12-31 evening review: 2.8 / 3.0, counts metacog 47, `should_sleep` false. At 2027-01-01 12:32 AM Denver: 6.0 / 3.0, counts metacog 54, `should_sleep` true, newest sleep still `dc-d2fbbe45939d`. Idle minutes move with chat, so they are not a design number.
+**Replay sources today.** `ReplaySourceKind` is still `metacog`, `compaction_request`, `resonance`, `crystallization`, `arc`, `walkway`. Compaction and resonance have had no producer since 2026-11-24. Pressure counts new metacog and crystallization keys only. Arcs and walkway are replay-only. The per-source cap is 6 of 12, so metacog can fill half the tray. Every sleep from 2026-12-26 through 2026-12-30 did: metacog 6. The 2027-01-01 12:57 AM Denver sleep did too. Pursuit arcs are now excluded from replay (`ARC_EXCLUDED_KINDS` in `replay.py`); whether sleep should replay one is not decided. Hub pressure at 2027-01-01 1:11 AM Denver: 0.0 / 3.0, counts metacog 1, `should_sleep` false, `too_soon` true, after `dc-de10dc5721fc`. Idle minutes move with chat, so they are not a design number.
 
-**Last sleep pairs** (`GET /api/dream/cycles/dc-d2fbbe45939d`):
+**Last sleep pairs** (`GET /api/dream/cycles/dc-de10dc5721fc`):
 
-- dream: metacog ↔ arc, no link
 - dream: metacog ↔ arc, no link
 - dream: metacog ↔ walkway, no link
-- control: metacog ↔ arc, no link
+- dream: metacog ↔ arc, no link
+- control: metacog ↔ metacog, no link
 
-Note: `pairs dream=3 control=1 | arc candidates=6 | walkway candidates=10`. The seven sleeps from 2026-12-26 through 2026-12-30 all show 12 replayed, 0 links, 4 no-link.
+Note: `pairs dream=3 control=1 | arc candidates=10 | walkway candidates=10`. The sleeps from 2026-12-26 through 2026-12-30, and this newest sleep, all show 12 replayed, 0 links, 4 no-link.
 
 **Offer and score.** `orion/dream/hypotheses.py` lets a curiosity run take up to 3 unoffered, unexpired hypotheses, both arms, shuffled, arm hidden. Orion may form a Prior with `formed_from = dream_hypothesis:<id>`. Ignoring all of them is allowed. `HUB_CURIOSITY_DREAM_HYPOTHESES_ENABLED` ships true. The experiment blinds `dream_cycle`, `dream_hypothesis`, and `dream_day.material` (`orion/blind_registry.py`, experiment `dream_replay_pairs`). That experiment is unchanged. Other experiments were added to the registry this week; they do not open the dream tables. `temporal_self_event` now holds 4 `dream_hypothesis` experiences. Live Hub scorecard at this read: HTTP 503 `dream_worldview_unavailable`. Hub logged `WorldviewUnavailable`. The graph is up: Hub can count 1,429 Prior nodes, and `GET /curiosity/api/atlas` returns `available: true`. The scorecard query fails because one Prior stores `formed_from` as a list, and Cypher `STARTS WITH` then raises `Type mismatch: expected String or Null but was List`. Curiosity does not run that query. `_take_dream_hypotheses` in `services/orion-hub/scripts/curiosity_investigation.py` offers when the worldview snapshot is readable. This design does not rewrite that Prior, and it does not treat a 503 scorecard as a closed offer path.
 
-**Day dream** (`dream.day`). Once a night it reads the day’s sleeps, pair answers, the organ roundup, digs, and Prime’s concerns. It writes memories and a plan. Chat cites now name who spoke (`orion/memory/dream_day.py`). Live rows on 2026-12-31: last written day is 2026-12-25, 4 memories. 2026-12-24 failed: the day-read receipt was older than the retry. 2026-12-26 through 2026-12-30 each started near 1:05 AM Denver and died at 3:00 AM with `workflow_deadline`. That is the starve already named in issue #4847 and issue #4849. At 2027-01-01 12:32 AM Denver, `GET /dream-day/result?day=2026-12-31` still returns `found: false`. That Denver day has closed. The night window is 01:00–03:00 Denver, so the run for 2026-12-31 has not started yet. These misses are live breaks. This design does not repair them. The Hub page design asks the page to show them.
+**Day dream** (`dream.day`). Once a night it reads the day’s sleeps, pair answers, the organ roundup, digs, and Prime’s concerns. It writes memories and a plan. Chat cites now name who spoke (`orion/memory/dream_day.py`). Live rows on 2026-12-31: last written day is 2026-12-25, 4 memories. 2026-12-24 failed: the day-read receipt was older than the retry. 2026-12-26 through 2026-12-30 each started near 1:05 AM Denver and died at 3:00 AM with `workflow_deadline`. That is the starve already named in issue #4847 and issue #4849. At 2027-01-01 1:11 AM Denver, `GET /dream-day/result?day=2026-12-31` still returns `found: false`. The run `dream-day-2026-12-31` started at 1:05 AM Denver and was waiting for a model lane. Last written day is still 2026-12-25. These misses are live breaks. This design does not repair them. The Hub page design asks the page to show them.
 
-**Carry** (`dream.carry`). Six hops: text, picture, text, picture, text, picture (`DreamCarryBriefV1.hops` default 6). Hop 0 reads the now. The story material is unlabeled replay plus control items. Carry never sees the hypotheses (`services/orion-dream/app/story.py`). The carry after `dc-d2fbbe45939d` stopped at hop 1: `image hop 1: attempt_unresolved x3`. The two carries before it finished 6 hops.
+**Carry** (`dream.carry`). Six hops: text, picture, text, picture, text, picture (`DreamCarryBriefV1.hops` default 6). Hop 0 reads the now. The story material is unlabeled replay plus control items. Carry never sees the hypotheses (`services/orion-dream/app/story.py`). The carry after `dc-de10dc5721fc` was still running at 1:11 AM Denver: 1 of 6 hops made, waiting on the first picture. The last finished carry, after `dc-d2fbbe45939d`, stopped at hop 1: `image hop 1: attempt_unresolved x3`. The two carries before that finished 6 hops.
 
 **What the week added, and left out of sleep.** Wonder sittings, pursuits, feelings, look-back, and ways now exist as lived records on main. Sleep still does not replay them. The ways design (`2026-12-28-orion-map-and-ways-design.md`) says a dream may take two ways that met in one spot as material for a question, and a dream never writes a way. That path is not built. Conversation threads are not on main: PR #6036 and PR #6037 are still open drafts, and PR #6042 merged into `feat/threads-block`, not `main`. They stay out of Patch 1.
 

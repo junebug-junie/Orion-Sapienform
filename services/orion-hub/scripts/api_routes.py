@@ -3247,7 +3247,15 @@ async def handle_chat_request(
     # different, untested behavior change, not the FCC fix this PR claims)
     # -- caught before merge, fixed here to match.
     _chat_mode = str(payload.get("mode") or "").strip().lower()
-    if _chat_mode in ("orion", "agent") and not is_third_party_room(payload):    # a stranger's words run no command
+    from . import carried_words
+
+    try:
+        carried = await carried_words.bring(
+            payload, user_prompt, settings=settings,
+            to_orion=_chat_mode in ("orion", "agent") and settings.ORION_UNIFIED_TURN_ENABLED and not is_third_party_room(payload))
+    except ValueError as exc:
+        return {"error": str(exc)}
+    if _chat_mode in ("orion", "agent") and not carried and not is_third_party_room(payload):    # a stranger's words run no command
         from .pr_review_claim_chat import handle_pr_review_claim_chat
 
         claim_reply = await handle_pr_review_claim_chat(
@@ -3327,7 +3335,7 @@ async def handle_chat_request(
             harness_step_relay=harness_step_relay,
             # A relayed external social-room message is a third party, not Juniper.
             utterance_origin=None if is_third_party_room(payload) else "juniper",
-            client_meta=client_meta,
+            client_meta={**(client_meta or {}), **carried} or None,
             user_sent_at=user_sent_at,
             # Orion's sandbox reaches /api/chat from a Docker network: never her browser (issue #4932).
             caller_outside_docker=http_request is not None and not is_docker_network_caller(

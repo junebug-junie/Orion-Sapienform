@@ -38,6 +38,8 @@ NAMES_A_ROW = re.compile(rf"\b{_ID}\s*(=\s*(ANY\s*\(\s*)?{_VALUE}|IN\s*\()|{_VAL
 NOT_THESE = re.compile(r"\bNOT\s*\(?\s*[\w.]+(::text)?\s*(=\s*ANY|IN)\s*\([^()]*\)|\b[\w.]+\s+NOT\s+IN\s*\([^()]*\)", re.I)
 IS_A_QUERY = re.compile(r"\bSELECT\b", re.I)
 EVERYBODYS_WORDS = {
+    "orion/dig/memories.py": "the chats a memory quotes, by id (behind a CASE this check cannot read): their days, never their words",
+    "orion/schemas/carried.py": "the parts she brought, each with its own speaker, never as hers",
     "orion/introspect/daydream_pictures.py": "pictures Orion put on a reply, whoever got it",
     "orion/look_back/story.py": "looks for a quote in any message, whoever's",
     "orion/someone/someone.py": "each row keeps its speaker, and every reader of it asks for one person's speakers or leaves Juniper out",

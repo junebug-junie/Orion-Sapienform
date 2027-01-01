@@ -3,9 +3,10 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal, get_args
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from orion.schemas.cognition.answer_contract import AnswerContract
+from orion.schemas.carried import is_carried_line
 from orion.schemas.context_exec import ContextExecPermissionV1
 from orion.schemas.pre_turn_appraisal import TurnWindowMessageV1
 from orion.schemas.reading import ReadingRecommendationOutcomeV1, SourceFetchEvidenceV1
@@ -510,9 +511,11 @@ class HarnessRunRequestV1(BaseModel):
     prime_block_dropped_lines: int | None = None
     prime_block_dropped_concerns: int | None = None
     prime_block_cut_concerns: int | None = None
+    # HARNESS_RECENT_TURNS_MAX messages, and after each of hers at most one line with the words she brought from other people
+    # (orion/schemas/carried.py). A governor that allows only the messages refuses more: deploy the governor first.
     recent_turns: list[TurnWindowMessageV1] = Field(
         default_factory=list,
-        max_length=HARNESS_RECENT_TURNS_MAX,
+        max_length=2 * HARNESS_RECENT_TURNS_MAX,
         description=(
             "Bounded recent user/assistant history for THIS session, oldest "
             "first, rendered into the harness prompt as a 'RECENT CONVERSATION' "
@@ -524,6 +527,14 @@ class HarnessRunRequestV1(BaseModel):
             "isolation regardless of how long the conversation had run."
         ),
     )
+
+    @field_validator("recent_turns")
+    @classmethod
+    def _messages_within_the_cap(cls, turns: list[TurnWindowMessageV1]) -> list[TurnWindowMessageV1]:
+        if sum(not is_carried_line(t) for t in turns) > HARNESS_RECENT_TURNS_MAX:
+            raise ValueError(f"more than {HARNESS_RECENT_TURNS_MAX} messages")
+        return turns
+
     # Intention ledger D1 (docs/superpowers/specs/2026-11-11-intention-ledger-design.md). Read by
     # orion-hub before the turn (orion/hub/promise_ledger.py) for Juniper's own turns only, and
     # passed to the 5b judge ONLY (orion/harness/finalize.py). The motor prompt never reads them
@@ -645,6 +656,9 @@ class HarnessRunV1(BaseModel):
     # How many HarnessRunRequestV1.earlier_lines the motor's prompt held. None: a governor that does not know the field, so nobody
     # was told, and Hub gives the lines back to the next turn.
     earlier_lines_told: int | None = None
+    # Did the request say apart what Juniper typed (HarnessRunRequestV1.heard_message), and does this governor quote only that as
+    # the turn's request? None: a governor from before, which quotes the start of ``user_message``, brought words included.
+    heard_message_read: bool | None = None
     # HarnessRunRequestV1.chat_correlation_id, copied by the governor in the same place. Stored in
     # harness_turn_trace.chat_correlation_id, so one query from the message id finds every attempt.
     chat_correlation_id: str | None = None

@@ -6,6 +6,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, List, Sequence
 
+from orion.schemas.carried import noted_reply
 from orion.regulation.chat_asker import JUNIPER, ORION, chat_asker
 from orion.schemas.discussion_window import (
     DiscussionWindowRequestV1,
@@ -120,7 +121,8 @@ def fetch_discussion_window(database_url: str, request: DiscussionWindowRequestV
 
     sql = text(
         """
-        SELECT created_at, source, user_id, correlation_id, prompt, response, speaker, speaker_basis, door
+        SELECT created_at, source, user_id, correlation_id, prompt, response, speaker, speaker_basis, door,
+               client_meta->'carried' AS carried
         FROM chat_history_log
         WHERE created_at >= :start_ts AND created_at <= :end_ts
           AND (:user_id IS NULL OR user_id = :user_id)
@@ -179,7 +181,7 @@ def fetch_discussion_window(database_url: str, request: DiscussionWindowRequestV
                 user_id=str(r.get("user_id") or "") or None,
                 correlation_id=str(r.get("correlation_id") or "") or None,
                 prompt=_named_prompt(r),
-                response=str(r.get("response") or ""),
+                response=noted_reply(r),
             )
         )
 

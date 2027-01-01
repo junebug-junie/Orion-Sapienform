@@ -106,7 +106,7 @@ body.hub-pop-open { overflow: hidden; }
 #composerRow { flex-wrap: wrap; }
 #composerRow > .flex-1 { flex: 1 0 100%; order: 0; }
 #composerRow #chatInput { min-height: 3.5rem; border-color: transparent; background: transparent; }
-#composerRow > #recordButton { order: 1; } #composerRow > #attachButton { order: 2; }
+#composerRow > #recordButton { order: 1; } #composerRow > :is(#attachButton, #carriedButton) { order: 2; }
 #composerRow > #sendStack { display: contents; } #composerRow #orionAbilitiesButton { order: 3; width: auto; }
 .hub-pairs { order: 0; flex: 1 0 100%; display: flex; flex-wrap: wrap; gap: 6px; }
 .hub-composer-sep { order: 4; width: 1px; height: 24px; background: #374151; }

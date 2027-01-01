@@ -3,9 +3,10 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Iterable
 
+from orion.schemas.carried import BROUGHT_ROLE, cut_history
 from orion.schemas.pre_turn_appraisal import TurnWindowMessageV1
 
-_ALLOWED_ROLES = frozenset({"user", "assistant", "system"})
+_ALLOWED_ROLES = frozenset({"user", "assistant", "system", BROUGHT_ROLE})
 
 
 def build_turn_window(
@@ -53,9 +54,7 @@ def build_turn_window(
             TurnWindowMessageV1(role=role, content=content, at=at, other_chat=other_chat,
                                 still_answering=still_answering, answers=answers)
         )  # type: ignore[arg-type]
-    if len(out) > cap:
-        out = out[-cap:]
-    return out
+    return cut_history(out, cap)
 
 
 def _parse_ts(value: Any) -> datetime | None:

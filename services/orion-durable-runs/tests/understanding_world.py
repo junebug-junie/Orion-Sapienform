@@ -21,7 +21,7 @@ CREATE TABLE temporal_self_event (event_id text PRIMARY KEY, source_kind text NO
   source_table text, source_ref text, correlation_id text, subject_ref text);
 CREATE TABLE temporal_self_arc (arc_id text PRIMARY KEY, kind text, subject_ref text NOT NULL, began_at timestamptz, ended_at timestamptz,
   arc_json jsonb NOT NULL DEFAULT '{}'::jsonb);
-CREATE TABLE chat_history_log (id text PRIMARY KEY, prompt text, response text);
+CREATE TABLE chat_history_log (id text PRIMARY KEY, prompt text, response text, client_meta jsonb);
 CREATE TABLE episode_memory (memory_id uuid PRIMARY KEY, statement text, invalid_at timestamptz);
 CREATE TABLE curiosity_run_outcomes (run_id text PRIMARY KEY, per_prior jsonb);
 CREATE TABLE world_pulse_read_seed (seed_id text PRIMARY KEY, request_id text, trace_id text);

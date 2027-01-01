@@ -1809,7 +1809,8 @@ they were lived, not lists by store and not counts:
   is one dated line in their own words, read from orion-durable-runs `GET /look-back/story`: never a declined one, never a second
   asking, no totals. Orion's words that quote chat are left out, and so is an answer that does nothing but quote it or does not fit whole; the
   text says how many. `story_refs` holds the id of each answer whose line stood in the text, and `dig look-back` shows it to Orion. Off, the text is the same byte for byte. It may be switched on only after this sitting's trial has closed
-  and step 9c is measured, with Juniper's own yes to the switch.
+  and step 9c is measured, with Juniper's own yes to the switch. Before 2027-01-09 in Denver the switch does nothing, and a warning says so
+  (`LOOK_BACK_STORY_NOT_BEFORE`): code cannot see the other three.
 - **When.** At most once in 24 hours, and only when a letter, a want or a chat is newer than the last answer. The first
   one needs a letter written after `LETTER_FIX_LIVE_AT`. Before noon in Denver it waits for yesterday's letter, or that
   day would be left out for good. With letters, wants and chats all empty or unreadable it is not
@@ -2879,6 +2880,22 @@ every clip, and `{"kind": "tts_finished"}` when no more clips will come, also af
   of `turns_resumed`: the page says "maybe read", then "answered below" or "not answered" when the turn ends. When Hub had not
   seen the old connection go (`waiting`), it says "not answered yet": the message can still get its own turn there.
 - Off switches: `HUB_QUICK_ACK_ENABLED` (also ends the mutters) and `HUB_INTERJECT_ENABLED`.
+
+**Other people's words** (`orion/schemas/carried.py`, `scripts/carried_words.py`, `static/js/carried-words.js`; design
+`docs/superpowers/specs/2026-12-30-someone-else-is-here-design.md`, "Said"):
+
+- The quote-mark button beside the paper clip opens one box per person: who, where, whether these are the exact words, and the
+  words. Her own line stays in the message box and is required. Nothing reads the text to find a name.
+- Her row's `prompt` is her own line alone. The parts are in `client_meta.carried`: `{carrier: "juniper", parts: [{n, speaker,
+  speaker_basis, words, text}]}`. `speaker` is `<platform>:<handle>` on her word, or `unknown`. `words` is `own`, `summary` or
+  `not_said` (the default). A new reader of chat that wants them must take them from there and label them.
+  A reader that shows Orion's reply without them uses `noted_reply` (it can repeat them).
+- Orion reads them beside her message in that turn (stance: `words_juniper_brought`; motor: after her message), and in the
+  turns after it as a line of their own (up to 6000 characters).
+- A message that cannot be kept whole is refused with a reason: another mode than Orion or Agent, the game page, no line of
+  hers, over 20 people or 20000 characters. It never joins a running turn. The page shows the button only when
+  `connection_ready.carried_words` says that this Hub can keep them and the governor's `/health` says `carried_words`.
+- Switch: `HUB_CARRIED_WORDS_ENABLED`, off by default. While orion-harness-governor is older or does not answer, there is no button, a message with parts is refused with the reason, and earlier parts are left out of the history (`carried_words_left_out` in the log). `carried_words_governor_too_old` in the log, and a failing `scripts/check_who_said_memories.py`, mean that one got through.
 
   ```bash
   docker logs orion-athena-hub 2>&1 | grep -E "quick_line_failed|quick_ack_failed|autopilot_lines_|interject_"

@@ -102,9 +102,10 @@ class WikiGraduateDryRunner:
             upsert = _psycopg_sql(DRY_RUN_UPSERT_SQL)
             for cand in report.candidates:
                 await conn.execute(upsert, (
-                    run_date, cand.slug, cand.status, cand.spoke_opens,
+                    run_date, cand.slug, cand.status, cand.spoke_opens, cand.opens,
                     ",".join(cand.turn_ids), ",".join(cand.missing_links),
                     cand.lint_ok, cand.eligible, joined, total,
+                    report.wiki_opens, report.wiki_opens_not_spoke,
                 ))
             try:
                 await conn.commit()

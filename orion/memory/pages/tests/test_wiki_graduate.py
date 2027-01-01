@@ -343,6 +343,30 @@ def test_one_motor_open_counts_once_when_both_chat_ids_are_spoke(tmp_path: Path)
     assert "spoke_turns=1" in report.summary_line()
 
 
+def test_orion_own_opens_stay_visible_when_no_page_clears_the_bar(tmp_path: Path) -> None:
+    """candidates=0 must not look like an unused wiki. Own-turn opens do not count toward the bar."""
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    _page(wiki, "cats", "Cats", "The office cat sat on the sill.")
+    _open(wiki, "cats", "turn-a")
+    _open(wiki, "cats", "turn-a")
+    _open(wiki, "cats", "orion-own-1")
+    _open(wiki, "cats", "orion-own-2")
+    report = evaluate_graduation_candidates(
+        wiki, spoke_turn_ids=SPOKE, now=NOW, joined=3, hub_orion_with_prompt=4,
+    )
+    assert report.candidate_count == 0
+    assert report.candidates[0].spoke_opens == 1
+    assert report.candidates[0].opens == 3
+    assert report.wiki_opens == 3
+    assert report.wiki_opens_not_spoke == 2
+    line = report.summary_line()
+    assert "wiki_opens=3" in line
+    assert "wiki_opens_not_spoke=2" in line
+    assert "joined=3/4" in line
+    assert "candidates=0" in line
+
+
 def test_no_eligible_candidate_does_not_create_pending_dir(tmp_path: Path) -> None:
     wiki = tmp_path / "wiki"
     wiki.mkdir()

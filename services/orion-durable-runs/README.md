@@ -3061,7 +3061,7 @@ read, when a read reached its row limit, when no act was read, or when the wiki 
 (`TURN_WINDOW_DAYS` in `orion/emergence/projector.py`, stored as `turn_window_days`), so `unprompted_drilldown` is a two-day
 count. `read_back_to` on the run row says how far back every read went. Rollback: `ORION_EMERGENCE_PROJECTOR_ENABLED=false` + restart.
 
-Swing 6 graduation dry-run (`app/wiki_graduate_dry_run.py`) reads that same wiki folder, counts Juniper-spoke opens, and writes `wiki_graduate_dry_run`. `ORION_WIKI_GRADUATE_APPLY=false`. This patch never writes a concept page. Pending review files are written only when the wiki mount is writable; the live durable-runs mount is read-only, so the dry-run table is the list Juniper can read until a writable pending path is decided.
+Swing 6 graduation dry-run (`app/wiki_graduate_dry_run.py`) reads that same wiki folder, counts Juniper-spoke opens, and writes `wiki_graduate_dry_run`. Each slug row also stores that slug's open count, plus the night's wiki-open totals (`wiki_opens`, `wiki_opens_not_spoke`). Read those night totals from one row; do not sum them across slugs. That keeps `candidates=0` from reading as an unused wiki. `ORION_WIKI_GRADUATE_APPLY=false`. This patch never writes a concept page. Pending review files are written only when the wiki mount is writable; the live durable-runs mount is read-only, so the dry-run table is the list Juniper can read until a writable pending path is decided.
 
 The wiki (Swing 3): compose mounts the host folder `ORION_EMERGENCE_WIKI_HOST` read-only at `ORION_EMERGENCE_WIKI_DIR` (both
 `/mnt/orion-fcc/wiki`). The projector takes who wrote, reopened and marked which page inside the window, the links between pages, and what a

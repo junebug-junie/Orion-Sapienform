@@ -22,7 +22,7 @@ This is Swing 6 of the scratch-wiki design (`docs/superpowers/specs/2026-12-25-o
 
 ## What this changes
 
-After merge, migrate, grant, and deploy, a nightly dry-run can list scratch pages that meet the graduation bar: draft status, at least 3 distinct Juniper-spoke opens in 14 days, a title, a body, and no personal-terms hit. Missing `[[links]]` are listed and do not block the dry-run. Juniper can read the counts in `wiki_graduate_dry_run`. None of this is verified on the running system.
+After merge, migrate, grant, and deploy, a nightly dry-run can list scratch pages that meet the graduation bar: draft status, at least 3 distinct Juniper-spoke opens in 14 days, a title, a body, and no personal-terms hit. Missing `[[links]]` are listed and do not block the dry-run. Juniper can read the counts in `wiki_graduate_dry_run`, including wiki opens that were not Juniper-spoke. None of this is verified on the running system.
 
 ## What this does not do
 
@@ -33,6 +33,8 @@ After merge, migrate, grant, and deploy, a nightly dry-run can list scratch page
 - It does not claim the live candidate list has been read. That proof is UNVERIFIED until deploy.
 
 Orion review 1/3: they approve the dry-run existing, and they do not approve the number it would print. [Review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6142#issuecomment-8281750773).
+
+Orion review 2/3: they approve, with the condition that `candidates=0` is never read as "nobody uses the wiki." [Review 2/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6142#issuecomment-8284028832).
 
 ## Summary
 
@@ -85,28 +87,17 @@ Scratch pages live as files under `/mnt/orion-fcc/wiki`. Durable-runs mounts tha
 ```text
 ORION_DIG_NOW_ROOT=/tmp/orion-ci-missing-now-root
   PYTHONPATH=<worktree> pytest orion/memory/pages/tests/test_wiki_graduate.py
-  services/orion-durable-runs/tests/test_wiki_graduate_dry_run.py
-  -> 23 graduate unit tests passed; dry-run runner 9 passed
-PYTHONPATH=<worktree> pytest orion/memory/pages/tests -> 258 passed
-PYTHONPATH=<worktree> pytest orion/memory/pages/tests
-  orion/harness/tests/test_core_page_relationship_block.py
-  orion/substrate/tests/test_felt_state_core_page_lane.py
-  orion/memory/tests/test_mesh_edge.py -> 328 passed
+  -> 24 passed
+PYTHONPATH=<worktree> pytest orion/memory/pages/tests -> 262 passed
 (cd services/orion-durable-runs) pytest tests/test_wiki_graduate_dry_run.py
-  -> 7 passed
+  -> 10 passed
 (cd services/orion-durable-runs) ORION_ADMISSION_TEST_DSN=<throwaway>
   pytest tests/test_wiki_graduate_sql_postgres.py -> 2 passed
-PYTHONPATH=<worktree> pytest tests/test_who_spoke_no_second_copy.py
-  tests/test_who_spoke_migrations.py -> 18 passed
-(cd services/orion-durable-runs) ORION_ADMISSION_TEST_DSN=<throwaway>
-  pytest tests -> 2884 passed, 3 skipped
-PYTHONPATH=<worktree> pytest tests/test_d1_swing1_role_sql.py
-  tests/test_sql_grant_scan.py tests/test_agents_wiki.py -> 122 passed
+PYTHONPATH=<worktree> pytest tests/test_sql_grant_scan.py
+  tests/test_who_spoke_no_second_copy.py -> 103 passed
 python3 scripts/check_postgres_table_writers.py --require-base -> ok
 python3 scripts/check_migration_required_by.py --base origin/main -> ok
 python3 scripts/check_env_template_parity.py -> PASS
-python3 scripts/sync_local_env_from_example.py --check -> exit 0
-  (ok for HEAD 7afb8dcd78)
 ```
 
 ## Evals run
@@ -126,7 +117,7 @@ Not run. No deploy. Live dry-run UNVERIFIED.
 
 - Finding: `_psycopg_sql` turned `$10` into `%s0`, so the dry-run upsert could not bind.
   - Fix: swap every `$n` with a regex.
-  - Evidence: `test_psycopg_sql_swaps_placeholders` failed on `%s0` before the change. After the change the converted upsert has 10 `%s` placeholders.
+  - Evidence: `test_psycopg_sql_swaps_placeholders` failed on `%s0` before the change. After the later open-count columns, the converted upsert has 13 `%s` placeholders.
 - Finding: a grant miss looked like no candidates.
   - Fix: skip only `UndefinedTable`.
   - Evidence: `test_grant_miss_is_not_reported_as_no_candidates` failed before the change.
@@ -150,6 +141,9 @@ Not run. No deploy. Live dry-run UNVERIFIED.
 - Finding: code review. After emitting both chat ids, `spoke_turns` counted ids, not Hub chat rows. Live that would print 203 instead of 131.
   - Fix: `spoke_turns` now uses the joined Hub-chat count. One motor-id open still scores 1 when both ids are in the spoke set.
   - Evidence: `test_one_motor_open_counts_once_when_both_chat_ids_are_spoke` failed with `spoke_turns == 2`, then passed with 1.
+- Finding: Orion review 2/3. `candidates=0` stored `spoke_opens` and `joined/total`, and did not store wiki opens that were not Juniper-spoke. Live, 12 distinct open ids in 14 days, 5 in the spoke set, 7 not.
+  - Fix: each slug row stores `opens`. The night stores `wiki_opens` and `wiki_opens_not_spoke`. The log line prints those counts. Read the night totals from one row.
+  - Evidence: `test_orion_own_opens_stay_visible_when_no_page_clears_the_bar` failed with `AttributeError` for `opens` before the change, then passed. `test_zero_candidate_tick_writes_wiki_open_counts` checks the upsert tuple. Live replay: `wiki_opens=12`, `wiki_opens_not_spoke=7`, `joined=131/131`.
 
 ## Restart required
 

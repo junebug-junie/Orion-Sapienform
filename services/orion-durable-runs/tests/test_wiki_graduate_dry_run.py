@@ -95,7 +95,7 @@ def test_psycopg_sql_swaps_placeholders():
     upsert = _psycopg_sql(DRY_RUN_UPSERT_SQL)
     assert "%s0" not in upsert
     assert "$" not in upsert
-    assert upsert.count("%s") == 10
+    assert upsert.count("%s") == 13
 
 
 def test_dry_run_writes_pending_and_no_concept_page(tmp_path):
@@ -251,6 +251,39 @@ def test_unreadable_denylist_logs_and_marks_the_report(tmp_path, monkeypatch, ca
     assert report.candidate_count == 0
     assert "wiki_graduate_denylist_unreadable" in caplog.text
     assert "denylist_unreadable=true" in report.summary_line()
+
+
+def test_zero_candidate_tick_writes_wiki_open_counts(tmp_path):
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    (wiki / "cats.md").write_text(
+        "wiki:cats v1 turn:turn-a written:2026-12-20T00:00:00Z\nCats\nThe office cat sat on the sill.\n",
+        encoding="utf-8",
+    )
+    opened = (NOW - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    lines = [
+        json.dumps({"slug": "cats", "version": 1, "turn_id": tid, "opened_at": opened})
+        for tid in ("turn-a", "orion-own-1", "orion-own-2")
+    ]
+    (wiki / ".opens.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    pool = FakePool()
+    settings = Settings.model_construct(
+        orion_wiki_graduate_apply=False,
+        postgres_uri="postgresql://unused",
+        emergence_projector_wiki_dir=str(wiki),
+    )
+    runner = WikiGraduateDryRunner(settings=settings, pool=pool, wiki_root=wiki)
+    report = asyncio.run(runner.run_once(now=NOW))
+    assert report.candidate_count == 0
+    assert report.wiki_opens == 3
+    assert report.wiki_opens_not_spoke == 2
+    upserts = [params for sql, params in pool.calls if params and "INSERT INTO wiki_graduate_dry_run" in sql]
+    assert len(upserts) == 1
+    params = upserts[0]
+    assert params[3] == 1  # spoke_opens
+    assert params[4] == 3  # opens
+    assert params[11] == 3  # wiki_opens
+    assert params[12] == 2  # wiki_opens_not_spoke
 
 
 def test_apply_true_is_still_refused_in_this_patch(tmp_path):

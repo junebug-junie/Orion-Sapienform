@@ -100,19 +100,22 @@ WHERE c.created_at >= w.since_ts
 
 DRY_RUN_UPSERT_SQL = """
 INSERT INTO wiki_graduate_dry_run (
-    run_date, slug, status, spoke_opens, turn_ids, missing_links, lint_ok, eligible,
-    joined, hub_orion_with_prompt, computed_at
+    run_date, slug, status, spoke_opens, opens, turn_ids, missing_links, lint_ok, eligible,
+    joined, hub_orion_with_prompt, wiki_opens, wiki_opens_not_spoke, computed_at
 )
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now())
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, now())
 ON CONFLICT (run_date, slug) DO UPDATE SET
     status = EXCLUDED.status,
     spoke_opens = EXCLUDED.spoke_opens,
+    opens = EXCLUDED.opens,
     turn_ids = EXCLUDED.turn_ids,
     missing_links = EXCLUDED.missing_links,
     lint_ok = EXCLUDED.lint_ok,
     eligible = EXCLUDED.eligible,
     joined = EXCLUDED.joined,
     hub_orion_with_prompt = EXCLUDED.hub_orion_with_prompt,
+    wiki_opens = EXCLUDED.wiki_opens,
+    wiki_opens_not_spoke = EXCLUDED.wiki_opens_not_spoke,
     computed_at = EXCLUDED.computed_at
 """
 
@@ -122,6 +125,7 @@ class GraduationCandidate:
     slug: str
     status: str
     spoke_opens: int
+    opens: int
     turn_ids: list[str]
     lint_ok: bool
     missing_links: list[str]
@@ -137,6 +141,8 @@ class GraduationDryRunReport:
     spoke_turns: int = 0
     joined: int = 0
     hub_orion_with_prompt: int = 0
+    wiki_opens: int = 0
+    wiki_opens_not_spoke: int = 0
     apply: bool = False
     apply_refused: bool = False
     wiki_unreadable: bool = False
@@ -146,6 +152,7 @@ class GraduationDryRunReport:
         return (
             f"wiki_graduate_dry_run candidates={self.candidate_count} "
             f"spoke_turns={self.spoke_turns} joined={self.joined}/{self.hub_orion_with_prompt} "
+            f"wiki_opens={self.wiki_opens} wiki_opens_not_spoke={self.wiki_opens_not_spoke} "
             f"wiki_unreadable={str(self.wiki_unreadable).lower()} "
             f"denylist_unreadable={str(self.denylist_unreadable).lower()} "
             f"apply={str(self.apply).lower()}"
@@ -268,6 +275,9 @@ def evaluate_graduation_candidates(
     pages = _current_pages(wiki_root)
     statuses = _statuses(wiki_root, pages)
     opens = _opens_in_window(wiki_root, now=at, days=WINDOW_DAYS, pages=pages)
+    all_open_ids = {tid for rows in opens.values() for tid, _when in rows}
+    report.wiki_opens = len(all_open_ids)
+    report.wiki_opens_not_spoke = len(all_open_ids - set(spoke_turn_ids))
     present = {_slug_from_path(wiki_root, path) for path in pages}
     present.discard(None)
     present.update(CORE_PAGE_SLUGS)
@@ -289,7 +299,9 @@ def evaluate_graduation_candidates(
             title, body = "", ""
         spoke_ids: list[str] = []
         seen: set[str] = set()
+        open_ids: set[str] = set()
         for tid, _when in opens.get(slug, []):
+            open_ids.add(tid)
             if tid in spoke_turn_ids and tid not in seen:
                 seen.add(tid)
                 spoke_ids.append(tid)
@@ -317,6 +329,7 @@ def evaluate_graduation_candidates(
             slug=slug,
             status=status,
             spoke_opens=len(spoke_ids),
+            opens=len(open_ids),
             turn_ids=spoke_ids,
             lint_ok=lint_ok,
             missing_links=missing,

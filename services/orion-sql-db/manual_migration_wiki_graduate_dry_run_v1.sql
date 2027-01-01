@@ -11,12 +11,15 @@ CREATE TABLE IF NOT EXISTS wiki_graduate_dry_run (
     slug                   text NOT NULL,
     status                 text NOT NULL,
     spoke_opens            integer NOT NULL,
+    opens                  integer NOT NULL DEFAULT 0,
     turn_ids               text NOT NULL DEFAULT '',
     missing_links          text NOT NULL DEFAULT '',
     lint_ok                boolean NOT NULL DEFAULT false,
     eligible               boolean NOT NULL DEFAULT false,
     joined                 integer NOT NULL DEFAULT 0,
     hub_orion_with_prompt  integer NOT NULL DEFAULT 0,
+    wiki_opens             integer NOT NULL DEFAULT 0,
+    wiki_opens_not_spoke   integer NOT NULL DEFAULT 0,
     computed_at            timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (run_date, slug)
 );

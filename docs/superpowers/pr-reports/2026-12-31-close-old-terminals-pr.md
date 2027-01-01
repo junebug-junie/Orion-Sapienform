@@ -37,7 +37,7 @@ None. Juniper asked for it directly.
 
 ## Outcome moved
 
-On athena, 2026-12-31 at 14:17 UTC, for 5 days: 168 terminals look safe to close and 73 stay open with a reason. None has been closed. The number moves a little with every run, as sessions pass the 5 days.
+On athena, 2027-01-01 at 01:26 UTC, for 5 days: 162 terminals look safe to close and 77 stay open with a reason. None has been closed. The number moves a little with every run, as sessions pass the 5 days.
 
 ## Current architecture
 
@@ -71,12 +71,14 @@ None.
 
 ```text
 PYTHONPATH=. pytest -q orion/dev_universe/tests tests/test_agents_wiki.py
-512 passed in 50.31s
+512 passed in 49.77s
 ```
 
 ## Evals run
 
-No eval harness covers this. The list was run on athena's real terminals instead, and it closed nothing. A separate look at the processes, in the same run at 14:17 UTC, found nothing running under any of the 168, and a program under each of the 10 busy ones. An earlier look covered 182: that was the list at 09:06 UTC, before the code review made the rules stricter.
+No eval harness covers this. The list was run on athena's real terminals instead, and it closed nothing. A separate look at the processes, in the same run at 01:26 UTC on 2027-01-01, found no work running under any of the 162 (one had a `ps` that lasted a moment), and a program under each of the 5 that were working. An earlier look covered 182: that was the first list, made on 2026-12-31 at 08:55 UTC, before the code review made the rules stricter.
+
+The brief was also written for all 162 into a throwaway folder, with no terminal touched: 162 of 162, in 18 seconds.
 
 ## Docker/build/smoke checks
 
@@ -169,6 +171,10 @@ It backs up `~/.bashrc` first. Between the pull and that run, `claude-reopen` in
 - Severity: medium
 - Concern: a terminal she still wants is called safe. A half-typed prompt is invisible to it.
 - Mitigation: it needs her yes to a list she has seen, looks again before each close, and keeps the conversation.
+
+- Severity: low
+- Concern: a brief can be nearly empty. Of the 162, 8 are not in the map's snapshot, so their brief has no first or last prompt. 4 of those already have a brief from their own exit, which is kept.
+- Mitigation: the transcript stays, and the session id is in the record of the run.
 
 - Severity: low
 - Concern: Orion cannot read the record of a run. It is a file on the host, outside their containers.

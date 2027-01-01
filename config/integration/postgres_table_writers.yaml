@@ -658,6 +658,10 @@ services:
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/someone_life.py
       primary_basis: migration REQUIRED-BY
+    - name: public.orion_want_draw
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/want_menu.py
+      primary_basis: migration REQUIRED-BY
     - name: public.orion_want_offer
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/want_life.py

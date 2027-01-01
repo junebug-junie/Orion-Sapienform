@@ -136,7 +136,7 @@ OWN_VIEWS = {"orion_scope.juniper_card_words": "the card-words view"}
 # that is also the name of a product would hold back ordinary text about that product. Such a row has no display_name. Read through jsonb, so this
 # also runs on a database that has no such column yet.
 CARD_NAMES_SQL = ("SELECT display_name AS text FROM person WHERE role IS DISTINCT FROM 'animal' "
-                  "AND status IS DISTINCT FROM 'not_a_person'")
+                  "AND status IS DISTINCT FROM 'not_a_person' AND display_name IS NOT NULL")
 PERSON_NAMES_SQL = (f"{CARD_NAMES_SQL} UNION ALL SELECT to_jsonb(p) ->> 'said_name' FROM person p WHERE to_jsonb(p) ->> 'said_name' IS NOT NULL "
                     "AND to_jsonb(p) ->> 'kind' IS DISTINCT FROM 'ai'")
 # The names Orion was told that no row holds any more: replaced by a newer one, or taken back. They are still somebody's. Only for a login

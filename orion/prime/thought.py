@@ -1767,6 +1767,8 @@ def summary_note(applied: Applied, *, now_use: Optional[str] = None, slots: Opti
     # Before the move, whose words have no small cap: each is an act a reader of this note looks for (orion/attention/win_report.py).
     # With many, every one fits before the cut, and what won attention has its words first: that reader needs them.
     taken = [*applied.also_taken, *([applied.move] if isinstance(applied.move, TakeOnMoveV1) else [])]
+    if applied.took_up:       # short, and the live reading of the list of wants finds a take-up by it: the cut must not reach it
+        parts.append(took_up_summary(applied.took_up))
     many = len(applied.also_taken) > 2
     if many:
         room = NOTE_CHARS - WOKE_CHARS - len(" | ".join(parts)) - sum(len(_take_on_note(m, 0, when=False)) + 3 for m in taken)
@@ -1780,8 +1782,6 @@ def summary_note(applied: Applied, *, now_use: Optional[str] = None, slots: Opti
         parts.append(f"move regulate {m.direction} {m.family} for {m.hours:g} h: {m.why[:120]!r}")
     elif isinstance(applied.move, TakeOnMoveV1):
         parts.extend([] if many else [_take_on_note(applied.move, 120)])
-        if applied.took_up:
-            parts.append(took_up_summary(applied.took_up))
     elif isinstance(applied.move, CommissionLookMoveV1):
         parts.append(f"move commission_look from {str(applied.move.start_ref)[:120]}: {str(applied.move.why)[:120]!r}")
     elif isinstance(applied.move, SteerMoveV1):

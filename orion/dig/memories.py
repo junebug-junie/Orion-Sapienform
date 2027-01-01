@@ -54,8 +54,8 @@ def rows_sql(*, start: date | None = None, end: date | None = None, memory_id: s
     return f"""
 WITH chat AS (
   SELECT DISTINCT e.memory_id, c.id, c.created_at AS at, {_DAY.format(col="c.created_at AT TIME ZONE 'UTC'")} AS day
-    FROM episode_memory_evidence e JOIN chat_history_log c ON c.correlation_id = e.source_id
-   WHERE e.verified AND e.source_kind IN ('chat_prompt', 'chat_response') {pick}
+    FROM episode_memory_evidence e JOIN chat_history_log c ON c.correlation_id = CASE WHEN e.source_kind = 'chat_carried' THEN split_part(e.source_id, '#', 1) ELSE e.source_id END
+   WHERE e.verified AND e.source_kind IN ('chat_prompt', 'chat_response', 'chat_carried') {pick}
 ), chats AS (
   SELECT memory_id, json_agg(json_build_object('id', id, 'day', day) ORDER BY at, id) AS chats,
          (array_agg(day ORDER BY at, id))[1] AS chat_day, min(at) AS chat_at

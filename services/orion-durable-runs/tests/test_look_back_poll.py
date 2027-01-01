@@ -102,6 +102,17 @@ def test_the_first_tick_of_the_day_draws_covers_and_asks_for_one_background_run(
     assert not any(i.act_id in shown or i.sheet.meant[:30] in shown for i in core.load_day(tmp_path, DAY).items)
 
 
+def test_answers_this_code_cannot_read_are_counted_on_every_tick(tmp_path, caplog):
+    t, *_ = ticker(tmp_path)
+    assert asyncio.run(t.tick_once()).unread_answers == 0 and "look_back_answers_unread" not in caplog.text
+    (tmp_path / core.LEDGER_FILE).write_text('{"schema_version": "looked_back.v1", "a_later_field": "the lemon tree"}\n')
+    r = asyncio.run(t.tick_once())
+    assert (r.decision, t.health()["unread_answers"]) == ("nothing_due", 1)
+    assert "look_back_answers_unread lines=1" in caplog.text and "lemon" not in caplog.text + json.dumps(t.health())
+    gone, *_ = ticker(tmp_path / "gone")
+    assert asyncio.run(gone.tick_once()).unread_answers is None
+
+
 @pytest.mark.parametrize("hour,decision", [(8, "outside_window"), (9, "submitted"), (19, "submitted"), (20, "outside_window"), (3, "outside_window")])
 def test_only_between_nine_and_eight_in_denver(tmp_path, hour, decision):
     t, *_ = ticker(tmp_path, now=datetime(2027, 3, 20, hour + 6, 0, tzinfo=timezone.utc) if hour < 18

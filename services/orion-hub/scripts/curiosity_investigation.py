@@ -82,7 +82,7 @@ import os
 import re
 import time
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from typing import Any, Awaitable, Callable, Literal, Mapping, Optional, Sequence, Tuple, overload
@@ -624,6 +624,9 @@ SELF_NOW_MAX_TOKENS = 2000
 SELF_NOW_ASK_TIMEOUT_SEC = 580.0
 SELF_NOW_MIN_ASK_SEC = 30.0
 WONDER_ORPHAN_DURABLE_MIN, WONDER_ORPHAN_IN_PROCESS_MIN = 390, 30  # when an open sitting nobody runs is called failed
+# One attempt: up to 5 turns of at most 580 s, and the rivals. A retry runs only when a whole attempt fits before the 6 h deadline.
+# With curiosity's 8,840 s none could after 3.5 h of waiting, and a sitting lost its position that way (2026-12-31).
+WONDER_ATTEMPT_SEC = 3600.0
 WONDER_JUNIPER_QUIET_SEC = 300.0  # no wonder turn starts within 5 minutes of a message from Juniper
 SELF_NOW_LANDED_POLLS = 40
 # Under REREAD_LOST_AFTER, so a second reading that found no seat has ended before the next one is sent.
@@ -1200,6 +1203,16 @@ def charter_file_path(*, module_file: str, repo_root: str = "", app_root: str = 
         if candidate.is_file():
             return candidate
     return candidates[0]
+
+#: Before this day in Denver, LOOK_BACK_IN_STORY does nothing. The day is only the earliest one. Code cannot see the other conditions: the "Who
+#: am I now?" trial has closed, its step 9c is measured, and Juniper said yes. Moving the day is a change that is reviewed.
+LOOK_BACK_STORY_NOT_BEFORE = date(2027, 1, 9)
+
+
+def look_back_story_on(switch: bool, now: datetime) -> bool:
+    """Orion asked for a check on the day and not only a sentence (review of PR #6108)."""
+    return switch and now.astimezone(ZoneInfo("America/Denver")).date() >= LOOK_BACK_STORY_NOT_BEFORE
+
 
 def _juniper_guess_enabled() -> bool:
     try:
@@ -5245,9 +5258,12 @@ class CuriosityInvestigation:
                 since = last or await first_story_start(conn.fetch)
                 if since is None:
                     raise RuntimeError("no letter to start from")
+                looked_back = self._looked_back_lines if look_back_story_on(self.look_back_in_story, now) else None
+                if self.look_back_in_story and looked_back is None:
+                    logger.warning("curiosity_self_now_look_back_too_early run=%s: LOOK_BACK_IN_STORY is on before its day, so no answer enters", run_id)
                 story, not_held = await gather_self_now(
                     conn.fetch, now=now, since=since, first_story=last is None, charter_file=self._charter_file_path(),
-                    looked_back=self._looked_back_lines if self.look_back_in_story else None, felt=self.felt_in_story)
+                    looked_back=looked_back, felt=self.felt_in_story)
                 if not_held is None:
                     await conn.execute(INSERT_SITTING_START_SQL, *start_args(run_id=run_id, started_at=now, story=story))
         except Exception as exc:  # noqa: BLE001 -- a crash here must not block the family
@@ -5503,6 +5519,7 @@ class CuriosityInvestigation:
                 material=None,
                 line=LINE_WONDER,
                 deadline_sec=21600.0,
+                timeout_sec=WONDER_ATTEMPT_SEC,
             )
             if dispatched:
                 await _mark("queued")
@@ -5523,7 +5540,7 @@ class CuriosityInvestigation:
             run_id=run_id,
             correlation_id=correlation_id,
             prompt=WONDER_SITTING_PROMPT,
-            timeout_sec=1800.0,
+            timeout_sec=WONDER_ATTEMPT_SEC,
             source_tag=WONDER_TAG,
         )
         await self._wonder_turn(request, received=time.monotonic())

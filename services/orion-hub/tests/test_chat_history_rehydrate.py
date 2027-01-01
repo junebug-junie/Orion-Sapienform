@@ -88,7 +88,7 @@ def test_row_created_at_becomes_ts_on_both_halves() -> None:
         {"role": "user", "content": "untimed"},
     ]
     sql = inspect.getsource(fetch_recent_rows)
-    assert "SELECT prompt, response, created_at, correlation_id FROM chat_history_log" in sql
+    assert "SELECT prompt, response, created_at, correlation_id, client_meta->'carried' AS carried FROM chat_history_log" in sql
     # Which turn a line is of, for a connection that still holds the same line (merge_live_lines).
     assert [m["turn_id"] for m in rows_to_history_messages([{**rows[0], "correlation_id": "c1"}], max_turns=10)] == ["c1", "c1"]
 

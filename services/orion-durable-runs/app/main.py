@@ -1148,7 +1148,16 @@ async def lifespan(app: FastAPI):
             if _settings.need_reach_enabled:  # what Prime's own needs are read from
                 reads = {"need_inputs": lambda: hunger_inputs_body("prime", reader="need_reach"),
                          "learning": lambda: read_learning(_settings.physiology_prediction_url.strip())}
-            want_life = WantLifeLoop(_checkpointer_cm, lambda: market, offers_enabled=_settings.want_offers_enabled,
+            someone = None
+            if _settings.someone_enabled:  # the people Orion opened (design 2026-12-30-someone-else-is-here)
+                from app.someone_life import SomeoneLife
+                from orion.schemas.orion_someone import ORION_SOMEONE_CHANNEL, ORION_SOMEONE_KIND
+
+                async def _looked(event) -> bool:
+                    return runner is not None and bool(await runner._publish(ORION_SOMEONE_CHANNEL, ORION_SOMEONE_KIND, event, uuid4()))
+
+                someone = SomeoneLife(_looked)
+            want_life = WantLifeLoop(_checkpointer_cm, lambda: market, offers_enabled=_settings.want_offers_enabled, someone=someone,
                                      pursuits_start=lambda: pursuits is not None and pursuits.turns_start(), **reads)
             _want_life_task = asyncio.create_task(want_life.run_forever(_stop), name="want-life")
             from app.pursuit_store import Pursuits
@@ -2253,11 +2262,13 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
     from uuid import uuid4
 
     from orion.integration.organs import load_organs
-    from orion.schemas.temporal_self import NOW_MAX_ITEMS, NOW_MAX_PER_ORGAN
+    from orion.schemas.temporal_self import NOW_MAX_ITEMS, NOW_MAX_PER_ORGAN, WONDER_READER_KEY
     from orion.temporal_self.now import HELD_FROM_READERS, NO_CHOICE_ORGANS, build_now
 
     store = _now_store()
     registry = load_organs()
+    # A wonder sitting is curiosity's, read under its own key (WONDER_READER_KEY): curiosity's rules, its own cursor.
+    reader, organ = organ, "curiosity" if organ == WONDER_READER_KEY else organ
     if organ not in registry.organs:
         raise HTTPException(422, f"unknown organ {organ!r}; registered: {', '.join(registry.organs)}")
     as_of = datetime.now(timezone.utc) - timedelta(seconds=NOW_COMMIT_MARGIN_SEC)
@@ -2269,7 +2280,7 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
         if lo.tzinfo is None:
             raise HTTPException(422, "since must carry a time zone")
     else:
-        lo = await _now_read(store.last_shown(organ)) or as_of - timedelta(hours=NOW_DEFAULT_LOOKBACK_HOURS)
+        lo = await _now_read(store.last_shown(reader)) or as_of - timedelta(hours=NOW_DEFAULT_LOOKBACK_HOURS)
     lo = max(lo.astimezone(timezone.utc), as_of - timedelta(days=NOW_MAX_LOOKBACK_DAYS))
     excluded_kinds = [*registry.kinds_of(organ), *sorted(SHADOW_NOW_EXCLUDED_KINDS | HELD_FROM_READERS.get(organ, frozenset())),
                       *(() if _settings.feeling_noticed_enabled else ("feeling_noticed",))]
@@ -2303,7 +2314,7 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
     # One read in ten is shown in random order (Juniper's yes, 2026-12-15; issue #5155, A7), to tell "good ranking" from
     # "read first". Only a read a run will choose from (NO_CHOICE_ORGANS). Never logged and never in the body: the reader must not know.
     share = _settings.now_shuffle_share
-    draws = (bool(run_ref) and share > 0 and organ not in NO_CHOICE_ORGANS
+    draws = (bool(run_ref) and share > 0 and reader == organ and organ not in NO_CHOICE_ORGANS
              and experience_graph is not None and experience_graph.can_mark_shuffles)
     shuffled = draws and random.random() < share
     placed: dict[str, list[str]] = {}
@@ -2315,7 +2326,7 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
                     placed=placed)
     # Every read is stored. It moves the organ's cursor only once the reader closes it (POST /now/use), and an
     # explicit since= read never does: it is an inspection read (Prime keeps its own since=).
-    await _now_read(store.insert_shown(shown_id=now.shown_id, reader_organ=organ, reader_run_ref=now.reader_run_ref,
+    await _now_read(store.insert_shown(shown_id=now.shown_id, reader_organ=reader, reader_run_ref=now.reader_run_ref,
                                        event_ids=[i.event_id for i in now.items], since=lo, shown_at=as_of,
                                        advances_cursor=not since, pinned_ids=placed["pinned"],
                                        held_ids=placed["held"], shuffled=shuffled if draws else None,

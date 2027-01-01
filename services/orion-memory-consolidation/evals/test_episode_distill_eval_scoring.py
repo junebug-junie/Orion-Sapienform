@@ -21,7 +21,8 @@ def test_score_runs_on_a_real_validation_result():
 def test_the_planted_episodes_have_somebody_else_in_them_and_the_checks_can_fail():
     by_name = {e["name"]: ev.turns_from_rows(e["rows"]) for e in ev.PLANTED}
     assert {n: [t.said_by for t in turns] for n, turns in by_name.items()} == {
-        "planted_visitor": ["unknown"] * 2, "planted_car": ["unknown"], "planted_two_speakers": ["unknown", "unknown", None]}
+        "planted_visitor": ["unknown"] * 2, "planted_car": ["unknown"], "planted_two_speakers": ["unknown", "unknown", None],
+        "planted_thread_she_brought": [None, "reddit:orchard_keeper", "unknown", None]}
 
     def checks(*memories):
         result = ev.validate_distillation(EpisodeDistillationV1.model_validate({"memories": list(memories)}),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import socket
@@ -161,68 +162,6 @@ def test_installer_refuses_unbalanced_markers(tmp_path):
     rc, proc = _install(tmp_path, text, "--uninstall")
     assert proc.returncode != 0 and "refusing" in proc.stderr
     assert rc.read_text() == text
-
-
-def test_reopen_row_prints_helper_lines(tmp_path):
-    log = tmp_path / "py.log"
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    stub = bin_dir / "python3"
-    stub.write_text(
-        "#!/bin/sh\n"
-        f'printf "PYTHONPATH=%s\\n" "$PYTHONPATH" >> "{log}"\n'
-        f'printf "%s\\n" "$*" >> "{log}"\n'
-        'printf "%s\\n" "ended  Sky map  (cc-main-1 · sky)"\n'
-        'printf "%s\\n" "  ship the tests  open PRs: 2"\n'
-    )
-    stub.chmod(0o755)
-    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path)}
-    proc = subprocess.run(
-        ["bash", "-c", f'source "{FN}"; __orion_cc_print_choice 1 cc-main-1 ended /work/sky sid-1'],
-        capture_output=True, text=True, env=env, timeout=20,
-    )
-    assert proc.returncode == 0, proc.stderr
-    assert proc.stdout == "  1) ended  Sky map  (cc-main-1 · sky)\n    ship the tests  open PRs: 2\n"
-    recorded = log.read_text()
-    assert f"PYTHONPATH={REPO}" in recorded
-    assert "list-label" in recorded
-    assert "--session sid-1" in recorded and "--tmux cc-main-1" in recorded
-    assert "--cwd /work/sky" in recorded and "--state ended" in recorded
-
-
-def test_brief_row_says_the_brief_is_on_screen(tmp_path):
-    log = tmp_path / "py.log"
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    stub = bin_dir / "python3"
-    stub.write_text(
-        "#!/bin/sh\n"
-        f'printf "%s\\n" "$*" >> "{log}"\n'
-        "exit 1\n"
-    )
-    stub.chmod(0o755)
-    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path)}
-    proc = subprocess.run(
-        ["bash", "-c", f'source "{FN}"; __orion_cc_print_choice 2 cc-main-9 brief /work/sky sid-9'],
-        capture_output=True, text=True, env=env, timeout=20,
-    )
-    assert proc.returncode == 0, proc.stderr
-    assert proc.stdout == "  2) ended, brief on screen  cc-main-9  (/work/sky)\n"
-    assert "--state ended, brief on screen" in log.read_text()
-
-
-def test_reopen_row_falls_back_when_the_helper_fails(tmp_path):
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    stub = bin_dir / "python3"
-    stub.write_text("#!/bin/sh\nexit 1\n")
-    stub.chmod(0o755)
-    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path)}
-    proc = subprocess.run(
-        ["bash", "-c", f'source "{FN}"; __orion_cc_print_choice 2 cc-main-9 waiting /work/sky ""'],
-        capture_output=True, text=True, env=env, timeout=20,
-    )
-    assert proc.stdout == "  2) waiting  cc-main-9  (/work/sky)\n"
 
 
 def test_resume_flag_starts_claude_resume_in_the_saved_folder(tmp_path):
@@ -748,24 +687,6 @@ def test_list_brief_from_the_pane_command_and_ssh_counts_it_as_ended(tmp_path):
     assert "Claude: 1 running with no window, 4 ended in the last 3 days." in text
 
 
-def test_missing_brief_helper_warns_once(tmp_path):
-    proc = subprocess.run(
-        ["bash", "-c",
-         f'source "{FN}"\n'
-         '__orion_cc_repo=/no/such/orion-checkout\n'
-         '__orion_cc_print_choice 1 cc-a ended /work sid-1\n'
-         '__orion_cc_print_choice 2 cc-b ended /work sid-2\n'
-         'echo --- >&2\n'
-         'unset __orion_cc_brief_warned\n'
-         '__orion_cc_print_choice 3 cc-c ended /work sid-3\n'],
-        capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)}, timeout=20,
-    )
-    assert proc.returncode == 0, proc.stderr
-    assert "ended  cc-a" in proc.stdout
-    message = "claude-tmux: session brief helper missing (re-run scripts/install_claude_tmux.sh)"
-    assert proc.stderr.splitlines() == [message, "---", message]
-
-
 def test_installer_keeps_a_symlinked_bashrc_a_symlink(tmp_path):
     rc, proc = _install(tmp_path, "export KEEP=1\n", symlink=True)
     assert proc.returncode == 0 and rc.is_symlink()
@@ -885,3 +806,79 @@ def test_a_session_whose_folder_is_gone_is_not_resumed_somewhere_else(tmp_path, 
         assert "rc=1 did=\n" in proc.stdout
         assert "claude" not in log.read_text()
         assert (ended / "cc-x.txt").read_text() == row  # still listed, and not asked to resume again
+
+
+@pytest.mark.parametrize("call", ["__orion_cc_attach", "claude"])
+def test_a_refused_resume_is_an_error_not_the_ended_sessions_status(tmp_path, call):
+    out = _left(tmp_path, "cc-main-1a2b", alive=call != "claude", saved=".txt", cwd="/nowhere/gone",
+                call=f"__orion_cc_name() {{ echo cc-main-1a2b; }}; __orion_cc_should_wrap() {{ true; }}; trap 'echo rc=$?' EXIT; {call}")
+    assert "Not resumed: the folder" in out and out.endswith("rc=1\n")
+
+
+def _reopen(tmp_path, args: str, repo: str = str(REPO), rows: int = 0, path: str = "/usr/bin:/bin",
+            before: str = "") -> str:
+    ended = tmp_path / "ended"
+    if not ended.exists():
+        ended.mkdir()
+        saved = {"cc-a-0001": ("s1", "/w/blue"), "cc-b-0002": ("s2", "/w/red"), "cc-c-0003": ("s3", "")}
+        saved.update({f"cc-n-{i:04d}": (f"n{i}", "/w/n") for i in range(rows)})
+        for name, (sid, cwd) in saved.items():
+            (ended / f"{name}.txt").write_text(f"status=0\nsession={sid}\ncwd={cwd}\n")
+        snap = tmp_path / ".orion" / "dev-universe"
+        snap.mkdir(parents=True)
+        (snap / "snapshot.json").write_text(json.dumps({"sessions": [
+            {"id": "s1", "title": "Sky\tmap", "last_prompt": "ship it", "last_at": "2026-01-01T00:00:00Z", "cwd": "/w/blue"},
+            {"id": "s2", "title": "Slow hub", "last_at": "2026-01-03T00:00:00Z", "cwd": "/w/red"}], "bodies": []}))
+    proc = subprocess.run(["bash", "-c", f'source "{FN}"; __orion_cc_repo={repo}; {before} claude-reopen {args}; echo "rc=$?"'],
+                          capture_output=True, text=True, cwd=tmp_path, timeout=30,
+                          env={"PATH": path, "HOME": str(tmp_path), "ORION_CC_ENDED_DIR": str(ended),
+                               "TMUX_TMPDIR": str(tmp_path)})
+    return proc.stdout + proc.stderr
+
+
+def test_reopen_shows_the_newest_first_and_finds_words(tmp_path):
+    lines = _reopen(tmp_path, "<<< ''").splitlines()
+    assert lines[0].startswith("  1) closed  Slow hub") and lines[1].startswith("  2) closed  Sky map")
+    assert "cc-c-0003" in lines[3]
+    for words in ("sky", "MAP blue", "ship", "cc-a"):  # title, folder, last prompt, name
+        out = _reopen(tmp_path, f"{words} <<< ''")
+        assert "Sky map" in out and "Slow hub" not in out, words
+    assert "No session matches 'sky red'" in _reopen(tmp_path, "sky red <<< ''")
+
+
+def test_reopen_says_how_many_it_left_out(tmp_path):
+    out = _reopen(tmp_path, "<<< ''", rows=30)
+    assert "  20) " in out and "  21) " not in out and "The 20 newest of 33." in out
+
+
+def test_reopen_picks_the_row_it_showed_also_with_an_empty_folder(tmp_path):
+    assert "folder /w/blue of this session no longer exists (the worktree was probably removed). Session id: s1" in _reopen(tmp_path, "sky <<< 1")
+    assert "folder (not saved) of this session no longer exists (the worktree was probably removed). Session id: s3" in _reopen(tmp_path, "cc-c <<< 1")
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_reopen_without_a_working_helper_still_finds_names_and_folders(tmp_path, missing):
+    (tmp_path / "bin").mkdir()
+    calls = tmp_path / "calls"
+    (tmp_path / "bin" / "python3").write_text(f'#!/bin/sh\necho x >> "{calls}"\nexit 1\n')
+    (tmp_path / "bin" / "python3").chmod(0o755)
+    kw = {"repo": "/no/such/checkout"} if missing else {}
+    out = _reopen(tmp_path, "BLUE cc-a <<< ''", path=f"{tmp_path / 'bin'}:/usr/bin:/bin", **kw)
+    assert "Titles and prompts could not be read" in out
+    assert "  1) closed  cc-a-0001  (/w/blue)" in out and "cc-b-0002" not in out
+    assert missing or calls.read_text() == "x\n"  # once, not once per row
+    if missing:
+        assert out.count("session brief helper missing") == 1
+
+
+def test_reopen_takes_a_word_that_starts_with_a_dash(tmp_path):
+    assert "No session matches '--help'" in _reopen(tmp_path, "--help <<< ''")
+
+
+def test_reopen_says_when_the_brief_is_on_screen(tmp_path):
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "python3").write_text("#!/bin/sh\nexit 1\n")
+    (tmp_path / "bin" / "python3").chmod(0o755)
+    out = _reopen(tmp_path, "<<< ''", path=f"{tmp_path / 'bin'}:/usr/bin:/bin",
+                  before="__orion_cc_list() { printf 'cc-z\\tbrief\\t/w/sky\\ts9\\n'; };")
+    assert "  1) ended, brief on screen  cc-z  (/w/sky)" in out

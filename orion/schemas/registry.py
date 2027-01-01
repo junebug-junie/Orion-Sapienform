@@ -206,6 +206,7 @@ from orion.schemas.orion_pursuit import (
     PursuitTrailV1,
     PursuitTurnEndV1,
 )
+from orion.schemas.orion_someone import ORION_SOMEONE_KIND, OrionSomeoneEventV1
 from orion.schemas.orion_want import (
     ORION_WANT_KIND,
     ORION_WANT_TOUCH_MARK_KIND,
@@ -978,6 +979,7 @@ from orion.schemas.harness_step_run import HarnessEchoSmokeBriefV1
 from orion.schemas.consult_turn_run import ConsultOrionTurnBriefV1
 from orion.schemas.session_roundup_run import SessionRoundupBriefV1
 from orion.schemas.orion_pr_fix_run import OrionPrFixBriefV1
+from orion.schemas.carried import CarriedBundleV1
 from orion.schemas.chat_turn_run import ChatOrionTurnBriefV1
 from orion.schemas.prime_gate import (
     PrimeGateAnswerV1, PrimeGateCuriosityV1, PrimeGateNoticeV1, PrimeGateQuestionV1, PrimeGateRequestV1, PrimeGateResultV1, PrimeGateRunNowAskV1,
@@ -1161,6 +1163,7 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "AgentTraceSummaryV1": AgentTraceSummaryV1,
     "CortexExecRequestPayload": CortexExecRequestPayload,
     "CortexExecResultPayload": CortexExecResultPayload,
+    "CarriedBundleV1": CarriedBundleV1,
     "PreTurnAppraisalRequestV1": PreTurnAppraisalRequestV1,
     "TurnAppraisalBundleV1": TurnAppraisalBundleV1,
     "TurnAppraisalParadigmSliceV1": TurnAppraisalParadigmSliceV1,
@@ -1995,6 +1998,8 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "MemoryMarkVoidV1": MemoryMarkVoidV1,
     # Life of a want (2026-12-24): dig want about|not-about publishes, sql-writer appends orion_want_touch_mark.
     "OrionWantTouchMarkV1": OrionWantTouchMarkV1,
+    # Someone Orion opened (2026-12-31): dig someone publishes, sql-writer appends orion_someone_event.
+    "OrionSomeoneEventV1": OrionSomeoneEventV1,
     # Orion's pursuits (2026-12-26): HTTP to and from orion-durable-runs, which owns every row. No bus channel.
     "PursuitActRequestV1": PursuitActRequestV1,
     "PursuitStepRequestV1": PursuitStepRequestV1,
@@ -2867,6 +2872,7 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "MemoryHoldV1": SchemaRegistration(model=MemoryHoldV1, kind=MEMORY_HOLD_KIND),
     "MemoryMarkVoidV1": SchemaRegistration(model=MemoryMarkVoidV1, kind=MEMORY_MARK_VOID_KIND),
     "OrionWantTouchMarkV1": SchemaRegistration(model=OrionWantTouchMarkV1, kind=ORION_WANT_TOUCH_MARK_KIND),
+    "OrionSomeoneEventV1": SchemaRegistration(model=OrionSomeoneEventV1, kind=ORION_SOMEONE_KIND),
     # Orion's pursuits (2026-12-26). HTTP only, no bus channel.
     "PursuitActRequestV1": SchemaRegistration(model=PursuitActRequestV1, kind="orion.pursuit.act.request.v1"),
     "PursuitStepRequestV1": SchemaRegistration(model=PursuitStepRequestV1, kind="orion.pursuit.step.request.v1"),

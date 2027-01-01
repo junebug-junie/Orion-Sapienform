@@ -342,7 +342,7 @@ AVAILABLE_AT_KINDS = frozenset({"street_event", "office_session", "memory_episod
                                 "embodied_action", "embodied_body_event", "embodied_roam",
                                 "body_change_review", "exploration_finding", "integration_measure", "choice_sitting",
                                 "name_told", "name_correction", "who_told", "autopilot_turn",
-                                "understanding_version"})
+                                "understanding_version", "someone_moment"})
 
 
 def event_available_at(e: TemporalSelfEventV1) -> datetime:

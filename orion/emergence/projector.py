@@ -476,6 +476,7 @@ CHOSEN_ACT_OBJECTS: tuple[tuple[str, str, str], ...] = (
     ("orion.memory_hold", "regulate", "stance:"),    # orion/dig/holding.py
     ("orion.memory_hold", "regulate", "person_fact:"),  # orion/dig/holding.py
     ("orion.watch_choice", "regulate", "retro_game:"),  # orion/dig/watch.py, which game to watch or not
+    ("orion.someone", "infer", "someone:"),          # orion/dig/someone.py, whom to open, and what to say of them
     ("prime", "look", "camera:"),                    # orion/prime/look.py, which camera to look through
 )
 

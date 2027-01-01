@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
+from orion.schemas.carried import noted_reply
 from orion.curiosity.self_counts import _when
 from orion.curiosity.self_now import CHAT_CHARS_PER_DAY, LINE_CHARS, STORY_MAX_CHARS, SelfNowStory, StoryWriter, clean
 from orion.curiosity.wonder_mine import MEETINGS_SQL, STANDS_SQL, Mine, mine_from_rows, positions_open
@@ -33,6 +34,7 @@ from orion.regulation.chat_asker import JUNIPER, ORION, chat_asker
 from orion.prime.found import NO_LINE, split_found
 from orion.prime.state import CONCERN_OUTCOME_DROPPED_PREFIX, INTENTION_OUTCOME_LET_GO_PREFIX
 from orion.self_state.withdrawn import NOT_WITHDRAWN
+from orion.schemas.said import SPEAKER_ORION, words_are_junipers_sql
 from orion.text_fit import fit_to_budget
 
 logger = logging.getLogger("orion.curiosity.self_now_gather")
@@ -248,7 +250,8 @@ WHERE created_at >= $1 AND created_at < $2 ORDER BY created_at
 NEWEST_MATERIAL_SQL: tuple[tuple[str, str], ...] = (
     ("letters", "SELECT max(created_at) AS ts FROM orion_day_letter"),
     ("wants", "SELECT max(at) AS ts FROM orion_want_event"),
-    ("chats", "SELECT max(created_at) AS ts FROM chat_history_log WHERE source = 'hub_orion'"),
+    ("chats", "SELECT max(created_at) AS ts FROM chat_history_log WHERE source = 'hub_orion' "
+              f"AND ({words_are_junipers_sql()} OR speaker = '{SPEAKER_ORION}')"),
 )
 
 SOURCE_WORDS = {
@@ -388,7 +391,7 @@ def _painting(row: Mapping[str, Any]) -> Optional[Told]:
 
 
 def _chat(row: Mapping[str, Any]) -> Optional[Told]:
-    asked, yours = clean(row["prompt"]), clean(row["response"])
+    asked, yours = clean(row["prompt"]), clean(noted_reply(row))
     asker = chat_asker(row)
     parts = []
     if asked and not row["unsolicited"] and asker != ORION:

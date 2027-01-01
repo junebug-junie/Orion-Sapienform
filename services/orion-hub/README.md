@@ -1423,8 +1423,8 @@ background outreach stays refused, with one exception: when the current strained
 lasted `ENDOGENOUS_OUTREACH_STRAIN_REPORT_MIN_EPISODE_SEC` (3600), Orion may send Juniper ONE
 report about it. Rules:
 
-- It passes only the `arousal_strained` refusal. Disabled, turn-in-flight, recent-chat, quiet
-  hours, the daily cap, the cooldowns all still hold. Inside quiet hours it waits, and goes out
+- It passes the `arousal_strained` refusal and the daily cap. Disabled, turn-in-flight, recent-chat,
+  quiet hours, the cooldowns all still hold. Inside quiet hours it waits, and goes out
   after quiet hours if the same episode is still open.
 - One per episode (keyed on the episode start, `arousal.since`) and one per local day
   (`ORION_SITUATION_TIMEZONE`). Both are rebuilt from `endogenous_outreach_decisions` on first
@@ -1434,8 +1434,8 @@ report about it. Rules:
   row alone blocks a re-send even if the final `sent` row is lost. A PASS from Orion closes the
   episode; a failed compose may retry after 30 min, at most 3 times per episode
   (`attempts_exhausted`).
-- A strain report spends one daily-cap slot (`count_sent_on` counts it), on purpose: it is a
-  background message.
+- A strain report spends no daily-cap slot, and a full cap does not hold it back
+  (`attention_pacing.CAP_EXEMPT_SOURCES`): it speaks when strain holds everything else.
 - Known limits: the episode key is the regulation `since`, so a regulation outage long enough to
   reset `since` makes a new episode (the once-per-day rule still bounds it). History looks back
   30 days. If the reading goes stale between the two gate reads the row says
@@ -1809,7 +1809,8 @@ they were lived, not lists by store and not counts:
   is one dated line in their own words, read from orion-durable-runs `GET /look-back/story`: never a declined one, never a second
   asking, no totals. Orion's words that quote chat are left out, and so is an answer that does nothing but quote it or does not fit whole; the
   text says how many. `story_refs` holds the id of each answer whose line stood in the text, and `dig look-back` shows it to Orion. Off, the text is the same byte for byte. It may be switched on only after this sitting's trial has closed
-  and step 9c is measured, with Juniper's own yes to the switch.
+  and step 9c is measured, with Juniper's own yes to the switch. Before 2027-01-09 in Denver the switch does nothing, and a warning says so
+  (`LOOK_BACK_STORY_NOT_BEFORE`): code cannot see the other three.
 - **What it was to Orion is not in it** (`FELT_IN_STORY`, default false, Rev 13). On: a feeling Orion put into words is one dated line, whole
   and in those words, and code's own mood lines go. Words that quote chat are left out and counted. When no feeling reached Orion the text says so in one line; when
   they let one pass it says nothing. A promise that only code marked as done is told as that. A dream picture, painting or curiosity run that was begun and
@@ -2885,6 +2886,22 @@ every clip, and `{"kind": "tts_finished"}` when no more clips will come, also af
   seen the old connection go (`waiting`), it says "not answered yet": the message can still get its own turn there.
 - Off switches: `HUB_QUICK_ACK_ENABLED` (also ends the mutters) and `HUB_INTERJECT_ENABLED`.
 
+**Other people's words** (`orion/schemas/carried.py`, `scripts/carried_words.py`, `static/js/carried-words.js`; design
+`docs/superpowers/specs/2026-12-30-someone-else-is-here-design.md`, "Said"):
+
+- The quote-mark button beside the paper clip opens one box per person: who, where, whether these are the exact words, and the
+  words. Her own line stays in the message box and is required. Nothing reads the text to find a name.
+- Her row's `prompt` is her own line alone. The parts are in `client_meta.carried`: `{carrier: "juniper", parts: [{n, speaker,
+  speaker_basis, words, text}]}`. `speaker` is `<platform>:<handle>` on her word, or `unknown`. `words` is `own`, `summary` or
+  `not_said` (the default). A new reader of chat that wants them must take them from there and label them.
+  A reader that shows Orion's reply without them uses `noted_reply` (it can repeat them).
+- Orion reads them beside her message in that turn (stance: `words_juniper_brought`; motor: after her message), and in the
+  turns after it as a line of their own (up to 6000 characters).
+- A message that cannot be kept whole is refused with a reason: another mode than Orion or Agent, the game page, no line of
+  hers, over 20 people or 20000 characters. It never joins a running turn. The page shows the button only when
+  `connection_ready.carried_words` says that this Hub can keep them and the governor's `/health` says `carried_words`.
+- Switch: `HUB_CARRIED_WORDS_ENABLED`, off by default. While orion-harness-governor is older or does not answer, there is no button, a message with parts is refused with the reason, and earlier parts are left out of the history (`carried_words_left_out` in the log). `carried_words_governor_too_old` in the log, and a failing `scripts/check_who_said_memories.py`, mean that one got through.
+
   ```bash
   docker logs orion-athena-hub 2>&1 | grep -E "quick_line_failed|quick_ack_failed|autopilot_lines_|interject_"
   ```
@@ -3056,7 +3073,7 @@ Then open the Hub Memory tab → **Review queue**, or `GET /api/memory/cards?sta
 | **Compute** | GPU/model lane via `llm_route` (`chat`, `quick`, …) | **Still applies** — pick which model serves `chat_social_room` |
 | **Social room** checkbox | `chat_profile=social_room`, `social_room_mode=hub_direct` | Forces verb **`chat_social_room`** (not `chat_general` / `chat_quick`) |
 
-Bridge env keys `SOCIAL_BRIDGE_HUB_MODE` / `SOCIAL_BRIDGE_HUB_VERB` affect **CallSyne bridge → Hub** calls only; the Hub UI toggle ignores them.
+The CallSyne bridge does not use this toggle: it asks for a normal unified turn (`mode=orion`, or `mode=agent` on `deep.thinker.v1` for its second lane). Hub checks that reply before it stores or returns it, and answers the bridge with `outgoing` (`post`, `hold` or `no_reply`). `GET /api/external-rooms/messages` gives the bridge its stored messages after a restart. See `docs/architecture/social-room-bridge.md`.
 
 **Agent mode → FCC:** As of 2026-09-02, Hub **Agent** mode routes through the same FCC/harness-governor `claude -p` mechanism as **Orion** mode (`websocket_handler.py`'s `client_mode in ("orion", "agent")` branch over WebSocket; `handle_chat_request`'s matching `mode in ("orion", "agent")` branch over the HTTP `/api/chat` fallback) — real Claude, same subprocess-spawn machinery, just tagged `"agent"` for tracing instead of `"orion"`. The older context-exec Agent lane, the Pending Decisions proposal-review panel, and `orion-context-exec` itself were deleted 2026-10-10 (a completed experiment with no production use).
 
@@ -4748,6 +4765,41 @@ Trace per row: `door`, `door_reason`, `door_judged_at`, `door_judge_model`, `doo
 A garbage collection of 0.5 s or more is logged as `hub_gc_pause sec=<n> generation=<g> collected=<n>`.
 Every Hub page waits for that long. A freeze with no such line next to it has another cause.
 
+Hub keeps two whole concept graphs in memory, and a full collection used to walk all of it (8 to 19 s,
+issue #5131). Now a full collection of 0.25 s or more sets its survivors aside (`gc.freeze()`), so the
+next one does not walk them. What loaded before Hub's start, both graphs, is set aside before the first
+request. A short collection follows each set-aside: Python starts the next full one after a quarter of what
+the last one walked, and a quarter of the whole heap is a pause of over a second. They are still freed when nothing refers to them any more, except
+reference cycles. So every night at 11:30 UTC everything is let go and one full collection walks the
+whole heap: one pause of about 14 s (a guess from the live pauses). A thread inside Hub does it
+(`hub-gc-watch`), so it starts again with Hub and no host timer is involved.
+
+Lines to look for:
+
+- `hub_gc_watch installed` at the start.
+- `hub_gc_set_aside ... rss_mb= let_go_or_start=` each time. The last field is when the last let-go ran,
+  or when Hub started, so any later line proves that it ran.
+- `hub_gc_let_go sec= frozen= freed= ordinary= rss_mb_before= rss_mb= rising_nights=` once a night. `freed` is
+  what the set-aside had stranded; `ordinary` is garbage that was not set aside, collected just before. `frozen` is counted only here: counting it holds every thread for
+  about a seventh of a full collection, which on Hub is 1 to 3 s.
+
+Memory has failed when `rss_mb` after a let-go is over 16,000 (it was about 13,000 before this), or when
+`rising_nights` reaches 3 (each night 100 MB or more above the one before; then the line is a warning).
+
+Measure it: `python3 scripts/check_hub_freezes.py` (10 minutes, read-only, issue #5131). Run it on athena
+itself, not in a container: it needs `journalctl` and Hub's port. The journal is cut by size and held about
+18 hours on 2026-12-31, so read the nightly line between 11:35 UTC and about 05:00 UTC the next day. Nothing
+schedules it. It fails on a slow answer, a let-go that did not run, or failed memory. A slow answer that
+the let-go explains is counted as planned.
+
+A concept graph reload takes minutes. Never call `store.snapshot()` in an `async def` route:
+`scripts/check_async_routes_not_blocking.py` refuses it. That rule is narrow on purpose: only
+`snapshot()`, only the names Hub uses for the two stores, only `services/orion-hub/scripts`. It says
+nothing about other slow store calls. The region reads (`query_concept_region`) never reload the graph.
+
+At most four summaries wait for a reload (then `graph_reloading`), and at most four of `/structure`,
+`/neighborhood` and `/path` together run at a time (then `graph_busy`).
+
 ### Office visits get attention and one curious message (`scripts/office_reach_out.py`)
 
 **What it does.** When Juniper (probably) spends a minute or more in the office, Orion asks her in Hub
@@ -5637,7 +5689,7 @@ One card per person (`#peopleCard`, under "Orion is asking"; `static/js/people.j
 - `GET /api/people`: everyone but Orion, most-seen first: the newest picture Juniper herself tied to them (`orion/person_model/pictures.py`, never a camera cluster's own newest picture, which can be someone else), days seen on camera, what Juniper said about them, Orion's open question about them, and the `categories` their card may hold (one list per card since 2026-12-17; there is no shared list any more). An animal (`role: animal`) has no camera link: its days and picture come only from walkway stories where Juniper's latest answer names it. A plain "Who is this?" answer does not count for an animal.
 - `POST /api/people/{id}/facts` `{category, value}`: add what she knows (`hub_edit`). Categories come from `orion/person_model/categories.yaml`. 422 `category_not_for_them` when this card may not hold it (sexuality is only for the interlocutor; an animal has its own short list).
 - `POST /api/people/{id}/facts/{fact_id}/remove`: the fact stops counting (`removed_at`, never deleted).
-- `POST /api/people/{id}/same-as` `{into: <person_id>|null}` (2026-10-29): "Same person as..." on a card. Two names of one person (a first name and a full name, a nickname) become one: the name is kept as "Also called" on the person kept (`also_called` in `GET /api/people`), its facts move over, its open question closes (and one about the person kept whose category is now answered), and orion-sql-writer moves its camera links on its next tick. Anyone already joined to it follows. Each "Also called" line has Undo (`{into: null}`): the name is its own person again; facts that moved stay with the person kept. Her own (interlocutor) card is always the one kept. A fact typed on, or an answer arriving for, a joined name lands on the person kept. 422 `same_as_itself` / `into_is_merged` / `into_is_not_a_person` / `interlocutor_is_kept` / `animal_and_person` (an animal joins only another animal), 404 for an unknown person or Orion. Needs `manual_migration_person_merge_v1.sql` (`person.merged_into`).
+- `POST /api/people/{id}/same-as` `{into: <person_id>|null}` (2026-10-29): "Same person as..." on a card. Two names of one person (a first name and a full name, a nickname) become one: the name is kept as "Also called" on the person kept (`also_called` in `GET /api/people`), its facts move over, its open question closes (and one about the person kept whose category is now answered), and orion-sql-writer moves its camera links on its next tick. Anyone already joined to it follows. Each "Also called" line has Undo (`{into: null}`): the name is its own person again, and the facts that moved with it go back (those moved before 2026-12-31 were not written down and stay); whoever was joined to that very name stays with it. What she says is kept in `person_join`, and who is one with whom is worked out from that and from what Orion said (`orion/someone/groups.py`), under one lock with orion-sql-writer. Orion's "these are two people" always wins: such a join is refused with Orion's reason (409 `orion_said_two_people`), and a join of hers that Orion took apart is on both cards (`orion_says_two`: who, the reason, the facts that went back) until she presses "OK, two people". `joins_read: false` means that could not be looked up. Somebody Orion opened and joined to a person shows as "Orion says this is also ...", with the same Undo. Her own (interlocutor) card is always the one kept. A fact typed on, or an answer arriving for, a joined name lands on the person kept. 422 `same_as_itself` / `is_joined_already` / `into_is_merged` / `into_is_not_a_person` / `interlocutor_is_kept` / `animal_and_person` (an animal joins only another animal), 404 for an unknown person or Orion. Needs `manual_migration_person_merge_v1.sql` (`person.merged_into`).
 - `POST /api/people/{id}/status` `{status: not_a_person|active}`: for a name that is not one person (a delivery company, two people named together). Orion stops asking about it; its open question is dismissed.
 
 **Saved pictures, and deleting them (issue #5753).** Each person's card has "Saved pictures"; "Pictures of people without a name" at the top of the card lists everyone the cameras saved and nobody named, by camera (`static/js/saved-pictures.js`, `scripts/saved_pictures_routes.py`). Delete one picture, or everything of that person. A confirm step reads the count again (picture files and face vectors) and says it cannot be undone.

@@ -29,7 +29,7 @@ POND, WALL = "want_aaaaaaaaaaaa", "want_bbbbbbbbbbbb"
 NODE = "referent-000000000001"
 TABLES = """
 DROP TABLE IF EXISTS chat_history_log;
-CREATE TABLE chat_history_log (id text, correlation_id text, source text, prompt text, created_at timestamp, reply_turn_id text, speaker text);
+CREATE TABLE chat_history_log (id text, correlation_id text, source text, prompt text, created_at timestamp, reply_turn_id text, speaker text, client_meta jsonb);
 DROP TABLE IF EXISTS episode_memory;
 CREATE TABLE episode_memory (memory_id text PRIMARY KEY, episode_id text, channel text, statement text, occurred_at timestamptz,
   created_at timestamptz, invalid_at timestamptz);
@@ -246,6 +246,43 @@ def test_diary_rows_touch_by_subject_and_a_repeated_status_is_one():
         got = await w.touches()
         assert set(got) == {"faculty_status_changed:pump:2:fine", "feeling_transition:1"}
         assert got["faculty_status_changed:pump:2:fine"]["touched_at"] == T + 2 * H
+    run(go)
+
+
+async def forecast(w, n, at, verdict="crossed", nats=0.1, series="athena.cabinet_temp_c"):
+    eid = f"prediction_surprise:{n}"
+    await w.diary(eid, at, label=f"{series} shed > 34.0: {verdict}", series_id=series, surprise_nats=nats)
+    await w.sql("UPDATE temporal_self_event SET verdict = %s, surprise_nats = %s WHERE event_id = %s", verdict, nats, eid)
+
+
+def test_a_forecast_that_was_wrong_touches_once_a_spell_and_a_right_one_never():
+    async def go(w):
+        await w.held(about=("faculty:forecast.athena.cabinet_temp_c", "concept:forecast-error"))
+        await forecast(w, 1, T - H)                                              # a spell that began before the hold is not news
+        for n in range(2, 7):
+            await forecast(w, n, T + n * H)
+        for n in range(10, 40):
+            await forecast(w, n, T + 40 * H + n * 5 * M, "not_crossed", 0.01)
+        await forecast(w, 50, T + 45 * H, series="office.temp_c")
+        await w.tick(T + 48 * H)
+        assert await w.touches() == {} and w.market.bids == []
+        for n in range(60, 80):                                                  # two rows in one minute, then on and on
+            await forecast(w, n, T + 50 * H + (n // 2) * 5 * M)
+        await w.tick(T + 60 * H)
+        got = await w.touches()
+        assert set(got) == {"prediction_surprise:60"} and len(w.market.bids) == 1        # and it starts an offer
+        assert got["prediction_surprise:60"]["anchor_ref"] == "faculty:forecast.athena.cabinet_temp_c"
+        await forecast(w, 59, T + 49 * H)                                        # the true first row, stored late, is no second touch
+        await w.tick(T + 60 * H + 5 * M)
+        assert set(await w.touches()) == {"prediction_surprise:60"}
+        # Five more days of heat stay the same spell, also when its first row is older than the lookback.
+        for n in range(100, 112):
+            await forecast(w, n, T + 60 * H + (n - 99) * 10 * H)
+        await w.tick(T + 185 * H)
+        assert set(await w.touches()) == {"prediction_surprise:60"}
+        await forecast(w, 200, T + 230 * H, "not_crossed", 2.0)                  # very wrong without a crossing, a day and more after the last
+        await w.tick(T + 231 * H)
+        assert set(await w.touches()) == {"prediction_surprise:60", "prediction_surprise:200"}
     run(go)
 
 

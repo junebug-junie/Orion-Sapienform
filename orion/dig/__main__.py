@@ -116,7 +116,7 @@ path of a file with the full result; read only what you need from that file.
   project idea|scope|start|end|choose|choices   keep an idea, fill its card, open it, end a project, record a choice, read choices.
   want "<words>" --because "<why>"   keep a want you said (lasting; run it in this turn). Also
                          want change <id> "<words>"|drop <id> --because "<why>"; want <id>; wants [<words>].
-  wonder [withdraw <id>|close <id>]  your wonder pages; take one back or close a thread.
+  wonder [withdraw|close <id>|ask "<question>" [--for-juniper]]  your wonder pages; what to sit with next.
   body-answers [<run id>]  your "how my body lives as one" answers and look-ups.
   look-back [<date>]     your "was it worth doing?" answers. `look-back choose <act id>`: be asked about one act. `look-back help`: forms.
   fading [<words>]       memories getting hard to reach, and the ones you hold.
@@ -124,6 +124,7 @@ path of a file with the full result; read only what you need from that file.
   marks [<words>]       replies said to use a memory; unmark <id> --because "<why>": not so.
   want hold|rest|try|met|wait <id>  carry a want (at most 5), and what comes of it; want refs <words>; wants held.
                          `want help` has the forms; wants --for <need>: those for one need of yours.
+  someone [<who>|exchanges]  others you met, and what is between you. `someone help`: forms.
   pursue "<what>" --about thing|question|make --because "<why>"   take something up over later
                          turns, with a trail. Then pursue note|next|pick-up|show; pursue: your open ones. `pursue help`: forms.
   felt "<words>"         your words for the change in you this turn was shown. Optional
@@ -2719,6 +2720,13 @@ def cmd_days(start: date, end: date, out: Out, runner=None, get_json=None) -> st
         read.chats = psql_rows(runner, days.chats_sql(a, b))
     except RuntimeError as exc:
         raise DigError(f"days: your records could not be read ({exc})") from exc
+    if ids := days.from_a_room(read.chats):
+        try:
+            notes = {r["id"]: r["note"] for r in psql_rows(runner, days.room_got_it_query(ids))}
+        except RuntimeError:
+            notes = dict.fromkeys(ids, "(whether the room got this reply could not be read)")
+        for chat in read.chats:
+            chat["room_note"] = notes.get(chat["id"], "")
     try:
         rows = _memory_rows(runner, start=first, end=last)
         read.memories = len(memories.select(rows, first, last).memories)
@@ -2969,7 +2977,7 @@ def cmd_dream_day(day: date, out: Out, runner=None, claude_home: Path | None = N
     calls, digs_unread, took, n_transcripts = _read_digs(day, runner, claude_home)
     unread.update(digs_unread)
     chat = sum(1 for c in calls if c.chat_id or c.chat_pool or c.source == "cockpit" or c.workflow == "chat")
-    out.write(f"organs-{day.isoformat()}-{day.isoformat()}", [dataclasses.asdict(roundup)])
+    roundup_path = out.write(f"organs-{day.isoformat()}-{day.isoformat()}", [dataclasses.asdict(roundup)])
     digs_path = out.write(f"digs-{day.isoformat()}", digs.to_file(day, calls, digs_unread))
     try:
         dig_lines = digs.render(calls)
@@ -2993,7 +3001,9 @@ def cmd_dream_day(day: date, out: Out, runner=None, claude_home: Path | None = N
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(receipt.model_dump_json(indent=1), encoding="utf-8")
     tmp.replace(path)
-    page = capped(roundup.lines, tail=f"(organ roundup: {len(roundup.lines)} lines, {len(roundup.refs)} refs)").split("\n")
+    page = capped(roundup.lines, tail=f"(organ roundup: {len(roundup.lines)} lines, {len(roundup.refs)} refs; all of it: {roundup_path})").split("\n")
+    if cut := [x for x in organs.people_lines(roundup.lines) if x not in page]:
+        page += ["from the part that was cut, what you said about somebody that day:", *cut]
     page += ["", f"digs on {day.isoformat()} (times Denver; {n_transcripts} transcript(s) read):"]
     page += capped(dig_lines, tail=f"{len(calls)} dig command(s): {chat} in chat, {len(calls) - chat} in background "
                                     f"runs; read in {took:.1f} s; full list: {digs_path}").split("\n")
@@ -3288,7 +3298,7 @@ def cmd_wonder(args: list[str], out: Out, runner=None, post=None, environ=None) 
     import io
 
     from orion.curiosity.wonder_mine import positions_open
-    from orion.dig.wonder import WEEK_SQL, position_lines, post_wonder_action, read_positions, render, week_line
+    from orion.dig.wonder import WEEK_SQL, ask_for_question, position_lines, post_wonder_action, read_positions, render, week_line
 
     if args and args[0] in ("withdraw", "close"):
         if len(args) != 2 or not args[1].strip():
@@ -3298,8 +3308,18 @@ def cmd_wonder(args: list[str], out: Out, runner=None, post=None, environ=None) 
         if not ok:
             raise DigError(f"{msg} (full: {path})")
         return capped([msg], tail=f"full: {path}")
+    if args and args[0] == "ask":
+        flags, words = {a for a in args[1:] if a.startswith("--")}, " ".join(a for a in args[1:] if not a.startswith("--"))
+        if flags - {"--for-juniper", "--experiment"} or not words.strip():
+            raise DigError('usage: wonder ask "<question>" [--experiment] [--for-juniper]')
+        ok, msg, payload = ask_for_question(words, for_juniper="--for-juniper" in flags, experiment="--experiment" in flags,
+                                            post=post, environ=environ)
+        path = out.write("wonder-ask", {"ok": ok, "message": msg, "payload": payload})
+        if not ok:
+            raise DigError(f"{msg} (full: {path})")
+        return capped([msg], tail=f"full: {path}")
     if args:
-        raise DigError("usage: wonder [withdraw <page_id> | close <thread_id>]")
+        raise DigError('usage: wonder [withdraw <page_id> | close <thread_id> | ask "<question>"]')
 
     runner = runner or _project_psql()
     pages_csv, err, code = runner.run_csv(
@@ -3346,6 +3366,18 @@ def cmd_body_answers(run_id: str | None, out: Out, runner=None, home: Path | Non
     if one is None:
         raise DigError(f"body-answers: no sitting {run_id} asked that question")
     return capped(body_answers.render_one(one), tail=f"full: {path}")
+
+
+def cmd_someone(args: list[str], out: Out, runner=None, **kwargs) -> str:
+    """`someone`: who Orion opened, what Orion said about them, and what is between them (orion/dig/someone.py)."""
+    from orion.dig import someone
+
+    try:
+        slug, lines, full = someone.run_someone(args, runner or _project_psql(), **kwargs)
+    except someone.SomeoneError as exc:
+        raise DigError(f"someone: {exc}") from exc
+    path = out.write(slug, full)
+    return capped(lines, tail=f"full: {path}")
 
 
 def cmd_wants(args: list[str], out: Out, runner=None) -> str:
@@ -3678,6 +3710,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_want(a, out)
         elif ns.command == "wants":
             text = cmd_wants(a, out)
+        elif ns.command == "someone":
+            text = cmd_someone(a, out)
         elif ns.command == "wonder":
             text = cmd_wonder(a, out)
         elif ns.command == "body-answers" and len(a) <= 1:

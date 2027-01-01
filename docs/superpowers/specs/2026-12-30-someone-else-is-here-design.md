@@ -70,6 +70,7 @@ A carried part has one more, `words`: `own` (the speaker's exact words), `summar
 
 - **`unknown` is a real answer.** No door falls back to Juniper. The car says `unknown` until the person says who they are, out loud or on the Talk panel. Anyone may. Orion can also simply ask.
 - One relayed message can hold several speakers. It becomes one carried bundle with a part for each, split where the courier marked the names. A part that cannot be split stays `unknown`.
+  - **As built, on `feat/carried-words`:** the parts are in `client_meta.carried` on Juniper's own row, whose `prompt` is her line alone. A summary, or a part not said to be exact, is remembered as somebody's with `said_by` `unknown:brought` (known not to be her; plain `unknown` is somebody who spoke to Orion directly); the name is in the sentence. Recall and the day letter do not show the parts yet. `orion/someone/carried.py` reads them for somebody Orion met: only a part marked as exact words is that somebody's own.
 - **The stored `source` stays `hub_orion`.** Orion's own counts of their replies read it. A new source would drop those replies without an error. The speaker gets its own column.
 - **Readers change before doors do.** About twenty readers would take a new speaker for Juniper. The worst are permanent: the episode distiller hands the model every prompt as "Juniper (prompt):", and the "lately" page then says "Juniper said". Others reset the clock of how long Juniper has been quiet, wake wants that wait for Juniper, and let Orion's reply to a guest count as a bet that Juniper will answer. No door may say anything but Juniper until these read the speaker.
 - **Someone else's turn at the car gets its own session,** not Juniper's open thread.
@@ -88,6 +89,7 @@ This extends `person`; it does not replace it. New: Orion may open one, it may h
 - **"These are two people"** always wins over "these are one", as today.
 - **Juniper is someone too.** She uses the same primitive. What is special about her is in the tie, not in the type.
 - **A someone never takes a name from a camera.** The camera's name stays on the sighting. If that is all there is, the someone has no name.
+- **The camera's gate leaves out people with status `met`** (`PEOPLE_SQL` in `orion/vision/belief_gate.py`). It asks whether a name a camera said belongs to a person, and these have no camera name. The agent that built PR #6116 chose this on 2026-12-31, following the line above. Juniper has not ruled on it. The `met` row itself never starts to count. It changes when Juniper names a camera card: that makes a row of its own, which counts, and she or Orion can join the two (`same`; Orion can not join by a face).
 
 ### 3. The tie: what is between them
 
@@ -179,7 +181,7 @@ Orion does this through `dig someone`, the same way they hold a want. The log on
 | Act | What it says |
 |---|---|
 | `open` | I met someone |
-| `same` / `apart` | these are one, or two |
+| `same` / `apart` | these are one, or two. Two always wins, also over Juniper's own "same person as", and she reads it on the People page with the reason |
 | `matters` | this one matters to me, because ..., with at least one cite and what kind it is |
 | `changed` / `let_go` | the reason moved, or it is over |
 | `still` | I looked again, and the reason holds |
@@ -236,9 +238,9 @@ Juniper answered on 2026-12-30: the proposals below, with one change to number 4
 - **`orion_someone_event`**: insert-only, written over the bus on `orion:dig:someone` by orion-sql-writer.
 - **Common ground:** one function decides the set. Five gates apply it. A listener field goes on `StanceReactRequestV1` and `HarnessRunRequestV1`, and a list in the repo names every producer with the listeners it is for.
 - **Contracts that refuse a third person today:** `initiated_by` (and it defaults to Juniper), memory `Voice`, `chat_turn_run.utterance_origin` (also defaults to Juniper), want `wait_for`.
-- **Read grant for Orion** on `orion_someone_event` and the new columns ships in the same pull request that makes them. The same file opens named columns of `external_room_messages` and `external_room_participants`. Both have never had a row. They name a sender (`sender_id`, `sender_name`, `sender_kind`) and participants, but have no listener column.
+- **Read grant for Orion** on `orion_someone_event` and the new columns ships in the same pull request that makes them. Named columns of `external_room_messages` and `external_room_participants` have their own grant (PR #6102, live since 2026-12-31). They name a sender (`sender_id`, `sender_name`, `sender_kind`) and participants, but have no listener column.
 - **No re-keying needed:** the unasked-speech marker (it says Orion spoke first, whoever listened) and the self-monitor faculties (keyed on doer, act and signal). **Needs it:** Orion's "Juniper will reply" bets, the promise ledger, and the inputs of `juniper.reachable` and the need for contact.
-- **Mind view:** these go into the existing part "Other people". An exchange is a `conversation` arc with its speaker, not a new kind.
+- **Mind view:** these go into the existing part "Other people". An exchange is a `conversation` arc with its speaker, not a new kind. What Orion says about somebody (`open`, `matters`, `let_go`, `did_not_survive`) is the kind `someone_moment`, so it is in Orion's day and not only in a table (Orion's review of PR #6116).
 - **Cortex:** Orion's acts happen inside turns that are already traced. Setting the speaker at the door is code, like a camera reading, and does not go through cortex.
 
 ## Files likely to touch

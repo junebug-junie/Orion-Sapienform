@@ -242,7 +242,7 @@ def test_concept_atlas_summary_route_answers_unavailable_while_loading(monkeypat
     assert _wait_until(lambda: builder.calls == 1)
     monkeypatch.setattr(_live_api_routes(), "SUBSTRATE_SEMANTIC_STORE_AITOWN", holder)
 
-    result = asyncio.run(concept_atlas_routes.concept_atlas_summary(graph="aitown"))
+    result = concept_atlas_routes.concept_atlas_summary(graph="aitown")
     assert result["available"] is False
     assert result["reason"] == "substrate_store_unavailable"
     assert result["total_concepts"] == 0

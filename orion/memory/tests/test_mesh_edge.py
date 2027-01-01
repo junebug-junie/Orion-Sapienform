@@ -203,8 +203,8 @@ def test_every_quote_and_every_prose_line_of_a_stance_row_stays_guarded(summary)
     assert [h.source for h in guard.find("so the bridge was closed for repairs on mondays then")] == ["stance:said"]
 
 
-def test_strip_carried_text_keeps_prose_and_drops_titles():
-    out = mesh_edge.strip_carried_text('# The Case Study Title\n'
+def test_strip_markdown_headings_keeps_prose_and_drops_titles():
+    out = mesh_edge.strip_markdown_headings('# The Case Study Title\n'
                                        'Juniper told me the walkway light stayed on all night.')
     assert "Case Study Title" not in out
     assert "walkway light stayed on all night" in out

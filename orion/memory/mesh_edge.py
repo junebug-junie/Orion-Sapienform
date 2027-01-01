@@ -98,7 +98,7 @@ CORE_PAGES_SQL = (
 # Bare table names on purpose (issue #3567): the governor reads as orion_readonly, whose search_path
 # is (orion_scope, public), so memory_crystallizations resolves to the AI-Town-filtered view
 # (scripts/sql/scope_orion_readonly_off_aitown.sql). AI Town stances are therefore not guarded there.
-# Stance rows go through ``strip_carried_text`` when they are indexed (``MeshEdgeGuard.from_texts``):
+# Stance rows go through ``strip_markdown_headings`` when they are indexed (``MeshEdgeGuard.from_texts``):
 # a summary that pastes in another author's report carries that report's titles, which are not speech.
 GUARD_MEMORY_SQL = (
     "SELECT 'episode_memory:' || memory_id::text AS source, statement AS text FROM episode_memory "
@@ -132,15 +132,34 @@ OWN_VIEWS = {"orion_scope.juniper_card_words": "the card-words view"}
 # Everyone Orion knows, except pets and cards Juniper marked "not a person". Juniper's and Orion's own rows are read too:
 # ``PUBLIC_NAMES`` (orion/privacy/public_text.py) is the one place that says which names are public, so a second row with
 # their role is still protected. A role or status in any other spelling keeps its row protected.
-PERSON_NAMES_SQL = ("SELECT display_name AS text FROM person WHERE role IS DISTINCT FROM 'animal' "
-                    "AND status IS DISTINCT FROM 'not_a_person'")
+# ``said_name``: what somebody Orion opened said they are called (2026-12-31). An AI's name is left out: it is no private person's, and one
+# that is also the name of a product would hold back ordinary text about that product. Such a row has no display_name. Read through jsonb, so this
+# also runs on a database that has no such column yet.
+CARD_NAMES_SQL = ("SELECT display_name AS text FROM person WHERE role IS DISTINCT FROM 'animal' "
+                  "AND status IS DISTINCT FROM 'not_a_person' AND display_name IS NOT NULL")
+PERSON_NAMES_SQL = (f"{CARD_NAMES_SQL} UNION ALL SELECT to_jsonb(p) ->> 'said_name' FROM person p WHERE to_jsonb(p) ->> 'said_name' IS NOT NULL "
+                    "AND to_jsonb(p) ->> 'kind' IS DISTINCT FROM 'ai'")
+# The names Orion was told that no row holds any more: replaced by a newer one, or taken back. They are still somebody's. Only for a login
+# that may read what Orion said; for any other the names on the rows are all there is, and the log says so (``_told_names``).
+TOLD_NAMES_MAY_SQL = """SELECT to_regclass('orion_someone_event') IS NOT NULL AS there, coalesce((SELECT bool_and(has_column_privilege(
+  to_regclass('orion_someone_event')::oid, c, 'SELECT')) FROM unnest(ARRAY['person_id', 'person_kind', 'said_name']) c), false) AS may"""
+TOLD_NAMES_SQL = ("SELECT DISTINCT e.said_name AS text FROM orion_someone_event e LEFT JOIN person p ON p.person_id = e.person_id "
+                  "WHERE e.said_name IS NOT NULL AND e.person_kind IS DISTINCT FROM 'ai' AND to_jsonb(p) ->> 'kind' IS DISTINCT FROM 'ai'")
+# The handles somebody is known by at a public door. ``login`` roads are not among them: a login is not public.
+HANDLES_MAY_SQL = """SELECT coalesce((SELECT bool_and(has_column_privilege(to_regclass('person_link')::oid, c, 'SELECT'))
+  FROM unnest(ARRAY['source_kind', 'source_ref', 'revoked_at']) c), false) AS may"""
+HANDLES_SQL = "SELECT DISTINCT source_ref AS text FROM person_link WHERE source_kind = 'handle' AND revoked_at IS NULL"
 
 # Juniper's own chat (2026-12-24): read by the GitHub writers only (``public_hits``), never by email or the consult.
 # A "review PR ..." she types in Hub starts no chat turn, so her words are only in the thread's note.
 # A rest note is Hub's own fixed text, sent when she presses a button. Rows without a source stay in: some are hers.
 # Somebody else's messages are as private as hers: they stay in too, under their own label.
 CHAT_MESSAGES_SQL = (f"SELECT prompt AS text, {words_are_junipers_sql()} AS hers FROM chat_history_log WHERE prompt IS NOT NULL "
-                     "AND source IS DISTINCT FROM 'hub_rest_note'")
+                     "AND source IS DISTINCT FROM 'hub_rest_note' "
+                     # Words she brought from other people (orion/schemas/carried.py) are kept apart from her prompt. As private.
+                     "UNION ALL SELECT part ->> 'text', false FROM chat_history_log, jsonb_array_elements("
+                     "CASE WHEN jsonb_typeof(client_meta -> 'carried' -> 'parts') = 'array' "
+                     "THEN client_meta -> 'carried' -> 'parts' ELSE '[]'::jsonb END) AS part")
 REVIEW_ASKS_SQL = ("SELECT substring(body from 'Her words: \"(.*)\"') AS text FROM orion_session_turn "
                    "WHERE strpos(body, 'Juniper asked in Hub chat at ') = 1 AND strpos(body, 'Her words: \"') > 0")
 # The short topics the turn read out of her messages ("a trip to X"), which Orion's timeline shows by name. Same rule as
@@ -258,7 +277,7 @@ _POINTER_TOKEN = re.compile(r"://|^www\.|/[^/\s]*/|\\|`|\w_\w|[A-Za-z0-9]\.[A-Za
 _MARKDOWN_HEADING = re.compile(r"^[ \t]*#{1,6}[ \t]+[^\n]*", re.MULTILINE)
 
 
-def strip_carried_text(text: str) -> str:
+def strip_markdown_headings(text: str) -> str:
     """A ``stance`` row's text without its markdown heading lines. Everything else is unchanged."""
     return _MARKDOWN_HEADING.sub(" ", str(text or ""))
 
@@ -437,7 +456,7 @@ class MeshEdgeGuard:
         for source, text in items:
             rows += 1
             if source.startswith("stance:"):
-                text = strip_carried_text(text)
+                text = strip_markdown_headings(text)
             for sent in sentences(text):
                 norm = normalize(sent)
                 words = norm.split()
@@ -498,6 +517,29 @@ class MeshEdgeGuard:
         if self.chat_unread:
             raise MeshEdgeUnavailable(self.chat_unread)
         return self.find(text) + (self.chat.find(text) if self.chat else [])
+
+    def room_hits(self, text: str, room: Iterable[str]) -> List[LeakHit]:
+        """``public_hits`` for a reply to a room of strangers. A chat match counts only when the matched words were not said in
+        that room: the room's own lines are in the chat log too, and Orion may quote them back. The matched run itself must
+        stand in one line of the room, so half a private sentence said there does not free the other half. Core pages,
+        memories, her card answers and what she took back get no such exception."""
+        if self.chat_unread:
+            raise MeshEdgeUnavailable(self.chat_unread)
+        hits = self.find(text)
+        if self.chat:
+            lines = [f" {' '.join(fold_words(normalize(line)))} " for line in room]
+            folded = fold_words(normalize(text))
+            hay = f" {' '.join(folded)} "
+
+            def outside(run: str) -> bool:
+                return not any(f" {run} " in line for line in lines)
+
+            n = self.chat.shingle_n
+            hits += [LeakHit(source=src, words=len(p.split())) for p, src in self.chat.phrases.items()
+                     if f" {p} " in hay and outside(p)]
+            hits += [LeakHit(source=src, words=n, kind="shingle") for i, src in self.chat._shingle_positions(folded)
+                     if outside(" ".join(folded[i:i + n]))]
+        return hits
 
     def redact_public(self, text: str, *, marker: str = REDACTION_MARKER) -> tuple[str, List[LeakHit]]:
         """``redact`` for GitHub: Juniper's chat words go too. Check ``public_hits`` on the result."""
@@ -641,8 +683,31 @@ def _reader(dsn: str, *, readonly: bool = True) -> Iterator[Any]:
         conn.close()
 
 
+def _told_names(cur: Any) -> List[str]:
+    cur.execute(TOLD_NAMES_MAY_SQL)
+    row = next(iter(cur.fetchall()), None)
+    if not row or not row.get("there"):
+        return []
+    if not row.get("may"):
+        logger.warning("mesh_edge_told_names_unread: this login may not read orion_someone_event, so a name that Orion replaced or took back is not guarded")
+        return []
+    cur.execute(TOLD_NAMES_SQL)
+    return [str(r["text"] or "") for r in cur.fetchall()]
+
+
+def _handles(cur: Any) -> List[str]:
+    """None that can be read: then a handle that holds a name is held back, as before."""
+    cur.execute(HANDLES_MAY_SQL)
+    row = next(iter(cur.fetchall()), None)
+    if not row or not row.get("may"):
+        logger.info("mesh_edge_handles_unread: a public handle that holds a name is held back")
+        return []
+    cur.execute(HANDLES_SQL)
+    return [str(r["text"] or "") for r in cur.fetchall()]
+
+
 def _load_sync(dsn: str) -> MeshEdgeGuard:
-    from orion.privacy.public_text import name_hashes
+    from orion.privacy.public_text import handle_marks, name_hashes
 
     with _reader(dsn) as cur:
         cur.execute(CORE_PAGES_SQL)
@@ -658,6 +723,8 @@ def _load_sync(dsn: str) -> MeshEdgeGuard:
         taken_back = _marks_here or (TakenBack(ask_hub) if there_are_marks else None)
         cur.execute(PERSON_NAMES_SQL)
         labels = [str(r["text"] or "") for r in cur.fetchall()]
+        labels += _told_names(cur)
+        handles = _handles(cur)
         chat, chat_unread = None, ""
         try:
             chat = _load_chat(cur)
@@ -676,7 +743,29 @@ def _load_sync(dsn: str) -> MeshEdgeGuard:
     logger.info("mesh_edge_people labels=%d without_a_name=%d", len(labels), sum(not name_hashes([x]) for x in labels))
     if not guard.names:   # like an empty hashed list: a check that knows nobody checks nothing (a view or grant that hides rows)
         raise MeshEdgeUnavailable(f"the person table gave no names ({len(labels)} rows)")
+    guard.names |= handle_marks(handles)
     return guard
+
+
+OWN_WRITING_SQL = (
+    "SELECT 'letter' AS source, note_md AS text FROM orion_day_letter WHERE coalesce(note_md, '') <> '' "
+    "UNION ALL SELECT 'dream', narrative FROM dreams WHERE coalesce(narrative, '') <> '' "
+    "UNION ALL SELECT 'want', words FROM orion_want_event WHERE coalesce(words, '') <> '' "
+    "UNION ALL SELECT 'wonder_page', words FROM wonder_page")
+
+
+def own_writing_guard(dsn: Optional[str] = None) -> MeshEdgeGuard:
+    """Orion's letters, dreams, wants and wonder pages, by run of words. Only the push check of a coding session reads it: a line of a
+    real letter was pasted into a test (PR #6110, 2026-12-31), and the other checks look for names there, not for prose."""
+    try:
+        with _reader(dsn if dsn is not None else resolve_dsn()) as cur:
+            cur.execute(OWN_WRITING_SQL)
+            rows = [(str(r["source"]), str(r["text"])) for r in cur.fetchall()]
+    except Exception as exc:  # noqa: BLE001
+        raise MeshEdgeUnavailable(f"Orion's letters were not read: {why_not(exc)}") from exc
+    if not rows:
+        raise MeshEdgeUnavailable("Orion's letters gave no rows")
+    return MeshEdgeGuard.from_texts(rows, min_words=SHINGLE_WORDS)
 
 
 _cache_lock = threading.Lock()
@@ -904,5 +993,5 @@ __all__ = [
     "CARD_WORDS_SQL", "CORE_PAGES_SQL", "LeakHit", "MIN_WORDS", "MeshEdgeGuard", "MeshEdgeLeak", "MeshEdgeUnavailable",
     "REDACTION_MARKER", "SHINGLE_WORDS", "SHINGLE_WORDS_ENV_KEY", "check_outbound", "fold_words",
     "guard_texts_from_rows", "load_guard", "normalize", "prose_segments", "resolve_dsn", "sentences",
-    "shingle_words", "strip_carried_text",
+    "shingle_words", "strip_markdown_headings",
 ]

@@ -211,3 +211,34 @@ def test_the_blend_from_her_other_browsers_leaves_out_somebody_elses_rows(monkey
     _spoken(monkeypatch, PHONE)
     rows = reh.fetch_other_chat_rows(LAPTOP, row_limit=24, max_age_hours=48.0)
     assert [r["prompt"] for r in rows] == ["an old line", "her line", "a clock line"]
+
+
+@needs_pg
+@pytest.mark.asyncio
+async def test_words_she_brought_come_back_from_the_stored_row_in_this_chat_and_in_another(monkeypatch) -> None:
+    """client_meta->'carried' as Postgres gives it back, through the real reads, to what the next turn sees."""
+    from orion.schemas.carried import carried_from_page
+    from scripts import chat_history_rehydrate as reh
+    from scripts.cortex_request_builder import build_continuity_messages
+    import scripts.pg_engine as pge
+
+    engine = _engine()
+    _reset(engine)
+    monkeypatch.setenv("POSTGRES_URI", PG)
+    pge.module_engine.cache_clear()
+    meta = {"carried": carried_from_page({"parts": [{"platform": "reddit", "handle": "pear_fan", "words": "own", "text": "Pears rot.\nTrust me."}]},
+                                         own_words="look").model_dump(mode="json")}
+    with engine.begin() as conn:
+        conn.exec_driver_sql("DELETE FROM chat_history_log")
+        for sid, minutes, prompt, m in ((LAPTOP, 30, "What do you make of this?", meta), (LAPTOP, 20, "and now?", None), (PHONE, 10, "And this?", meta)):
+            conn.exec_driver_sql(
+                "INSERT INTO chat_history_log (session_id, prompt, response, client_meta, created_at) VALUES (%s, %s, 'ok', %s::jsonb, "
+                "(now() AT TIME ZONE 'UTC') - make_interval(mins => %s))", (sid, prompt, json.dumps(m) if m else None, minutes))
+    history: list = []
+    await reh.rehydrate_history(history, session_id=LAPTOP, max_turns=10, max_age_hours=48.0, enabled=True)
+    whole = reh.blend_other_chats(history, reh.fetch_other_chat_rows(LAPTOP, row_limit=24, max_age_hours=48.0), session_id=LAPTOP, max_turns=10)
+    seen = build_continuity_messages(history=whole, latest_user_prompt="", keep_timestamps=True)
+    assert [m["role"] for m in seen] == ["user", "brought", "assistant", "user", "assistant", "user", "brought", "assistant"]
+    for i in (1, 6):
+        assert "[1] reddit:pear_fan (their exact words):\n> Pears rot.\n> Trust me." in seen[i]["content"]
+    assert seen[0]["content"] == "What do you make of this?" and seen[6]["other_chat"] is True

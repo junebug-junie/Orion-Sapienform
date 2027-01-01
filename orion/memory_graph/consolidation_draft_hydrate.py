@@ -6,6 +6,7 @@ from typing import Any, Mapping
 
 import asyncpg
 
+from orion.schemas.carried import noted_reply
 from orion.regulation.chat_asker import JUNIPER, ORION, chat_asker
 
 _MAX_TURN_FIELD_CHARS = 800
@@ -50,7 +51,7 @@ def hydrate_draft_utterance_text(
         corr = corr_ids[i] if i < len(corr_ids) else ""
         turn = turns_by_correlation.get(corr) if corr else None
         if turn:
-            text = format_turn_utterance_text(turn.get("prompt"), turn.get("response"), chat_asker(turn))
+            text = format_turn_utterance_text(turn.get("prompt"), noted_reply(turn), chat_asker(turn))
             if text:
                 text_map[key] = text
                 changed = True
@@ -70,7 +71,8 @@ async def fetch_turn_text_by_correlation(
         return {}
     rows = await pool.fetch(
         """
-        SELECT correlation_id::text AS correlation_id, prompt, response, speaker, speaker_basis, door
+        SELECT correlation_id::text AS correlation_id, prompt, response, speaker, speaker_basis, door,
+               client_meta->'carried' AS carried
         FROM chat_history_log
         WHERE correlation_id = ANY($1::text[])
         """,

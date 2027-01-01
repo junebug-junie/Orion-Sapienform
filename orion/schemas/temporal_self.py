@@ -309,6 +309,11 @@ TemporalSourceKind = Literal[
     # only, no magnitude: salience NULL. No row while FEELING_NOTICED_ENABLED is off. ADDITIVE on TemporalNowItemV1 (forbid): an older
     # reader of the now drops the item and keeps the rest, and Prime's catch-up holds it back (ASKED_FOR_KINDS).
     "feeling_noticed",
+    # Something Orion said about somebody they opened (dig someone; docs/superpowers/specs/2026-12-30-someone-else-is-here-design.md): opened,
+    # matters, let_go or did_not_survive (orion_someone_event), in Orion's own words, with the turn it was said in. It can hold a private name.
+    # Experience only (no arc folds it), no magnitude: salience NULL. ADDITIVE on TemporalNowItemV1 (forbid): an older reader of the now drops
+    # the item and keeps the rest, and Prime's catch-up holds it back (ASKED_FOR_KINDS).
+    "someone_moment",
 ]
 
 ArcKind = Literal[
@@ -917,7 +922,9 @@ def coerce_temporal_now(raw: Any) -> Optional[TemporalNowV1]:
 # The ``experience_shown.reader_organ`` value of a catch-up read. A reader KEY, not an organ: it keeps the catch-up's
 # closes apart from Prime's glance cursor. Anything that reads the column as an organ goes through reader_key_organ.
 CATCHUP_READER_KEY = "prime_catchup"
-READER_KEY_ORGAN: dict[str, str] = {CATCHUP_READER_KEY: "prime"}
+# A wonder sitting reads the now with its own reading place: its closes never move curiosity's cursor.
+WONDER_READER_KEY = "wonder"
+READER_KEY_ORGAN: dict[str, str] = {CATCHUP_READER_KEY: "prime", WONDER_READER_KEY: "curiosity"}
 CATCHUP_FRAME_BEATS = 12  # episodes one thought is shown
 
 

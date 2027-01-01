@@ -57,6 +57,7 @@ from orion.schemas.harness_finalize import (
 )
 from orion.prime.handback import PLAY_GUEST_SOURCE, PLAY_LINE_SOURCE
 from orion.schemas.look_back_run import is_look_back_turn
+from orion.schemas.carried import carried_block, carried_of, drop_last_message, is_carried_line, without_parts
 from orion.schemas.said import said_at_door, speaker_is_juniper
 from orion.schemas.self_sense import SELF_SENSE_SESSION_ID
 from orion.schemas.pre_turn_appraisal import (
@@ -144,10 +145,7 @@ def recent_turns_before(
 ) -> list[Any]:
     """The conversation before ``message``. Hub's own history ends with the message itself; a prompt that also shows
     it as "User message" must not carry it twice (live review 2026-08-20)."""
-    history = list(continuity_messages or [])
-    last = history[-1] if history else None
-    if isinstance(last, dict) and str(last.get("content") or "").strip() == message.strip():
-        history = history[:-1]
+    history = drop_last_message(list(continuity_messages or []), message)
     return build_turn_window(history, max_turns=max_messages, keep_timestamps=True)
 
 
@@ -634,6 +632,7 @@ def _success_frames(
     mode_tag: str = "orion",
     retain_fetch_text: bool = False,
     prompt_felt_lane: list[str] | None = None,
+    outgoing: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     frames: list[dict[str, Any]] = []
     if run.substrate_appraisal is not None:
@@ -670,6 +669,8 @@ def _success_frames(
         "harness_fcc_elapsed_sec": run.fcc_elapsed_sec,
     }
     final_frame.update(reply_extras(run))
+    if outgoing is not None:
+        final_frame["outgoing"] = outgoing
     if run.self_definition_entry_id:
         final_frame["self_definition_entry_id"] = run.self_definition_entry_id
     if run.self_definition_hydrated_version is not None:
@@ -774,9 +775,9 @@ async def _run_pre_turn_appraisal(
         return None, texture
     from scripts.pre_turn_appraisal_client import PreTurnAppraisalClient
 
-    turn_window = build_turn_window(
-        continuity_messages or [{"role": "user", "content": user_message}]
-    )
+    # How things are between the two of them. A quarrel in a thread she brought is not one of theirs.
+    theirs = [m for m in continuity_messages or [] if not is_carried_line(m)]
+    turn_window = build_turn_window(theirs or [{"role": "user", "content": user_message}])
     paradigms = str(getattr(settings, "PRE_TURN_APPRAISAL_PARADIGMS", "repair_pressure"))
     timeout_ms = int(getattr(settings, "PRE_TURN_APPRAISAL_TIMEOUT_MS", 180000))
     started = asyncio.get_running_loop().time()
@@ -1399,6 +1400,7 @@ async def _execute_unified_turn_body(
     chat_retry_remains: bool = False,
     persist_attempt: int | None = None,
     user_sent_at: str | None = None,
+    reply_gate: Callable[[str], Awaitable[dict[str, str]]] | None = None,
 ) -> list[dict[str, Any]]:
     """Orion capability: unified Hub chat turn.
 
@@ -1442,6 +1444,10 @@ async def _execute_unified_turn_body(
     ``user_sent_at`` (ISO, UTC): when the message reached Hub. It becomes the saved
     user row's time; the reply row keeps the time the reply ended (issue #5797).
     None means the start of this call.
+
+    ``reply_gate``: for a reply that leaves the house. It gets the final text before anything is stored and answers
+    ``{verdict: post|hold|no_reply, text, reason}``, which rides on the last frame as ``outgoing``. What it let out is
+    the reply from then on. A reply it did not let out is not stored as said, and its text is in no frame.
     """
     if user_sent_at is None:
         user_sent_at = datetime.now(timezone.utc).isoformat()
@@ -1471,6 +1477,8 @@ async def _execute_unified_turn_body(
     # What Juniper said. On a durable chat retry of a cut-short reply, ``user_message`` also carries the retry note
     # and Orion's own cut text: that must never be read as her words (her tone, her word count).
     heard_message = user_message if stored_user_message is None else stored_user_message
+    # Other people's words she brought with it (orion/schemas/carried.py). Orion reads them beside her message, never as it.
+    brought_words = carried_block(carried_of(client_meta))
     # A durable chat message can take several attempts. It is heard once (issue #5669).
     from orion.hub.chat_turn_idempotency import (
         EFFECT_HEARD_TRACE, EFFECT_HEARD_TURN, FACT_CONVERSATION_PHASE,
@@ -1630,6 +1638,13 @@ async def _execute_unified_turn_body(
     # "User message: ..."). _run_pre_turn_appraisal's turn_window above is left
     # alone -- that RPC may legitimately want the current message included.
     recent_turns = recent_turns_before(heard_message, continuity_messages)
+    if any(is_carried_line(t) for t in recent_turns):
+        # A governor put back to an older version refuses the whole turn over such a line. Rare, so it is asked only here.
+        from scripts.carried_words import governor_reads_them
+
+        if not await governor_reads_them(cfg):
+            logger.error("carried_words_left_out corr=%s: orion-harness-governor does not say it can read them", correlation_id)
+            recent_turns = without_parts(recent_turns)
 
     appraisal = (mind_appraisal_text or "").strip()
     # stance_inputs["harness_user_message"] below also takes the stance view:
@@ -1647,6 +1662,8 @@ async def _execute_unified_turn_body(
         # StanceReactRequestV1.user_message (Mind snapshot user_text).
         stance_inputs["harness_user_message"] = stance_view or user_message
     add_recent_conversation(stance_inputs, recent_turns)
+    if brought_words:
+        stance_inputs["words_juniper_brought"] = brought_words
     # Not copied into stance_inputs: stance_react.j2 renders every stance_inputs
     # key into the stance LLM prompt as "additional context". This is recall's
     # search text, not something stance should read (PR #2423 review).
@@ -2007,6 +2024,8 @@ async def _execute_unified_turn_body(
         enabled=bool(getattr(cfg, "HUB_CURIOSITY_ROLE_TEACH_DISCLOSURE", True)),
         progress_lines=progress_lines,
     )
+    # What the motor and its judge read. Hers alone stay ``heard_message``, and only those are stored as her prompt.
+    motor_message = f"{user_message}\n\n{brought_words}\n(End of the words she brought.)" if brought_words else user_message
     inference_timeout_sec, reply_budget_sec = _held_turn_budgets(payload, correlation_id)
     # Intention ledger D1 (shadow): the 5b judge sees Orion's open promises and the previous reply's
     # offers, so it can mark one kept or accepted. Judge only, never the motor. Only a turn that gets
@@ -2042,7 +2061,7 @@ async def _execute_unified_turn_body(
         reading_only=reading_only,
         correlation_id=correlation_id,
         thought_event=thought,
-        user_message=user_message,
+        user_message=motor_message,
         attachments=staged_attachments,
         recent_turns=recent_turns,
         permissions=ContextExecPermissionV1(
@@ -2066,7 +2085,7 @@ async def _execute_unified_turn_body(
         workflow=turn_workflow_label(payload, reading_only=reading_only, utterance_origin=utterance_origin),
         no_write=bool(payload.get("no_write") or payload.get("x_no_write")),
         chat_correlation_id=persist_correlation_id,
-        heard_message=stored_user_message,
+        heard_message=heard_message if brought_words else stored_user_message,
         first_reply=first_reply,
         earlier_lines=earlier_lines,
         situation_prompt_fragment=situation_prompt_fragment,
@@ -2094,7 +2113,7 @@ async def _execute_unified_turn_body(
     try:
         motor_boot_prompt = build_harness_prompt(
             thought=thought,
-            user_message=user_message,
+            user_message=motor_message,
             repair_overlay=map_repair_pressure_contract(harness_req.repair_pressure_contract),
             answer_contract=harness_req.answer_contract,
             attachments=list(harness_req.attachments or []),
@@ -2226,6 +2245,11 @@ async def _execute_unified_turn_body(
             return
         await publish_cockpit_frames(bus, [timeline_complete_frame(correlation_id)])
 
+    if brought_words and run is not None and run.heard_message_read is not True:
+        # A governor from before this field takes the start of the thread for the request (orion/harness/runner.py, task anchor).
+        # scripts/check_who_said_memories.py finds the stored run and says so at the next coding session.
+        logger.error("carried_words_governor_too_old corr=%s: it may have read the thread as her request", correlation_id)
+
     if run is None:
         # HarnessGovernorClient.run returns None on a timeout AND on an error/undecodable reply.
         _log_promise_ledger_skip(promise_view, correlation_id, "no_run")
@@ -2255,6 +2279,14 @@ async def _execute_unified_turn_body(
     # (consumed by orion-harness-governor's own grammar trace) all agree.
     shown_pictures = list(picture_turn.shown) if picture_turn is not None else earlier_pictures
     client_meta = _meta_with_pictures(client_meta, shown_pictures)
+    outgoing: dict[str, str] | None = None
+    if reply_gate is not None and run.final_text and (run.finalize_ran or run.finalize_degraded_reason):
+        outgoing = await reply_gate(str(run.final_text))
+        if outgoing.get("verdict") != "post":
+            _log_promise_ledger_skip(promise_view, correlation_id, "not_let_out")
+            await _finish_cockpit(run, success=True)
+            return [{"type": "final", "correlation_id": correlation_id, "mode": mode_tag, "outgoing": outgoing}]
+        run = run.model_copy(update={"final_text": outgoing["text"]})
     if run.final_text:
         _log_prime_citations(prime_block, run.final_text, correlation_id=correlation_id)
     if run.finalize_degraded_reason and run.final_text:
@@ -2294,6 +2326,7 @@ async def _execute_unified_turn_body(
                 mode_tag=mode_tag,
                 retain_fetch_text=reading_only,
                 prompt_felt_lane=prompt_felt_lane,
+                outgoing=outgoing,
             ),
         ], staged_attachments if staging_attempted else None), shown_pictures),
             run, durable=persist_correlation_id is not None, retry_remains=chat_retry_remains)
@@ -2333,6 +2366,7 @@ async def _execute_unified_turn_body(
         mode_tag=mode_tag,
         retain_fetch_text=reading_only,
         prompt_felt_lane=prompt_felt_lane,
+        outgoing=outgoing,
     ), staged_attachments if staging_attempted else None), shown_pictures),
         run, durable=persist_correlation_id is not None, retry_remains=chat_retry_remains)
 
@@ -2589,6 +2623,8 @@ async def _publish_unified_turn_chat_history(
         reasoning_trace=reasoning_trace,
         thinking_source="orion_unified_turn",
         turn_origin=turn_origin,
+        # Who spoke is read from it. Only an outside room's: Juniper's own rows get theirs from the two messages above.
+        client_meta=dict(client_meta) if client_meta.get("external_room") else None,
         **reply_writer,
     )
     # A durable turn (persist_correlation_id) can be sent again after Hub died or a publish failed. It is

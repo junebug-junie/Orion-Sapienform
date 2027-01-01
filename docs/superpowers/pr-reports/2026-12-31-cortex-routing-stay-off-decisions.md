@@ -79,7 +79,7 @@ cd services/orion-cortex-orch && PYTHONPATH=<worktree> .venv/bin/python -m pytes
 # 56 passed (after UUID fix on the new tests)
 
 cd services/orion-hub && PYTHONPATH=<worktree> .venv/bin/python -m pytest tests/test_retro_stay_off_verbs.py tests/retro/test_experience.py -q
-# 93 passed
+# 91 passed
 
 cd services/orion-juniper-affective-state && PYTHONPATH=<worktree> .venv/bin/python -m pytest tests/test_vision_backend_verb.py tests/test_vision_backend.py -q
 # 31 passed
@@ -112,9 +112,18 @@ No Docker rebuild. Live hop UNVERIFIED until merge and the normal rebuild.
 
 ## Review findings fixed
 
-- Finding: pending code review
-  - Fix: pending
-  - Evidence: pending
+- Finding: memory-extractor stay-off reason claimed cortex would recurse orch into itself
+  - Fix: rewrote the reason around the chat-history Hunter, 6 s timeout, and named verb
+  - Evidence: `config/integration/cortex_routing.yaml` memory_extractor row; `main.py` Hunter on `orion:chat:history:turn`
+- Finding: mind stay-off reason named only cortex-orch starts
+  - Fix: reason now names Prime, replica, and consent loops too
+  - Evidence: `services/orion-mind/app/main.py` constructs `MindLLMClient` for those loops
+- Finding: decided agent-council row sat under an unreviewed comment
+  - Fix: moved the council row into a decided section
+  - Evidence: routing yaml
+- Finding: hub test count in the report was 93
+  - Fix: report now says 91
+  - Evidence: pytest run of the two hub files
 
 ## Restart required
 
@@ -130,4 +139,4 @@ No restart required until merge. After merge, rebuild the touched services in th
 
 ## PR link
 
-pending
+https://github.com/junebug-junie/Orion-Sapienform/pull/6130

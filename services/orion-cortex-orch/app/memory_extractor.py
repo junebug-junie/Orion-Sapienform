@@ -177,9 +177,7 @@ async def _rpc_annotation_llm(
             "max_tokens": 512,
             "stream": False,
             "response_format": {"type": "json_object"},
-            # Inside cortex-orch, outside any verb. Naming the call keeps the
-            # gateway row from being blank; routing it through cortex would
-            # recurse orch into itself.
+            # Write-time Hunter on chat-history turns, outside any chosen verb.
             "verb": "memory_card_annotate",
         },
     )

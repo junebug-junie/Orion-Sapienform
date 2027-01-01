@@ -118,7 +118,16 @@ bypass:
   services/orion-cortex-orch/app/memory_extractor.py:
     rails: [bus_gateway]
     status: decided
-    reason: "Memory-card annotation stays off cortex: the call is made from inside cortex-orch, so sending it through cortex would recurse orch into itself. The gateway call names verb memory_card_annotate."
+    reason: "Memory-card annotation stays off cortex: it is a write-time Hunter on orion:chat:history:turn inside cortex-orch, outside any chosen verb, with a 6 s timeout (ORION_AUTO_EXTRACTOR_LLM_TIMEOUT_SEC). The gateway call names verb memory_card_annotate."
+    ref: "#4162"
+    decided_by: juniper
+    decided_on: "2026-12-31"
+
+  # --- decided: unused legacy council (Juniper, 2026-12-31, #4162)
+  services/orion-agent-council/app/llm_client.py:
+    rails: [bus_gateway]
+    status: decided
+    reason: "Agent council stays off cortex: the container is up, and llm_call_usage shows 0 calls in the 7 days to 2026-12-31. It is a legacy deliberation service, not the live chat path. The gateway call names verb agent_council_generate so a later call is not blank."
     ref: "#4162"
     decided_by: juniper
     decided_on: "2026-12-31"
@@ -128,13 +137,6 @@ bypass:
     rails: [bus_gateway]
     status: unreviewed
     reason: "Concept-relation resolver for memory crystallization."
-  services/orion-agent-council/app/llm_client.py:
-    rails: [bus_gateway]
-    status: decided
-    reason: "Agent council stays off cortex: the container is up, and llm_call_usage shows 0 calls in the 7 days to 2026-12-31. It is a legacy deliberation service, not the live chat path. The gateway call names verb agent_council_generate so a later call is not blank."
-    ref: "#4162"
-    decided_by: juniper
-    decided_on: "2026-12-31"
   services/orion-dream/app/llm.py:
     rails: [bus_gateway]
     status: unreviewed
@@ -186,7 +188,7 @@ bypass:
   services/orion-mind/app/llm_client.py:
     rails: [bus_gateway]
     status: decided
-    reason: "orion-mind stays off cortex: mind runs are started by cortex-orch, and each run makes several phase calls. Moving them onto cortex would add orch and exec hops per phase. Gateway calls already name mind_* verbs (PR #5966)."
+    reason: "orion-mind stays off cortex: mind runs started by cortex-orch, plus Prime, replica, and consent loops, each make several phase calls. Moving them onto cortex would add orch and exec hops per phase. Gateway calls already name mind_* verbs (PR #5966)."
     ref: "#4162"
     decided_by: juniper
     decided_on: "2026-12-31"

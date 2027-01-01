@@ -70,6 +70,7 @@ REFUSE_CHANGE = "Orion's Docker door: changing containers is off (Juniper, 2026-
 REFUSE_HOST = "Orion's Docker door: exec into a container that leads back to the host is off."
 REFUSE_COPY = "Orion's Docker door: copying files out of a container that leads back to the host is off."
 REFUSE_CALLER = "Orion's Docker door: this caller is not allowed."
+REFUSE_LOOK_ONLY = "Orion's Docker door: this caller may only look."
 REFUSE_RECORD = "Orion's Docker door: could not write the record, so nothing passes."
 REFUSE_NO_EXEC = ("Orion's Docker door: exec into this container is off (DOCKER_DOOR_NO_EXEC). "
                   "Read Postgres over TCP as orion_readonly instead (dig does).")
@@ -483,12 +484,16 @@ class Door:
     socket_path: str
     record: Record
     allowed_callers: tuple[str, ...]  # DNS names; empty = any caller (tests only)
+    # Callers that may GET/HEAD (look) and nothing else. durable-runs reads docker ps this way.
+    look_only_callers: tuple[str, ...] = ()
     # Container names no exec (and no copy-out) may enter, whatever host_reach says.
     # DOCKER_DOOR_NO_EXEC; orion-athena-sql-db trusts local logins, so an exec there is the
     # Postgres superuser with no password (spec 2026-12-03, A1).
     no_exec: tuple[str, ...] = ()
     _caller_ips: set[str] = field(default_factory=set)
     _caller_ips_at: float = 0.0
+    _look_only_ips: set[str] = field(default_factory=set)
+    _look_only_ips_at: float = 0.0
     get_json: Callable[[str, str], Awaitable[Optional[dict[str, Any]]]] = docker_get_json
     head_timeout: float = HEAD_TIMEOUT_SEC
     body_timeout: float = BODY_TIMEOUT_SEC
@@ -522,6 +527,21 @@ class Door:
                 ips.update(info[4][0] for info in infos)
             self._caller_ips, self._caller_ips_at = ips, time.monotonic()
         return ip in self._caller_ips
+
+    async def caller_is_look_only(self, ip: str) -> bool:
+        if not self.look_only_callers:
+            return False
+        if time.monotonic() - self._look_only_ips_at > 30 or ip not in self._look_only_ips:
+            loop = asyncio.get_running_loop()
+            ips: set[str] = set()
+            for name in self.look_only_callers:
+                try:
+                    infos = await asyncio.wait_for(loop.getaddrinfo(name, None, family=socket.AF_INET), 5)
+                except (OSError, asyncio.TimeoutError):
+                    continue
+                ips.update(info[4][0] for info in infos)
+            self._look_only_ips, self._look_only_ips_at = ips, time.monotonic()
+        return ip in self._look_only_ips
 
     async def docker_root(self) -> Optional[str]:
         """The daemon's DockerRootDir (here /mnt/docker, not /var/lib/docker), read once."""
@@ -776,6 +796,9 @@ class Door:
                                "400 Bad Request")
             return
         route = classify(req.method, path)
+        if await self.caller_is_look_only(str(peer[0])) and route.kind != "look":
+            await self._refuse(client_w, {**entry, "reason": "look_only"}, REFUSE_LOOK_ONLY)
+            return
         try:
             allow, reason, extra = await asyncio.wait_for(
                 self.decide(route, body, length is not None), DAEMON_TIMEOUT_SEC)
@@ -874,6 +897,7 @@ def main() -> None:
         socket_path=os.environ.get("DOCKER_DOOR_SOCKET", "/var/run/docker.sock"),
         record=record,
         allowed_callers=callers,
+        look_only_callers=tuple(c.strip() for c in os.environ.get("DOCKER_DOOR_LOOK_ONLY_CALLERS", "").split(",") if c.strip()),
         no_exec=parse_names(os.environ.get("DOCKER_DOOR_NO_EXEC", "")),
         publish=bus_pub.publish,
         bus_status=bus_pub.bus_status,

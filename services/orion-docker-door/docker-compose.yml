@@ -29,7 +29,10 @@ services:
     cap_add:
       - LINUX_IMMUTABLE
     environment:
-      DOCKER_DOOR_ALLOWED_CALLERS: ${DOCKER_DOOR_ALLOWED_CALLERS:-${PROJECT}-harness-governor}
+      DOCKER_DOOR_ALLOWED_CALLERS: ${DOCKER_DOOR_ALLOWED_CALLERS:-${PROJECT}-harness-governor,${PROJECT}-durable-runs}
+      # durable-runs may list containers (GET) so the body-lens ticker can see what runs on athena.
+      # Exec and change stay refused for that caller.
+      DOCKER_DOOR_LOOK_ONLY_CALLERS: ${DOCKER_DOOR_LOOK_ONLY_CALLERS:-${PROJECT}-durable-runs}
       DOCKER_DOOR_PORT: ${DOCKER_DOOR_PORT:-2375}
       DOCKER_DOOR_SOCKET: /var/run/docker.sock
       DOCKER_DOOR_RECORD_DIR: /record

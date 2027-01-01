@@ -22,7 +22,8 @@ Declared (read from the checkout, so a past export works too):
 
 Live (only with ``live=True``):
 
-* docker on this host (``docker info`` / ``docker ps``): observed placement.
+* docker on this host (``docker info`` / ``docker ps``): observed placement. If the CLI is
+  missing, the same two reads go to ``DOCKER_HOST`` over HTTP (Orion's Docker door).
 * Postgres as ``orion_readonly`` in a READ ONLY transaction (the model-replay sandbox's
   ``ReadOnlyPsql``): table row counts, biometrics last-seen per host, durable run activity,
   reducer cursors, camera activity.
@@ -640,8 +641,46 @@ SQL_CAMERAS = (f"SELECT stream_id, count(*) AS events, max(created_at) AS last_s
                "GROUP BY stream_id")
 
 
+def _docker_http_base() -> str:
+    """``tcp://host:port`` Docker API, or "" when unset. unix:// is not used: this path is for the door."""
+    host = (os.environ.get("DOCKER_HOST") or "").strip()
+    if not host.startswith("tcp://"):
+        return ""
+    return "http://" + host[len("tcp://"):].rstrip("/")
+
+
+def _docker_http(argv: list[str]) -> str:
+    """Read-only Docker Engine HTTP for ``info`` and ``ps`` when the CLI is absent (durable-runs).
+
+    Talks to ``DOCKER_HOST`` (Orion's Docker door). Any other docker verb is refused here so this
+    fallback cannot exec, copy, or change a container.
+    """
+    base = _docker_http_base()
+    if not base:
+        raise FileNotFoundError("docker")
+
+    def get(path: str) -> Any:
+        with urllib.request.urlopen(base + path, timeout=10) as resp:  # noqa: S310 - door is a fixed internal GET
+            return json.loads(resp.read().decode("utf-8"))
+
+    if argv and argv[0] == "info":
+        info = get("/info")
+        return str((info or {}).get("Name") or "") + "\n"
+    if argv and argv[0] == "ps":
+        rows = get("/containers/json") or []
+        names: list[str] = []
+        for row in rows:
+            for name in row.get("Names") or []:
+                names.append(str(name).lstrip("/"))
+        return ("\n".join(names) + "\n") if names else ""
+    raise RuntimeError("atlas Docker HTTP path only reads docker info and docker ps")
+
+
 def _docker(argv: list[str]) -> str:
-    p = subprocess.run(["docker", *argv], capture_output=True, text=True, timeout=30)
+    try:
+        p = subprocess.run(["docker", *argv], capture_output=True, text=True, timeout=30)
+    except FileNotFoundError:
+        return _docker_http(argv)
     if p.returncode != 0:
         raise RuntimeError(p.stderr.strip()[:240] or f"docker exit {p.returncode}")
     return p.stdout

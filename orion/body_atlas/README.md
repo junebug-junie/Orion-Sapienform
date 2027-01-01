@@ -103,6 +103,11 @@ Postgres is read through `orion/evals/model_replay/sandbox.py`'s `ReadOnlyPsql`:
 orion-athena-sql-db psql` as `orion_readonly`, inside a READ ONLY transaction. Nothing here
 writes to any DB, graph or bus.
 
+Docker on this host is `docker info` and `docker ps`. When the CLI is missing, the same two
+reads go to `DOCKER_HOST` over HTTP (`tcp://…` only), so a container with no docker binary can
+still see placement through Orion's Docker door. Any other docker verb on that HTTP path is
+refused. If the CLI is missing and `DOCKER_HOST` is unset, the read stays `UNREAD`.
+
 Gates:
 
 - `pytest orion/body_atlas/tests`

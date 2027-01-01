@@ -393,7 +393,8 @@ Live grade from `GET :8132/reachable`, read 2026-12-01 10:53Z: 482 settled hours
   0.00321, p_baseline 0.09634, happened false (stored times; she sent at 14:34Z). The 2026-12-01
   calibration already showed the bottom bin under-stating her chance of messaging (said 0.004, saw
   0.013, 2 of 153). Live on 2027-01-01 `GET :8132/reachable` still under-states that bin (mean p
-  0.0045, observed 0.021, n 327). This is under-statement of a near-zero forecast: the model said
+  0.0045, observed 0.021, n 327). Those bin counts are the endpoint's 60-day calibration window,
+  not the 672 bar hours. This is under-statement of a near-zero forecast: the model said
   0.002, and she wrote. One hour does not prove that near-zero forecasts are the only weak point.
 
   `GET :8132/reachable` is a rolling grade on stored `happened` rows. Those rows stay on stored

@@ -153,6 +153,9 @@ GET :8132/reachable
 - Finding (Orion review 2/3): the send-time refit had not been run, and a grant was asked for.
   - Fix: the refit was run with the prediction role and recorded (P 0.73). No grant ships: `chat_message` stays timestamp and role.
   - Evidence: `hub_bar.replay_send_times` all gap -0.006, SE 0.010, P 0.73.
+- Finding (Orion review 3/3): the live bottom-bin figures come from the endpoint's 60-day window, not the 672 bar hours.
+  - Fix: the spec labels those bin counts as the 60-day calibration window.
+  - Evidence: live `GET :8132/reachable` `window_days` 60; calibration n sums to the grade's settled hours.
 
 ## Restart required
 

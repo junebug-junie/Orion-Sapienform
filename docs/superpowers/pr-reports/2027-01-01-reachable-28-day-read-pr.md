@@ -1,0 +1,130 @@
+## Why this exists
+
+The hourly forecast of whether Juniper will message Orion was supposed to get a final live read after 28 days: did the Hub-open inputs help? That read was due about 2026-12-30 and was not written down. Until it is in the spec, nobody can say whether those inputs may be cited as helping.
+
+## The broader arc
+
+The reachable forecast is family B, item 1, of the prediction-error suite (`docs/superpowers/specs/2026-11-08-prediction-error-suite-rebuild-design.md`). The live Hub test is issue #3945: store a no-Hub arm, then read it at 14 and 28 days. The 28-day read is the final one. The Hub inputs stay in either way. The read only decides whether they may be cited as helping.
+
+## What came before
+
+- PR #4099 stored the no-Hub arm live and set the 5-minute spill gap. This records the 28-day read that pull request owed.
+- PR #4539 stopped the outreach mask from dropping pokes stored under `orion_outreach`. This records the 28-day `no_outreach` numbers under both the old filter and the new one.
+- PR #5806 saved Juniper's message at send time. This records the send-time replay beside the stored grade, as issue #4124 asked.
+
+## Related tickets
+
+- The live no-Hub arm still needed its 28-day read written into the forecast spec: issue #4124.
+- The live Hub test asked for that 14-day and 28-day read, with P below 0.5 meaning the Hub inputs may not be cited as helping: issue #3945.
+- Message times were late by minutes to hours, so the stored grade had to be read beside a send-time replay: issue #5797.
+- The old outreach filter missed pokes in session `orion_outreach`, so the 28-day read had to show both filters: issue #4582.
+
+## What this changes
+
+The forecast spec now holds the 28-day Hub read, dated 2027-01-01. On all hours, P(Hub better) is 0.67, so the bar is not failed. The gap is smaller than its SE, so the read does not show that the Hub inputs help. A reader of the spec can see that without rerunning the grade.
+
+## What this does not do
+
+- It does not change the forecast, the Hub inputs, or outreach timing.
+- It does not close issue #4124 until this pull request merges and the spec on main holds the read.
+- It does not claim cold-hour skill on send times. That P is 0.46.
+
+## Summary
+
+- Records the 28-day `hub_vs_no_hub` read on the first 28 full Denver days.
+- Records `no_outreach` under the new filter and the old filter.
+- Records the outreach extras issue #4124 asked for, and the send-time replay.
+- Marks the 28-day acceptance check done.
+
+## Outcome moved
+
+The final live Hub read is written in the spec. Before this, the last recorded read was the late 14-day read of 2026-12-22.
+
+## Current architecture
+
+orion-prediction stores one reachable row per hour, with `p` and `p_no_hub`. `GET :8132/reachable` grades `hub_vs_no_hub`. The spec is where the pre-registered 14-day and 28-day reads live.
+
+## Architecture touched
+
+Docs only. No service, schema, bus, or env change.
+
+## Files changed
+
+- `docs/superpowers/specs/2026-11-10-juniper-reachable-forecast-design.md`: the 28-day read, and the acceptance line that asked for it.
+- `docs/superpowers/pr-reports/2027-01-01-reachable-28-day-read-pr.md`: this report.
+
+## Schema / bus / API changes
+
+- Added: none
+- Removed: none
+- Renamed: none
+- Behavior changed: none
+- Compatibility notes: none
+
+## Env/config changes
+
+- Added keys: none
+- Removed keys: none
+- Renamed keys: none
+- `.env_example` updated: no
+- local `.env` synced: not needed
+- skipped keys requiring operator action: none
+
+## Tests run
+
+```text
+git diff --check
+# docs only; no service tests apply
+```
+
+## Evals run
+
+```text
+# stored 28-day grade, first 28 full Denver days, origins 2026-12-02 07:00Z to 2026-12-30 07:00Z
+# hub_vs_no_hub on 672 hours / 28 days
+# all: gap -0.005, SE 0.012, P 0.67
+# no_outreach (new filter): 342 h, gap -0.005, SE 0.011, P 0.68
+# no_outreach (old filter): 374 h, gap -0.005, SE 0.010, P 0.70
+
+POSTGRES_URI=<prediction DSN rewritten to 127.0.0.1:55432> \
+  .venv/bin/python services/orion-prediction/evals/run_reachable_replay_eval.py \
+  --days 60 --until 2026-12-30T07:00:00+00:00 --send-times /tmp/reachable-28/send-times.json
+# exit 0
+# service rows 1175; as stored: all P >0.999, cold P 0.994
+# on true send times: 39 outcomes flipped; all P >0.999, cold P 0.46
+```
+
+## Docker/build/smoke checks
+
+```text
+GET :8132/reachable
+# missing_hours n=3, last 2026-11-24 18:00Z
+# live hub_vs_no_hub now has 29 full days; that rolling grade is not the frozen 28-day read
+```
+
+## Review findings fixed
+
+- Finding: pending code review
+  - Fix:
+  - Evidence:
+
+## Restart required
+
+```text
+No restart required.
+```
+
+## Risks / concerns
+
+- Severity: low
+- Concern: the 28-day gap on all hours is -0.005 with SE 0.012. The bar is not failed, and the read does not show that the Hub inputs help.
+- Mitigation: the spec says both. Outreach timing still reads `p_no_outreach`, and still needs its own bar before it cites a number.
+
+## Issues opened and closed
+
+- Opened: none
+- Closed by this pull request after merge: issue #4124, once the spec on main holds the read
+
+## PR link
+
+(pending)

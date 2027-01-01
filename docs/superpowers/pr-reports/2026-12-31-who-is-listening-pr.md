@@ -131,6 +131,11 @@ On 2027-01-01, on the last code of this branch. Newest main is in it.
   embodiment panel page       37 passed, with a page (jsdom)
   the walk of one planted word   2 passed, also in a fresh environment with the packages that CI installs
   repo gates                  70 steps of orion-static-gates.yml passed here. Not run here: the watchdog step, the safe-sandbox step and the Hub page step, which install packages or need the CI's values
+After Orion's third review and the merge of PR #6116:
+  common_ground, schemas, dig, thought, harness, hub, fcc, privacy, wants, memory   8433 passed, 11 skipped
+  orion-hub, the fence, car, CallSyne and brought-words files   269 passed
+  orion-thought   775 passed, 32 skipped
+  orion-sql-writer and orion-harness-governor   263 passed, 6 warnings / 5 failed, 2105 passed, 3 skipped, 39 warnings, 273 errors (governor / sql-writer)
 Each fix of the second review, taken back one file at a time (know.py, fcc_motor.py, recall main.py and worker.py, endogenous_runtime.py, chat_stance.py,
   the governor's bus_listener.py, the gateway's main.py, talk_client.py): nine of nine caught.
 Before that round:

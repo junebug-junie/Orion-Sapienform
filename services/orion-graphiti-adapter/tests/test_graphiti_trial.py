@@ -64,9 +64,9 @@ def test_call_stats_diff_is_per_episode():
 def test_header_box_sets_and_clears_hold_header():
     box = clients.HeaderBox()
     box.set_hold("abc")
-    assert box.headers == {"X-Orion-Gpu-Lease": "abc"}
+    assert box.headers == {"X-Orion-Caller": "graphiti-trial", "X-Orion-Gpu-Lease": "abc"}
     box.set_hold(None)
-    assert box.headers == {}
+    assert box.headers == {"X-Orion-Caller": "graphiti-trial"}
 
 
 def test_embedding_request_and_strict_response():
@@ -280,7 +280,7 @@ def test_llm_client_sends_json_schema_and_hold_header():
     call = fake.calls[0]
     assert call["model"] == "agent" and call["response_format"]["type"] == "json_schema"
     assert call["response_format"]["json_schema"]["schema"]["properties"]["name"]["type"] == "string"
-    assert call["extra_headers"] == {"X-Orion-Gpu-Lease": "ref"}
+    assert call["extra_headers"] == {"X-Orion-Caller": "graphiti-trial", "X-Orion-Gpu-Lease": "ref"}
     assert stats.calls == 1 and stats.prompt_tokens == 10 and stats.failures == 0
 
 

@@ -88,6 +88,11 @@ def _sync(gw: Gateway, **kw):
                               http_transport=httpx.MockTransport(gw), **kw)
 
 
+def test_caller_name_from_holder_strips_the_operator_prefix():
+    assert leased_llm.caller_name_from_holder("operator:promise-ledger-replay") == "promise-ledger-replay"
+    assert leased_llm.caller_name_from_holder("operator:weird name!") == "weird-name"
+
+
 def test_lane_names_map_to_operator_classes():
     assert operator_class("chat") == "operator_chat" and operator_class("agent-gpu2") == "operator_agent_gpu2"
     with pytest.raises(ValueError):
@@ -108,6 +113,8 @@ def test_hold_is_background_operator_class_and_every_call_goes_to_the_gateway_wi
         assert json.loads(r.content)["model"] == "operator_chat"   # the route, never the worker's model
         ref = decode_gpu_lease_header(r.headers[GPU_LEASE_HEADER])
         assert (ref.lease_id, ref.generation, ref.role, ref.holder) == ("hold-1", 2, "chat", "operator:test-eval")
+        assert r.headers[leased_llm.OPERATOR_HOLDER_HEADER] == "operator:test-eval"
+        assert r.headers[leased_llm.CALLER_HEADER] == "test-eval"
     assert pool.exits == ["ok"]
 
 
@@ -353,6 +360,7 @@ def test_gateway_call_is_one_unheld_call_on_the_operator_route():
     assert json.loads(req.content)["model"] == "operator_fast"
     assert GPU_LEASE_HEADER not in req.headers   # the gateway leases this one call itself
     assert req.headers[leased_llm.OPERATOR_HOLDER_HEADER] == "operator:t"   # gpu_pool_events names the eval
+    assert req.headers[leased_llm.CALLER_HEADER] == "t"
     with pytest.raises(ValueError):
         leased_llm.gateway_call("fast", {}, holder="operator:t", path="/completion")
     with pytest.raises(ValueError):

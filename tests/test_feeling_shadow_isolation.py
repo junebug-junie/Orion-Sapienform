@@ -93,3 +93,16 @@ def test_feeling_shadow_exclusion_surfaces_stay_in_lockstep():
         assert "reflex" in reason.lower() and "shadow" not in reason.lower(), (
             "Patch 2 keeps feeling.exempt_read as a reflex organ; update the reason so it no longer says shadow"
         )
+
+
+def test_quiet_day_marker_stays_out_of_every_reader_surface():
+    """Issue #5646: a forgotten surface must fail here, not wait for a hand-edited count."""
+    kind = "feeling_rollup_lane_failed"
+    assert kind in SHADOW_NOW_EXCLUDED_KINDS
+    assert kind in temporal_catchup.EXCLUDED_KINDS
+    assert kind in _extract_explorer_skip_kinds()
+    from orion.understanding.evidence import EXCLUDED_KINDS as UNDERSTANDING_EXCLUDED
+    assert kind in UNDERSTANDING_EXCLUDED
+    organs_doc = yaml.safe_load((REPO_ROOT / "config/integration/organs.yaml").read_text(encoding="utf-8"))
+    feeling_sources = ((organs_doc.get("organs") or {}).get("feeling") or {}).get("temporal_sources") or []
+    assert kind in feeling_sources

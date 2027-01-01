@@ -297,6 +297,7 @@ async def assess_via_vision(
         options={
             "llm_route": route,
             "purpose": "classify",
+            "verb": "juniper_affect_vision",
             "max_tokens": int(settings.AFFECT_VISION_MAX_TOKENS),
             "temperature": 0.2,
             "structured_output_method": "json_object_schema",

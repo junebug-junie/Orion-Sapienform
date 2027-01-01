@@ -290,8 +290,8 @@
         {
           "id": "play-ledger",
           "title": "How did your play go?",
-          "description": "Orion reads their own play ledger: how often each skill worked, the last misses, and how the world-model shadow is graded against the chance each bet was served. Row ids included. Read-only.",
-          "message": "Please look at your play ledger and tell me how your skills are doing, what you last missed, and whether the world-model shadow is beating the served chance.",
+          "description": "Orion reads their own play ledger: how often each skill worked, which rooms missed, the last misses, and how the world-model shadow is graded against the chance each bet was served. Row ids included. Read-only.",
+          "message": "Please look at your play ledger and tell me how your skills are doing, which rooms missed, what you last missed, and whether the world-model shadow is beating the served chance.",
           "hint": "(dig: `python -P -m orion.dig play`)",
           "keywords": ["play", "zelda", "skill", "bet", "ledger", "shadow"],
           "covers": {"dig": ["play"]},
@@ -556,6 +556,16 @@
           "keywords": ["wiki", "scratch", "page", "notes to self", "finding"],
           "covers": {"dig": ["wiki"]},
           "source": "orion/dig/wiki.py; orion/dig/__main__.py:cmd_wiki"
+        },
+        {
+          "id": "dig-page",
+          "title": "Open or list a guarded memory page",
+          "description": "Orion can open one guarded page (a core page or a concept page) or list the titles. Opening logs the read. A scratch wiki page is a different command.",
+          "message": "If a guarded memory page about this exists, open it with dig page. If you do not know the slug, list the guarded pages first.",
+          "hint": "(dig: `python -P -m orion.dig pages [--include-archived]`; `page <slug>`)",
+          "keywords": ["page", "pages", "concept page", "memory page", "guarded"],
+          "covers": {"dig": ["page", "pages"]},
+          "source": "orion/dig/page.py; orion/dig/__main__.py:cmd_page"
         },
         {
           "id": "dig-turn-steps",

@@ -295,6 +295,7 @@ services:
       - CORE_PAGE_FOLD_MAX_ATTEMPTS_PER_DAY=${CORE_PAGE_FOLD_MAX_ATTEMPTS_PER_DAY:-3}
       - CORE_PAGE_PIN_QUOTES=${CORE_PAGE_PIN_QUOTES:-true}
       - CORE_PAGE_WIKI_LINKS_ENABLED=${CORE_PAGE_WIKI_LINKS_ENABLED:-true}
+      - MEMORY_PAGE_BIRTH_APPLY=${MEMORY_PAGE_BIRTH_APPLY:-false}
       - RHYTHM_MEASURE_ENABLED=${RHYTHM_MEASURE_ENABLED:-false}
       - RHYTHM_MEASURE_RETENTION_DAYS=${RHYTHM_MEASURE_RETENTION_DAYS:-180}
       - RHYTHM_CENSUS_EMIT_ENABLED=${RHYTHM_CENSUS_EMIT_ENABLED:-false}
@@ -336,6 +337,7 @@ services:
       # The off switch. No colon: an empty value stays empty, and then the projector reads no wiki. The mount above keeps its colon, because
       # a mount with an empty target would stop compose.
       - ORION_EMERGENCE_WIKI_DIR=${ORION_EMERGENCE_WIKI_DIR-/mnt/orion-fcc/wiki}
+      - ORION_WIKI_GRADUATE_APPLY=${ORION_WIKI_GRADUATE_APPLY:-false}
       - ORION_WAYS_ENABLED=${ORION_WAYS_ENABLED:-true}
       - ORION_WIKI_CLEARS_FILE=${ORION_WIKI_CLEARS_FILE:-/var/lib/orion/wiki-clears/clears.jsonl}
 

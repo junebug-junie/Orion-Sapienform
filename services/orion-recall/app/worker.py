@@ -2272,6 +2272,57 @@ async def persist_decision_async(decision: RecallDecisionV1) -> None:
     await asyncio.to_thread(_persist_decision, decision)
 
 
+def _persist_know_page_read(
+    *,
+    read_id: str,
+    concept_id: Optional[str],
+    turn_id: Optional[str],
+    ref_id: Optional[str],
+) -> None:
+    """Best-effort insert into ``memory_page_read`` for ``dig.know`` (Phase 2, Swing 5).
+    Zero-hit misses write ``concept_id=NULL``. Missing table before migration is logged once."""
+    dsn = (getattr(settings, "RECALL_PG_DSN", None) or "").strip()
+    if not dsn:
+        return
+    conn = None
+    try:
+        conn = psycopg2.connect(dsn, connect_timeout=3)
+        conn.autocommit = True
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO memory_page_read (read_id, concept_id, version, turn_id, read_at, source_kind, ref_id)
+                VALUES (%s, %s, NULL, %s, now(), 'dig.know', %s)
+                ON CONFLICT (read_id) DO NOTHING
+                """,
+                (read_id, concept_id, turn_id, ref_id),
+            )
+    except Exception as exc:  # noqa: BLE001 -- best-effort telemetry off the reply path
+        logger.debug("memory_page_read_know_persist_failed: %s", exc)
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+async def persist_know_page_read_async(
+    *,
+    read_id: str,
+    concept_id: Optional[str],
+    turn_id: Optional[str],
+    ref_id: Optional[str],
+) -> None:
+    await asyncio.to_thread(
+        _persist_know_page_read,
+        read_id=read_id,
+        concept_id=concept_id,
+        turn_id=turn_id,
+        ref_id=ref_id,
+    )
+
+
 def _log_debug_dump(
     *,
     corr_id: str,

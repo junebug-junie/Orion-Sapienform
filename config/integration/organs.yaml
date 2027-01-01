@@ -480,7 +480,8 @@ organs:
     # feeling_transition is in the now, catch-up, explorers, Understanding and Attention. Feeling itself still
     # does not read the now: it is a reflex over stored readings, like body.
     # feeling_noticed: a change that won attention, the run or chat it reached, and Orion's own words if they gave any.
-    temporal_sources: [feeling_transition, feeling_noticed]
+    # feeling_rollup_lane_failed: one marker a local day that the daily rollup write failed (issue #5646). Kept out of every now.
+    temporal_sources: [feeling_transition, feeling_noticed, feeling_rollup_lane_failed]
     reads_now: null
     exempt_read: "a reflex organ: Feeling reduces stored physiology, acts, chat turn-change and arousal. Mixing other organs' now items into that reduction would corrupt the appraisal. Other organs read feeling_transition from their own now."
   understanding:
@@ -619,6 +620,7 @@ chronology:
     experiment_result: {category: point_receipt, why: "single finished randomised experiment result summary"}
     exploration_finding: {category: point_receipt, why: "background explorer lookup item placed on Prime's agenda"}
     feeling_noticed: {category: point_receipt, why: "one feeling change that won attention, and where Orion met it; the change itself is feeling_transition"}
+    feeling_rollup_lane_failed: {category: point_receipt, why: "one marker a local day that the feeling daily rollup write failed; a diagnostic, not a feeling"}
     feeling_transition: {category: deferred_arc, since: 2026-12-27, until: 2027-02-01, issue: 5625, why: "lasting spell candidate, deferred until provisional hand-set constants settle (issue #5625)"}
     finding_bet: {category: point_receipt, why: "single settled curiosity finding bet; the curiosity run itself makes a curiosity arc"}
     goal_episode: {category: point_receipt, why: "single field-goal verdict record; not a stretch of activity"}

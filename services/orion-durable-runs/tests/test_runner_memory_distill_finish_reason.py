@@ -25,8 +25,9 @@ BRIEF = EpisodeDistillBriefV1(episode_id="ep-1", turn_ids=["c-1"], started_at="2
 
 def _runner(raw: dict) -> DurableRunner:
     codec = OrionCodec()
-    reply = BaseEnvelope(kind="llm.chat.result", source=ServiceRef(name="orion-llm-gateway"),
-                         payload={"content": '{"memories": [', "raw": raw})
+    reply = BaseEnvelope(kind="cortex.orch.result", source=ServiceRef(name="orion-cortex-orch"),
+                         payload={"ok": True, "final_text": '{"memories": [',
+                                  "steps": [{"result": {"LLMGatewayService": {"content": '{"memories": [', "raw": raw}}}]})
     bus = SimpleNamespace(codec=codec, rpc_request=AsyncMock(return_value={"data": codec.encode(reply)}))
     settings = Settings(_env_file=None, DURABLE_RUNS_GRAPH_HOST="", POSTGRES_URI="postgresql://unused",
                         ORION_BUS_ENABLED=False)
@@ -39,9 +40,13 @@ def _runner(raw: dict) -> DurableRunner:
     ({"usage": {}}, None),
 ])
 def test_finish_reason_is_returned(raw, expected):
-    answer = asyncio.run(_runner(raw)._call_memory_distill_llm(
+    runner = _runner(raw)
+    answer = asyncio.run(runner._call_memory_distill_llm(
         "prompt", brief=BRIEF, run_id="memdistill-ep-1", correlation_id="ep-1", gpu_lease=HOLD))
     assert answer["finish_reason"] == expected
+    request = runner._bus.rpc_request.call_args.args[1]
+    assert request.payload["verb"] == "durable_frozen_evidence"
+    assert request.payload["options"]["gpu_lease"]["lease_id"] == "hold-d"
 
 
 def test_default_budget_fits_the_longest_observed_answer():

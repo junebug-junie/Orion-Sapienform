@@ -233,6 +233,7 @@ services:
     - public.orion_biometrics_summary
     - public.reverie_question
     - public.self_concept_history
+    - public.memory_page_status
     - public.substrate_active_node_pressure_projection
     - public.substrate_attention_broadcast_projection
     - public.substrate_attention_schema
@@ -706,6 +707,22 @@ services:
     - name: public.memory_page_fold_tick
       privileges: [INSERT, UPDATE, SELECT]
       ref: orion/memory/pages/guard_sql.py
+    - name: public.wiki_graduate_dry_run
+      privileges: [INSERT, UPDATE, SELECT, DELETE]
+      ref: services/orion-durable-runs/app/wiki_graduate_dry_run.py
+      primary_basis: migration REQUIRED-BY
+    - name: public.memory_page_birth_dry_run
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-durable-runs/app/concept_birth_dry_run.py
+      primary_basis: migration REQUIRED-BY
+    - name: public.memory_page_status
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-durable-runs/app/concept_birth_dry_run.py
+      primary_basis: migration REQUIRED-BY
+      shared_writers:
+      - service: orion-hub
+        privileges: [INSERT, UPDATE, SELECT]
+        ref: services/orion-hub/scripts/memory_page_routes.py
     - name: public.memory_supersede_run
       privileges: [INSERT, SELECT]
       ref: orion/memory/episode/supersede.py
@@ -1258,6 +1275,7 @@ services:
     - public.memory_consolidation_windows
     - public.memory_page_fold_attempt
     - public.memory_page_fold_guard
+    - public.memory_page_status
     - public.mind_atlas_concept
     - public.mind_atlas_contact
     - public.mind_atlas_window
@@ -1515,6 +1533,17 @@ services:
     - name: public.memory_page_review
       privileges: [INSERT, SELECT]
       ref: services/orion-hub/scripts/memory_page_routes.py
+    - name: public.memory_page_read
+      privileges: [INSERT, SELECT]
+      ref: services/orion-hub/scripts/memory_page_routes.py
+      primary_basis: migration REQUIRED-BY
+      shared_writers:
+      - service: orion-recall
+        privileges: [INSERT, SELECT]
+        ref: services/orion-recall/app/worker.py
+      - service: orion-durable-runs
+        privileges: [INSERT, SELECT]
+        ref: services/orion-durable-runs/app/concept_birth_dry_run.py
     - name: public.memory_page_veto
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-hub/scripts/memory_page_routes.py

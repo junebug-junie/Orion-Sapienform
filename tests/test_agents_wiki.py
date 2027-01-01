@@ -24,6 +24,7 @@ MUST_POINT_AT = {
 # someone decides which it is. The sets live here because an edit to orion/dig/__main__.py restarts two services.
 DIG_WRITES = {
     "belief", "body", "capacity", "claude-grants", "dream-day", "emergence", "felt", "field-note", "look", "look-back", "name", "notes", "portrait",
+    "page", "pages",
     "paint", "project", "pursue", "reminisce", "self-test", "shown", "someone", "take-back", "want", "watch", "wiki", "with-you", "wonder",
 }
 DIG_READS = {

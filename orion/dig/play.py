@@ -5,7 +5,7 @@ Two sources, each named in the print:
 - The graded numbers (each skill's chance, and whether the world-model shadow is better or worse than the served
   chance) are orion-prediction's own, from GET /action-bets/live?expire=false. This file grades nothing: a second grader
   would be a second answer (Orion's review of PR #5977, questions 3 and 5). expire=false keeps the read from voiding a bet.
-- The rows (raw counts, last misses, how fresh the shadow is) are read from ``prediction_action_bet`` as
+- The rows (raw counts, rooms that missed, last misses, how fresh the shadow is) are read from ``prediction_action_bet`` as
   ``orion_readonly``. The table is closed until
   ``scripts/sql/2026-12-25_grant_orion_readonly_prediction_action_bet.sql`` is applied.
 
@@ -22,7 +22,9 @@ import urllib.request
 from typing import Any, Callable
 
 GRANT_FILE = "scripts/sql/2026-12-25_grant_orion_readonly_prediction_action_bet.sql"
-MISS_LIMIT = 8
+MISS_LIMIT = 8  # read, and kept in the file
+MISS_SHOWN = 3  # printed: what fits under the dig's 4,000 characters beside the rooms, and the print says so when it is fewer
+ROOM_LIMIT = 5
 RECENT = 100
 # The skills the world model has a chance for (orion/embodiment/transition.py:success_p; a test holds the two together).
 SHADOW_SKILLS = ("acquire", "hold", "traverse")
@@ -35,12 +37,14 @@ LIVE_KEYS = ("skills", "shadow_verdict", "world_model_shadow")
 _SETTLED = "result IN ('success', 'failure')"
 _PLAY_BODY = "body NOT IN ('mind', 'car')"
 _NEWEST = "ORDER BY settled_at DESC NULLS LAST, bet_id DESC"
+_PLACED = "coalesce(place, '') <> ''"
 _HAS_SHADOW = "jsonb_typeof(shadow->'p') = 'number'"
 
 SKILLS_SQL = (
     "SELECT skill, "
     "count(*) FILTER (WHERE result = 'success') AS successes, "
     "count(*) FILTER (WHERE result = 'failure') AS failures, "
+    f"count(*) FILTER (WHERE {_PLACED}) AS placed, "
     f"(array_agg(bet_id {_NEWEST}))[1] AS newest_bet_id "
     f"FROM prediction_action_bet WHERE {_SETTLED} AND {_PLAY_BODY} "
     "GROUP BY skill ORDER BY skill"
@@ -49,6 +53,29 @@ MISSES_SQL = (
     "SELECT bet_id, skill, place, p, shadow->>'p' AS shadow_p, settled_at, session_id "
     f"FROM prediction_action_bet WHERE result = 'failure' AND {_PLAY_BODY} "
     f"{_NEWEST} LIMIT {MISS_LIMIT}"
+)
+# Rooms that missed. Counts only: the chance to quote stays the skill line (Juniper, 2026-12-31). A bet with no place is
+# not a room, so it is left out here and counted in the print (Orion's review of PR #6134, question 1).
+# ``groups`` is counted before the LIMIT: how many place-and-skill groups have a miss.
+# ``rooms`` is the distinct rooms those groups sit in: a place is one side, so two sides of one room count once
+# (Orion's review of PR #6134, round 2).
+_MISSED_GROUPS = (
+    f"SELECT place, skill FROM prediction_action_bet WHERE {_SETTLED} AND {_PLAY_BODY} AND {_PLACED} "
+    "GROUP BY place, skill HAVING count(*) FILTER (WHERE result = 'failure') > 0"
+)
+ROOMS_SQL = (
+    "SELECT place, skill, "
+    "count(*) FILTER (WHERE result = 'success') AS successes, "
+    "count(*) FILTER (WHERE result = 'failure') AS failures, "
+    f"(array_agg(bet_id {_NEWEST}))[1] AS newest_bet_id, "
+    "count(*) OVER () AS groups, "
+    f"(SELECT count(DISTINCT regexp_replace(place, ':[^:]+$', '')) FROM ({_MISSED_GROUPS}) missed) AS rooms "
+    f"FROM prediction_action_bet WHERE {_SETTLED} AND {_PLAY_BODY} AND {_PLACED} "
+    "GROUP BY place, skill "
+    "HAVING count(*) FILTER (WHERE result = 'failure') > 0 "
+    "ORDER BY count(*) FILTER (WHERE result = 'failure') DESC, "
+    "(count(*) FILTER (WHERE result = 'failure'))::float / count(*) DESC, place, skill "
+    f"LIMIT {ROOM_LIMIT}"
 )
 # Is the shadow still being written? The grade alone cannot say: it would stay on old rows if the shadow went dark.
 SHADOW_SQL = (
@@ -70,7 +97,7 @@ STATUS_SQL = (
     f"FROM prediction_action_bet WHERE {_PLAY_BODY}"
 )
 ONE_ROW = ("counts", "shadow rows")  # these always answer with one row, so no row means the read failed
-READS = {"counts": STATUS_SQL, "skills": SKILLS_SQL, "misses": MISSES_SQL, "shadow rows": SHADOW_SQL}
+READS = {"counts": STATUS_SQL, "skills": SKILLS_SQL, "rooms": ROOMS_SQL, "misses": MISSES_SQL, "shadow rows": SHADOW_SQL}
 
 
 def prediction_url() -> str:
@@ -176,11 +203,41 @@ def _skill_lines(skills: list[dict[str, Any]] | None, live: dict[str, Any] | Non
     return lines
 
 
+def _coverage_line(skills: list[dict[str, Any]] | None) -> str:
+    """How much of the play the room list can see at all."""
+    if skills is None:
+        return "  How many tries name a place is UNREAD, so this list may miss most of the play."
+    tries = {str(r.get("skill")): _int(r.get("successes")) + _int(r.get("failures")) for r in skills}
+    placed = {str(r.get("skill")): _int(r.get("placed")) for r in skills}
+    line = f"  {sum(placed.values())} of {sum(tries.values())} settled tries name a place; the rest cannot be in this list."
+    if never := sorted(s for s, n in placed.items() if not n):
+        line += f" Never with a place: {', '.join(never)}."
+    return line
+
+
+def _room_lines(rooms: list[dict[str, Any]], skills: list[dict[str, Any]] | None) -> list[str]:
+    lines = ["Rooms that missed (raw all-time counts, not the chance a bet there was served; quote the skill line's chance):",
+             _coverage_line(skills)]
+    if not rooms:
+        if skills is not None and not any(_int(r.get("placed")) for r in skills):
+            return [lines[0], "  no settled try names a place yet, so there is nothing to list."]
+        return [*lines, "  no try that names a place missed."]
+    lines.append(f"  The {len(rooms)} with the most misses, of {_int(rooms[0].get('groups'))} place-and-skill groups that missed. "
+                 f"Those groups are sides of {_int(rooms[0].get('rooms'))} rooms. "
+                 "A place tried a few times can be worse and not show. A place is zelda:map:room:side; [its newest bet].")
+    for row in rooms:
+        cite = f" [{_ref(newest)}]" if (newest := (row.get("newest_bet_id") or "").strip()) else ""
+        lines.append(f"  {row.get('skill')} at {(row.get('place') or '').strip()}: {_raw_rate(row)}.{cite}")
+    return lines
+
+
 def _miss_lines(misses: list[dict[str, Any]]) -> list[str]:
-    lines = ["Last misses:"]
+    shown = misses[:MISS_SHOWN]
+    lines = ["Last misses:" if len(shown) == len(misses)
+             else f"Last misses (newest {len(shown)}; the file has the newest {len(misses)}):"]
     if not misses:
         lines.append("  none.")
-    for row in misses:
+    for row in shown:
         place = (row.get("place") or "").strip() or "no place named"
         served, shadow_p = _float(row.get("p")), _float(row.get("shadow_p"))
         chance = f"served chance {_fmt_p(served)}" if served is not None else "served chance unread"
@@ -229,9 +286,17 @@ def _fresh_lines(shadow: dict[str, Any]) -> list[str]:
     return [line, f"  Newest settled bet with one: {shadow.get('newest_at')}, weights {shadow.get('newest_tag') or 'untagged'} [{_ref(newest)}]"]
 
 
+def print_parts(lines: list[str]) -> tuple[list[str], list[str]]:
+    """Body, then the shadow grade. The grade is the dig tail, so a 4,000-char cut cannot hide it."""
+    for i, line in enumerate(lines):
+        if line.startswith("World-model shadow"):
+            return lines[:i], lines[i:]
+    return lines, []
+
+
 def render(rows: dict[str, list[dict[str, Any]]], live: dict[str, Any] | None, unread: dict[str, str]) -> list[str]:
     """``rows``: the READS that worked. ``unread``: part name -> why, for the ones that did not."""
-    lines = ["play ledger (prediction_action_bet): skill chances, last misses, world-model shadow vs the chance each bet was served."]
+    lines = ["play ledger (prediction_action_bet): skill chances, rooms that missed, last misses, world-model shadow vs the chance each bet was served."]
     lines += [f"UNREAD {part}: {why}" for part, why in unread.items()]
     if "counts" in rows:
         status = rows["counts"][0]
@@ -240,6 +305,8 @@ def render(rows: dict[str, list[dict[str, Any]]], live: dict[str, Any] | None, u
         lines += _status_lines(status)
     if "skills" in rows or live:
         lines += _skill_lines(rows.get("skills"), live)
+    if "rooms" in rows:
+        lines += _room_lines(rows["rooms"], rows.get("skills"))
     if "misses" in rows:
         lines += _miss_lines(rows["misses"])
     lines += _grade_lines(live) if live else ["World-model shadow: the grade is UNREAD, so do not call it better or worse."]

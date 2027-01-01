@@ -33,9 +33,11 @@ def test_the_brief_holds_the_paint_sentence_at_the_measured_length():
     assert len(PAINT_SENTENCE) == 136
     assert "Your play ledger: `orion.dig play`." in DIG_BRIEF_LINE
     assert "Work in play, specs with their PRs and sessions: `orion.dig arcs`." in DIG_BRIEF_LINE
-    assert DIG_BRIEF_LINE.endswith(WIKI_SENTENCE)
-    assert len(DIG_BRIEF_LINE) == 2099  # measured 2027-01-01: 2045 + with-you (54)
-    assert MAX_BRIEF_CHARS == 2099
+    assert WIKI_SENTENCE in DIG_BRIEF_LINE
+    assert DIG_BRIEF_LINE.endswith("Guarded pages: `orion.dig pages`, then `page <slug>`.")
+    assert "ref with-you" in DIG_BRIEF_LINE
+    assert len(DIG_BRIEF_LINE) == 2153  # measured 2027-01-01: 2099 + with-you (54)
+    assert MAX_BRIEF_CHARS == 2153
 
 
 def test_no_turn_and_an_empty_prompt_do_not_call_the_hub():

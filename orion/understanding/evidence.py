@@ -126,6 +126,7 @@ EXCLUDED_KINDS: frozenset[str] = frozenset({
     "mind_change",  # what Orion makes of things now is no evidence of what happened, and the row holds no words
     "someone_moment",  # had no live row when it was added: allow it as _LABEL once one was read
     "with_you_ask",  # had no live row when it was added: allow it as _LABEL once one was read
+    "feeling_rollup_lane_failed",  # a diagnostic that the daily rollup write failed; not a feeling
     "reverie_chain", "expectation_verdict",  # retired
 })
 

@@ -14,6 +14,7 @@ from sqlalchemy import create_engine, text
 logger = logging.getLogger("orion.substrate.felt_state_reader")
 
 LIVED_ANSWERS_CTX_KEY = "orion_lived_answers"
+CONCEPT_PAGE_TITLES_CTX_KEY = "orion_concept_page_titles"
 # Set True on ctx when the lived-answers read FAILED (error, not "no rows"), so
 # the turn's projection log says "read_failed" instead of "no answers" (#4119).
 LIVED_ANSWERS_READ_FAILED_KEY = "orion_lived_answers_read_failed"
@@ -314,6 +315,7 @@ class SubstrateFeltStateReader:
         self._lived_read_failed_at: float | None = None
         self._lived_read_error: str = ""
         self._positions: tuple[dict[str, Any], float] | None = None  # (payload, monotonic time it is good until)
+        self._concept_titles_failed_at: float | None = None
 
     def _fetch_lived_answers(self) -> list[dict[str, Any]] | None:
         """Latest row per pinned lived concept_id, each paired with its gist, or None when nothing
@@ -438,6 +440,77 @@ class SubstrateFeltStateReader:
             return
         ctx[LIVED_ANSWERS_CTX_KEY] = payload
         self._cache[LIVED_ANSWERS_CTX_KEY] = (payload, time.monotonic())
+
+    def _fetch_concept_page_titles(self) -> list[str] | None:
+        """Active guarded concept-page slugs, titles only. None when the engine is off.
+
+        Fail-open if ``memory_page_status`` is not migrated yet: treat every ``page:concept:*``
+        row as active. Scratch wiki pages are files, never rows here.
+        """
+        if self._engine is None:
+            return None
+        sql_with_status = (
+            "SELECT DISTINCT ON (h.concept_id) h.concept_id "
+            "FROM self_concept_history h "
+            "LEFT JOIN memory_page_status st ON st.concept_id = h.concept_id "
+            "WHERE h.concept_id LIKE 'page:concept:%' "
+            "AND coalesce(st.status, 'active') <> 'archived' "
+            "ORDER BY h.concept_id, h.version DESC"
+        )
+        sql_no_status = (
+            "SELECT DISTINCT ON (concept_id) concept_id "
+            "FROM self_concept_history "
+            "WHERE concept_id LIKE 'page:concept:%' "
+            "ORDER BY concept_id, version DESC"
+        )
+        try:
+            with self._engine.connect() as conn:
+                rows = conn.execute(text(sql_with_status)).mappings().all()
+        except Exception as exc:
+            err = f"{type(exc).__name__} {exc}".lower()
+            missing_status = "memory_page_status" in err and (
+                "does not exist" in err or "undefinedtable" in err
+            )
+            if not missing_status:
+                raise
+            with self._engine.connect() as conn:
+                rows = conn.execute(text(sql_no_status)).mappings().all()
+        titles: list[str] = []
+        for row in rows:
+            cid = str(row.get("concept_id") or "")
+            if cid.startswith("page:concept:") and len(cid) > len("page:concept:"):
+                titles.append(cid[len("page:concept:"):])
+        return titles
+
+    def _hydrate_concept_page_titles(self, ctx: dict) -> None:
+        if ctx.get(CONCEPT_PAGE_TITLES_CTX_KEY) is not None:
+            return
+        failed_at = self._concept_titles_failed_at
+        if failed_at is not None and (time.monotonic() - failed_at) <= _LIVED_ANSWERS_FAIL_RETRY_SEC:
+            return
+        cached = self._cache.get(CONCEPT_PAGE_TITLES_CTX_KEY)
+        if failed_at is None and cached is not None:
+            payload, fetched_at = cached
+            if (time.monotonic() - fetched_at) <= _LIVED_ANSWERS_CACHE_TTL_SEC:
+                if payload is not None:
+                    ctx[CONCEPT_PAGE_TITLES_CTX_KEY] = payload
+                return
+        try:
+            payload = self._fetch_concept_page_titles()
+        except Exception as exc:
+            logger.warning(
+                "felt-state concept page titles read failed err=%s",
+                type(exc).__name__, exc_info=True,
+            )
+            self._concept_titles_failed_at = time.monotonic()
+            self._cache.pop(CONCEPT_PAGE_TITLES_CTX_KEY, None)
+            return
+        self._concept_titles_failed_at = None
+        if payload is None:
+            self._cache[CONCEPT_PAGE_TITLES_CTX_KEY] = (None, time.monotonic())
+            return
+        ctx[CONCEPT_PAGE_TITLES_CTX_KEY] = payload
+        self._cache[CONCEPT_PAGE_TITLES_CTX_KEY] = (payload, time.monotonic())
 
     def _hydrate_positions(self, ctx: dict) -> None:
         """The positions that are *mine* (orion/curiosity/wonder_mine.py). A failed read is a payload that says so."""
@@ -582,6 +655,14 @@ class SubstrateFeltStateReader:
                 )
                 if want_definition and ctx.get(SELF_DEFINITION_CTX_KEY) is None:
                     ctx[SELF_DEFINITION_CTX_KEY] = reader_off_definition_payload(READ_ERROR_OTHER)
+        if lanes is None or CONCEPT_PAGE_TITLES_CTX_KEY in lanes:
+            try:
+                self._hydrate_concept_page_titles(ctx)
+            except Exception as exc:
+                logger.warning(
+                    "felt-state concept page titles lane failed err=%s",
+                    type(exc).__name__, exc_info=True,
+                )
         if lanes is None or LIVED_ANSWERS_CTX_KEY in lanes:
             try:
                 self._hydrate_lived_answers(ctx)

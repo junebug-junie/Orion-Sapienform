@@ -18,7 +18,12 @@
 -- A rollup-lane outage (this table missing, its grant revoked, a lock timeout on it) while the rest
 -- of the loop runs reads here as a missing or short day, the same as a dead loop. To tell them apart,
 -- look at `temporal_self_event`: `feeling_transition` rows on a day with no rollup row mean the loop
--- ran and only this lane failed. A quiet day with the rollup lane down has no such marker yet (issue #5646).
+-- ran and only this lane failed. A quiet day with the rollup lane down writes one
+-- `feeling_rollup_lane_failed:<day_id>` row (issue #5646). No rollup row + that marker = rollup lane
+-- down. Marker + rollup row = both rows exist for that day; the rollup may have committed on the
+-- same tick that timed out, or a later tick may have written.
+-- No rollup row + no marker + no other temporal_self_event rows = loop dead. `GET /feeling/state`
+-- reads today's marker as `rollup_lane_failed`. The live reading rule is also in the durable-runs README.
 -- The `min(day_id)` row (the day this migration landed) is partial: it starts at the first tick
 -- after the deploy, not at local midnight. Read it as partial; nothing else records the cut.
 -- CHECKs: the four status counters sum to `ticks_evaluated`, and `arousal_read_failures_today` lies

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -38,12 +39,11 @@ def _psycopg_sql(sql: str) -> str:
     """birth.py templates use asyncpg ``$n`` placeholders; durable-runs uses psycopg ``%s``.
 
     LIKE patterns contain ``%``, which psycopg treats as a placeholder unless doubled.
-    Escape first, then swap ``$n`` for ``%s``. Call this only when passing query params.
+    Escape first, then swap every ``$n`` for ``%s``, including ``$10`` and above.
+    Call this only when passing query params.
     """
     out = sql.replace("%", "%%")
-    for n in range(9, 0, -1):
-        out = out.replace(f"${n}", "%s")
-    return out
+    return re.sub(r"\$(\d+)", "%s", out)
 
 
 def scratch_slugs_from_wiki(wiki_root: Path) -> set[str]:
@@ -107,9 +107,9 @@ class ConceptBirthDryRunner:
                     for r in await (await conn.execute(ACTIVE_CONCEPT_IDS_SQL)).fetchall()
                 ]
             except Exception as exc:
-                from psycopg.errors import InsufficientPrivilege, UndefinedColumn, UndefinedTable
+                from psycopg.errors import UndefinedTable
 
-                if not isinstance(exc, (UndefinedTable, UndefinedColumn, InsufficientPrivilege)):
+                if not isinstance(exc, UndefinedTable):
                     raise
                 logger.warning("memory_page_birth_dry_run_unreadable err=%s", type(exc).__name__)
                 try:
@@ -152,7 +152,11 @@ class ConceptBirthDryRunner:
                             row["read_id"], row["concept_id"], row["version"], row["turn_id"],
                             row["read_at"], row["source_kind"], row["ref_id"],
                         ))
-                    except Exception as exc:  # noqa: BLE001
+                    except Exception as exc:
+                        from psycopg.errors import UndefinedTable
+
+                        if not isinstance(exc, UndefinedTable):
+                            raise
                         logger.warning("memory_page_read_wiki_copy_failed err=%s", type(exc).__name__)
                         break
             try:
@@ -166,7 +170,11 @@ class ConceptBirthDryRunner:
                 for cid in archived:
                     if cid.startswith("page:concept:"):
                         await conn.execute(archive_sql, (cid, "unused_30d"))
-            except Exception as exc:  # noqa: BLE001 -- archive tables may lag the dry-run tables
+            except Exception as exc:
+                from psycopg.errors import UndefinedTable
+
+                if not isinstance(exc, UndefinedTable):
+                    raise
                 logger.warning("memory_page_archive_pass_skipped err=%s", type(exc).__name__)
             try:
                 await conn.commit()

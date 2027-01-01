@@ -97,34 +97,38 @@ PYTHONPATH=<worktree> pytest orion/memory/pages/tests
   orion/substrate/tests/test_felt_state_concept_page_titles.py
   orion/memory/tests/test_mesh_edge.py
   orion/memory/episode/tests/test_name_aliases.py
-  -> 371 passed
+  -> 374 passed
 
-PYTHONPATH=<worktree> pytest orion/dig/tests/test_page_cmd.py
-  orion/dig/tests/test_dig.py tests/test_agents_wiki.py
+PYTHONPATH=<worktree> pytest orion/dig/tests -> 1247 passed, 5 skipped
+PYTHONPATH=<worktree> pytest tests/test_agents_wiki.py
   tests/test_d1_swing1_role_sql.py tests/test_d1_swing3_role_sql.py
   tests/test_d1_swing4_role_sql.py tests/test_sql_grant_scan.py
-  -> 175 passed
+  -> 146 passed
 
 (cd services/orion-durable-runs) pytest tests/test_concept_birth_dry_run.py
+  -> 12 passed
+(cd services/orion-durable-runs) pytest tests/test_concept_birth_dry_run.py
   tests/test_core_page_fold.py tests/test_core_page_fold_referents.py
-  tests/test_core_page_fold_removed_facts.py -> 82 passed
-(cd services/orion-cortex-exec) pytest tests/test_concept_page_titles.py
-  tests/test_core_page_grounding.py -> 15 passed
+  tests/test_core_page_fold_removed_facts.py -> 87 passed before the wiki-copy grant test
+(cd services/orion-durable-runs) ORION_ADMISSION_TEST_DSN=<throwaway>
+  pytest tests/test_phase2_birth_sql_postgres.py -> 2 passed
+(cd services/orion-durable-runs) ORION_ADMISSION_TEST_DSN=<throwaway>
+  pytest tests -> 2886 passed, 3 skipped
 (cd services/orion-hub) pytest tests/test_memory_pages_ui.py
   tests/test_memory_page_dig_routes.py tests/test_orion_abilities_catalog.py
-  -> 23 passed
-(cd services/orion-hub) pytest tests -> 7944 passed, 1056 skipped, 2 failed
+  -> 24 passed
+(cd services/orion-hub) pytest tests -> 8134 passed, 1076 skipped, 2 failed
   locally: test_the_real_repo_is_clean needs repo-root cwd (passed from root);
   test_pdf_fills_fields_and_saves_nothing fails ModuleNotFoundError pypdfium2
-  on this venv, same failure on origin/main.
+  on this venv.
 (cd services/orion-recall) pytest tests/test_know_page_read.py
-  tests/test_lived_know_and_status.py -> 38 passed
+  tests/test_lived_know_and_status.py -> 41 passed
 
 python3 scripts/check_postgres_table_writers.py --require-base -> ok
 python3 scripts/check_migration_required_by.py --base origin/main -> ok
 python3 scripts/check_env_template_parity.py -> PASS
 python3 scripts/sync_local_env_from_example.py --check -> exit 0
-  (ok line waits until this commit; uncommitted .env_example is dirty for HEAD)
+  (ok for HEAD 86ba397375)
 
 Live read: episode_memory_referent.memory_id is uuid. The uncast join fails with
 "operator does not exist: uuid = text". The patched join uses memory_id::text.
@@ -177,6 +181,24 @@ Not run. No deploy. Live dry-run UNVERIFIED.
 - Finding: a `dig know` timeout or error still wrote a miss row.
   - Fix: skip the read log when status is `timeout` or `error`.
   - Evidence: `test_know_endpoint_error_does_not_log_a_miss` failed before the skip, and failed again when the skip was removed.
+- Finding: a grant or column miss on the demand query looked like an empty ladder.
+  - Fix: skip only `UndefinedTable`. Privilege and column errors fail the tick.
+  - Evidence: `test_grant_miss_is_not_reported_as_an_empty_ladder` failed before the change.
+- Finding: the archive pass swallowed every error.
+  - Fix: skip only `UndefinedTable`. Other archive errors fail the tick.
+  - Evidence: `test_archive_query_error_fails_the_tick` failed before the change.
+- Finding: `_psycopg_sql` left `$10` as `%s0`.
+  - Fix: swap every `$n` with a regex.
+  - Evidence: `test_psycopg_sql_escapes_like_percents_and_swaps_placeholders` now converts `$10`.
+- Finding: window totals SQL had not been run on Postgres, and the demand test did not assert all-hub turns.
+  - Fix: run `BIRTH_WINDOW_TOTALS_SQL` on the throwaway DSN and assert `all_hub_turns == 4`.
+- Finding: help text said every archived `page` open restores.
+  - Fix: help, `digs.md`, and the dig README say restore needs a turn id.
+- Finding: a wiki-copy grant miss was logged and the tick still finished.
+  - Fix: skip only a missing `memory_page_read` table.
+  - Evidence: `test_wiki_copy_grant_miss_fails_the_tick` failed before the change.
+- Finding: restore accepts any non-empty turn id.
+  - Fix: none. The scratch-wiki spec counts a non-null `turn_id` as an Orion-turn open. Wiki itself checks presence, not a database join. Hub already refuses restore when the id is missing.
 
 ## Restart required
 

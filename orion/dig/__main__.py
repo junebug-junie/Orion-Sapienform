@@ -137,7 +137,7 @@ path of a file with the full result; read only what you need from that file.
   wiki write <slug> "<title>" "<body>"   keep a new version of a scratch page.
   wiki history <slug> [<n>]   list versions, or print version n. Does not log an open or restore.
   wiki skill|way|finding|worked|find|move|about|map  skills, ways, what you found out about yourself, search, move, and your map.
-  page <slug>            open one guarded memory page (core or concept), log the open, restore if archived.
+  page <slug>            open one guarded memory page (core or concept), log the open, restore if archived and this dig has a turn id.
   pages [--include-archived]  list guarded memory page titles (core and concept). Does not restore.
   --dig <id>             before the command: group results under one dig (default: today).
 

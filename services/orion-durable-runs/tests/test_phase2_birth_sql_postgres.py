@@ -25,7 +25,7 @@ psycopg = pytest.importorskip("psycopg")
 from psycopg.rows import dict_row  # noqa: E402
 
 from app.concept_birth_dry_run import _psycopg_sql  # noqa: E402
-from orion.memory.pages.birth import ARCHIVE_CANDIDATES_SQL, BIRTH_DEMAND_SQL  # noqa: E402
+from orion.memory.pages.birth import ARCHIVE_CANDIDATES_SQL, BIRTH_DEMAND_SQL, BIRTH_WINDOW_TOTALS_SQL  # noqa: E402
 
 NOW = datetime.now(timezone.utc)
 MEM_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
@@ -99,7 +99,12 @@ def test_three_spoke_turns_list_a_key_and_two_do_not():
         rows = conn.execute(_psycopg_sql(BIRTH_DEMAND_SQL), (14,)).fetchall()
     by_key = {r["referent_key"]: r for r in rows}
     assert by_key["concept:drag-race"]["juniper_spoke_turns"] == 3
+    assert by_key["concept:drag-race"]["all_hub_turns"] == 4
     assert by_key["concept:drag-race"]["distinct_memories"] == 2
+    with _connect() as conn:
+        totals = conn.execute(_psycopg_sql(BIRTH_WINDOW_TOTALS_SQL), (14,)).fetchone()
+    assert totals["juniper_spoke_total_turns"] == 3
+    assert totals["all_hub_total_turns"] == 4
 
     with _connect() as conn:
         _setup(conn)

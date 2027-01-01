@@ -351,14 +351,14 @@ arcs, and notes. **It has no command for anything Orion read or concluded.**
 > agent model.
 >
 > - Structured JSON worked: 1,119 calls with 0 retries.
-> - The town, the pet and "my wife" cases passed.
+> - Two pets, and one person known by a name and by a relation, passed.
 >
 > It failed on what this section said it was for:
 >
 > - **Wrong invalidations.** 7 of the 15 facts it marked no longer true were still true,
->   including one about who her wife is.
-> - **Stays left open.** Two Chicago stay facts are still current.
-> - **Duplicates.** 14% duplicate entities ("Juniper's son" beside his name).
+>   including one about a family relation.
+> - **Stays left open.** Two facts about a stay are still current.
+> - **Duplicates.** 14% duplicate entities (one person stored by relation and again by name).
 > - **Misgendering.** 11 entity summaries call Juniper "he".
 > - **Junk entities.** "I", "Speaker", "fact", "people".
 > - **Cost.** About 254 s of held agent seat per episode, about 49 min a day live.

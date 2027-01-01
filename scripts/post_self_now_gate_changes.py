@@ -39,6 +39,7 @@ MARK = re.compile(re.escape(TELL) + r" .*<!-- self-now-gate:(\S*) -->\s*", re.DO
 CHECK = Path(__file__).resolve().with_name("check_self_now_gate.py")
 TRIES, WAIT_S = 3, 600
 NOW_FILE = Path(__file__).resolve().parents[1] / "orion" / "temporal_self" / "now.py"
+HOLDS_FILE = Path(__file__).resolve().parents[1] / "orion" / "way_round" / "holds.py"
 
 
 def held_from_curiosity() -> list[str]:
@@ -53,9 +54,29 @@ def held_from_curiosity() -> list[str]:
     raise RuntimeError("HELD_FROM_READERS was not found in orion/temporal_self/now.py")
 
 
+def way_round_holds() -> list[str]:
+    """The sets in orion/way_round/holds.py that still name curiosity: its now has no words and no linked seats while the trial runs
+    (The way round, part 6). Read from the source, and it raises when none is found, as above."""
+    found, holding = 0, []
+    for node in ast.parse(HOLDS_FILE.read_text(encoding="utf-8")).body:
+        if isinstance(node, ast.AnnAssign) and isinstance(node.value, ast.Call) and getattr(node.target, "id", "").endswith("_HELD_FROM"):
+            found += 1
+            if node.value.args and "curiosity" in ast.literal_eval(node.value.args[0]):
+                holding.append(node.target.id)
+    if not found:
+        raise RuntimeError("no *_HELD_FROM set was found in orion/way_round/holds.py")
+    return holding
+
+
 def lift_the_hold(held: list[str]) -> str:
-    return (f"Take {', '.join(f'`{kind}`' for kind in held)} off `curiosity` in `HELD_FROM_READERS` "
-            "(`orion/temporal_self/now.py`), or curiosity keeps seeing only what it saw during the trial.")
+    lines = []
+    if held:
+        lines.append(f"Take {', '.join(f'`{kind}`' for kind in held)} off `curiosity` in `HELD_FROM_READERS` "
+                     "(`orion/temporal_self/now.py`), or curiosity keeps seeing only what it saw during the trial.")
+    if holds := way_round_holds():
+        lines.append(f"Take `curiosity` out of {', '.join(f'`{name}`' for name in holds)} (`orion/way_round/holds.py`), so that its now "
+                     "gets the stored sentences and the linked seats that the other readers get.")
+    return " ".join(lines)
 
 
 def gh(args: list[str], stdin: Optional[str] = None) -> str:
@@ -113,7 +134,7 @@ def comment_text(trial: dict[str, Any], said: Optional[set[str]], today: str) ->
     if trial["met"]:
         head = ("the 14-day `self.now` trial has met its counts. It passes when Juniper and Orion also say these answers "
                 "are Orion. Then the verdict can be written here. "
-                + (lift_the_hold(held) if (held := held_from_curiosity()) else ""))
+                + lift_the_hold(held_from_curiosity()))
     elif trial["problems"]:
         head = "the 14-day `self.now` trial has a problem."
     elif said is None:
@@ -139,7 +160,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     try:
         if json.loads(gh(["api", ISSUE]))["state_reason"] == "completed":
             held = held_from_curiosity()
-            if held and "hold_left" not in (last_said() or set()):
+            if (held or way_round_holds()) and "hold_left" not in (last_said() or set()):
                 text = (f"{TELL} {stamp[:10]}: the trial is over and its hold on curiosity is still there. {lift_the_hold(held)}\n\n"
                         "This is said once.\n\n<!-- self-now-gate:hold_left -->")
                 if dry_run:

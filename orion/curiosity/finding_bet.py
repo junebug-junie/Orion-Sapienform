@@ -74,6 +74,10 @@ CURIOSITY_LANE_TABLES = frozenset({
     "journal_entries", "substrate_attention_schema", "self_concept_history", "orion_disposition_naming",
     "self_sense_eval_log",
     "curiosity_peer_brief", "curiosity_hop_reading",
+    # what Orion said when a bet or a strain came back to them (Hub curiosity_answers.py). It also holds the picture run's answers
+    "mind_answer",
+    # what Orion changed their mind about, and the last known words it is worked out from (Hub mind_changes.py)
+    "mind_change", "worldview_last_words",
 })
 INTENTION_LANE_TABLES = frozenset({
     # orion/dig/project.py and sql-writer's orion.project.v1 route

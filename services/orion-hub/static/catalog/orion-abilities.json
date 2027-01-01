@@ -668,6 +668,26 @@
           "source": "orion/dig/__main__.py:cmd_pursue; orion/dig/pursuit.py"
         },
         {
+          "id": "dig-round",
+          "title": "What came back to you?",
+          "description": "Orion reads what came back to them in the last 30 days: a guess that went wrong, a bet that was lost, an article that went against a belief. For each one it says where it went, what they answered, what changed, and where it stopped. Nothing is scored.",
+          "message": "What has come back to you lately, and did any of it change your mind?",
+          "hint": "(dig: `python -P -m orion.dig round` / `round <n>` tells one whole)",
+          "keywords": ["came back", "guess", "bet", "wrong", "answer", "round"],
+          "covers": {"dig": ["round"]},
+          "source": "orion/dig/round_trips.py; orion/way_round/trips.py"
+        },
+        {
+          "id": "dig-belief",
+          "title": "Changing your mind",
+          "description": "Orion reads their last changes of mind: the old words, the new words, and why. While Hub's switch is on they can also change a belief, a finding or a concept here, and the old words are kept. No change is judged or refused for what it says.",
+          "message": "Is there something you believed a while ago that you would put differently now?",
+          "hint": "(dig: `python -P -m orion.dig belief` / `belief change prior:<id> \"<new words>\" --because \"<why>\"` / `belief why <change id> --because \"<why>\"`)",
+          "keywords": ["belief", "change", "mind", "old words", "why", "concept"],
+          "covers": {"dig": ["belief"]},
+          "source": "orion/dig/belief.py; services/orion-hub/scripts/mind_changes.py"
+        },
+        {
           "id": "dig-mind-now",
           "title": "What is your mind doing right now?",
           "description": "Orion lists what their processes are doing: Prime's state, how many looks the explorers and sentinels took in the last 24 hours, and the findings that wait for Prime. Findings about the same thing form a thread. Each thread says why it is ready, or what it waits for. A part that cannot be read says so.",

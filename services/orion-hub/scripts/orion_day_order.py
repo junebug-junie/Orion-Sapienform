@@ -73,6 +73,8 @@ def brief_request_payload(request: Any) -> dict[str, Any]:
         material.pop("corrections", None)
     if material.get("ways") is None:
         material.pop("ways", None)
+    if material.get("mind_changes") is None:  # added 2026-12-31, the same way
+        material.pop("mind_changes", None)
     return payload
 
 
@@ -191,6 +193,7 @@ class OrionDayOrderDesk:
         redis_provider: Callable[[], Any] | None = None,
         built_reader: Callable[[datetime, datetime], Awaitable[Any]] | None = None,
         self_dir: str | None = None,
+        mind_changes_enabled: bool = False,
     ) -> None:
         self.enabled = bool(enabled)
         self._pool_provider = pool_provider
@@ -208,6 +211,8 @@ class OrionDayOrderDesk:
         self._redis_provider = redis_provider
         self._built_reader = built_reader
         self._self_dir = self_dir
+        # The way round, part 6d (WAY_ROUND_IN_LETTER_ENABLED): what Orion changed their mind about.
+        self.mind_changes_enabled = bool(mind_changes_enabled)
         self._locks: dict[date, asyncio.Lock] = {}
 
     def _lock_for(self, letter_date: date) -> asyncio.Lock:
@@ -308,6 +313,7 @@ class OrionDayOrderDesk:
                     body_change_reviews=self.body_change_reviews_enabled,
                     prime_readings=self._prime_readings if self._redis_provider else None,
                     built_reader=built_reader, self_dir=self._self_dir,
+                    mind_changes=self.mind_changes_enabled,
                 )
         except OrionDayEmptyError:
             return self._result(order, "empty_day", run_id=None, detail="the day holds nothing to write about")

@@ -118,7 +118,7 @@ def test_no_slot_is_listed_twice_or_left_behind():
     seen = {f"{space}:{n}" for space, names in found().items() for n in names}
     # Places with no field, argument or key of their own: something Hub, the governor or cortex-exec would do for the turn.
     acts = {s for s in slots if s.startswith("governor:")} | {
-        "hub:situation", "hub:outreach_provenance", "hub:game_sitting", "hub:prime", "hub:pre_turn_appraisal", "hub:role_teach",
+        "hub:situation", "hub:outreach_provenance", "hub:game_sitting", "hub:held_wants", "hub:prime", "hub:pre_turn_appraisal", "hub:role_teach",
         "hub:promise_view", "hub:earlier_lines", "stance:grounding_capsule", "stance:listener", "stance_inputs:surface_context"}
     left = sorted((set(slots) | MECHANICS) - seen - acts)
     assert not left, "listed, and no longer in the code"

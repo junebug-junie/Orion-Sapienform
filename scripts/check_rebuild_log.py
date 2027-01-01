@@ -53,7 +53,7 @@ STEP = re.compile(r"^(?P<step>READONLY_VIEW|CENSUS_VIEW|SANDBOX_SYNC|CONSULT_EXP
 STUCK_RUNS = 2
 # BLIND_GATE kinds that say Orion may be reading an experiment label right now. One line with one of them is enough to
 # report it, also when another kind comes first in the line.
-AT_ONCE = {"arm_column", "arm_key", "table_reopened", "view_unstripped", "fallback_text", "blind_mark"}
+AT_ONCE = {"arm_column", "arm_key", "table_reopened", "view_unstripped", "fallback_text", "blind_mark", "row_mark"}
 # GRANT_CHECK kinds that say a blind table is open, orion_readonly holds a write right, or default privileges leak.
 GRANT_AT_ONCE = {"blind_grant_unfiled", "write_privilege", "default_privileges_leak", "default_privileges_wrong"}
 KINDS = re.compile(r"\b(?:kinds|reason)=(\S+)")

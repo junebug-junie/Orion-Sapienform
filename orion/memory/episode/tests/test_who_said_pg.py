@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -20,7 +21,7 @@ from orion.memory.episode.tests.test_store_pg import _with_db
 from orion.memory.episode.tests.test_who_said import REPLY, SAID, mem, quote
 from orion.memory.episode.validate import coverage, quote_is_junipers_sql, validate_distillation
 from orion.schemas.memory_episode import EpisodeDistillationV1
-from scripts.check_who_said_memories import FAILED, NOTHING_YET, PASSED, check, due
+from scripts.check_who_said_memories import FAILED, NOTHING_YET, PASSED, THREADS_SQL, check, due, threads
 
 pytestmark = pytest.mark.skipif(not os.environ.get("ORION_MEMORY_EPISODE_TEST_DATABASE_URL"),
                                 reason="ORION_MEMORY_EPISODE_TEST_DATABASE_URL not set")
@@ -30,7 +31,7 @@ SPEAKER = (SQL / "manual_migration_chat_history_speaker_v1.sql").read_text()
 SINCE = datetime.now(timezone.utc) - timedelta(hours=1)
 HERS = "I am painting the garden shed this weekend."
 THEIRS = "My sister is selling her boat in Marlow."
-RUN = dict(model_route="memory_distill", model=None, prompt_version="memory_episode_distill.v7", usage={},
+RUN = dict(model_route="memory_distill", model=None, prompt_version="memory_episode_distill.v9", usage={},
            llm_latency_ms=None, hold_wait_ms=None)
 
 
@@ -56,17 +57,21 @@ async def _all(pool, sql, *args):
 
 
 async def _verdict(pool):
+    """``check`` reads one value at a time, so each query is run first and handed over."""
+    seen = {}
     async with pool.connection() as conn:
-        sql = []
-        check(SINCE, lambda s: sql.append(s) or dict.fromkeys(
-            ("checked", "wrong", "not_one_row", "no_speaker", "somebody_else", "kept", "refused", "lost"), 0))
-        row = await (await conn.execute(sql[0])).fetchone()
-        return check(SINCE, lambda _s: row["counts"])
+        while True:
+            missing = []
+            try:
+                return check(SINCE, lambda sql: seen[sql] if sql in seen else missing.append(sql) or seen[sql])
+            except KeyError:
+                seen[missing[0]] = next(iter((await (await conn.execute(missing[0])).fetchone()).values()))
 
 
 async def _tables(conn, *, said_by=True):
+    await conn.execute("CREATE TABLE harness_turn_trace (correlation_id text, chat_correlation_id text, run_artifact jsonb)")
     await conn.execute("CREATE TABLE chat_history_log (id text, correlation_id text, source text, prompt text, "
-                       "response text, created_at timestamp)")
+                       "response text, created_at timestamp, client_meta jsonb)")
     await conn.execute(SPEAKER)
     if said_by:
         await conn.execute(SAID_BY)
@@ -166,7 +171,7 @@ def test_a_starting_session_hears_of_a_failure_and_of_the_repair_count_and_nothi
     async def body(pool):
         async with pool.connection() as conn:
             await conn.execute("CREATE TABLE chat_history_log (id text, correlation_id text, source text, prompt text, "
-                               "response text, created_at timestamp)")
+                               "response text, created_at timestamp, client_meta jsonb)")
             await conn.execute("CREATE TABLE cognition_traces (verb text, final_text text, recall_used boolean, timestamp timestamptz)")
         assert await said(pool) == []                      # before the deploy
         async with pool.connection() as conn:
@@ -247,7 +252,7 @@ def test_a_quote_counts_as_hers_only_when_its_chat_row_is():
             await _tables(conn)
             for kind in SAID:
                 await _chat(conn, kind, HERS, kind)
-            for source, sid in [*(("chat_prompt", k) for k in SAID), ("orion_ask", "her card")]:
+            for source, sid in [*(("chat_prompt", k) for k in SAID), ("orion_ask", "her card"), ("chat_carried", "juniper#1")]:
                 await conn.execute("INSERT INTO episode_memory_evidence VALUES (%s, %s, %s, 'q', %s, true)",
                                    (uuid.uuid4(), source, sid, hashlib.sha256(sid.encode()).hexdigest()))
         found = await _all(pool, f"SELECT source_id FROM episode_memory_evidence WHERE {quote_is_junipers_sql('episode_memory_evidence')}")
@@ -282,6 +287,96 @@ def test_somebody_elses_quote_never_grounds_a_name_as_junipers(monkeypatch):
     asyncio.run(_with_db(body))
 
 
+def test_a_thread_juniper_brought_is_remembered_as_its_speakers_and_the_live_check_sees_it():
+    """Acceptance check 4 and the brought part of check 3, planted."""
+    from orion.memory.mesh_edge import CHAT_MESSAGES_SQL
+    from orion.schemas.carried import carried_from_page
+
+    brought = carried_from_page({"parts": [{"platform": "reddit", "handle": "boat_seller", "words": "own", "text": THEIRS},
+                                           {"text": "Boats are a hole in the water."}]}, own_words=HERS)
+
+    async def body(pool):
+        async with pool.connection() as conn:
+            await _tables(conn)
+            await conn.execute("CREATE TABLE memory_episode_shadow (episode_id text, turns jsonb, last_turn_at timestamptz)")
+            await _chat(conn, "a", HERS, "juniper")
+            await conn.execute("UPDATE chat_history_log SET client_meta = %s::jsonb", (json.dumps({"carried": brought.model_dump(mode="json")}),))
+        code, text = await _verdict(pool)
+        assert code == NOTHING_YET and "messages that brought words 1 (2 parts)" in text and "no memory was kept or refused" in text
+        boat = quote("t1.1", "My sister is selling her boat")
+        await _distill(pool, "thread", ["a"],
+                       mem(quote("t1", "I am painting the garden shed"), statement="Juniper told me she is painting the garden shed."),
+                       mem(boat, statement="Juniper showed me a post by reddit:boat_seller, whose sister sells a boat.", voice="someone_said"),
+                       mem(boat, statement="Juniper told me her sister is selling a boat."))
+        assert await _all(pool, "SELECT m.voice, m.said_by, e.source_kind, e.source_id FROM episode_memory m JOIN episode_memory_evidence e "
+                                "USING (memory_id) ORDER BY 1") == [
+            ("juniper_said", None, "chat_prompt", "a"), ("someone_said", "reddit:boat_seller", "chat_carried", "a#1")]
+        code, text = await _verdict(pool)
+        assert code == PASSED and "in her voice resting on words she brought 0" in text and "refused over who spoke 1" in text
+        # Leaving the house, those words are guarded like any other private message, and not as hers.
+        assert sorted(await _all(pool, CHAT_MESSAGES_SQL)) == sorted([(HERS, True), (THEIRS, False), ("Boats are a hole in the water.", False)])
+        # The check can fail: her voice put on what somebody else said.
+        await _all(pool, "UPDATE episode_memory SET voice = 'juniper_said' RETURNING 1")
+        code, text = await _verdict(pool)
+        assert code == FAILED and "in her voice resting on words she brought 1" in text
+
+    asyncio.run(_with_db(body))
+
+
+def test_the_live_check_sees_a_claim_of_the_thread_that_cites_only_her_own_line():
+    from orion.memory import lived_memory
+    from orion.schemas.carried import PARTS_SQL, carried_from_page
+
+    brought = carried_from_page({"parts": [{"platform": "reddit", "handle": "boat_seller", "words": "own", "text": THEIRS}]}, own_words=HERS)
+
+    async def body(pool):
+        async with pool.connection() as conn:
+            await _tables(conn)
+            await conn.execute("CREATE TABLE memory_episode_shadow (episode_id text, turns jsonb, last_turn_at timestamptz)")
+            await _chat(conn, "a", HERS, "juniper")
+            await conn.execute("UPDATE chat_history_log SET client_meta = %s::jsonb", (json.dumps({"carried": brought.model_dump(mode="json")}),))
+            await conn.execute("INSERT INTO memory_episode_shadow VALUES ('thread', '[{\"correlation_id\": \"a\"}]', now())")
+        hers = quote("t1", "I am painting the garden shed")
+        await _distill(pool, "thread", ["a"], mem(hers, statement="Juniper told me she is painting the garden shed."),
+                       mem(hers, statement="Juniper told me her sister is selling a boat in Marlow."),
+                       mem(quote("t1.1", "My sister is selling her boat"), statement="Juniper showed me a post about a boat for sale.", voice="someone_said"))
+        assert await _all(pool, "SELECT statement FROM episode_memory ORDER BY 1") == [
+            ("Juniper showed me a post about a boat for sale.",), ("Juniper told me she is painting the garden shed.",)]
+        [(who, voice, said)] = await _all(pool, "SELECT to_jsonb(m)->>'said_by', voice, statement FROM episode_memory m WHERE voice = 'someone_said'")
+        read = lived_memory.record_from_row(lived_memory.KIND_EPISODE, {"record_id": "m", "said_by": who, "voice": voice, "text": said})
+        assert read.text.startswith("Somebody else said this, not Juniper: ")
+        code, text = await _verdict(pool)
+        assert code == PASSED and "with a claim made of them 0" in text and "long messages that brought nothing 0" in text
+        # The conversation by itself: what was kept, and why the rest was not.
+        [(rows,)] = await _all(pool, THREADS_SQL.format(since=SINCE.isoformat()))
+        assert threads(rows) == ("\nbrought in thread (1 messages, 1 parts): kept juniper_said 1, someone_said 1; "
+                                 "refused brought_words_labelled_as_junipers 1")
+        # A quote that was not found is no proof of anything, so it fails nothing.
+        await _all(pool, "INSERT INTO episode_memory_evidence SELECT memory_id, 'chat_carried', 'a#1', 'made up', 'x', false "
+                         "FROM episode_memory WHERE voice = 'juniper_said' RETURNING 1")
+        assert (await _verdict(pool))[0] == PASSED
+        # A long text of hers without parts is counted, and is no failure.
+        async with pool.connection() as conn:
+            await _chat(conn, "long", "word " * 700, "juniper")
+        code, text = await _verdict(pool)
+        assert code == PASSED and "long messages that brought nothing 1" in text
+        # Hub was new and the governor was old: seen from the stored run.
+        await _all(pool, """INSERT INTO harness_turn_trace VALUES ('try-1', 'a', '{"final_text": "ok"}') RETURNING 1""")
+        code, text = await _verdict(pool)
+        assert code == FAILED and "answered by an old orion-harness-governor 1" in text
+        await _all(pool, """UPDATE harness_turn_trace SET run_artifact = '{"final_text": "ok", "heard_message_read": true}' RETURNING 1""")
+        assert (await _verdict(pool))[0] == PASSED
+        # The same parts as rows, under the id a quote carries, in the shape orion/someone/carried.py (PR #6116) reads.
+        assert await _all(pool, f"SELECT part_id, speaker, text, words, brought_at > now() - interval '1 hour' FROM {PARTS_SQL} WHERE words = 'own'") == [
+            ("a#1", "reddit:boat_seller", THEIRS, "own", True)]
+        # A row from before the rule: it cites her own line, so no other number can see it.
+        await _all(pool, "UPDATE episode_memory SET statement = 'Juniper told me her sister is selling a boat in Marlow.' WHERE voice = 'juniper_said' RETURNING 1")
+        code, text = await _verdict(pool)
+        assert code == FAILED and "wrong 0" in text and "words she brought 0, with a claim made of them 1" in text
+
+    asyncio.run(_with_db(body))
+
+
 def test_the_outbound_guard_reads_every_message_and_whose_it_is():
     from orion.memory.mesh_edge import CHAT_MESSAGES_SQL
 
@@ -292,5 +387,62 @@ def test_the_outbound_guard_reads_every_message_and_whose_it_is():
                 await _chat(conn, kind, f"{kind}: a message", kind)
         hers = {text.split(":")[0]: h for text, h in await _all(pool, CHAT_MESSAGES_SQL)}
         assert hers == {k: k in ("not recorded", "juniper", "juniper said so at the car") for k in SAID}
+
+    asyncio.run(_with_db(body))
+
+
+def test_what_juniper_confirmed_or_wrote_herself_never_fails_the_check():
+    from orion.schemas.carried import carried_from_page
+
+    brought = carried_from_page({"parts": [{"platform": "reddit", "handle": "boat_seller", "words": "own", "text": THEIRS}]}, own_words=HERS)
+
+    async def body(pool):
+        async with pool.connection() as conn:
+            await _tables(conn)
+            await conn.execute("CREATE TABLE memory_episode_shadow (episode_id text, turns jsonb, last_turn_at timestamptz)")
+            await _chat(conn, "a", HERS, "juniper")
+            await conn.execute("UPDATE chat_history_log SET client_meta = %s::jsonb", (json.dumps({"carried": brought.model_dump(mode="json")}),))
+            await conn.execute("INSERT INTO memory_episode_shadow VALUES ('thread', '[{\"correlation_id\": \"a\"}]', now())")
+        await _distill(pool, "thread", ["a"], mem(quote("t1.1", "My sister is selling her boat"), voice="someone_said",
+                                                  statement="Juniper showed me a post about a boat for sale."))
+        # As confirmation.py stores her correction: her voice, no quote of the chat, confirmed.
+        await _all(pool, "UPDATE episode_memory SET voice = 'worked_out_together', prompt_version = 'juniper_revision', "
+                         "statement = 'Her sister is selling the boat in Marlow after all.', confirmation_state = 'auto' RETURNING 1")
+        code, text = await _verdict(pool)
+        assert code == FAILED and "resting on words she brought 1, with a claim made of them 1" in text
+        await _all(pool, "UPDATE episode_memory SET confirmation_state = 'confirmed' RETURNING 1")
+        code, text = await _verdict(pool)
+        assert code == NOTHING_YET and "resting on words she brought 0, with a claim made of them 0" in text
+
+    asyncio.run(_with_db(body))
+
+
+def test_the_day_letter_and_who_am_i_now_say_whose_words_a_reply_repeats():
+    """Read through asyncpg, whose row is no Mapping."""
+    import asyncpg
+
+    from orion.curiosity.self_now_gather import _chat as told
+    from orion.orion_day.gather import gather_juniper_chat
+    from orion.orion_day.juniper_chat import JUNIPER_CHAT_SOURCES, JUNIPER_CHAT_SQL
+    from orion.schemas.carried import REPLY_NOTE, carried_from_page
+
+    brought = carried_from_page({"parts": [{"platform": "reddit", "handle": "boat_seller", "words": "own", "text": THEIRS}]}, own_words=HERS)
+
+    async def body(pool):
+        async with pool.connection() as conn:
+            await _tables(conn)
+            await _chat(conn, "a", HERS, "juniper")
+            await conn.execute("UPDATE chat_history_log SET client_meta = %s::jsonb", (json.dumps({"carried": brought.model_dump(mode="json")}),))
+            await _chat(conn, "b", HERS, "juniper")
+            dsn = pool.conninfo
+        conn = await asyncpg.connect(dsn)
+        try:
+            span = (SINCE, datetime.now(timezone.utc) + timedelta(hours=1))
+            by_id = {t.turn_id: t.response for t in await gather_juniper_chat(conn, *span)}
+            assert by_id["a"].startswith(REPLY_NOTE) and not by_id["b"].startswith(REPLY_NOTE)
+            for row in await conn.fetch(JUNIPER_CHAT_SQL, *span, JUNIPER_CHAT_SOURCES):
+                assert (REPLY_NOTE.strip() in str(told(row).share)) is (row["id"] == "a")
+        finally:
+            await conn.close()
 
     asyncio.run(_with_db(body))

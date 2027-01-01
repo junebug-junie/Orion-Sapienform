@@ -301,6 +301,9 @@ async def health() -> JSONResponse:
             "governor_enabled": settings.orion_harness_governor_enabled,
             # A turn with more recent messages than this is refused. Check it before a Hub that sends more.
             "recent_turns_max": HARNESS_RECENT_TURNS_MAX,
+            # This governor reads her line apart from words she brought, and takes a "brought" line in the history. Hub shows its
+            # button, and takes such a message, only while this is true (Hub scripts/carried_words.py).
+            "carried_words": True,
             "channel_harness_run_request": settings.channel_harness_run_request,
             "channel_harness_run_request_agent": settings.channel_harness_run_request_agent,
             # A done-but-not-cancelled task, while bus+governor are both

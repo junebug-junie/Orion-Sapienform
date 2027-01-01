@@ -15,6 +15,7 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Iterable, Literal, Mapping, Optional
 
+from orion.schemas.carried import noted_reply
 from orion.temporal_self.now import now_label
 
 ContentSource = Literal["label", "template", "body", "finding", "none"]
@@ -162,7 +163,7 @@ def _has_content(value: Any) -> bool:
 
 
 def _chat_body(body: Mapping[str, Any]) -> str:
-    parts = [(word, _clean(body.get(key), CHAT_BODY_MAX)) for word, key in (("message", "prompt"), ("reply", "response"))]
+    parts = [("message", _clean(body.get("prompt"), CHAT_BODY_MAX)), ("reply", _clean(noted_reply(body), CHAT_BODY_MAX))]
     if not any(ch.isalpha() for _, text in parts for ch in text):
         return ""  # "message:" and "reply:" are this function's words, not the turn's
     return " | ".join(f"{word}: {text}" for word, text in parts if text)

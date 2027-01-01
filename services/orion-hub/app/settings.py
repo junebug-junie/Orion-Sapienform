@@ -2010,6 +2010,8 @@ class Settings(BaseSettings):
     HUB_QUICK_MUTTER_EVERY_SEC: float = Field(default=60.0, ge=0.0, alias="HUB_QUICK_MUTTER_EVERY_SEC")
     # A message she sends while her turn runs is offered to that turn (scripts/interjections.py). Off: it waits, as before.
     HUB_INTERJECT_ENABLED: bool = Field(default=True, alias="HUB_INTERJECT_ENABLED")
+    # "Bring someone's words" beside the chat box (scripts/carried_words.py). Off: no button, and Hub refuses such a message.
+    HUB_CARRIED_WORDS_ENABLED: bool = Field(default=False, alias="HUB_CARRIED_WORDS_ENABLED")
 
     # --- Hub Prompt Context (UI-side rolling history) ---
     # Number of *turns* (user+assistant pairs) to include as inline context

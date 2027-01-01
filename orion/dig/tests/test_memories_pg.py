@@ -139,3 +139,10 @@ def test_a_way_from_juniper_needs_a_turn_whose_words_are_hers(cur, monkeypatch):
     said = [t for t in ("old", "c-old", "c-hers", "c-car", "c-other", "c-outreach", "c-no-words", "c-missing")
             if wiki._default_juniper_turn_check(t)]
     assert said == ["old", "c-old", "c-hers"]
+
+
+def test_a_quote_of_words_she_brought_leads_to_the_message_that_brought_them(cur):
+    cur.execute("INSERT INTO chat_history_log (id, correlation_id, created_at) VALUES ('chat-a', 'c-a', '2026-07-24 12:00')")
+    add(cur, 1, None)
+    cur.execute("INSERT INTO episode_memory_evidence VALUES (%s, 'chat_carried', 'c-a#2', 'q', 'h', true)", (uid(1),))
+    assert "chat-a" in str(read(cur)["1"])

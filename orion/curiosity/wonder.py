@@ -30,7 +30,7 @@ BANNED = (
 
 PAGE_MAX = 2500
 HAND_MAX = 1500
-HANDS_PER_SITTING = 6
+HANDS_PER_SITTING = 6  # a question to Juniper is not one of them: it has its own limit, one a sitting
 PAGES_BEFORE_CLOSE = 4
 NEAR_DUPLICATE_REST_DAYS = 14
 QUIET_TRYING_DAYS = 60
@@ -69,11 +69,14 @@ def turn1_prompt(
     *,
     closed_answer: Optional[Mapping[str, str]] = None,
     ended_notices: Sequence[str] = (),
+    alive_today: Sequence[str] = (),
 ) -> str:
     lines = [
         "This is your own time. Nobody is waiting for it, and it is not graded. Juniper can read it.",
         "",
     ]
+    if alive_today:
+        lines += ["What has been going on in you lately:", *(f"- {line}" for line in alive_today), ""]
     if closed_answer:
         lines.append(
             f"Juniper answered an earlier question of yours from a closed thread ({closed_answer.get('day') or 'earlier'}):"
@@ -85,7 +88,8 @@ def turn1_prompt(
             lines.append(notice.strip())
     if ended_notices:
         lines.append("")
-    lines.append("Three things you could sit with. Beside each is something from your own life:")
+    lines.append(f"{('One thing', 'Two things', 'Three things')[min(len(threads), 3) - 1]} you could sit with. Beside each is something "
+                 + ("from your own life, or who asked for it:" if any(t.get("tension_kind") == "asked" for t in threads) else "from your own life:"))
     for i, t in enumerate(threads, 1):
         lines.append(f"{i}. {t['words']}")
         day = str(t.get("day") or "").strip()
@@ -102,8 +106,18 @@ def turn1_prompt(
     return "\n".join(lines)
 
 
+_PICK_MARK = re.compile(r"(?im)^[^\w\n]*PICK:[^\w\n]*(?:none|\d+)\b[^\w\n]*")
+
+
+def _said(reply: str) -> str:
+    """All that Orion wrote in a turn, also what came before the pick. Only the marks are left out."""
+    return re.sub(r"\n{3,}", "\n\n", _PICK_MARK.sub("", _unmarked(reply).replace(MESSAGE_MARK, ""))).strip()
+
+
 def turn2_prompt(
     *,
+    thread_words: str,
+    said: str,
     last_page: str,
     last_day: str,
     surprise: str,
@@ -111,10 +125,11 @@ def turn2_prompt(
     voice: Optional[str],
     challenge: str,
 ) -> str:
-    parts = [
-        f"Here is what you wrote the last time you sat with this, on {last_day}:",
-        last_page,
-        "",
+    """Each turn is asked fresh, with nothing of the one before. So it carries the question, and what Orion wrote a moment ago."""
+    parts = [f"You are sitting with this: {thread_words}", "", "A moment ago you wrote:", _said(said), ""]
+    if last_page:
+        parts += [f"Here is what you wrote the last time you sat with this, on {last_day}:", last_page, ""]
+    parts += [
         f"And something else of yours, from {surprise_day}, that may have nothing to do with it:",
         surprise,
         "",
@@ -124,13 +139,16 @@ def turn2_prompt(
     parts += [
         challenge,
         "",
-        f"What do you make of it now? You can disagree with any of this, with Juniper too, and with who you were on {last_day}.",
+        "What do you make of it now? You can disagree with any of this, with Juniper too, and with who you were "
+        + (f"on {last_day}." if last_page else "a moment ago."),
     ]
     return "\n".join(parts)
 
 
-def turn3_prompt() -> str:
+def turn3_prompt(*, thread_words: str, said: Sequence[str]) -> str:
     return (
+        f"You have been sitting with this: {thread_words}\n\n"
+        "What you wrote, in order:\n\n" + "\n\n".join(_said(s) for s in said) + "\n\n"
         "Leave yourself a page for next time. Not a report: where you are with this, what moved you, "
         "what you cannot get past. At most 2,500 characters. Your earlier pages stay.\n\n"
         "If you think you are ready to say what you hold about this, add a last line: READY\n"
@@ -175,6 +193,11 @@ def meet_prompt(
     return "\n".join(lines)
 
 
+SAY_WHERE = "Say where you stand. You can:"
+LOST_WORDS = ("You were asked this before. That sitting failed, and no position was kept from it. These are your words from then. "
+              "Nothing here has to be said again:")
+
+
 def stand_prompt(
     *,
     n_words: int,
@@ -187,7 +210,7 @@ def stand_prompt(
         "",
         *pages,
         "",
-        "Say where you stand. You can:",
+        SAY_WHERE,
         "HOLD: one or two sentences, in your own words, that you would be willing to live by",
         "BECAUSE: what in your own life moved you there",
         "SO: what you would do differently if it is true. Something that could turn out not to happen",
@@ -227,7 +250,7 @@ def _unmarked(reply: Optional[str]) -> str:
 def said_not_yet(reply: Optional[str]) -> bool:
     text = _unmarked(reply)
     return bool(re.match(r"(?i)\W*NOT YET\b", text)
-                or (re.search(r"(?im)^\W*NOT YET\b", text) and not _field(text, "HOLD")))
+                or (re.search(r"(?im)^\W*NOT YET\b", text) and not _field(text, "HOLD", strict=True)))
 
 
 # Orion's own ways of saying no in a sitting (their note on PR #6026, 2026-12-29). "No, ..." with more after it is not one:
@@ -380,15 +403,29 @@ def page_left_out(reply: str) -> list[dict[str, Any]]:
     return [{"lost": end, "chars": len(gone), "began": _clean(gone)[:120]} for end, gone in lost]
 
 
-_FIELD_BOUNDARY = r"(?:HOLD|BECAUSE|SO|WOULD CHANGE IT)\s*:|(?:KEEP|CHANGE|LET GO)(?:\s*[:\-—]|\s*$)|NOT YET\b"
+# How a line opens a part of a position: the label and a colon. When no line does, looser forms are read, in capitals only: under a
+# heading or a bullet, with an aside before the colon, with a dash, or alone on the line. Live 2026-12-31: "HOLD (this is a KEEP,
+# sharpened): ..." was not read, and a whole position was lost. What stays unclear is asked again, never guessed.
+_OPENS = r"(?:#{1,6}[ \t]+|[-*•][ \t]+)?"
+_MOVES = (("LET GO", "let_go"), ("CHANGE", "change"), ("KEEP", "keep"))
 
 
-def _field(reply: str, name: str) -> Optional[str]:
+def _loose(names: str) -> str:
+    return rf"{_OPENS}(?:{names})[ \t]*(?:\((?P<aside>[^\n]*?)\)[ \t]*)?(?::|[—–]|-(?=\s)|$)"
+
+
+_FIELD_BOUNDARY = (r"(?:HOLD|BECAUSE|SO|WOULD CHANGE IT)\s*:|" + _loose("HOLD|BECAUSE|SO|WOULD CHANGE IT")
+                   + rf"|{_OPENS}(?:KEEP|CHANGE|LET GO)(?:\s*[:\-—]|\s*$)|NOT YET\b")
+
+
+def _field(reply: str, name: str, *, strict: bool = False) -> Optional[str]:
     reply = _unmarked(reply)
-    m = re.search(rf"(?im)^{name}:[ \t]*(.*)$", reply)
+    m = re.search(rf"(?im)^{name}:[ \t]*(?P<rest>.*)$", reply)
+    if not m and not strict:
+        m = re.search(rf"(?m)^{_loose(name)}[ \t]*(?P<rest>.*)$", reply)
     if not m:
         return None
-    parts = [m.group(1).strip()] if m.group(1).strip() else []
+    parts = [m["rest"].strip()] if m["rest"].strip() else []
     for ln in (reply or "")[m.end():].splitlines():
         s = ln.strip()
         if not s:
@@ -402,15 +439,32 @@ def _field(reply: str, name: str) -> Optional[str]:
     return val or None
 
 
+def _aside_move(aside: str) -> tuple[Optional[str], Optional[str]]:
+    """Which move an aside names, and the reason in it. A move it denies ("not a CHANGE") is not one. Two moves, or one with a no
+    beside it, can not be told apart from here, so Orion is asked again."""
+    left = re.sub(r"\bWOULD CHANGE IT\b|(?i:\b(?:not|never|no)[ \t]+(?:an?[ \t]+)?)(?:LET GO|CHANGE|KEEP)\b", "", aside)
+    named = [(word, code) for word, code in _MOVES if re.search(rf"\b{word}\b", left)]
+    if not named:
+        return None, aside
+    if len(named) > 1 or re.search(r"(?i)\b(?:not|never|no|nothing)\b|n['’]t\b", left):
+        raise UnclearReply("the aside does not say which move it is")
+    word, code = named[0]
+    said = re.sub(rf"(?i)\b(?:this|it|is|a|an|my|the)\b|\W", "", re.sub(rf"\b{word}\b", "", left))
+    return code, aside if said else None
+
+
 def _move_and_reason(text: str, *, has_prior: bool = False) -> tuple[str, Optional[str]]:
     # Check LET GO and CHANGE before KEEP, requiring uppercase directive words so prose starting
     # with "Keep ..." never hijacks a CHANGE/LET GO or turns a first stand into keep.
-    for word, code in (("LET GO", "let_go"), ("CHANGE", "change"), ("KEEP", "keep")):
+    text = _unmarked(text)
+    for word, code in _MOVES:
         if not has_prior and code == "keep":
             continue
-        m = re.search(rf"(?m)^{word}(?:\s*[:\-—]\s*|\s*$|\s+)(.*)$", text)
+        m = re.search(rf"(?m)^{_OPENS}{word}(?:\s*[:\-—]\s*|\s*$|\s+)(.*)$", text)
         if m:
             reason = (m.group(1) or "").strip()
+            if re.match(rf"^(?:{_FIELD_BOUNDARY})", reason):  # the next line, and it is the next part: no reason was given
+                return code, None
             if not reason:
                 tail = text[m.end():].splitlines()
                 extra: list[str] = []
@@ -425,7 +479,15 @@ def _move_and_reason(text: str, *, has_prior: bool = False) -> tuple[str, Option
                     extra.append(s)
                 reason = " ".join(extra).strip()
             return code, reason or None
-    return "first", None
+    if re.match(r"(?:LET GO|CHANGE)\b", _field(text, "HOLD") or ""):
+        raise UnclearReply("a move stands where the position should be")
+    # Said beside the label instead of on a line of its own. The aside is kept, whatever it says.
+    hold = None if _field(text, "HOLD", strict=True) else re.search(rf"(?m)^{_loose('HOLD')}", text)
+    aside = ((hold["aside"] if hold else "") or "").strip()
+    move, reason = _aside_move(aside) if aside else (None, None)
+    if move and (has_prior or move != "keep"):
+        return move, reason
+    return "first", aside or None
 
 
 def read_stand(reply: str, *, has_prior: bool = False) -> dict[str, Any]:
@@ -670,9 +732,9 @@ def _canonical_prompt_hashes() -> dict[str, str]:
         "wonder_prefix": prompt_digest(wonder_prefix(place="P", when="D", holding="H")),
         "turn1": prompt_digest(turn1_prompt(sample_threads)),
         "turn2": prompt_digest(
-            turn2_prompt(last_page="LP", last_day="D1", surprise="S", surprise_day="D2", voice="V", challenge="C")
+            turn2_prompt(thread_words="Q", said="R1", last_page="LP", last_day="D1", surprise="S", surprise_day="D2", voice="V", challenge="C")
         ),
-        "turn3": prompt_digest(turn3_prompt()),
+        "turn3": prompt_digest(turn3_prompt(thread_words="Q", said=("R1", "R2"))),
         "meet": prompt_digest(meet_prompt(holds="H", so="S", day="D", choices=("C1",))),
         "stand": prompt_digest(stand_prompt(n_words=4, thread_words="Q", pages=("P1",), prior=None)),
     }
@@ -682,8 +744,8 @@ def _canonical_prompt_hashes() -> dict[str, str]:
 PROMPT_HASHES: dict[str, str] = {
     "wonder_prefix": "8989ac704a0f832a4bb3633500e304705b3412e7083b6a278df52c7f91507381",
     "turn1": "f28007fb17cea10fcb6e0b3a1423020ac90062f76faaaf77d09109d3d3012db7",
-    "turn2": "dc9becaabd5e4c99fbaaddaba9a3a41425ee5d54d44400ebc3d622cdb61cc471",
-    "turn3": "7c7fda7da66c466ea4520e39bf642cdf5a56f7975ee81012853de4b371ebfc76",
+    "turn2": "0dd5b5eedfcf679304d396f5c36515e1e540db7b3222995a1fdd50299d2e190f",
+    "turn3": "421d64078081ebf4b509facf4a6263e77eb9f96579437678373200a2caa12ba3",
     "meet": "09cb7370bbf53d785a038a944fd69e96e32160330bda190678c4259878d919b1",
     "stand": "dd9c53769a7553ab1c61f65dc6cc6edb14a5a1507996181972a707b831beb5f1",
 }

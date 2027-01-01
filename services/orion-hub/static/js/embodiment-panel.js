@@ -53,6 +53,7 @@
     stopped_by_orion: 'Orion stopped it', stopped_by_juniper: 'Juniper stopped it', rc_takeover: 'the remote took over',
     window_closed: 'the window was closed', window_expired: 'the window ran out', time_up: 'its time was up',
     stuck: 'it got stuck too many times', camera_blind: 'the camera stopped giving frames',
+    eyes_lost: 'the distance sensor stopped answering',
     bus_lost: 'the car lost the Hub, so it stopped itself', link_lost: 'the Pi lost the motor board',
     uno_session_changed: 'the motor board restarted', estop: 'the stop button was pressed', fault: 'a fault',
     runtime_restart: 'the car program restarted',

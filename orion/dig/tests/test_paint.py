@@ -116,6 +116,20 @@ def test_quoted_words_and_plain_dashes_still_paint(monkeypatch, tmp_path, argv, 
     assert _through_the_parser(monkeypatch, tmp_path, *argv) == [prompt]
 
 
+def test_words_past_the_painters_limit_are_refused_and_a_long_prompt_goes_whole():
+    seen = []
+
+    def post(url, payload, timeout):
+        seen.append(payload["prompt"])
+        return {"status": "queued", "turn_correlation_id": "t", "run_id": "r", "prompt": payload["prompt"]}
+
+    whole = " ".join(f"word{i}" for i in range(100))
+    assert f"prompt: {whole}" in cmd_paint([whole], post=post, environ=ENV)
+    assert cmd_paint(["x" * 701], post=post, environ=ENV).startswith(
+        "not queued: the words are 701 characters and the painter reads 700.")
+    assert seen == [whole]
+
+
 def test_a_queued_receipt_quotes_the_hub_prompt_and_the_full_turn_id():
     seen = []
 

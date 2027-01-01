@@ -44,6 +44,14 @@ class HubClient:
             response.raise_for_status()
             return response.json()
 
+    async def external_room_messages(self, *, platform: str, hours: float) -> list[Dict[str, Any]]:
+        """The stored messages of these rooms, oldest first. Raises when Hub cannot say (an old Hub answers 404)."""
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            response = await client.get(
+                f"{self._base_url}/api/external-rooms/messages", params={"platform": platform, "hours": hours})
+            response.raise_for_status()
+            return list(response.json()["messages"])
+
 
 class CallSyneClient:
     def __init__(self, *, base_url: str, api_token: str, timeout_sec: float, post_path_template: str) -> None:

@@ -91,6 +91,11 @@ class LookBackStore:
         self._mounted()
         return core.stopped(self.dir)
 
+    def unread(self) -> int:
+        """How many lines of the answers file this code cannot read, for example after a rollback. They are in no count."""
+        self._mounted()
+        return core.newest_lines(self.dir)[1]
+
     def answered(self, day: date) -> dict[int, str]:
         """number -> the id of its saved answer. One that Orion took back with a no is not here."""
         self._mounted()

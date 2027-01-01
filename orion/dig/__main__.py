@@ -116,7 +116,7 @@ path of a file with the full result; read only what you need from that file.
   project idea|scope|start|end|choose|choices   keep an idea, fill its card, open it, end a project, record a choice, read choices.
   want "<words>" --because "<why>"   keep a want you said (lasting; run it in this turn). Also
                          want change <id> "<words>"|drop <id> --because "<why>"; want <id>; wants [<words>].
-  wonder [withdraw <id>|close <id>]  your wonder pages; take one back or close a thread.
+  wonder [withdraw|close <id>|ask "<question>" [--for-juniper]]  your wonder pages; what to sit with next.
   body-answers [<run id>]  your "how my body lives as one" answers and look-ups.
   look-back [<date>]     your "was it worth doing?" answers. `look-back choose <act id>`: be asked about one act. `look-back help`: forms.
   fading [<words>]       memories getting hard to reach, and the ones you hold.
@@ -2718,6 +2718,13 @@ def cmd_days(start: date, end: date, out: Out, runner=None, get_json=None) -> st
         read.chats = psql_rows(runner, days.chats_sql(a, b))
     except RuntimeError as exc:
         raise DigError(f"days: your records could not be read ({exc})") from exc
+    if ids := days.from_a_room(read.chats):
+        try:
+            notes = {r["id"]: r["note"] for r in psql_rows(runner, days.room_got_it_query(ids))}
+        except RuntimeError:
+            notes = dict.fromkeys(ids, "(whether the room got this reply could not be read)")
+        for chat in read.chats:
+            chat["room_note"] = notes.get(chat["id"], "")
     try:
         rows = _memory_rows(runner, start=first, end=last)
         read.memories = len(memories.select(rows, first, last).memories)
@@ -3287,7 +3294,7 @@ def cmd_wonder(args: list[str], out: Out, runner=None, post=None, environ=None) 
     import io
 
     from orion.curiosity.wonder_mine import positions_open
-    from orion.dig.wonder import WEEK_SQL, position_lines, post_wonder_action, read_positions, render, week_line
+    from orion.dig.wonder import WEEK_SQL, ask_for_question, position_lines, post_wonder_action, read_positions, render, week_line
 
     if args and args[0] in ("withdraw", "close"):
         if len(args) != 2 or not args[1].strip():
@@ -3297,8 +3304,18 @@ def cmd_wonder(args: list[str], out: Out, runner=None, post=None, environ=None) 
         if not ok:
             raise DigError(f"{msg} (full: {path})")
         return capped([msg], tail=f"full: {path}")
+    if args and args[0] == "ask":
+        flags, words = {a for a in args[1:] if a.startswith("--")}, " ".join(a for a in args[1:] if not a.startswith("--"))
+        if flags - {"--for-juniper", "--experiment"} or not words.strip():
+            raise DigError('usage: wonder ask "<question>" [--experiment] [--for-juniper]')
+        ok, msg, payload = ask_for_question(words, for_juniper="--for-juniper" in flags, experiment="--experiment" in flags,
+                                            post=post, environ=environ)
+        path = out.write("wonder-ask", {"ok": ok, "message": msg, "payload": payload})
+        if not ok:
+            raise DigError(f"{msg} (full: {path})")
+        return capped([msg], tail=f"full: {path}")
     if args:
-        raise DigError("usage: wonder [withdraw <page_id> | close <thread_id>]")
+        raise DigError('usage: wonder [withdraw <page_id> | close <thread_id> | ask "<question>"]')
 
     runner = runner or _project_psql()
     pages_csv, err, code = runner.run_csv(

@@ -6,6 +6,9 @@ The percept store keeps a car look for about 50 hours, so run it soon after a ro
     python scripts/orion_sql_read.py "SELECT look_sha256, roam_id FROM body_roam_decision WHERE decided_at > '...' \\
         AND look_sha256 IS NOT NULL" | python services/orion-body-roam/evals/close_up_replay.py --percepts /mnt/orion-percepts
 
+A look that the car itself called a close-up has no picture address in its row, so it is not in here: this finds the
+close-ups that the car missed. evals/stopping_distance.py counts the ones it called, against what the eyes read.
+
 Look at the looks nearest the line by hand before you trust the split: the rule knows sharpness, not what is there.
 """
 

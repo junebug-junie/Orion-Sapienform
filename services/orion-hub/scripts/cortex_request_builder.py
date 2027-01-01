@@ -16,6 +16,7 @@ from orion.cognition.workflows import (
     workflow_registry_payload,
 )
 from orion.core.bus.bus_schemas import AttachmentRefV1
+from orion.schemas.carried import BROUGHT_ROLE, CARRIED_HISTORY_MAX_CHARS, CARRIED_WINDOW_MAX_CHARS, CarriedBundleV1, carried_block, carried_of, cut_history, noted_reply
 from orion.schemas.cortex.contracts import CortexChatRequest
 from scripts.settings import settings
 from orion.cognition.answer_contract_normalize import build_answer_contract_draft_for_hub
@@ -275,6 +276,8 @@ def build_continuity_messages(
     max_turns = max(0, int(turns or 0))
     max_msgs = 2 * max_turns if max_turns else 0
     normalized: List[Dict[str, str]] = []
+    bundles: Dict[int, CarriedBundleV1] = {}
+    left_out: Dict[Any, Any] = {}
 
     if isinstance(history, list):
         for item in history:
@@ -294,6 +297,13 @@ def build_continuity_messages(
             content = str(item.get("content") or "").strip()
             if not content:
                 continue
+            if not keep_timestamps:
+                # These lanes take user, assistant and system lines only, so the parts stay out and the reply to them says so.
+                # By turn, because turns on two lanes overlap. A line without a turn id goes with the message before it.
+                if role == "user":
+                    left_out[None] = left_out[item.get("turn_id")] = item.get("carried")
+                elif role == "assistant":
+                    content = noted_reply({"response": content, "carried": left_out.get(item.get("turn_id"))})
             entry = {"role": role, "content": content}
             ts = item.get("ts")
             if keep_timestamps and isinstance(ts, str) and ts.strip():
@@ -313,9 +323,20 @@ def build_continuity_messages(
             if keep_timestamps and item.get("answers"):
                 entry["answers"] = str(item["answers"])
             normalized.append(entry)
+            # Other people's words that came with her message: a line of their own, never inside hers. The unified turn only.
+            brought = carried_of(item) if keep_timestamps else None
+            if brought:
+                normalized.append({**{k: entry[k] for k in ("ts", "other_chat") if k in entry}, "role": BROUGHT_ROLE, "content": carried_block(brought)})
+                bundles[id(normalized[-1])] = brought
 
-    if max_msgs > 0 and len(normalized) > max_msgs:
-        normalized = normalized[-max_msgs:]
+    if max_msgs > 0:
+        normalized = cut_history(normalized, max_msgs)
+    # The newest thread is shown most fully; all of them together have a limit.
+    left = CARRIED_WINDOW_MAX_CHARS
+    for line in reversed(normalized):
+        if id(line) in bundles:
+            line["content"] = carried_block(bundles[id(line)], max_chars=min(left, CARRIED_HISTORY_MAX_CHARS))
+            left = max(0, left - len(line["content"].partition("\n")[2]))
 
     if not normalized:
         prompt = str(latest_user_prompt or "").strip()

@@ -12,7 +12,9 @@ from orion.schemas.repair_evidence import RepairEvidenceV1
 class TurnWindowMessageV1(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    role: Literal["user", "assistant", "system"]
+    # brought: other people's words Juniper brought with the message before it (orion/schemas/carried.py). Only the harness
+    # request carries it. A governor from before it refuses the turn, so Hub first asks its /health (Hub scripts/carried_words.py).
+    role: Literal["user", "assistant", "system", "brought"]
     content: str = Field(min_length=1)
     # When the message was said, if a real timestamp exists for it (the Hub's
     # receive time for a live websocket turn, or chat_history_log.created_at

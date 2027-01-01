@@ -18,7 +18,7 @@ JUNIPER_CHAT_SOURCES = ["hub_orion", "hub_ws", "hub_http"]
 JUNIPER_CHAT_SQL = f"""
 SELECT id, correlation_id, created_at, prompt, response,
        COALESCE((client_meta->>'unsolicited')::boolean, false) AS unsolicited,
-       speaker, speaker_basis, door
+       speaker, speaker_basis, door, client_meta->'carried' AS carried
 FROM chat_history_log
 WHERE created_at >= ($1::timestamptz AT TIME ZONE 'UTC') AND created_at < ($2::timestamptz AT TIME ZONE 'UTC')
   AND (

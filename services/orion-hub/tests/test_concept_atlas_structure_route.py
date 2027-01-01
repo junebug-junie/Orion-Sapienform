@@ -402,9 +402,9 @@ def test_the_blocking_graph_work_runs_off_the_event_loop():
     import scripts.concept_atlas_routes as mod
 
     src = inspect.getsource(mod.concept_atlas_structure)
-    assert "asyncio.to_thread" in src
+    assert "asyncio.to_thread" in inspect.getsource(mod._graph_read)
     # every blocking call must be inside the threaded helper, not the coroutine
-    threaded = src[src.index("def _collect()"):src.index("collected = await asyncio.to_thread")]
+    threaded = src[src.index("def _collect()"):src.index("collected = await _graph_read(_collect)")]
     for call in ("analytics.summary()", "analytics.node_count(", "analytics.rank(", "analytics.connected_pair_count("):
         assert call in threaded, f"{call} is not inside the threaded block"
 

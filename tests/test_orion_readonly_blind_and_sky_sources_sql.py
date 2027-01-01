@@ -101,6 +101,9 @@ def test_the_sweep_finds_a_nested_or_renamed_arm_key_and_keeps_the_allowed_ones(
     # A table over 1 GB gets 300 sampled rows and no time filter (a time filter there is a full scan).
     heavy = g.section_sql(("public.cockpit_turn_sighting", "raw", "ts", "table", "heavy"))
     assert "ORDER BY random() LIMIT 300" in heavy and "ORDER BY ts DESC LIMIT 300" in heavy and "interval" not in heavy and f"'{g.HEAVY_TIMEOUT_S - 5}s'" in heavy
+    # Light rows: the column query says how many of the newest fit (NEWEST_BYTES).
+    light = g.section_sql(("public.orion_turn_step", "step", "recorded_at", "table", "heavy", "5000"))
+    assert "ORDER BY recorded_at DESC LIMIT 5000" in light and "ORDER BY random() LIMIT 300" in light
     structural = re.compile(g.KEY_RE_STRUCTURAL)
     assert [m.group(1) for m in structural.finditer(doc)] == ["curiosity_arm", "arms"]
 
@@ -152,6 +155,94 @@ def test_an_unswept_column_is_tried_once_more_and_a_second_miss_stays_unswept():
     found, unswept, rows, retried = g.sweep(cols, always_slow, workers=4)
     assert calls["public.b"] == 2 and unswept == ["public.b.j"] and found == [] and rows == 1
     assert retried == 1
+
+
+def test_the_second_try_gets_a_longer_limit_while_it_fits_and_the_run_ends_in_time(monkeypatch):
+    """2026-12-31: orion_turn_step needed 13 to 30 s of disk reads against a limit of 20, twice in a row, and grants were refused.
+    Every column here uses its whole limit. The run still ends under the cron's cap, and keeps what the first pass found."""
+    g = _gate()
+    short, long = g.SECTION_TIMEOUT_S - 5, g.HEAVY_TIMEOUT_S - 5
+    clock = [0.0]
+    monkeypatch.setattr(g.time, "monotonic", lambda: clock[0])
+    limits: dict[str, list[int]] = {}
+
+    def slow(sql, full=False):
+        rel = re.search(r"FROM public\.(\w+) ", sql)[1]
+        limit = int(re.search(r"statement_timeout = '(\d+)s'", sql)[1])
+        limits.setdefault(rel, []).append(limit)
+        if rel == "leak":
+            return True, ["#rows|1", "arm|1"]
+        clock[0] += limit
+        return False, []
+
+    cols = [("public.leak", "j", "", "table")] + [(f"public.t{i}", "j", "", "table") for i in range(8)]
+    # Its second try comes with 40 s left: enough for a normal column, not for a heavy one.
+    cols.insert(4, ("public.big", "j", "", "table", "heavy", "300"))
+    found, unswept, _rows, retried = g.sweep(cols, slow, workers=1)
+    assert found == ["public.leak.j key arm (1 matches)"] and len(unswept) == retried == 9
+    assert limits["t0"] == [short, long] and [short, short] in limits.values()
+    assert limits["big"] == [long]
+    assert [u for u in unswept if "no time left" in u][-1:] and "public.big.j (no time left for a second try)" in unswept
+    assert "public.t0.j" in unswept                                    # tried twice, too slow both times
+    runner = (ROOT / "scripts/run_orion_readonly_blind_between_deploys.py").read_text()
+    cap = int(re.search(r"^SWEEP_TIMEOUT_S = (\d+)$", runner, re.M)[1])
+    assert clock[0] <= g.SWEEP_BUDGET_S <= cap - 100                   # the other reads of the check need time too
+
+
+def test_a_first_pass_that_runs_out_of_time_stops_and_keeps_what_it_found(monkeypatch):
+    """Orion's review 4: the budget stopped second tries only, so a slow first pass could still run into the cron's kill."""
+    g = _gate()
+    clock = [0.0]
+    monkeypatch.setattr(g.time, "monotonic", lambda: clock[0])
+    started: list[str] = []
+
+    def slow(sql, full=False):
+        started.append(re.search(r"FROM public\.(\w+)\b", sql)[1])
+        if started[-1] == "leak":
+            return True, ["#rows|1", "arm|1"]
+        clock[0] += g.SECTION_TIMEOUT_S - 5
+        return False, []
+
+    cols = [("public.leak", "j", "", "table")] + [(f"public.t{i}", "j", "", "table") for i in range(60)]
+    found, unswept, _rows, retried = g.sweep(cols, slow, workers=1)
+    assert found == ["public.leak.j key arm (1 matches)"] and len(unswept) == 60
+    assert clock[0] <= g.SWEEP_BUDGET_S and "public.t59" not in {f"public.{s}" for s in started}
+    assert "public.t59.j (no time left to read it)" in unswept and "public.t0.j (no time left for a second try)" in unswept
+    assert retried == len(started) - 1                                 # only what was read once can be read again
+    started.clear()
+    g.sweep(cols, slow, full=True, workers=1)
+    assert len(started) == 61                                          # --full has no budget
+
+
+def test_the_column_detail_names_the_time_column_or_says_there_is_none():
+    g = _gate()
+    detail: list[str] = []
+    g.sweep([("public.a", "j", "expires_at", "table", "", ""), ("public.b", "j", "", "table", "heavy", "1262")],
+            lambda sql, full=False: (True, ["#rows|3"]), detail=detail)
+    assert detail[0].endswith(" newest_by=expires_at")
+    assert detail[1].endswith(" newest_by=none (no usable time column: sampled rows only)")
+
+
+def test_the_wiki_names_every_kind_that_stops_new_grants():
+    text = (ROOT / ".agents/wiki/access.md").read_text()
+    [line] = [ln for ln in text.splitlines() if ln.startswith("`failed` stops the standing yes")]
+    stops = line.split("These kinds stop it", 1)[1].split(". ", 1)[0]
+    assert set(re.findall(r"`([a-z_]+)`", stops)) == set(_gate().LABEL_KINDS)
+
+
+def test_the_number_of_newest_rows_reaches_the_read_of_a_large_table():
+    """The column query works it out, the sweep has to use it: a row cut to five fields falls back to 300 without a word."""
+    g = _gate()
+    fake, _run = _fake([])
+    sent: list[str] = []
+    g.problems(lambda q: ["public.big|j|created_at|table|heavy|4321"] if q == g.JSON_COLS_SQL else fake(q),
+               lambda sql, full=False: sent.append(sql) or (True, ["#rows|1"]))
+    assert len(sent) == 1 and "FROM public.big ORDER BY created_at DESC LIMIT 4321" in sent[0]
+
+
+def test_the_sample_reads_the_column_only_for_the_rows_it_keeps():
+    sql = _gate().section_sql(("public.t", "doc", "", "table"))
+    assert "SELECT doc::text AS t FROM (SELECT doc FROM public.t TABLESAMPLE SYSTEM (1) ORDER BY random() LIMIT 2000) x" in sql
 
 
 def test_fold_hides_an_omitted_output_column_and_leaves_the_filter_table():

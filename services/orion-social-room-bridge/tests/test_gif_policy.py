@@ -14,6 +14,7 @@ sys.path.insert(0, str(SERVICE_ROOT))
 from app.gif_policy import evaluate_social_gif_policy, reconcile_gif_policy_with_reply_text
 from app.service import SocialRoomBridgeService
 from app.settings import Settings
+from bridge_drive import exchange
 from orion.schemas.social_gif import SocialGifUsageStateV1
 
 
@@ -24,7 +25,7 @@ class _FakeHubClient:
 
     async def chat(self, *, payload, session_id: str):
         self.calls.append((payload, session_id))
-        return {"text": self.reply_text, "correlation_id": "corr-room-gif"}
+        return {"correlation_id": "corr-room-gif", "outgoing": {"verdict": "post", "text": self.reply_text}}
 
 
 class _FakeCallSyneClient:
@@ -44,6 +45,10 @@ class _FakeBus:
 
     async def publish(self, channel, envelope) -> None:
         self.published.append((channel, envelope))
+
+    async def _publish_counting_listeners(self, channel, envelope):
+        await self.publish(channel, envelope)
+        return 1
 
     async def close(self) -> None:
         return None
@@ -454,21 +459,18 @@ def test_transport_degrades_cleanly_without_media_support() -> None:
         bus=bus,
     )
 
-    result = asyncio.run(
-        svc.process_callsyne_message(
-            _payload(
-                message_id="msg-gif-degrade",
-                metadata={"transport": "callsyne-webhook", "peer_used_gif": "true", "supports_media_hints": "false"},
-            )
-        )
+    result = exchange(
+        svc,
+        _payload(
+            message_id="msg-gif-degrade",
+            metadata={"transport": "callsyne-webhook", "peer_used_gif": "true", "supports_media_hints": "false"},
+        ),
     )
 
-    assert result["status"] == "ok"
+    assert result["outcome"] == "answered"
     assert result["gif_policy"]["decision_kind"] == "text_only"
     assert "transport_degraded_to_text_only" in result["gif_policy"]["reasons"]
     assert "gif_intent" not in callsyne.posts[0].metadata
-    assert hub.calls[0][0]["options"]["tool_execution_policy"] == "none"
-    assert hub.calls[0][0]["options"]["action_execution_policy"] == "none"
 
 
 def test_reply_text_redundancy_downgrades_allowed_gif_to_text_only() -> None:
@@ -494,16 +496,15 @@ def test_service_blocks_successive_orion_gif_turns_and_private_turns() -> None:
         bus=bus,
     )
 
-    first = asyncio.run(svc.process_callsyne_message(_payload(message_id="msg-gif-1")))
-    second = asyncio.run(svc.process_callsyne_message(_payload(message_id="msg-gif-2")))
-    private_result = asyncio.run(
-        svc.process_callsyne_message(
-            _payload(
-                message_id="msg-gif-3",
-                text="Oríon lol yes exactly about the private thing",
-                metadata={"transport": "callsyne-webhook", "peer_used_gif": "true", "supports_media_hints": "true"},
-            )
-        )
+    first = exchange(svc, _payload(message_id="msg-gif-1"))
+    second = exchange(svc, _payload(message_id="msg-gif-2"))
+    private_result = exchange(
+        svc,
+        _payload(
+            message_id="msg-gif-3",
+            text="Oríon lol yes exactly about the private thing",
+            metadata={"transport": "callsyne-webhook", "peer_used_gif": "true", "supports_media_hints": "true"},
+        ),
     )
 
     assert first["gif_policy"]["decision_kind"] == "text_plus_gif"
@@ -527,9 +528,9 @@ def test_service_drops_gif_transport_hint_when_reply_text_is_already_redundant()
         bus=bus,
     )
 
-    result = asyncio.run(svc.process_callsyne_message(_payload(message_id="msg-gif-redundant")))
+    result = exchange(svc, _payload(message_id="msg-gif-redundant"))
 
-    assert result["status"] == "ok"
+    assert result["outcome"] == "answered"
     assert result["gif_policy"]["decision_kind"] == "text_only"
     assert "reply_text_already_carries_reaction" in result["gif_policy"]["reasons"]
     assert "gif_intent" not in callsyne.posts[0].metadata

@@ -46,6 +46,7 @@ _WANT_STEP = 11400714819323198485   # the golden ratio of the ring, so the wants
 _BLOCK_STEP = 7640891576956012808   # the square root of 2, less 1: so do the starts of any run of blocks, and never in step with the wants
 WORDS_SHOWN = 240
 CONCERN_WORDS = 400
+TOOK_UP = "took up "        # begins ``summary``. The live reading finds a take-up by it (evals/run_wants_menu_rotation.py)
 _LONG_AGO = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
@@ -206,7 +207,7 @@ def problem(move: TakeUpWantMoveV1, known: Mapping[str, WantToTakeUpV1], *, free
 
 def summary(want_id: str) -> str:
     """For the thought's own close note, after the take-on it became."""
-    return f"took up {want_id}, which nothing had offered"
+    return f"{TOOK_UP}{want_id}, which nothing had offered"
 
 
 PROMPT = f"""

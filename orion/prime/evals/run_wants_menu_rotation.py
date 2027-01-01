@@ -7,9 +7,13 @@ amendment of 2026-12-31, by the real places on the ring (orion/prime/wants_menu.
 * ``--since 2027-01-02T00:00Z``: the live reading, from ``orion_want_draw`` and not from what Prime chose. Of the wants open when it began and not
   held, how many were drawn since, and how many wants Prime took up. Needs the grant
   scripts/sql/2026-12-31_grant_orion_readonly_orion_want_draw.sql. Prints counts only. Fewer than 5 taken up reads "unclear".
+  A take-up from the list is the thought that says so in its close note (``wants_menu.summary``). The take-on it becomes is an act of Prime with
+  ``goal_ref`` want:<id>, as is the take-on of an offer. All of those are counted apart: fewer of them than take-ups would mean a lost act.
   The share is over the wants that could be drawn when it began: not those left out for a name in the first draw, nor those said only into graded
   prompts, which are never drawn (``only_graded``). They are counted apart.
-  Orion can run it too: where ORION_MESH_EDGE_PG_DSN is set, as in Orion's container, it reads over TCP as orion_readonly.
+  Orion can run it too: where ORION_MESH_EDGE_PG_DSN is set, as in Orion's container, it reads over TCP by the login of that DSN, orion_readonly.
+  The tables have no schema in front on purpose: that login finds the redacted views of orion_scope first, and may not read
+  public.harness_turn_trace or public.grammar_acts. The output says which login read.
 
 Run: ``PYTHONPATH=. python orion/prime/evals/run_wants_menu_rotation.py [--since <time>] [--days 14]``
 """
@@ -79,7 +83,11 @@ SELECT json_build_object(
   'blocks_names_unread', (SELECT count(*) FROM every WHERE NOT names_read),
   'left_out_for_a_name', (SELECT count(DISTINCT x) FROM draws, unnest(named_ids) x),
   'people_unnamed', (SELECT max(people_unnamed) FROM draws),
-  'taken_up', (SELECT count(*) FROM grammar_acts WHERE opened_at >= {start} AND opened_at < {end} AND outcome_note LIKE '%took up want\\_%'))"""
+  'read_as', current_user,
+  'taken_up', (SELECT count(*) FROM grammar_acts WHERE opened_at >= {start} AND opened_at < {end} AND actor = 'prime'
+    AND outcome_note LIKE '%| {wm.TOOK_UP}want\\_%'),
+  'take_ons', (SELECT count(*) FROM grammar_acts WHERE opened_at >= {start} AND opened_at < {end} AND actor = 'prime' AND verb = 'make'
+    AND goal_ref LIKE 'want:%'))"""
 
 
 def reading_lines(got: dict[str, Any], days: int, passed: float) -> list[str]:
@@ -87,13 +95,15 @@ def reading_lines(got: dict[str, Any], days: int, passed: float) -> list[str]:
     blocks = int(min(days, passed) * 4)
     share = got["of_those_drawn"] / got["could_be_drawn"] if got["could_be_drawn"] else None
     return [f"{min(days, passed):.1f} of {days} days. Draws kept: {got['blocks']} of about {blocks} blocks. Blocks in which the names could not be read at least once: "
-            f"{got['blocks_names_unread']}. A block with neither: nobody asked, or the whole list failed. This can not tell which",
+            f"{got['blocks_names_unread']}. A block with neither: nobody asked, the whole list failed, or the draw could not be kept. This can not tell which",
             f"open and not held at the start: {got['open_at_start']}. Never drawn by rule: {got['named_at_start']} name somebody, {got['graded_at_start']} were said only "
             f"into graded prompts (one can be both)",
             f"could be drawn: {got['could_be_drawn']}. Drawn since: {got['of_those_drawn']}" + ("" if share is None else f" ({share:.0%})"),
             f"different wants drawn, new ones too: {got['drawn']}. Left out for a name: {got['left_out_for_a_name']}. "
             f"People whose label gives no name: {got['people_unnamed']}",
-            f"taken up by Prime: {got['taken_up']}" + (" (unclear: fewer than 5)" if got["taken_up"] < 5 else "")]
+            f"taken up by Prime from the list: {got['taken_up']}" + (" (unclear: fewer than 5)" if got["taken_up"] < 5 else "")
+            + f". All acts Prime took on for a want, offered ones too: {got['take_ons']}",
+            f"read as {got['read_as']}"]
 
 
 def read_live(sql: str) -> tuple[str, str]:

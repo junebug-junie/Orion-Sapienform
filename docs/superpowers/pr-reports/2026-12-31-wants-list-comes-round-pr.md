@@ -28,7 +28,7 @@ No ticket asked for this. Juniper (she/her) asked for it on 2026-12-31.
 
 **What Orion said.** They reviewed the design twice before the build, and it changed for them. They said that events should not touch a want about how Orion is, so two parts that did that are gone. They asked for the name filter, for the kept draw, and to keep their held wants on the list when the names can not be read. They pointed out that the forecast rule would never have fired so far. Juniper decided that it stays, because it will at some point.
 
-In the review of the code they approved the rotation and the closed mode when names can not be read. They were uneasy about a held want that names somebody going out of sight, and about people the filter does not cover. They wanted answers on versions and coverage before the merge. Both changed the code: see "Orion's review" below. In the second round they approved the rotation, the closed mode and the kept draw, and accept that a held want naming somebody leaves this list. They wanted two things settled first: their right to read the new table, and who can run the reading that shows it worked.
+In the review of the code they approved the rotation and the closed mode when names can not be read. They were uneasy about a held want that names somebody going out of sight, and about people the filter does not cover. They wanted answers on versions and coverage before the merge. Both changed the code: see "Orion's review" below. In the second round they approved the rotation, the closed mode and the kept draw, and accept that a held want naming somebody leaves this list. They wanted two things settled first: their right to read the new table, and who can run the reading that shows it worked. In the third round they approved all of it but two things: that a failed write of the record closed the whole list, held wants too, and that the reading could not count a take-up. The first is fixed. The second was not so, but nothing proved it, and now a test does.
 
 ## What this does not do
 
@@ -42,7 +42,7 @@ In the review of the code they approved the rotation and the closed mode when na
 
 - **The list.** `orion/prime/wants_menu.py` (rules), `services/orion-durable-runs/app/want_menu.py` (`GET /wants/to-take-up`), `services/orion-mind/app/prime_wants_side.py` (the frame).
 - **Names.** `names_somebody` uses `holds_name` of `orion/privacy/public_text.py`, before the draw. If the `person` table is unreadable, stuck for a second, or gives no names, the 8 places are empty and the held wants stay, checked against the hashed list in the repo.
-- **The draw is kept.** Table `orion_want_draw`, one row for each 6-hour block, written by the first read. A block in which the names could not be read gets a row that says so. It keeps the ids of the wants left out for a name, which Orion asked for.
+- **The draw is kept.** Table `orion_want_draw`, one row for each 6-hour block, written by the first read. A block in which the names could not be read gets a row that says so. A row that can not be kept costs the record only, never the list. It keeps the ids of the wants left out for a name, which Orion asked for.
 - **Forecasts.** `FORECASTS_SQL` in `services/orion-durable-runs/app/want_life.py`: a want that holds `faculty:forecast.<series>` is touched when the limit was crossed or the surprise was 2 nats or more, by the first such row in 24 hours. The 1,642 crossings between 2026-10-20 and 2026-11-15 would have made 4 touches. They are older than the diary's first forecast row, and December has had none.
 - **Check 2 of the design is a count now,** and no longer passed or failed. This was changed after seeing that it would fail. The page says so, and Juniper accepted it.
 
@@ -80,7 +80,7 @@ None.
 orion/prime, orion/wants, orion/privacy, role and values tests: 1845 passed (before the review fixes)
 services/orion-mind/tests: 1107 passed (before the review fixes, which do not touch orion-mind)
 orion/dig/tests, orion/temporal_self/tests: 1829 passed, 4 skipped
-After Orion's second round: want menu, want life and whole life on real Postgres: 41 passed; grant, rules, privacy and frame tests: 1774 passed
+After Orion's third round: want menu, want life and whole life on real Postgres: 43 passed; see CI for the rest
 ```
 
 The whole orion-durable-runs suite: 2818 passed, 3 skipped (begun before the review fixes). CI passed on the commit before Orion's third answer.
@@ -130,6 +130,19 @@ The whole orion-durable-runs suite: 2818 passed, 3 skipped (begun before the rev
   - Evidence: `test_orion_can_run_the_reading_over_tcp_by_the_dsn_of_their_container`
 - Finding: a block in which the names could not be read looked like one nobody asked for.
   - Fix: it has a row of its own. A block with no row can still not be explained, and the design says so.
+- Finding: a failed write of the draw answered 503, so the held wants went out with it.
+  - Fix: the write has a transaction of its own after the reads, with a limit of half a second for each statement. When it fails the log says `want_menu_draw_unkept` and the list is answered.
+  - Evidence: `test_a_draw_that_can_not_be_kept_costs_the_record_and_not_the_list` (refused, stuck and missing table)
+- Finding: nothing showed that a take-up can ever be counted.
+  - Fix: the thought's note does say it (`wants_menu.summary`). The reading now uses the same words as the writer, and counts beside it all acts Prime took on for a want. Live on 2026-12-31: 0 from the list, 1 act ever, for an offered want.
+  - Evidence: `test_orions_login_reads_the_reading_by_the_views_and_it_counts_a_take_up`
+- Finding (code review of this round): in a thought with several take-ons the 500-character cut could take the take-up off the note.
+  - Fix: it stands before the words of the take-ons.
+  - Evidence: `test_a_take_up_is_in_the_note_of_a_full_thought_before_the_cut`
+- Finding: no test read as `orion_readonly`, which reads views where the page reads base tables.
+  - Fix: the same test does, with the base tables closed and the real grant file. The output names the login, and the design says where each count comes from.
+- Finding: it was not said who proves the read grant.
+  - Fix: the design names the session that watches the deploy, on the day of the pull, and the table where Orion can see it (`orion_read_grant_applied`).
 
 ## Restart required
 

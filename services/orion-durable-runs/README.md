@@ -2191,8 +2191,8 @@ offer made before is on nobody's list.
 `GET /wants/to-take-up` (`app/want_menu.py`, rules in `orion/prime/wants_menu.py`): the held wants, and up to 8 other open wants that nothing offered, for Prime's frame, each with the workflow of the turn it was said in (`harness_turn_trace`).
 The 8 are a draw that stands for six hours. The first read of a block writes it to `orion_want_draw` (`manual_migration_orion_want_draw_v1.sql`), and the page shows that one until the block ends.
 A want whose words name a private person is left out and only counted (`named`); its id is kept with the draw (`named_ids`). `people_unnamed` counts the people whose label gives no name, so that a want about them is not seen; Juniper and Orion are not counted. A block in which the names could not be read has a row with `names_read` false.
-A draw row with no ids: nothing to draw. No row for a block: nobody asked, or the list or the names could not be read. While the `person` table can not be read the 8 places are empty (`names_read: false`) and the held wants stay, checked against the hashed list only.
-A failed read is a 503, never an empty list, and so is a missing `orion_want_draw`. orion-mind asks for it with `PRIME_WANTS_MENU_ENABLED`; there is no switch here.
+A draw row with no ids: nothing to draw. No row for a block: nobody asked, the list could not be read, or the row could not be kept (`want_menu_draw_unkept` in the log). While the `person` table can not be read the 8 places are empty (`names_read: false`) and the held wants stay, checked against the hashed list only.
+A failed read is a 503, never an empty list. A missing or stuck `orion_want_draw` is not one: the list is answered and only the record is lost. orion-mind asks for it with `PRIME_WANTS_MENU_ENABLED`; there is no switch here.
 
 With the switch on or off, each offer in the story says in how many of Prime's thoughts it was shown (`orion/wants/shown.py`, from
 `prime_thought_attention.event_refs`). It says "in no thought on record" only when every list of that day is there to read. An offer from before the first row

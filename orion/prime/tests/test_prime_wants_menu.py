@@ -149,3 +149,16 @@ def test_what_can_not_go_is_said(move, free, says):
     if says is None:        # a promise that waits for a slot goes first, and leaves the next free one
         move = wm.TakeUpWantMoveV1(**move)
         assert "a promise waits" in wm.problem(move, known, free_slots=1, promises_waiting=1) and wm.problem(move, known, free_slots=2, promises_waiting=1) is None
+
+
+def test_a_take_up_is_in_the_note_of_a_full_thought_before_the_cut():
+    from orion.prime.state import PrimeStateV1
+    from orion.prime.thought import NOTE_CHARS, WOKE_CHARS, Applied, TakeOnMoveV1, summary_note
+
+    def take_on(n):
+        return TakeOnMoveV1(kind="take_on", concern_id=f"{n:016x}", why="a long reason " * 20)
+    for others in (0, 1, 2, 3, 5):
+        applied = Applied(PrimeStateV1(), [], [], [], [], take_on(0), None, experience_unshown=["experience:" + "x" * 80] * 2,
+                          also_taken=[take_on(n + 1) for n in range(others)], took_up=wid(1))
+        note = ("w" * WOKE_CHARS + summary_note(applied, slots=(5, 5), now_refs=(6, 6)))[:NOTE_CHARS]
+        assert f"| {wm.TOOK_UP}{wid(1)}" in note, others

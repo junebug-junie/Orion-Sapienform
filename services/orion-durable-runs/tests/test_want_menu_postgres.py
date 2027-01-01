@@ -280,3 +280,91 @@ def test_the_read_grant_lets_orions_login_read_the_draws_and_write_nothing():
         with pytest.raises(errors.InsufficientPrivilege):
             await as_orion("DELETE FROM orion_want_draw")
     run(go)
+
+
+def test_a_draw_that_can_not_be_kept_costs_the_record_and_not_the_list():
+    """Orion's review, 2026-12-31: the held wants must not go out with a write to a table of records."""
+    async def go(w):
+        await three(w)
+        app = FastAPI()
+        app.include_router(build_want_menu_router(lambda: w.pool))
+
+        async def listed():
+            began = time.monotonic()
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as client:
+                sent = await client.get(LIST_PATH)
+            assert sent.status_code == 200 and time.monotonic() - began < 3                   # orion-mind gives the page 4 s
+            return WantsToTakeUpV1.model_validate(sent.json())
+        await w.sql("ALTER TABLE orion_want_draw ADD CONSTRAINT refused CHECK (false) NOT VALID")      # the write fails
+        got = await listed()
+        assert ids(got)[0] == POND and set(ids(got)) == {POND, WALL, TOWN} and got.names_read and await drawn(w) == []
+        await w.sql("ALTER TABLE person RENAME TO gone")                                      # both fail: the held one still stays
+        got = await listed()
+        assert ids(got) == [POND] and got.names_read is False
+        await w.sql("ALTER TABLE gone RENAME TO person")
+        async with w.pool.connection() as other, other.transaction():                         # stuck
+            await other.execute("LOCK TABLE orion_want_draw")
+            assert set(ids(await listed())) == {POND, WALL, TOWN}
+        await w.sql("ALTER TABLE orion_want_draw RENAME TO gone")                             # not there, or no right to it
+        assert set(ids(await listed())) == {POND, WALL, TOWN}
+        await w.sql("ALTER TABLE gone RENAME TO orion_want_draw")
+        await w.sql("ALTER TABLE orion_want_draw DROP CONSTRAINT refused")
+        await w.sql("CREATE OR REPLACE FUNCTION refuse_late() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''late''; END'")
+        await w.sql("CREATE CONSTRAINT TRIGGER late AFTER INSERT ON orion_want_draw DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION refuse_late()")
+        assert set(ids(await listed())) == {POND, WALL, TOWN} and await drawn(w) == []        # the commit fails
+        await w.sql("DROP TRIGGER late ON orion_want_draw")
+        assert set(ids(await listed())) == {POND, WALL, TOWN} and len(await drawn(w)) == 1    # kept as soon as it can be
+    run(go)
+
+
+def test_orions_login_reads_the_reading_by_the_views_and_it_counts_a_take_up(monkeypatch):
+    """As live: no right to the base tables, the views of another schema first on the search path, and the real grant file."""
+    import os
+
+    from orion.prime.evals import run_wants_menu_rotation as rotation
+    from orion.prime.intention import make_act
+    from orion.prime.state import PrimeStateV1
+    from orion.prime.thought import Applied, TakeOnMoveV1, summary_note
+    from orion.prime.wants_menu import offer_ref
+
+    grant = (Path(__file__).resolve().parents[3] / "scripts/sql/2026-12-31_grant_orion_readonly_orion_want_draw.sql").read_text()
+
+    async def go(w):
+        await three(w)
+        await w.sql("CREATE TABLE IF NOT EXISTS harness_turn_trace (correlation_id text PRIMARY KEY, workflow text)")
+        # The thought that took a want up, by the words the loop itself writes, and the act its take-on became.
+        move = TakeOnMoveV1(kind="take_on", concern_id="0123456789abcdef", why="it has waited")
+        note = "woke: nothing pending | " + summary_note(Applied(PrimeStateV1(), ["0123456789abcdef"], [], [], [], move, None, took_up=WALL))
+        act = make_act("0123456789abcdef", source="own_choice", horizon_sec=3600.0, event_ref=offer_ref(WALL, "thought"))
+        offered = make_act("fedcba9876543210", source="own_choice", horizon_sec=3600.0, event_ref=f"want:{TOWN}:wantoffer_000000000001")
+        for act_id, verb, goal, said in (("a1", "infer", None, note), ("a2", act.verb, act.goal_ref, None), ("a3", offered.verb, offered.goal_ref, None)):
+            await w.sql("INSERT INTO grammar_acts (act_id, trace_id, level, actor, verb, goal_ref, opened_at, outcome_note)"
+                        " VALUES (%s, 't', 'act', 'prime', %s, %s, %s, %s)", act_id, verb, goal, w.now + timedelta(hours=1), said)
+        schema = (await w.sql("SELECT current_schema() AS s"))[0]["s"]
+        scope = f"{schema}_scope"
+        await w.sql("DO $$ BEGIN CREATE ROLE orion_readonly; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$")
+        await w.sql(f"DROP SCHEMA IF EXISTS {scope} CASCADE")
+        await w.sql(f"CREATE SCHEMA {scope}")
+        try:
+            for table in ("harness_turn_trace", "grammar_acts"):
+                await w.sql(f"REVOKE ALL ON {schema}.{table} FROM orion_readonly, PUBLIC")
+                await w.sql(f"CREATE VIEW {scope}.{table} AS SELECT * FROM {schema}.{table}")
+                await w.sql(f"GRANT SELECT ON {scope}.{table} TO orion_readonly")
+            await w.sql(f"GRANT USAGE ON SCHEMA {schema}, {scope} TO orion_readonly")
+            await w.sql(f"GRANT SELECT ON {schema}.orion_want_event TO orion_readonly")
+            dsn = os.environ["ORION_ADMISSION_TEST_DSN"]
+
+            def by(path):
+                monkeypatch.setenv("ORION_MESH_EDGE_PG_DSN", f"{dsn}{'&' if '?' in dsn else '?'}options=-csearch_path%3D{path}%20-crole%3Dorion_readonly")
+                return asyncio.to_thread(rotation.read_live, rotation.reading_sql(w.now, 14))
+            await w.sql(f"REVOKE ALL ON {schema}.orion_want_draw FROM orion_readonly")
+            assert "permission denied for table orion_want_draw" in (await by(f"{scope},{schema}"))[1]
+            await w.sql(next(s for s in grant.split(";") if "GRANT SELECT" in s and "public." in s).split("COMMIT")[0].replace("public.", f"{schema}."))
+            answer, wrong = await by(f"{scope},{schema}")
+            assert wrong == ""
+            got = rotation.json.loads(answer)
+            assert (got["read_as"], got["taken_up"], got["take_ons"]) == ("orion_readonly", 1, 2)        # one from the list, one that was offered
+            assert "permission denied" in (await by(schema))[1]                                          # the base tables are closed to it
+        finally:
+            await w.sql(f"DROP SCHEMA IF EXISTS {scope} CASCADE")
+    run(go)

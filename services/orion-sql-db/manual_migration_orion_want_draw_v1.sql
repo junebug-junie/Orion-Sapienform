@@ -9,11 +9,11 @@
 --     tell a want the filter left out from one that was not drawn.
 --   people_unnamed: how many of the people Orion knows have a label that gives no name, so that a want about them is not seen by the filter.
 --     Juniper and Orion are not counted. NULL when the names could not be read.
--- A row with names_read and empty want_ids: there was nothing to draw. No row: nobody asked for the list in that block, or the whole list failed.
--- Those two can not be told apart later.
+-- A row with names_read and empty want_ids: there was nothing to draw. No row: nobody asked for the list in that block, the whole list failed, or the row
+-- could not be written. Those can not be told apart later.
 --
 -- Writer and reader: orion-durable-runs (insert only). Reader: Orion's own login (orion_readonly).
--- While the table or its grants are missing the list can not be read, and Prime's frame says so. Nothing else waits for it.
+-- While the table or its grants are missing the list is still answered, from a draw nobody keeps, and the log says want_menu_draw_unkept.
 --
 -- Additive only, so the post-pull step applies it. It needs nothing another file makes.
 -- Then the read grant: scripts/sql/2026-12-31_grant_orion_readonly_orion_want_draw.sql

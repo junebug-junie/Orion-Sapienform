@@ -1,7 +1,9 @@
 """The wants Prime could take up that nothing offered: GET /wants/to-take-up (rules: orion/prime/wants_menu.py; design
 docs/superpowers/specs/2026-12-25-orion-pursuit-design.md, amendment of 2026-12-30; the places and the names: 2026-12-24-life-of-a-want-design.md,
 amendment of 2026-12-31). It writes one thing: the first read of each block keeps its draw in ``orion_want_draw``, and the rest of the block shows that one.
-Until its migration and grants are in place, or when the hashed list of private names (config/privacy/personal_terms.sha256) is missing or empty, the page answers 503, so Prime's frame says that the list could not be read.
+When that row can not be written or read, the list is answered all the same and the log says ``want_menu_draw_unkept``: a record must never cost Prime the wants
+Orion holds (Orion's review, 2026-12-31). When the hashed list of private names (config/privacy/personal_terms.sha256) is missing or empty, the page answers 503,
+so Prime's frame says that the list could not be read.
 
 Logs carry counts and error types only: a want's words can name people.
 """
@@ -25,6 +27,7 @@ logger = logging.getLogger("orion-durable-runs.want-menu")
 
 STATEMENT_TIMEOUT_MS = 5000
 PEOPLE_TIMEOUT_MS = 1000  # orion-mind waits 4 s for the page. A stuck table of people must cost the drawn places only, not the held wants
+DRAW_TIMEOUT_MS = 500     # each of three statements. A stuck ``orion_want_draw`` must cost the record only
 EVENTS_SQL = "SELECT * FROM orion_want_event"
 THERE_SQL = "SELECT to_regclass(%(t)s) IS NOT NULL AS y"
 # The turn each want was said in. By the primary key.
@@ -72,29 +75,44 @@ async def _people(conn: Any) -> tuple[Optional[frozenset[str]], int]:
     return people or None, unnamed
 
 
+async def _kept(conn: Any, row: dict[str, Any]) -> Optional[list[str]]:
+    """The draw this block shows: the one already kept, or else the one in ``row``, kept now. None: a row that is no draw, or nothing could be
+    kept or read. In a transaction of its own, after the reads, so that a failed commit does not cost the list either."""
+    async def stored() -> list[dict[str, Any]]:
+        return await _rows(conn, KEPT_SQL, block=row["block"]) if row["read"] else []
+    try:
+        async with conn.transaction():
+            await conn.execute(f"SET LOCAL statement_timeout = {DRAW_TIMEOUT_MS}")
+            if not (kept := await stored()):
+                await conn.execute(KEEP_SQL, row)
+                kept = await stored()
+    except PgError as exc:
+        logger.warning("want_menu_draw_unkept err=%s", type(exc).__name__)
+        return None
+    return kept[0]["want_ids"] if kept else None
+
+
 async def read_menu(pool: Any, now: datetime) -> WantsToTakeUpV1:
-    async with pool.connection() as conn, conn.transaction():
-        await conn.execute(f"SET LOCAL statement_timeout = {STATEMENT_TIMEOUT_MS}")
-        offers = [r for table, sql in OFFERED for r in await _if_there(conn, table, sql)]
-        busy = {str(r["want_id"]) for r in await _if_there(conn, "orion_pursuit", LIVE_SQL, live=list(LIVE_STATES))}
-        busy |= {str(r["want_id"]) for r in offers if r["offered_at"] > now - OFFER_LIFE}
-        events = await _rows(conn, EVENTS_SQL)
-        turns = {str(e["want_id"]): str(e["turn_corr"] or "") for e in events if e["action"] == "spoke"}
-        every = sorted({str(e["turn_corr"]) for e in events if e["action"] in ("spoke", "changed") and e["turn_corr"]})
-        said = {r["correlation_id"]: r["workflow"] for r in await _if_there(conn, "harness_turn_trace", SAID_IN_SQL, turns=every)}
-        (people, unnamed), block = await _people(conn), block_of(now)
-        how = dict(busy=busy, block=block, offers=offers, graded=only_graded(events, said), named=names_somebody(events, load_hashes(), people or ()))
-        kept = await _rows(conn, KEPT_SQL, block=block)
-        if people is None:
-            menu = draw(events, **how, kept=()).model_copy(update={"names_read": False})
-            await conn.execute(KEEP_SQL, {"block": block, "read": False, "at": now, "ids": [], "open": menu.open_wants, "named": menu.named_ids, "unnamed": None})
-        else:
-            if not kept:
-                first = draw(events, **how)
-                await conn.execute(KEEP_SQL, {"block": block, "read": True, "at": now, "ids": [w.want_id for w in first.wants if not w.held], "open": first.open_wants,
-                                              "named": first.named_ids, "unnamed": unnamed})
-                kept = await _rows(conn, KEPT_SQL, block=block)
-            menu = draw(events, **how, kept=kept[0]["want_ids"])
+    async with pool.connection() as conn:
+        async with conn.transaction():
+            await conn.execute(f"SET LOCAL statement_timeout = {STATEMENT_TIMEOUT_MS}")
+            offers = [r for table, sql in OFFERED for r in await _if_there(conn, table, sql)]
+            busy = {str(r["want_id"]) for r in await _if_there(conn, "orion_pursuit", LIVE_SQL, live=list(LIVE_STATES))}
+            busy |= {str(r["want_id"]) for r in offers if r["offered_at"] > now - OFFER_LIFE}
+            events = await _rows(conn, EVENTS_SQL)
+            turns = {str(e["want_id"]): str(e["turn_corr"] or "") for e in events if e["action"] == "spoke"}
+            every = sorted({str(e["turn_corr"]) for e in events if e["action"] in ("spoke", "changed") and e["turn_corr"]})
+            said = {r["correlation_id"]: r["workflow"] for r in await _if_there(conn, "harness_turn_trace", SAID_IN_SQL, turns=every)}
+            (people, unnamed), block = await _people(conn), block_of(now)
+            how = dict(busy=busy, block=block, offers=offers, graded=only_graded(events, said), named=names_somebody(events, load_hashes(), people or ()))
+            if people is None:
+                menu = draw(events, **how, kept=()).model_copy(update={"names_read": False})
+            else:
+                menu = draw(events, **how)
+        kept = await _kept(conn, {"block": block, "read": menu.names_read, "at": now, "ids": [w.want_id for w in menu.wants if not w.held],
+                                  "open": menu.open_wants, "named": menu.named_ids, "unnamed": unnamed if menu.names_read else None})
+        if kept is not None:
+            menu = draw(events, **how, kept=kept)
         return menu.model_copy(update={"wants": [w.model_copy(update={"said_in": said.get(turns.get(w.want_id, ""))}) for w in menu.wants]})
 
 

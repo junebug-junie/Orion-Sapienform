@@ -153,11 +153,15 @@ No image build. Runtime change is in thought and Hub; live deploy is held until 
   - Fix: `test_a_cap_waiter_is_sent_once_the_24h_count_has_room`.
   - Evidence: that test passed; `test_reverie_questions.py` and `test_reverie_threads.py` together, 112 passed.
 
+- Finding: Orion review 2/3 asked for a test that mints a cap waiter and later sends that same id.
+  - Fix: the drain test now mints the cap waiter first, then holds and sends that id.
+  - Evidence: that test, and the thought thread suite.
+
 - Finding: a later review of this branch at `0e60508abf` found no Critical or Important code defect.
   - Fix: none needed.
   - Evidence: the drain test; Hub suite 62 passed; GitHub checks on this HEAD.
 
-Minor notes left as they are: no single test mints a cap waiter and later sends that same id; `focus_why` is not captured from a live Hub offer; Hub tab lapse still shows `route_note`.
+Minor notes left as they are: `focus_why` is not captured from a live Hub offer; Hub tab lapse still shows `route_note`.
 
 ## Restart required
 
@@ -182,7 +186,7 @@ After merge, and not before 2027-01-09 04:21Z, a pull would rebuild orion-though
 
 - Severity: low
 - Concern: `test_the_replay_matches_rows_exactly_as_the_server_does` already fails on main because `NOW_HELD_SQL` is an f-string. This pull request does not touch that eval. No ticket.
-- Mitigation: leave it for a separate fix. After deploy, prove a cap wait drains by one `question_id` moving from `waiting` to `focus:%`.
+- Mitigation: leave it for a separate fix. After deploy, prove a cap wait drains by one `question_id` whose wait note was `waiting to be offered again: the daily cap is reached`, or whose last re-offer was a Hub cap refusal, moving from `waiting` to `focus:%`.
 
 ## PR link
 

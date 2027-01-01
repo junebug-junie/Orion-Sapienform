@@ -258,15 +258,19 @@ def test_reoffer_holds_the_daily_focus_cap(r):
 
 
 def test_a_cap_waiter_is_sent_once_the_24h_count_has_room(r):
-    """The hold and the send are one life: a cap waiter stays while the count is 3, then goes when it falls."""
-    row = _waiting_row()
-    row["route_note"] = "waiting to be offered again: the daily cap is reached"
+    """Mint a cap waiter, hold that same id at count 3, then send it when the count falls."""
+    minted = Fake(routes=3)
+    q = asyncio.run(r.run_reverie_once(minted.deps()))
+    assert q.route_note == "waiting to be offered again: the daily cap is reached"
+    assert minted.updates[-1][3] == "waiting"
+    row = _waiting_row(qid=q.question_id, created=q.created_at, question=q.question)
+    row["route_note"] = q.route_note
     held = Fake(waiting=[row], routes=3)
     asyncio.run(r.run_reverie_once(held.deps()))
-    assert "w1" not in held.routed
+    assert q.question_id not in held.routed
     freed = Fake(waiting=[dict(row)], routes=2)
-    q = asyncio.run(r.run_reverie_once(freed.deps()))
-    assert q.question_id == "w1" and q.routed_to == "focus:f9"
+    sent = asyncio.run(r.run_reverie_once(freed.deps()))
+    assert sent.question_id == q.question_id and sent.routed_to == "focus:f9"
     assert freed.updates[-1][3] == "sent" and "re-offered" in freed.updates[-1][2]
 
 

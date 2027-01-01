@@ -73,6 +73,15 @@ def test_operator_header_wins_over_caller_header(routes):
     assert passthrough_proxy.holder_for(req, "operator_fast", "http:openai") == "operator:qwen35-fast-eval"
 
 
+def test_accepted_operator_header_does_not_read_a_colliding_caller(routes):
+    # holder_for returns before the caller collision check when the operator header is accepted.
+    req = _Req({
+        passthrough_proxy.OPERATOR_HOLDER_HEADER: "operator:qwen35-fast-eval",
+        passthrough_proxy.CALLER_HEADER: "orion-hub",
+    })
+    assert passthrough_proxy.holder_for(req, "operator_fast", "http:openai") == "operator:qwen35-fast-eval"
+
+
 def test_rejected_operator_header_still_allows_caller(routes):
     req = _Req({
         passthrough_proxy.OPERATOR_HOLDER_HEADER: "not-operator-shaped",

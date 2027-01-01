@@ -132,6 +132,11 @@ DECLARED_WRITERS: dict[str, tuple[Optional[str], str]] = {
         "orion-memory-consolidation",
         "validates the LLM draft, insert_pending_draft() stores it; hub routes validate it back",
     ),
+    "orion.schemas.mind_answer:MindAnswerV1": (
+        None,
+        "table mind_answer has two writers, each for its own rows: Hub's curiosity runs (scripts/curiosity_answers.py) and orion-durable-runs' "
+        "picture runs and Prime's one question (app/mind_answers.py). Both validate a row before they insert it",
+    ),
     "orion.schemas.orion_day:OrionDayLetterV1": (
         "orion-durable-runs",
         "orion_day graph persist node inserts the orion_day_letter row (app/orion_day_store.py); "

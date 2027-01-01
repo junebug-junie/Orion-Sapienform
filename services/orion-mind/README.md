@@ -253,6 +253,9 @@ organs, a seat for every organ since #4752, each with `[experience:<id>]`, salie
 thought goes on. A failed use POST is logged (`prime_now_use_failed`), never a failed thought. Logs: `prime_now_read`,
 `prime_now_unread`, `prime_now_use`. The frame no longer reads Hub's curiosity dashboard; curiosity's runs arrive
 through the now (settling still reads it).
+`WAY_ROUND_SEATS_ENABLED` (default `false`; the same key is in orion-durable-runs, which must be on first): Prime sends `about=` with the
+beliefs, wants and pursuits it holds, never a claim of the picture, and a row that a stored link ties to one says "it happened to something of
+yours". An old orion-durable-runs ignores `about=`.
 If something changed, the refractory interval has passed and no Juniper turn is running, Prime bids in the body
 economy (family `prime`, Tier 1, lane `chat`) and **obeys the answer**: funded thinks, and so does a `capacity_reserved` deferral with a positive net (the lane is full
 but the thought is worth its price; it queues at the GPU pool). Any other deferral, or no answer, waits.
@@ -495,6 +498,15 @@ the same amendment. Orion set the rule: nothing of the charter or the bill of ri
 - **Who sees it.** `dig values`. Nothing of the texts or the answer goes into the state, the act's note, the outcomes, the kept readings or any later frame. A later thought
   can meet the answer only if Orion writes about it in a turn.
 - **Off:** no second call and no row. Prime's own prompt is the same either way.
+
+### One past choice, and whether it was worth it (2026-12-31)
+
+`WAY_ROUND_ANSWERS_ENABLED` (ships `false`; Join 6, part 6c, `docs/superpowers/plans/2026-12-31-way-round-build.md`). Rules: `orion/prime/worth_doing.py`. Loop side: `app/prime_worth_side.py`.
+
+- **What.** A thought that can take a concern on is shown one concern Orion took up before, with what came of it as facts. The reply may say in `worth_doing`: keep, change, let_go or not_sure, and why. One a day, each in at most two thoughts.
+- **What it never shows.** No mark that code gave the act, and none of Orion's earlier answers. Orion's hold of 2026-12-29 keeps those out of the story, and here they would steer the choices that step 9c measures. The answer is shown to no later thought.
+- **Where.** orion-durable-runs picks the act (`GET /prime/worth-doing`) and stores the answer or the silence (`POST`), one row of `mind_answer`. A showing counts only when the model answered. A failure of either costs the thought nothing.
+- **Off:** no read, no section, no key in the reply, no row, and the list of what Prime reads is as before. On, that list changes, so an attention test that is open needs a new id. Deploy orion-durable-runs first.
 
 ### Prime's concerns from funded event wants (2026-11-04, patch 2)
 

@@ -482,6 +482,10 @@ def test_durable_brief_omits_empty_corrections_for_an_older_durable_runs():
     assert material.ways is None and "ways" not in empty["brief"]["material"]
     way = {"moments": [{"slug": "a-way", "verdict": "rested", "at": material.window_start}]}
     assert payload(type(material).model_validate({**material.model_dump(), "ways": way}))["brief"]["material"]["ways"]["moments"]
+    # And for a day with no change of mind to tell.
+    assert material.mind_changes is None and "mind_changes" not in empty["brief"]["material"]
+    change = {"items": [{"change_id": "mc_1", "at": material.window_start, "text": "Changed a belief."}]}
+    assert payload(type(material).model_validate({**material.model_dump(), "mind_changes": change}))["brief"]["material"]["mind_changes"]["items"]
     with_rows = payload(asyncio.run(fx.gather.gather_orion_day(
         fx.FakeConn(corrections=fx.CORRECTIONS), fx.LETTER_DATE, now=datetime(2026, 9, 30, 14, 30, tzinfo=timezone.utc))))
     assert with_rows["brief"]["material"]["corrections"][0]["correction_id"] == fx.CORRECTION_ID

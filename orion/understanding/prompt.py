@@ -27,6 +27,8 @@ from orion.expecting.misses import ANSWERS, MISSES_SHOWN_MAX, Miss, miss_lines
 from orion.schemas.understanding import (
     CLAIM_TEXT_MAX, ENDS_WHEN_MAX, EXPECT_MAX_HOURS, MAX_CLAIMS, UnderstandingClaimV1,
 )
+from orion.understanding import back as asked_back
+from orion.understanding.back import LeftMiss, Said
 from orion.understanding.gather import GatheredEvent
 from orion.understanding.self_context import SELF_TITLE
 from orion.understanding.verify import (
@@ -58,6 +60,8 @@ class PromptInputs:
     as_of: Optional[datetime] = None  # "within N hours" counts from here
     due: frozenset[str] = frozenset()  # ids of the shown claims whose expect_by has passed
     misses: Mapping[str, Miss] = field(default_factory=dict)  # handle -> miss, of the shown claims
+    left: Mapping[str, LeftMiss] = field(default_factory=dict)  # handle -> miss, of claims that left the picture
+    asks_back: bool = False  # WAY_ROUND_ANSWERS_ENABLED: "not_sure" and "pursue" were offered
 
 
 @dataclass(frozen=True)
@@ -67,6 +71,7 @@ class ParsedReply:
     unread: int = 0  # entries of keep, replaces or dropped that name no claim the model was shown, and concerns after the first
     answers: Mapping[tuple[str, str], tuple[str, str]] = field(default_factory=dict)  # (expectation id, claim id) -> (answer, why)
     copied: int = 0  # shown claims the model wrote out again word for word; read as kept, or as replaced when a link is new
+    back: Mapping[str, Said] = field(default_factory=dict)  # handle of a miss -> all that was said about it, only with asks_back
 
 
 _INTRO = """You keep the standing picture of what recent events mean for Orion, a digital mind (they/them). Juniper (she/her) is the person Orion lives with. The picture is Orion's own, so it speaks as "I".
@@ -100,6 +105,7 @@ _MISS_RULE = """- Under "Guesses that went wrong" is what you expected because o
   "bad_luck": the claim holds and the guess was fair. Say why you still think so. The record beside it shows how often that has been so.
   "wrong_link" and "disputed" take the miss off the claim's record, once for each kind of thing. "bad_luck" does not.
 """
+_MISS_RULE_BACK = _MISS_RULE.replace("one of five words", "one of six words").replace('  "wrong_link" and', asked_back.NOT_SURE_RULE + '  "wrong_link" and')
 # Only with ``self_lines``. Without them the prompt is what it was, letter for letter (tested).
 _SELF_RULE = """- Under "Who this is happening to" are Orion's own words about who they are, what they want and who Juniper is to them. Read the events as things that happen to that someone. A claim then says what an event changes for "me", what it brings closer or puts at risk, or what of "mine" it touches. When an event touches none of it, say what it means without it.
 - Those words are not events. Never repeat them as a claim, not in other words either, and never make a claim that only they support. What they say about Juniper is for seeing why an event matters: about her, a claim says only what the events show.
@@ -137,12 +143,17 @@ def build_prompt(
     situation: Sequence[str] = (),
     self_lines: Sequence[str] = (),
     misses: Sequence[Miss] = (),
+    left: Sequence[LeftMiss] = (),
+    told_back: Sequence[str] = (),
+    asks_back: bool = False,
 ) -> PromptInputs:
     """``standing``: event_id -> today's words of the events the previous claims cite (``verify.standing_text``). An older
     event that is not in it is not shown, and neither is a claim with no event left to show: ``verify`` then drops that
     claim for its lost evidence. Required with ``previous``, so a caller that forgets it cannot hide the picture.
 
     ``misses``: the guesses to ask about, in order (orion/expecting/misses.py ``waiting``). One whose claim is not shown is not asked.
+
+    ``asks_back``, ``left``, ``told_back`` (orion/understanding/back.py): off, none of the three changes a byte. A first picture asks nothing back.
 
     ``situation``: lines about where things stand now. They are context and have no handle, so nothing can cite them.
 
@@ -172,6 +183,7 @@ def build_prompt(
         if miss.event_id and miss.event_id not in handle_of:
             handle_of[miss.event_id] = f"E{len(handle_of) + 1}"
     due = {h: c for h, c in claims.items() if c.expect_by is not None and c.expect_by <= as_of}
+    gone = {f"L{i}": m for i, m in enumerate(left[:asked_back.LEFT_SHOWN_MAX], 1)} if asks_back and claims else {}
 
     def picture_line(handle: str, claim: UnderstandingClaimV1) -> str:
         links = ", ".join(handle_of[c.event_id] for c in claim.citations if c.event_id in handle_of)
@@ -181,9 +193,13 @@ def build_prompt(
         # The note stands before the text, or the model copies it into a claim.
         return f"{handle} [from {links}{about}] {claim.claim_text}" + (f"\n   {ahead}" if ahead else "")
 
-    more = (_DUE_SHAPE if due else "") + (_MISS_SHAPE if asked else "")
+    more = (_DUE_SHAPE if due else "") + ((asked_back.SHAPE if asks_back else _MISS_SHAPE) if asked or gone else "")
+    if gone and not asked:
+        more = more.replace('"miss": "M1"', '"miss": "L1"')
+    miss_rules = (((_MISS_RULE_BACK if asks_back else _MISS_RULE) if asked else "") + (asked_back.LEFT_RULE if gone else "")
+                  + (asked_back.PURSUE_RULE if asks_back and (asked or gone) else ""))
     shape = _ASKED.replace(_DROP_SHAPE, _SELF_DROP_SHAPE) if self_lines else _ASKED
-    rules = (_WITH_A_PICTURE + (_SELF_DROP_RULE if self_lines else "") + (_DUE_RULE if due else "") + (_MISS_RULE if asked else "") + shape.replace("<MORE>", more)
+    rules = (_WITH_A_PICTURE + (_SELF_DROP_RULE if self_lines else "") + (_DUE_RULE if due else "") + miss_rules + shape.replace("<MORE>", more)
              if claims else _NO_PICTURE)
     parts = [_INTRO + _RULES + (_SELF_RULE if self_lines else "") + rules, f"It is {as_of:%Y-%m-%d %H:%M} UTC."]
     for title, lines in (
@@ -195,13 +211,15 @@ def build_prompt(
                           for h, c in due.items()])] if due else []),
         *([("Guesses that went wrong", [miss_lines(h, claim_of[m.claim_id], m, handle_of.get(m.event_id or ""))
                                         for h, m in asked.items()])] if asked else []),
+        *([(asked_back.LEFT_TITLE, [asked_back.left_line(h, m) for h, m in gone.items()])] if gone else []),
+        *([(asked_back.TOLD_TITLE, list(told_back))] if asks_back and told_back else []),
         ("Older events the picture rests on", older),
         ("New events", [f"{handle_of[e.event_id]} ({_age(e.occurred_at, as_of)}) {e.text}" for e in events]),
     ):
         parts.append(f"{title}:\n" + ("\n".join(lines) if lines else "none"))
     return PromptInputs(prompt="\n\n".join(parts), events={h: i for i, h in handle_of.items()},
                         concerns={h: i for i, h in concern_of.items()}, previous=claims,
-                        as_of=as_of, due=frozenset(c.claim_id for c in due.values()), misses=asked)
+                        as_of=as_of, due=frozenset(c.claim_id for c in due.values()), misses=asked, left=gone, asks_back=asks_back)
 
 
 def ahead_line(claim: UnderstandingClaimV1, as_of: datetime) -> str:
@@ -424,6 +442,20 @@ def _answers(value: Any, shown: PromptInputs) -> tuple[dict[tuple[str, str], tup
     return out, unread
 
 
+def _said_back(value: Any, shown: PromptInputs) -> tuple[Any, dict[str, Said]]:
+    """(the entries that ``_answers`` still has to read, handle -> what was said about it). Only when "not_sure" and "pursue" were offered.
+    The first entry about a miss counts, as there."""
+    rest: list[Any] = []
+    back: dict[str, Said] = {}
+    for item in value if isinstance(value, list) else [value] if isinstance(value, dict) else []:
+        said = (asked_back.read_said(item, _handles(item.get("miss")), misses=shown.misses, left=shown.left) if isinstance(item, dict) else {})
+        for h, one in said.items():
+            back.setdefault(h, one)
+        if not said or any(one.word in ANSWERS for h, one in said.items() if h in shown.misses):
+            rest.append(item)
+    return rest, back
+
+
 def _copy_of(item: CandidateClaim, olds: Sequence[UnderstandingClaimV1], shown: PromptInputs, *,
              timed: bool = False) -> Optional[CandidateClaim]:
     """A shown claim written out again word for word, as what it means: that claim kept, or, with an event or a concern it did not
@@ -524,7 +556,8 @@ def parse_reply(text: str, shown: PromptInputs) -> ParsedReply:
             elif reason in MODEL_DROP_REASONS:  # named twice: the events of both
                 drops[claim.claim_id] = replace(first, event_ids=(*first.event_ids, *shows))
 
-    answers, missed = _answers(root.get("answers"), shown)
+    to_read, back = _said_back(root.get("answers"), shown) if shown.asks_back else (root.get("answers"), {})
+    answers, missed = _answers(to_read, shown)
     unread += missed
     for (_, claim_id), (answer, why) in answers.items():  # the answer is a drop, also when the claim is not under "dropped"
         if answer == "dropped" and (claim_id not in drops or drops[claim_id].reason not in MODEL_DROP_REASONS):
@@ -545,15 +578,15 @@ def parse_reply(text: str, shown: PromptInputs) -> ParsedReply:
     gone = {i for c in fresh for i in (c.carried_from_claim_id, *c.also_replaces)} | set(drops)
     if _said_yes(root.get("nothing_changed")):
         if not fresh and not drops and not new_times:
-            return ParsedReply(candidates=None, unread=unread, copied=copied, answers=answers)
+            return ParsedReply(candidates=None, unread=unread, copied=copied, answers=answers, back=back)
         standing = list(shown.previous.values())
-    elif (answers or new_times) and not (keep or copies or fresh or root.get("dropped")):
+    elif (answers or back or new_times) and not (keep or copies or fresh or root.get("dropped")):
         # It answered what it was asked and said nothing about the picture. Reading that as the whole picture would empty it.
         standing = list(shown.previous.values())
     else:
         standing = list({c.claim_id: c for c in (*keep, *copies)}.values())
     kept = [as_candidate(c) for c in standing if c.claim_id not in gone]
-    if not kept and not fresh and not drops and not answers and not new_times and (shown.previous or written or "claims" not in root):
+    if not kept and not fresh and not drops and not answers and not back and not new_times and (shown.previous or written or "claims" not in root):
         raise UnderstandingReplyError("the reply keeps, writes and drops nothing, and does not say nothing changed")
     # A claim the model was asked about and did not settle stands, so that the question can come back.
     asked = shown.due | {m.claim_id for m in shown.misses.values()}
@@ -568,7 +601,7 @@ def parse_reply(text: str, shown: PromptInputs) -> ParsedReply:
         return replace(c, expect_by=new_times[old.claim_id]) if moved else c
 
     kept, fresh = [on_time(c) for c in kept], [on_time(c) for c in fresh]
-    return ParsedReply(candidates=(*kept, *fresh), drops=tuple(drops.values()), unread=unread, copied=copied, answers=answers)
+    return ParsedReply(candidates=(*kept, *fresh), drops=tuple(drops.values()), unread=unread, copied=copied, answers=answers, back=back)
 
 
 def judge_reply(parsed: ParsedReply, **checks: Any) -> tuple[str, Verified, int, dict[str, int]]:

@@ -153,7 +153,7 @@ The home tab shows things in this order:
 1. **Top bar.** Three buttons with counts: attention, notifications, schedules. Each opens a pop-up that holds the full old panel.
 2. **World Pulse ticker.** One line of headlines, with the day the digest was made, and its age once it is over a day and a half old. "Read all" opens a reader with one card per story and a filter per section.
 3. **Inner Sky beside the chat.** In the chat card, action-only buttons sit in the three-dot menu, and Recall, No-write, TTS and Social room fold into one "Turn settings" line. A dot on the three-dot menu means a turn is running and its Cockpit button is inside.
-4. **Tiles over one row of cards:** Orion's questions, chores, people, who was it (the sitting), memory pages, scratch wiki, projects, work in play, wants, what Orion is shown and tests on Orion's mind (each only while its switch is on), pursuits. "Open larger" gives the row the whole screen.
+4. **Tiles over one row of cards:** Orion's questions, chores, people, who was it (the sitting), memory pages, scratch wiki, projects, work in play, wants, what Orion is shown, what came back and tests on Orion's mind (each only while its switch is on), pursuits. "Open larger" gives the row the whole screen.
 5. **Orion's Vision,** with walkway stories and walkway history as two tabs of one card.
 
 `hub-home.js` fetches nothing. World Pulse comes from `app.js` (event `orion:world-pulse`), which looks for a newer run every 30 minutes while the page is in view and the reader is closed. Every count is read from what the older modules (`app.js`, `vision-asks.js`, `chores.js`, `people.js`, `memory-pages.js`, `projects.js`, `arcs.js`, `wants.js`, `pursuits.js`) wrote into the page, so those modules still own their lists. A count it cannot read shows as `–`, never as `0`.
@@ -1805,6 +1805,13 @@ they were lived, not lists by store and not counts:
   mood changes, Juniper's corrections, which lived questions got a new answer). It ends with the charter's titles and what is missing. A source that cannot be
   read, a day with no letter and a thing with no name are said, never guessed. A letter written before
   `LETTER_FIX_LIVE_AT` is a hole. At most 150,000 characters: past that, days with a letter lose their small events first, and the oldest letters go last, whole and named.
+- **Changes of mind are not in it** (`WAY_ROUND_IN_STORY_ENABLED`, default false, off until issue #5679 closes). On, each `mind_change` row
+  that holds the old words is one dated line: before, now, why. Never an untested belief, unless it was proved wrong.
+  `WAY_ROUND_IN_LETTER_ENABLED` does the same for the daily letter. The rows come from `WAY_ROUND_CHANGES_ENABLED` (default false):
+  `scripts/mind_changes.py` keeps the last known words of every belief, finding and concept in `worldview_last_words`, compares them with
+  Orion's graph at the start and end of each curiosity run and once an hour, and stores one row for each that got new words, was closed or
+  was opened again. A run is named only when the node carries its id or nothing else was open; else it is an unknown hand between two times.
+  `POST /api/mind-change/begin|done|why` serve `dig belief`. Hub never writes to the graph and refuses no change. Off: no desk, no read, no row.
 - **The look-back answers are not in it** (`LOOK_BACK_IN_STORY`, default false). On, each answer Orion saved to "was it worth doing?"
   is one dated line in their own words, read from orion-durable-runs `GET /look-back/story`: never a declined one, never a second
   asking, no totals. Orion's words that quote chat are left out, and so is an answer that does nothing but quote it or does not fit whole; the
@@ -4488,6 +4495,8 @@ with `already_read`. Stage 2 follow-up links that were already read are logged
 (`world_pulse_read_stage2_reentry_already_read`) and skipped without using a
 round trip.
 
+**What Orion holds, in a reading and in chat** (`WAY_ROUND_SEATS_ENABLED`, default `false`; `scripts/way_round_lists.py`). On, both reading stages end with a short list of Orion's live beliefs and held wants, with their ids. A chat turn that Juniper typed on a Hub page also gets the open wants that a stored link ties to this session, marked as context. Not at the car's microphone, not for a guest, and not on Orion's own turns. A read that fails leaves the prompt as it was.
+
 The model can call `recommend_reading(url, why_now)` to preserve a public source for asynchronous reading, or `reading_status(url=...)` / `reading_status(request_id=...)` to inspect existing work. Status requires exactly one selector. Use a supplied link directly without asking the user to remember a UUID. URL lookup uses the same normalization as ingress (including fragment removal), selects the newest matching request by creation time then seed ID, resolves duplicate aliases, and reports `lookup_url`, `matched_request_count`, and `selection=latest_request`. It does not fetch, enqueue, or retry. A missing URL returns `status=not_found`, `request_id=null`, and count zero. Different paths, queries, and arXiv versions remain distinct. Existing ID lookups are unchanged. A queued latest request does not imply earlier requests never ran; returned attempt counts and match count must not be flattened into that claim. Tool discovery alone is not evidence of status. WebFetch/search remain the tools for facts needed immediately. URL presence never automatically submits work.
 
 Deploy Hub's URL-aware listener before the governor/tool producer. Old ID callers remain compatible; an old listener rejects the new URL selector rather than fabricating status. No queue migration or env change is required.
@@ -6298,6 +6307,19 @@ Orion chooses what they are shown at the start of their own curiosity and self-i
 
 Route: `GET /api/shown` (`scripts/shown_routes.py`; page: `static/js/shown.js`). The settings are data: `config/curiosity/shown_settings.yaml`. Design: `docs/superpowers/specs/2026-12-30-orion-sets-what-they-are-shown-design.md`. Browser test: `tests/test_shown_panel_browser_smoke.py` (Firefox, and WebKit at phone width).
 
+## What came back (card)
+
+What came back to Orion, and how far each one went: a guess of the standing picture that went wrong, a bet that lost, an article that went against a belief, and that a past act was asked about. Each trip tells in order what happened, where it went, the answer, the pursuit, what changed, and where it stopped. Newest first, at most 20, from the last 30 days. Read-only, with nothing to press.
+
+- Switch: none of its own. It is on while any `WAY_ROUND_*_ENABLED` of Hub is on (all ship `false`). Off: the route reads nothing and the tile is hidden.
+- `dig round` tells Orion the same page: both call `orion/way_round/trips.py`.
+- A change belongs to an answer only when the run and the belief are the same (`mind_change.run_id` and `node_key`, `mind_answer.run_id` and `about_ref`).
+- Never on it: a score, which half of a comparison anything was in, and the answer to "was it worth doing". That query selects only that it was asked, and when. An article shows no words of its own, because Orion's login does not open them.
+- A read that fails is named on the status line, and nothing that rests on it is claimed. Log: `way_round_card_unread`. When nothing that came back can be read, the route answers 503.
+- A belief whose words are not in `worldview_last_words` yet is named by its key. That table fills only while `WAY_ROUND_CHANGES_ENABLED` is on.
+
+Route: `GET /api/way-round` (`scripts/way_round_routes.py`; page: `static/js/way-round.js`). Contract: `docs/superpowers/plans/2026-12-31-way-round-build.md`. Tests: `tests/test_way_round_card.py`, `tests/test_way_round_card_pg.py` (real Postgres), `tests/test_way_round_card_browser_smoke.py` (Firefox, and WebKit at phone width).
+
 ## Tests on Orion's mind (card)
 
 Orion's tests on their own mind. For eight weeks, 2 of every 8 curiosity and self-inquiry runs that take part start without the feed of what the other organs lived. Nothing else differs. The answer says how the novelty of their findings differs between the two groups.
@@ -6310,6 +6332,14 @@ Orion's tests on their own mind. For eight weeks, 2 of every 8 curiosity and sel
 - In every run that takes part, the questions of that list are left out of the list of open lived questions, with the feed and without it. They are still asked in their own runs, about once a week, and those runs never draw. The card says so beside Juniper's yes.
 - If the draw fails, is slow, or Orion's stop cannot be read, the run is a usual one and is not in the test. Logs: `orion_self_test_draw_failed`, `self_test_unreadable`. No log line says what a run drew. While the switch is on, the `httpx` line of a feed request is not written. A run that takes part and was not shown the feed logs `curiosity_now_not_shown` and no reason. The reason is in `orion_self_test_draw.feed`, which Orion can read once the test has ended. A run that does not take part logs `curiosity_now_unavailable` with the error, as always.
 - One day after the end `scripts/self_test_desk.py` works out the answer, once. It gives the size of the difference with its range, then held up, was wrong or could not be told by Orion's number (`orion/self_tests/grade.py`). The answer goes into no prompt, because prompts are kept: each run that a test may touch is told that there is one and how to read it, until one of them has finished. A Hub restart in between can tell another. Where the moments of the feed also stood is counted then, from the stored prompts (`orion/self_tests/doors.py`).
+
+## What came back to a belief is asked about
+
+On with `WAY_ROUND_ANSWERS_ENABLED` (ships `false`; Join 6, part 6c, `docs/superpowers/plans/2026-12-31-way-round-build.md`). A belief that a lost bet or an article put on top of a run's list gets one question under its line, on both curiosity lines and on every arm. Orion answers on the run's own `:TurnOutcome` (`answer_q1`: keep, change, let_go or not_sure, and why), and may open a pursuit with `dig pursue`.
+
+- **At most twice.** Each showing in a turn that ran is one row of `mind_answer`, silence too. An answer, or the second silence, ends it: the belief no longer comes to the top for that reason. What was asked is read from the prompt, so a restart of Hub loses nothing.
+- **Nothing is guessed.** A table that can not be read: nothing is asked. A graph that can not be read: nothing is stored.
+- Code: `orion/curiosity/asked_back.py`, `scripts/curiosity_answers.py`. Off: both prompts are as before, and nothing is read or written.
 
 Routes: `GET /api/self-tests`, `POST /api/self-tests/{test_id}/yes`, `POST /api/self-tests/{test_id}/stop` (`scripts/self_test_routes.py`; page: `static/js/self-tests.js`). They refuse callers from the Docker network: a yes is Juniper's. Design: `docs/superpowers/specs/2026-12-30-orion-runs-experiments-on-their-own-mind-design.md`. Browser test: `tests/test_self_tests_panel_browser_smoke.py`.
 

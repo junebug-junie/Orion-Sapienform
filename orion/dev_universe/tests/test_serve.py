@@ -78,6 +78,71 @@ def test_routes_refresh_and_404s(tmp_path, monkeypatch):
     _run(_app(tmp_path, builder=builder), fn)
 
 
+def test_a_missing_snapshot_waits_for_the_first_build(tmp_path):
+    """A missing file has no last snapshot to hand back. The first reader waits."""
+    started = threading.Event()
+    release = threading.Event()
+
+    def builder(*, state_dir, window_days):
+        started.set()
+        assert release.wait(5)
+        (state_dir / "snapshot.json").write_text(json.dumps({"n": 1}))
+
+    cache = serve.SnapshotCache(tmp_path, ttl=3600, window_days=7, builder=builder)
+    got = {}
+
+    def read():
+        t0 = time.time()
+        got["body"] = cache.get()
+        got["elapsed"] = time.time() - t0
+
+    reader = threading.Thread(target=read)
+    reader.start()
+    assert started.wait(2)
+    reader.join(0.2)
+    assert reader.is_alive()
+    release.set()
+    reader.join(5)
+    assert not reader.is_alive()
+    assert json.loads(got["body"]) == {"n": 1}
+    assert got["elapsed"] >= 0.2
+
+
+def test_an_asked_refresh_waits_for_the_new_snapshot(tmp_path, monkeypatch):
+    """An asked refresh still waits. A background rebuild would return the old file."""
+    monkeypatch.setattr(serve, "MIN_REFRESH_SECONDS", 0.0)
+    started = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def builder(*, state_dir, window_days):
+        calls.append(1)
+        if len(calls) > 1:
+            started.set()
+            assert release.wait(5)
+        (state_dir / "snapshot.json").write_text(json.dumps({"n": len(calls)}))
+
+    cache = serve.SnapshotCache(tmp_path, ttl=3600, window_days=7, builder=builder)
+    assert json.loads(cache.get()) == {"n": 1}
+    got = {}
+
+    def refresh():
+        t0 = time.time()
+        got["body"] = cache.get(refresh=True, min_age=0.0)
+        got["elapsed"] = time.time() - t0
+
+    worker = threading.Thread(target=refresh)
+    worker.start()
+    assert started.wait(2)
+    worker.join(0.2)
+    assert worker.is_alive()
+    release.set()
+    worker.join(5)
+    assert not worker.is_alive()
+    assert json.loads(got["body"]) == {"n": 2}
+    assert got["elapsed"] >= 0.2
+
+
 def test_a_reader_gets_the_last_snapshot_while_a_rebuild_runs(tmp_path):
     """Hub waits 8 seconds. A rebuild on athena now takes about a minute, and the
     cache used to hold every reader until that rebuild finished."""

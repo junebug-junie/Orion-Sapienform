@@ -47,6 +47,16 @@
     return n + (n === 1 ? " arc" : " arcs") + " in play.";
   }
 
+  function snapshotBit(body) {
+    const universe = (sourcesOf(body) || {}).universe || {};
+    if (String(universe.status || "") !== "ok") return "";
+    const built = universe.snapshot_built_at;
+    if (!built) return "";
+    const parsed = Date.parse(String(built));
+    const age = Number.isNaN(parsed) ? universe.snapshot_age_seconds : Math.max(0, Math.floor((Date.now() - parsed) / 1000));
+    return " universe snapshot " + String(built) + (age !== undefined && age !== null ? " " + String(age) + " s old" : "");
+  }
+
   function unreadStatus(body) {
     const sources = sourcesOf(body);
     const github = sourceUnread(sources, "github");
@@ -57,7 +67,7 @@
     let line = parts.join(". ") + ".";
     if (body.stale) line += " Page is stale: " + String(body.day || "") + ".";
     else if (body.written_at) line += " Written " + String(body.written_at) + ".";
-    return line;
+    return line + snapshotBit(body);
   }
 
   function withWriteOff(body, line) {
@@ -82,9 +92,10 @@
     }
     const n = (((body.payload || {}).main_arcs) || []).length;
     const head = countLine(n);
-    if (body.stale) return withWriteOff(body, head + " Page is stale: " + String(body.day || "") + ".");
-    if (body.written_at) return withWriteOff(body, head + " Written " + String(body.written_at) + ".");
-    return withWriteOff(body, head);
+    const snap = snapshotBit(body);
+    if (body.stale) return withWriteOff(body, head + " Page is stale: " + String(body.day || "") + "." + snap);
+    if (body.written_at) return withWriteOff(body, head + " Written " + String(body.written_at) + "." + snap);
+    return withWriteOff(body, head + snap);
   }
 
   function prLine(pr) {

@@ -202,8 +202,8 @@ class FreshnessWatch:
     and SessionEnd hooks touch (scripts/hooks/dev_universe_poke.py), and the transcript
     folders (a new transcript file or chat folder moves its folder's mtime; Cursor has no
     hooks, so this is how Cursor chats show up). When the signature changes, the server
-    rebuilds the snapshot. GitHub titles come from a cache. On 2026-12-31 a rebuild
-    on athena still took about a minute."""
+    rebuilds the snapshot. GitHub titles come from a cache. On 2027-01-01 a rebuild
+    on athena took 59 seconds."""
 
     def __init__(self, poke: Path, folders: Callable[[], list[Path]]):
         self.poke, self.folders = poke, folders
@@ -262,6 +262,10 @@ class LiveCache:
                 self.value = self.source()
                 self.at = time.time()
             return self.value
+
+    def invalidate(self) -> None:
+        with self.lock:
+            self.at = 0.0
 
 
 def load_or_create_key(state_dir: Path) -> str:
@@ -409,6 +413,8 @@ def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str | Callable[
     allowed = {h.lower() for h in allowed_hosts}
     origins = {o.lower().rstrip("/") for o in allowed_origins}
     attached: dict[str, int] = {}  # tmux name -> browsers attached through this server
+    # /sessions.json asks every cc-* socket. Cache that scan the same way live panes are cached.
+    resumed_cache = LiveCache(source=resumed, ttl=LIVE_TTL_SECONDS)
 
     def log_attach(event: dict) -> None:
         if attach_log is not None:
@@ -465,7 +471,7 @@ def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str | Callable[
 
     def _sessions(q: str, source: str, live_filter: str, limit: int, is_paired: bool, headless: str = "") -> dict:
         return sessions_table.sessions_payload(
-            snapshots.parsed(), lives.get(), resumed(), q=q, source=source, live_filter=live_filter,
+            snapshots.parsed(), lives.get(), resumed_cache.get(), q=q, source=source, live_filter=live_filter,
             headless=headless, linger=linger,
             limit=limit, paired=is_paired, folder_exists=folder_exists)
 
@@ -547,7 +553,8 @@ def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str | Callable[
                         "folder": row["folder"], "tmux": out["tmux"], "scope": out.get("scope"),
                         "remote": request.remote, "origin": request.headers.get("Origin"),
                         "user_agent": (request.headers.get("User-Agent") or "")[:200]})
-            lives.at = 0.0  # the next live read shows it running
+            lives.invalidate()  # the next live read shows it running
+            resumed_cache.invalidate()  # the next table read asks tmux again
             return web.json_response({"tmux": out["tmux"], "term": "/term?s=" + out["tmux"]})
         finally:
             launching.discard(sid)
@@ -687,7 +694,8 @@ def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str | Callable[
                     last_build = time.time()
                     await loop.run_in_executor(None, lambda: snapshots.get(refresh=True, min_age=0.0))
                     pending = False  # only after a good build: a failed one is tried again next tick
-                    lives.at = 0.0
+                    lives.invalidate()
+                    resumed_cache.invalidate()
                     print(f"freshness rebuild: a session started or ended; snapshot rebuilt in "
                           f"{time.time() - last_build:.1f} s", flush=True)
             except asyncio.CancelledError:

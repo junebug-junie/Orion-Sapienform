@@ -236,3 +236,17 @@ async def test_a_known_person_gets_their_own_exchanges(monkeypatch):
     out = await turn(monkeypatch, listener=LISTENERS[0], utterance_origin=None)
     assert [t.content for t in out.run.recent_turns] == [f"{mark('their_exchanges')} {SOMEONE}"], "the answer went to Juniper's page"
     assert out.rows[0][1]["only_session"] == ""
+
+
+def test_hubs_own_log_lines_hold_no_words_of_a_turn_that_is_not_kept(caplog, monkeypatch):
+    from orion.core.bus.not_kept import keeping_nothing
+    from scripts import websocket_handler as wh
+
+    caplog.set_level("INFO")
+    monkeypatch.setattr(wh.settings, "HUB_DEBUG_RECALL", True, raising=False)
+    for kept in (True, False):
+        caplog.clear()
+        with keeping_nothing(not kept):
+            wh._log_hub_route_decision(corr_id="c", session_id="s", route_debug={}, user_prompt="a quillfeather")
+            assert ("quillfeather" in wh._preview_text("a quillfeather")) is kept
+        assert "hub_route_egress" in caplog.text and ("quillfeather" in caplog.text) is kept

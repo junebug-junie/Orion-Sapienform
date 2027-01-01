@@ -3918,7 +3918,7 @@ channels:
     single_consumer: true
     stability: "experimental"
     since: "2026-12-30"
-    description: "A message Juniper sent while a chat turn runs. The governor puts it where the running motor's hook reads it at the next step. The reply says whether that turn can still be offered it; whether it was read is in HarnessRunV1.interjections."
+    description: "A message Juniper sent while a chat turn runs. The governor puts it where the running motor's hook reads it at the next step. The reply says whether that turn can still be offered it; whether it was read is in HarnessRunV1.interjections. Op keep_nothing: 'Don't keep what is said' was pressed while the turn runs, and the run leaves no record from then on."
 
   - name: "orion:harness:run:interject:result:*"
     kind: "result"

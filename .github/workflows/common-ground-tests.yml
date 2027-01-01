@@ -27,6 +27,12 @@ on:
       - "services/orion-cortex-exec/app/**"
       - "services/orion-cortex-exec/tests/test_listener_fence_exec.py"
       - "services/orion-cortex-exec/tests/conftest.py"
+      - "services/orion-recall/app/**"
+      - "services/orion-llm-gateway/app/**"
+      - "services/orion-hub/scripts/**"
+      - "services/orion-hub/tests/test_not_kept_walk.py"
+      - "services/orion-hub/tests/test_car_door*.py"
+      - "services/orion-hub/tests/test_listener_fence_hub.py"
       - ".github/workflows/common-ground-tests.yml"
   workflow_dispatch:
 
@@ -105,3 +111,22 @@ jobs:
           python -m pip install pytest pytest-asyncio jinja2
       - name: The markers in cortex-exec
         run: cd services/orion-cortex-exec && python -m pytest -q -p no:cacheprovider tests/test_listener_fence_exec.py
+
+  walk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "off"
+      - name: Install
+        run: |
+          # The install of orion-hub-full-suite (faster-whisper has no build for this runner). It is enough for all six services here.
+          grep -v '^faster-whisper' services/orion-hub/requirements.txt > /tmp/hub-requirements.txt
+          python -m pip install -r /tmp/hub-requirements.txt -r requirements-dev.txt "fakeredis[lua]>=2.23,<3" "mcp>=1,<2"
+      - name: One planted word through every service of a turn that is not kept
+        run: cd services/orion-hub && python -m pytest -q -p no:cacheprovider tests/test_not_kept_walk.py

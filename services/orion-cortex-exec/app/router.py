@@ -68,6 +68,11 @@ def _debug_snippet(value: Any, max_len: int = 200) -> str:
     return f"{text[:max_len]}…"
 
 
+def _rejected_preview(diag: Dict[str, Any]) -> str:
+    """The start of an answer that did not fit its form, for the log. An answer of a turn that is not kept is not shown."""
+    return "" if nothing_is_kept() else str(diag.get("structured_rejection_preview") or "")[:240]
+
+
 def _preview_text(value: str | None, limit: int = 220) -> str:
     if not value or nothing_is_kept():
         return ""
@@ -1583,7 +1588,7 @@ class PlanRunner:
         ):
             overall_status = "fail"
             empty_output_reason = _empty_structured_output_reason(step_results, final_text_diag)
-            preview = "" if nothing_is_kept() else str(final_text_diag.get("structured_rejection_preview") or "")[:240]
+            preview = _rejected_preview(final_text_diag)
             logger.error(
                 "===MEMGRAPH_SUGGEST_TRACE=== structured_empty_terminal_output corr_id=%s verb=%s "
                 "structured_output_rejected=%s preview=%r candidates=%s rejected=%s",

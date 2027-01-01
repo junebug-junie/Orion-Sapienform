@@ -143,3 +143,30 @@ def test_the_gateway_is_told_to_send_no_copy_on(monkeypatch, ctx, copied):
                                             ctx={"raw_user_text": "hi", "messages": [{"role": "user", "content": "hi"}], **ctx}, correlation_id="c-1"))
     options = asked.await_args.kwargs["req"].options
     assert [options.get(k) is True for k in ("skip_spark_candidate_publish", "skip_embedding_publish")] == [not copied] * 2
+
+
+def test_a_log_line_holds_no_words_of_a_turn_that_is_not_kept(caplog):
+    from app import current_turn_llm_signals as signals
+    from orion.core.bus.not_kept import keeping_nothing
+
+    caplog.set_level("DEBUG")
+    for kept in (True, False):
+        caplog.clear()
+        with keeping_nothing(not kept):
+            assert ("quillfeather" in router._rejected_preview({"structured_rejection_preview": "a quillfeather"})) is kept
+            signals._filter_candidates([{"phrase": "quillfeather", "type": "concept"}, {"phrase": "Quillfeather", "type": "person"}])
+        assert ("quillfeather" in caplog.text.lower()) is kept
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_answer_of_the_small_model_is_not_logged_either(caplog, monkeypatch):
+    from app import current_turn_llm_signals as signals
+    from orion.core.bus.not_kept import keeping_nothing
+
+    monkeypatch.setattr(signals, "_BUS", object())
+    monkeypatch.setattr(signals, "_llm_call", AsyncMock(return_value="no form at all, about a quillfeather"))
+    for kept in (True, False):
+        caplog.clear()
+        with keeping_nothing(not kept):
+            await signals.populate_current_turn_llm_signals({"user_message": "hello"})
+        assert "malformed_output" in caplog.text and ("quillfeather" in caplog.text) is kept

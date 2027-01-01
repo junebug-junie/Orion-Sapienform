@@ -2937,16 +2937,28 @@ With the switch on, `scripts/car_door.py` keeps who is at the car, for one lease
 - "I am Juniper" out loud makes nothing hers: the row says `unknown`, and Orion only hears that somebody said so (`car_door._who_that_is`).
   Only the Talk panel's "Just me" opens what is private to her. When a second person speaks up, Orion answers both without it.
 - Right before anything is said at the car, and before each part of it, Hub asks whether the same drive runs and the one it was written for
-  is still who is there (`CarTurn.may_say`). Any newer clip ends "Just me" for the answer before it. An answer for Juniper alone that is not
-  said stays on the panel for 10 minutes, in Hub's memory only. A part that the car already has plays to its end.
+  is still who is there (`CarTurn.may_say`, `CarTurn.voice`). A newer clip with words in it ends "Just me" for the answer before it. An answer
+  for Juniper alone that is not said stays on the panel for 10 minutes, in Hub's memory only.
+- **The car has one part of a reply at a time.** Hub sends the next part when the car reports that the one before has played
+  (`playback_done`), and waits for that at most 150 seconds. A page still gets every part at once. When the answer may not be said any more,
+  Hub sends `{"kind": "tts_drop", "correlation_id": …}`. The car then stops the part that sounds and plays nothing more of that reply. A part
+  for Juniper alone also carries `ends_if_cut`: it ends when somebody presses Talk, and is not played again.
+  **An older orion-body-runtime knows neither word.** It plays the part that it has to the end, and if a press of Talk cut that part off, it
+  plays that one part again from its start. Hub cannot stop that. So orion-body-runtime on the car's computer is deployed before the switch.
 - A second clip waits for a turn of its own; it never joins the one that runs. The quick reply at the car is always written for somebody
   unknown, because it speaks before a name can be heard.
 - The Talk panel (Embodiment, `GET` and `POST /api/embodiment/car-door`) sets "Just me", a name, or "I don't know", for the drive that the
   page shows: a press from a page with an older drive is refused. **It has no login.** Any browser in the house or on Tailscale counts as
   Juniper's. Only the car's own computer (`HUB_EXPLORE_TALK_CAR_IPS`) and Docker networks are refused.
-- "Don't keep what is said" stores nothing from then on: no row, no trace, no transcript, no autopilot line, no working notes of the
-  governor, and the bus mirror records only that a message was sent (`orion/core/bus/not_kept.py`). It is asked again before each write. What
-  was sent before the press stays in the mirror for about a day, and a run that already started keeps its working notes.
+- "Don't keep what is said": a turn that starts after the press stores none of its words. No row, no trace, no transcript, no autopilot line,
+  no working notes, no recall telemetry, no attention record, no vector, and no words in a service log. The bus mirror records only that a
+  message was sent (`orion/core/bus/not_kept.py`). Every service asks `nothing_is_kept()` itself, right before it writes: a direct database
+  write or a file never passes the bus. `tests/test_not_kept_walk.py` sends one planted word through Hub, orion-thought, orion-cortex-exec,
+  orion-recall, orion-llm-gateway and the governor, and looks at every way out.
+- **Pressed while Orion works on an answer:** Hub tells the governor (`orion:harness:run:interject`, op `keep_nothing`), and each record of
+  that run asks again right before it leaves. What was written before the press stays. So does what was sent before it, in the mirror, for about
+  a day. The stance, if it runs at that moment, can still leave its own record: orion-thought and orion-cortex-exec are not told. When the
+  governor does not answer, the panel says that this answer may still be stored.
 - Orion tells each new speaker once per drive, in their own words, that Juniper can see what is said.
 - `door="callsyne"` is never fenced, by Juniper's decision.
 - A new field, argument or template variable that no list names fails

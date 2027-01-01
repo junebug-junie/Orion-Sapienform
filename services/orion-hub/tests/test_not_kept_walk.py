@@ -6,6 +6,7 @@ out is watched: SQL, files, Redis, the log, and the bus. The same walk with the 
 today. So a test that watches the wrong thing fails too."""
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
@@ -89,14 +90,12 @@ async def walk(monkeypatch, drive, tmp_path, caplog, capsys, *, keep):  # noqa: 
         asks = json.loads(json.dumps(asks).replace(mark(stand_in), MESSAGE))
     outs = {"thought": stage("thought", asks, tmp_path)}
     outs["cortex"] = stage("cortex", asked(outs["thought"], "cortex")[-1], tmp_path)
-    outs["recall"] = stage("recall", asked(outs["cortex"], "recall")[-1], tmp_path)
     calls = asked(outs["cortex"], "llm")    # the small "what did she share" call, and the stance
     assert len(calls) == 2
-    outs["gateway"] = stage("gateway", calls, tmp_path)
+    given = {"recall": asked(outs["cortex"], "recall")[-1], "gateway": calls}
     ask = sent("harness.run.request.v1", hub.run.model_copy(update={"workspace": None}))
-    outs["governor"] = stage("governor", ask, tmp_path)
-    if keep:
-        outs["governor_pressed"] = stage("governor_pressed", ask, tmp_path)
+    given |= {"governor": ask, **({"governor_pressed": ask} if keep else {})}
+    outs |= dict(zip(given, await asyncio.gather(*(asyncio.to_thread(stage, name, came, tmp_path) for name, came in given.items()))))
     for name, out in outs.items():
         for channel, body, marked in out["asked"]:
             if marked is not None and name != "governor_pressed":
@@ -104,12 +103,14 @@ async def walk(monkeypatch, drive, tmp_path, caplog, capsys, *, keep):  # noqa: 
     return {**found, **{name: leaves(out) for name, out in outs.items()}}, outs
 
 
+@pytest.mark.timeout(600)    # seven processes, each of which loads a service
 @pytest.mark.asyncio
 async def test_nothing_that_outlives_the_turn_holds_the_word(monkeypatch, drive, tmp_path, caplog, capsys):  # noqa: F811
     found, _outs = await walk(monkeypatch, drive, tmp_path, caplog, capsys, keep=False)
     assert {name: sorted(where) for name, where in found.items() if where} == {}
 
 
+@pytest.mark.timeout(600)
 @pytest.mark.asyncio
 async def test_the_same_walk_finds_it_when_the_words_are_kept(monkeypatch, drive, tmp_path, caplog, capsys):  # noqa: F811
     found, outs = await walk(monkeypatch, drive, tmp_path, caplog, capsys, keep=True)

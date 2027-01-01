@@ -220,6 +220,15 @@ the reply settled them (`settles_earlier_lines`).
 docker logs orion-athena-harness-governor 2>&1 | grep "interject "
 ```
 
+The same channel carries op `keep_nothing`: "Don't keep what is said" was pressed at the car while the turn runs
+(`app/not_kept_turns.py`, in memory only). From then on the run sends its answer and no record: no `orion:harness:run:artifact`
+(`harness_turn_trace`), no grammar events, no words in the step messages, and its working notes go to no later turn. A failed run and one that
+a restart cut ask the same. What left before the press stays.
+
+```bash
+docker logs orion-athena-harness-governor 2>&1 | grep "artifact=not_kept"
+```
+
 ## A turn that somebody other than Juniper hears
 
 `HarnessRunRequestV1.listener` says who hears the reply. When that is not Juniper alone, the governor empties every field that

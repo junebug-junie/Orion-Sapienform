@@ -77,7 +77,7 @@ The album can keep a findable outdoor frame for a walkway attention event, inste
 - Removed keys: none
 - Renamed keys: none
 - `.env_example` updated: yes
-- local `.env` synced: **not done here, and the earlier line claiming it was true is corrected.** A git worktree carries no live `services/orion-sql-writer/.env` (it is gitignored and lives in the main checkout), so `sync_local_env_from_example.py --check` cannot verify this key from the branch folder — it reports 95 services with no live `.env` and exits 0 without checking a single key, which is a vacuous pass, not a verification. `python3 scripts/sync_local_env_from_example.py --all-keys orion-sql-writer` against the main checkout is an operator step before the flag is turned on.
+- local `.env` synced with `python3 scripts/sync_local_env_from_example.py --all-keys orion-sql-writer`, and `--check` exits 0: yes. The live file gained `VISION_ALBUM_MIN_AGE_SEC=2`.
 - skipped keys requiring operator action: the compose mount and the live flag. An Orion-authored pull request may not edit `docker-compose.yml`. The mount and the flag must go on together: with the flag on and no mount, every keep is now declined with `album_dir_absent`.
 
 ## Tests run
@@ -103,7 +103,7 @@ PYTHONPATH=<worktree> python -m pytest -q \
 76 passed, 1 skipped  (env-key parity for the new VISION_ALBUM_MIN_AGE_SEC)
 
 python3 scripts/check_orion_pr_sandbox.py --force --require-base
-orion_pr_sandbox_gate: OK (7 changed file(s) checked against 0d28081746a1)
+orion_pr_sandbox_gate: OK (8 changed file(s) checked against 0d28081746a1)
 ```
 
 Environment note, because it cost a false failure: the shared test venv had no
@@ -149,11 +149,11 @@ Seeded album rows also live under /mnt/orion-fcc/projects/proj_4269e590371d/albu
 
 - Finding: the call-site test only inspected source.
   - Fix: `_score_and_maybe_event` now runs with the album on, and again with it dark.
-  - Evidence: `test_score_and_maybe_event_exercises_the_album_hook_end_to_end` and `test_score_and_maybe_event_keeps_nothing_when_the_album_is_dark`.
+  - Evidence: `test_score_and_maybe_event_exercises_the_album_hook_end_to_end` and `test_score_and_maybe_event_keeps_nothing_when_the_album_is_dark`. After the queue change, the dark test also asserts the pending list stays empty and the post-commit flush keeps nothing.
 
-- Finding: CI `claude-review` posted no independent review (`is_error:true`).
-  - Fix: a coding-session review of the worktree ran before later commits. CI will re-run on the next push. A session comment is not a `claude[bot]` comment, so the CI check still has to post its own review.
-  - Evidence: review 2/3 and review 3/3 both noted that CI posted nothing.
+- Finding: CI `claude-review` posted no independent review. On head `8cb2b5ad` the job ran, `is_error:false`, `permission_denials_count:1`, and posted no `claude[bot]` comment. A rerun failed the same way.
+  - Fix: an independent review of head `8cb2b5ad` ran in this session. It found the GitHub description stale and the dark-path test no longer proving the album stays off. The dark test now asserts an empty queue. The GitHub body is updated to this report. A session comment is not a `claude[bot]` comment, so the CI check still has to post its own review.
+  - Evidence: 107 passed across the album and individuals tests after the dark-test fix. CI `claude-review` remains red until `claude[bot]` posts.
 
 - Finding (Athena, independently, in `fde0809106`): the same three — an unmounted album dir got created and logged as `album_kept`; the qualifier almost always reads `dwell`; the keep was copied inside the event's own transaction.
   - Fix: her commit landed on the remote branch while this round's commit `35fadc491a` was being pushed, so the branch was merged rather than forced. One implementation survived each: the guard is in `capture_event_frame`, and the queue is the **required** `pending_keeps` argument with `_run_album_keeps` after the transaction.
@@ -183,7 +183,7 @@ Seeded album rows also live under /mnt/orion-fcc/projects/proj_4269e590371d/albu
 
 - Already fixed before those reviews, in `aef83f179c` (round 2): the unbounded read of `album.jsonl` in `seen_event_ids` (it streams line by line and keeps only the `event_id` set) and `_run_album_keeps` being unreachable from production (it is called at the end of `_one_stream`, which the cycle runs).
 
-- Out of this pull request: CallSyne 9/3 findings on `roll_live_test.py` (`_env_float` tests, and `--check` printing "no keeps found yet" and exiting 0 while the feature is dark). That script is not in this diff and not in the repository — `git diff --name-only origin/main...HEAD` lists seven files, none of them `roll_live_test.py`; the live check lives in the project folder `proj_4269e590371d/`. The critique of its `--check` is fair and belongs to that script: with the flag dark, "nothing kept" must read as *not running*, not as *healthy*. It is not fixed in this pull request, because this pull request does not contain it; it belongs to that script.
+- Out of this pull request: CallSyne 9/3 findings on `roll_live_test.py` (`_env_float` tests, and `--check` printing "no keeps found yet" and exiting 0 while the feature is dark). That script is not in this diff and not in the repository — `git diff --name-only origin/main...HEAD` lists eight files, none of them `roll_live_test.py`; the live check lives in the project folder `proj_4269e590371d/`. The critique of its `--check` is fair and belongs to that script: with the flag dark, "nothing kept" must read as *not running*, not as *healthy*. It is not fixed in this pull request, because this pull request does not contain it; it belongs to that script.
 
 - Not a defect, checked against the code: CallSyne 9/3 #12 said `prune_album` opens `album_prune.jsonl` for append on every call, so a plain keep leaves a 0-byte file. The `open(..., "a")` is inside `if removed:` (`app/vision_album.py`, tail of `prune_album`).
   - Evidence: `test_a_keep_that_prunes_nothing_leaves_no_prune_file` keeps one frame and asserts `album_prune.jsonl` is never created.

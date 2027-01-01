@@ -534,9 +534,15 @@ def test_score_and_maybe_event_keeps_nothing_when_the_album_is_dark(tmp_path, mo
 
     monkeypatch.setattr(vision_album, "datetime", _FixedDatetime)
 
+    pending: list = []
     fired = vision_individuals._score_and_maybe_event(
-        _FakeConn(), sighting, ind, {"walkway": 120.0}, ZoneInfo("UTC"), cfg, [])
+        _FakeConn(), sighting, ind, {"walkway": 120.0}, ZoneInfo("UTC"), cfg, pending)
     assert fired is True
+    # After the queue change, scoring never writes files even when the album
+    # is on. The dark gate is that nothing is queued, so the post-commit flush
+    # has nothing to copy.
+    assert pending == []
+    assert vision_individuals._run_album_keeps(pending) == 0
     assert _rows(album) == [] and _files(album) == []
 
 

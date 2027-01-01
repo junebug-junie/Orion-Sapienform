@@ -46,6 +46,7 @@ OTHER = "00000000-0000-4000-8000-0000000000bb"
 WORDS = "How should I fire this pot?"
 MORE = """
 ALTER TABLE chat_history_log ADD COLUMN client_meta jsonb, ADD COLUMN spark_meta jsonb, ADD COLUMN reply_turn_id text;
+CREATE TABLE external_room_messages (event_id varchar PRIMARY KEY, correlation_id varchar, delivery_ok boolean, skip_reason varchar);
 CREATE TABLE chat_turn_path (chat_correlation_id text, claimed_at timestamptz);
 CREATE TABLE cockpit_turn_sighting (correlation_id text, stage text, seq int, created_at timestamp, raw jsonb);
 CREATE TABLE harness_turn_trace (correlation_id text, chat_correlation_id text, created_at timestamptz, run_artifact jsonb);

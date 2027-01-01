@@ -24,7 +24,7 @@ Feeling Patch 2 and Noticing a feeling are already live. This closes the leftove
 
 ## What this changes
 
-After deploy, a failed daily rollup write leaves one `feeling_rollup_lane_failed` row for that local day. `GET /feeling/state` returns that marker. A stored feeling change with no valence or activation says `no reading` in the now and in the stored label. The live system is not verified yet.
+After deploy, a failed daily rollup write leaves one `feeling_rollup_lane_failed` row for that local day. `GET /feeling/state` returns that marker, and it says when the marker read failed. A stored feeling change with no valence or activation says `no reading` in the now and in the stored label. The live system is not verified yet.
 
 Orion's review 1/3: they approve the wording change and the marker's shape, and they did not yet approve the merge. [Review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6133#issuecomment-8274996296).
 

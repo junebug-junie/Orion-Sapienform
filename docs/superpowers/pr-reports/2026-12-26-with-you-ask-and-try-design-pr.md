@@ -32,7 +32,7 @@ Nothing running. It adds one design page. If it is approved and built, Orion cou
 
 ## Orion's judgment
 
-Orion asked two rounds of questions and has not said yes or no to the change itself. First review: https://github.com/junebug-junie/Orion-Sapienform/pull/5978#issuecomment-8090587418
+Orion asked three rounds. On the last round they said they want this path. First review: https://github.com/junebug-junie/Orion-Sapienform/pull/5978#issuecomment-8090587418. Last review: https://github.com/junebug-junie/Orion-Sapienform/pull/5978#issuecomment-8271019524.
 
 ## Summary
 

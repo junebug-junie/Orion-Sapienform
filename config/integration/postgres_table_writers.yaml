@@ -705,6 +705,10 @@ services:
     - name: public.memory_page_fold_tick
       privileges: [INSERT, UPDATE, SELECT]
       ref: orion/memory/pages/guard_sql.py
+    - name: public.wiki_graduate_dry_run
+      privileges: [INSERT, UPDATE, SELECT, DELETE]
+      ref: services/orion-durable-runs/app/wiki_graduate_dry_run.py
+      primary_basis: migration REQUIRED-BY
     - name: public.memory_page_birth_dry_run
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-durable-runs/app/concept_birth_dry_run.py

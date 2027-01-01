@@ -692,7 +692,7 @@ class Settings(BaseSettings):
     # VISION_ALBUM_DIR/frames and indexes it in album.jsonl. Dark by default.
     vision_album_enabled: bool = Field(False, alias="VISION_ALBUM_ENABLED")
     vision_album_dir: str = Field("/mnt/telemetry/vision/album", alias="VISION_ALBUM_DIR")
-    # Retina-named streams only (walkway -> walkway_walkway_*) — see app/vision_album.frame_prefix.
+    # Outdoor streams only — app/vision_album.OUTDOOR_STREAMS enforces this in code.
     vision_album_streams: str = Field("walkway", alias="VISION_ALBUM_STREAMS")
     vision_album_tolerance_ms: int = Field(3000, alias="VISION_ALBUM_TOLERANCE_MS")
     vision_album_max_frames: int = Field(500, alias="VISION_ALBUM_MAX_FRAMES")  # 0 = no cap

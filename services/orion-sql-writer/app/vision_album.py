@@ -65,9 +65,11 @@ copy 1.73 ms — ~4.4 ms inside the insert transaction.
 
 Ported from the standalone writer ``proj_4269e590371d/capture.py`` (tested
 2026-12-30: join deltas 64 ms / 185 ms / 217 ms, dedupe-by-event_id verified).
-NO frame has been kept by this hook yet; the two rows in the live
-``album.jsonl`` (2026-12-31 09:19Z) were written by that standalone script and
-carry ``seeded_from: proj_4269e590371d`` and no ``stream_id`` key.
+NO frame has been kept by this hook yet. Pre-hook seeded rows written by
+``capture.py`` carry no ``album_schema`` key and omit ``frame``, ``stream_id``,
+``individual_id``, ``subject_kinds``, and ``fire_at``; readers of ``album.jsonl``
+must treat those fields as optional whenever ``album_schema`` is absent or < 2.
+``seen_event_ids`` reads only ``event_id``, so mixed v1/v2 indexes dedupe cleanly.
 """
 
 from __future__ import annotations
@@ -79,7 +81,7 @@ import os
 import re
 import shutil
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 logger = logging.getLogger("sql-writer.vision_album")
 
@@ -89,9 +91,15 @@ FRAMES_SUBDIR = "frames"
 PRUNE_INDEX = "album_prune.jsonl"
 ALBUM_SCHEMA = 2
 
+# Code-level privacy allowlist: only outdoor streams may ever be copied into
+# the album, regardless of VISION_ALBUM_STREAMS. Live ring inspection
+# (2026-12-31) confirmed ``cam0_cam0_*`` frames exist alongside ``frame_*``, so
+# filename shape alone does NOT protect indoor streams (cam0, carbon).
+OUTDOOR_STREAMS: frozenset[str] = frozenset({"walkway", "doorbell"})
+
 # Retina naming: <camera>_<stream>_<epochms>_<hex>.jpg (walkway_walkway_...).
-# Streams named differently (cam0's frames are ``frame_*``) need a prefix map
-# before they can have an album — deliberately not guessed here.
+# Indoor cameras (cam0, carbon) are barred by OUTDOOR_STREAMS above even when
+# their files match this pattern.
 FRAME_RE = re.compile(r"^(\d{10,16})_([0-9a-f]+)\.jpg$")
 # An album keep: <slug>-<YYYYMMDDTHHMMSSZ>.jpg — the stamp is the frame's own time.
 KEEP_RE = re.compile(r"^(.+)-(\d{8}T\d{6}Z)\.jpg$")
@@ -148,7 +156,36 @@ def id_tail(individual_id: Optional[str]) -> str:
     return tail[-6:]
 
 
-def slugify(entities: Sequence[str], narrative: str, individual_id: Optional[str] = None) -> str:
+def _qualifier_from_components(components: Mapping[str, Optional[float]]) -> str:
+    """Pick the most informative qualifier from real AttentionResult.components.
+
+    Specific behavioural reasons (long dwell, unusual hour, first/rare sighting)
+    win over ``unknown`` so unlabeled walkway sightings do not all collapse to
+    ``<kind>-unseen``.
+    """
+    dwell = components.get("long_dwell")
+    if dwell is not None and dwell >= 0.5:
+        return "dwell"
+    unusual = components.get("unusual_time")
+    if unusual is not None and unusual >= 0.5:
+        return "offhour"
+    few = components.get("few_prior_sightings")
+    if few is not None and few >= 1.0:
+        return "first"
+    if few is not None and few >= 0.5:
+        return "rare"
+    unknown = components.get("unknown")
+    if unknown is not None and unknown >= 0.5:
+        return "unseen"
+    return "noted"
+
+
+def slugify(
+    entities: Sequence[str],
+    narrative: str,
+    individual_id: Optional[str] = None,
+    components: Optional[Mapping[str, Optional[float]]] = None,
+) -> str:
     """A short name for what I saw: the kind, what made it notable, and the
     individual id tail — never a hash of mine, never Juniper's label for it."""
     ents = [str(e).lower() for e in entities]
@@ -161,15 +198,24 @@ def slugify(entities: Sequence[str], narrative: str, individual_id: Optional[str
                 break
     if not thing:
         thing = "scene"
-    qualifier = "noted"
-    if "did not come" in n or "did not arrive" in n or "did not show" in n:
-        qualifier = "absent"  # expected_absent: the frame is the emptiness
-    elif "do not have a name" in n or "no name" in n or "not have a name" in n:
-        qualifier = "unseen"
-    elif "stopped" in n or "parked" in n or "sitting" in n:
-        qualifier = "stopped"
-    elif "new" in n or "first" in n:
-        qualifier = "new"
+    if components is not None:
+        qualifier = _qualifier_from_components(components)
+    else:
+        qualifier = "noted"
+        if "stayed" in n and "rare" in n:
+            qualifier = "dwell"
+        elif "time of day is unusual" in n:
+            qualifier = "offhour"
+        elif "never seen them before" in n:
+            qualifier = "first"
+        elif "seen them only" in n:
+            qualifier = "rare"
+        elif "do not have a name" in n or "no name" in n or "not have a name" in n:
+            qualifier = "unseen"
+        elif "stopped" in n or "parked" in n or "sitting" in n:
+            qualifier = "stopped"
+        elif "new" in n or "first" in n:
+            qualifier = "new"
     parts = [thing, qualifier]
     tail = id_tail(individual_id)
     if tail:
@@ -282,7 +328,7 @@ def save_frame_atomic(src: str, dest: str) -> str:
         except OSError:
             pass
         raise
-    ok = whole_jpeg(src) and whole_jpeg(tmp) and sha256_file(tmp) == digest
+    ok = whole_jpeg(tmp) and sha256_file(tmp) == digest
     if not ok:
         try:
             os.remove(tmp)
@@ -299,7 +345,7 @@ def prune_album(frames_dir: str, now: datetime, max_frames: int, retention_days:
     ``album_prune.jsonl`` so the index says what is no longer on disk. Only
     ``<album>/frames/*.jpg`` with a parsable keep-stamp is ever touched."""
     removed: List[Tuple[str, str]] = []
-    entries: List[Tuple[str, Optional[datetime]]] = []
+    entries: List[Tuple[str, datetime]] = []
     try:
         for e in os.scandir(frames_dir):
             if not e.is_file(follow_symlinks=False) or not e.name.endswith(".jpg"):
@@ -318,14 +364,18 @@ def prune_album(frames_dir: str, now: datetime, max_frames: int, retention_days:
     entries.sort(key=lambda x: (x[1], x[0]))  # every entry has a parsable stamp
     if retention_days > 0:
         cutoff = as_utc(now) - timedelta(days=float(retention_days))
-        for path, at in list(entries):
+        kept: List[Tuple[str, datetime]] = []
+        for path, at in entries:
             if at < cutoff:
                 try:
                     os.remove(path)
                     removed.append((os.path.basename(path), "retention"))
-                    entries.remove((path, at))
                 except OSError as exc:
                     logger.warning("album_prune_failed path=%s error=%s", path, exc)
+                    kept.append((path, at))
+            else:
+                kept.append((path, at))
+        entries = kept
     if max_frames > 0 and len(entries) > max_frames:
         for path, at in entries[: len(entries) - max_frames]:
             try:
@@ -354,9 +404,10 @@ def capture_event_frame(
     event_type: str,
     narrative: str,
     entities: Iterable[str],
-    ring_dir: str = RING_DIR,
+    ring_dir: Optional[str] = None,
     event_at: Optional[datetime] = None,
     individual_id: Optional[str] = None,
+    components: Optional[Mapping[str, Optional[float]]] = None,
     confidence: Optional[float] = None,
     salience: Optional[float] = None,
     evidence_refs: Iterable[str] = (),
@@ -375,6 +426,11 @@ def capture_event_frame(
     ring unreadable / integrity gate). Never raises for a normal miss; the
     caller keeps the batch safe regardless.
     """
+    stream_norm = (stream_id or "").strip().lower()
+    if stream_norm not in OUTDOOR_STREAMS:
+        logger.info("album_declined_non_outdoor_stream event=%s stream=%s", event_id, stream_id)
+        return None
+
     now = as_utc(now or datetime.now(timezone.utc))
     want = as_utc(event_at) if event_at is not None else now
     ents = [str(e) for e in entities]
@@ -389,18 +445,19 @@ def capture_event_frame(
     if event_id in seen_event_ids(album_path):
         return None  # idempotent: already kept
 
+    ring = ring_dir if ring_dir is not None else RING_DIR
     want_ms = int(want.timestamp() * 1000)
     mature_ms = int(now.timestamp() * 1000) - int(min_age_sec * 1000)
-    frames = [(ms, p) for ms, p in ring_frames(ring_dir, frame_prefix(stream_id)) if ms <= mature_ms]
+    frames = [(ms, p) for ms, p in ring_frames(ring, frame_prefix(stream_norm)) if ms <= mature_ms]
     hit = nearest(frames, want_ms, int(tolerance_ms))
     if hit is None:
         logger.warning("album_frame_gone event=%s ring=%s event_at=%s tol_ms=%s",
-                       event_id, ring_dir, iso(want), tolerance_ms)
+                       event_id, ring, iso(want), tolerance_ms)
         return None
 
     src = hit[1]
     frame_at = datetime.fromtimestamp(hit[0] / 1000.0, timezone.utc)
-    name = f"{slugify(ents_l, narrative, individual_id)}-{stamp(frame_at)}.jpg"
+    name = f"{slugify(ents_l, narrative, individual_id, components=components)}-{stamp(frame_at)}.jpg"
     dest = os.path.join(frames_dir, name)
     try:
         digest = save_frame_atomic(src, dest)
@@ -412,7 +469,7 @@ def capture_event_frame(
         "album_schema": ALBUM_SCHEMA,
         "event_id": event_id,
         "event_type": event_type,
-        "stream_id": stream_id,
+        "stream_id": stream_norm,
         "individual_id": individual_id,
         "narrative": narrative,
         "entities": ents,
@@ -429,6 +486,8 @@ def capture_event_frame(
         "fire_at": iso(now),
         "kept_at": iso(now),
     }
+    if components is not None:
+        row["attention_components"] = dict(components)
     try:
         with open(album_path, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")

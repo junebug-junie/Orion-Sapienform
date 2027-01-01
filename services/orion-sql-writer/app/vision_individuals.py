@@ -1223,8 +1223,9 @@ class IndividualsConfig:
     # insert time is the one moment both the decision and the image are in hand.
     album_enabled: bool = False
     album_dir: str = "/mnt/telemetry/vision/album"
-    # Streams the album keeps (VISION_ALBUM_STREAMS). Retina-named frames only
-    # (walkway -> walkway_walkway_*); None = every stream that matches that.
+    # Streams the album keeps (VISION_ALBUM_STREAMS). Indoor streams are
+    # declined in app/vision_album.OUTDOOR_STREAMS even if listed here.
+    # None = every stream that capture_event_frame itself allows.
     album_streams: Optional[Tuple[str, ...]] = ("walkway",)
     album_tolerance_ms: int = 3000
     album_max_frames: int = 500  # 0 = no cap; past it the oldest keeps are dropped
@@ -1845,6 +1846,7 @@ def _score_and_maybe_event(conn, s: Sighting, ind: Individual, zone_rare: Dict[s
                 # event. The individual-id tail goes in the filename; ind.label
                 # (Juniper's typed name) never does, and is never read here.
                 event_at=s.ended_at, individual_id=ind.individual_id,
+                components=result.components,
                 confidence=result.score, salience=result.score,
                 evidence_refs=[f"sighting:{s.sighting_id}", f"individual:{ind.individual_id}"],
                 tolerance_ms=cfg.album_tolerance_ms, max_frames=cfg.album_max_frames,

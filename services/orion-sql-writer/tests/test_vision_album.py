@@ -19,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from app.vision_album import (
+    OUTDOOR_STREAMS,
     capture_event_frame,
     frame_prefix,
     id_tail,
@@ -28,6 +29,7 @@ from app.vision_album import (
     slugify,
     whole_jpeg,
 )
+from app.vision_attention_score import attention_narrative, hour_history, score_sighting
 
 NOW = datetime(2026, 12, 31, 15, 0, 0, tzinfo=timezone.utc)
 SOI, EOI = b"\xff\xd8", b"\xff\xd9"
@@ -76,18 +78,58 @@ def _files(album_dir):
     return sorted(os.listdir(d)) if os.path.isdir(d) else []
 
 
-def test_slugify_names_the_thing_and_the_id_tail():
-    # The shape the shipping call site can produce: entities=[ind.kind], plus
-    # the opaque individual-id tail (my 2026-12-30 standalone derived both from
-    # an entities list that carried the id, which the hook never passes).
-    assert slugify(["vehicle"], "a vehicle stopped at the curb", "ind_7f2ad84f38") == "vehicle-stopped-d84f38"
-    assert slugify(["vehicle"], "vehicle d84f38 did not come by 16:16", "ind_9d84f38") == "vehicle-absent-d84f38"
+def test_slugify_uses_real_attention_scoring_and_narrative():
+    """Feed real score_sighting() + attention_narrative() output into slugify():
+    unlabeled walkway sightings must differentiate dwell / offhour / first / rare
+    instead of collapsing to vehicle-unseen."""
+    local_time = datetime(2026, 12, 31, 10, 19, tzinfo=timezone.utc)
+    hist = hour_history([(9, f"2026-12-{d:02d}") for d in range(1, 8)], "individual")
+
+    dwell_res = score_sighting(
+        labeled=False, local_hour=9, dwell_sec=220.0, dwell_rare_sec=120.0,
+        prior_sightings=12, individual_history=hist, kind_history=None)
+    dwell_narr = attention_narrative(
+        kind="vehicle", zone="walkway", stream_id="walkway",
+        local_time=local_time, dwell_sec=220.0, result=dwell_res)
+    assert slugify(["vehicle"], dwell_narr, "ind_7f2ad84f38", components=dwell_res.components) == "vehicle-dwell-d84f38"
+    assert slugify(["vehicle"], dwell_narr, "ind_7f2ad84f38") == "vehicle-dwell-d84f38"
+
+    offhour_res = score_sighting(
+        labeled=False, local_hour=22, dwell_sec=20.0, dwell_rare_sec=120.0,
+        prior_sightings=12, individual_history=hist, kind_history=None)
+    offhour_narr = attention_narrative(
+        kind="vehicle", zone="walkway", stream_id="walkway",
+        local_time=local_time, dwell_sec=20.0, result=offhour_res)
+    assert slugify(["vehicle"], offhour_narr, "ind_7f2ad84f38", components=offhour_res.components) == "vehicle-offhour-d84f38"
+    assert slugify(["vehicle"], offhour_narr, "ind_7f2ad84f38") == "vehicle-offhour-d84f38"
+
+    first_res = score_sighting(
+        labeled=False, local_hour=9, dwell_sec=20.0, dwell_rare_sec=120.0,
+        prior_sightings=0, individual_history=hist, kind_history=None)
+    first_narr = attention_narrative(
+        kind="dog", zone="walkway", stream_id="walkway",
+        local_time=local_time, dwell_sec=20.0, result=first_res)
+    assert slugify(["dog"], first_narr, "ind_aa11bb", components=first_res.components) == "dog-first-aa11bb"
+
+    rare_res = score_sighting(
+        labeled=False, local_hour=9, dwell_sec=20.0, dwell_rare_sec=120.0,
+        prior_sightings=2, individual_history=hist, kind_history=None)
+    rare_narr = attention_narrative(
+        kind="vehicle", zone="walkway", stream_id="walkway",
+        local_time=local_time, dwell_sec=20.0, result=rare_res)
+    assert slugify(["vehicle"], rare_narr, "ind_aa11bb", components=rare_res.components) == "vehicle-rare-aa11bb"
+
+    unseen_res = score_sighting(
+        labeled=False, local_hour=9, dwell_sec=20.0, dwell_rare_sec=120.0,
+        prior_sightings=12, individual_history=hist, kind_history=None)
+    unseen_narr = attention_narrative(
+        kind="vehicle", zone="walkway", stream_id="walkway",
+        local_time=local_time, dwell_sec=20.0, result=unseen_res)
+    assert slugify(["vehicle"], unseen_narr, "ind_aa11bb", components=unseen_res.components) == "vehicle-unseen-aa11bb"
+
     assert id_tail("ind_7f2ad84f38") == "d84f38"
-    assert slugify([], "a grey car parked by the white fence") == "car-stopped"
-    assert slugify([], "a grey sedan parked by the white fence") == "sedan-stopped"
-    assert slugify(["dog"], "a dog I do not have a name for crossed the walkway") == "dog-unseen"
     assert slugify([], "nothing much happened out there") == "scene-noted"
-    assert len(slugify(["a" * 60], "a brand new sighting", "ind_7f2ad84f38")) <= 40
+    assert len(slugify(["a" * 60], dwell_narr, "ind_7f2ad84f38", components=dwell_res.components)) <= 40
 
 
 def test_a_name_cannot_enter_the_filename_or_the_index(tmp_path):
@@ -97,18 +139,26 @@ def test_a_name_cannot_enter_the_filename_or_the_index(tmp_path):
         assert "label" not in inspect.signature(fn).parameters
     ring = _ring(tmp_path, offsets_ms=[2000])
     album = _album(tmp_path)
+    res = score_sighting(
+        labeled=False, local_hour=10, dwell_sec=220.0, dwell_rare_sec=120.0,
+        prior_sightings=12, individual_history=None, kind_history=None)
+    narr = attention_narrative(
+        kind="vehicle", zone="walkway", stream_id="walkway",
+        local_time=NOW, dwell_sec=220.0, result=res)
     row = capture_event_frame(
         album_dir=album, stream_id="walkway", event_id="attention-labeled",
-        event_type="attention_worthy", narrative="a vehicle stopped at the curb",
-        entities=["vehicle"], individual_id="ind_7f2ad84f38", ring_dir=ring,
+        event_type="attention_worthy", narrative=narr,
+        entities=["vehicle"], individual_id="ind_7f2ad84f38",
+        components=res.components, ring_dir=ring,
         event_at=NOW - timedelta(milliseconds=2000), now=NOW)
     assert row is not None
     kept = _files(album)
-    assert kept == ["vehicle-stopped-d84f38-20261231T145958Z.jpg"]
+    assert kept == ["vehicle-dwell-d84f38-20261231T145958Z.jpg"]
     assert row["frame"] == os.path.join("frames", kept[0])
     assert row["album_schema"] == 2
     assert row["individual_id"] == "ind_7f2ad84f38"
     assert row["subject_kinds"] == ["vehicle"]
+    assert row["attention_components"]["long_dwell"] == res.components["long_dwell"]
     assert "label" not in row
     # idempotent by event_id, whatever the second call's narrative says
     assert capture_event_frame(
@@ -158,6 +208,7 @@ def test_the_call_site_hands_the_hook_the_sightings_own_clock():
     block = src[src.index("capture_event_frame("):][:1200]
     assert "event_at=s.ended_at" in block, "the join must be on the sighting, not now()"
     assert "individual_id=ind.individual_id" in block
+    assert "components=result.components" in block, "the slug must use the score components, not the narrative"
     assert not re.search(r"\blabel\s*=", block), "Juniper's typed name must not reach the album"
 
 
@@ -201,8 +252,8 @@ def test_torn_frame_is_not_kept_and_leaves_nothing_behind(tmp_path):
     assert leftovers == []
 
 
-def test_whole_jpeg_gate():
-    path = "/tmp/album_test_frame.jpg"
+def test_whole_jpeg_gate(tmp_path):
+    path = str(tmp_path / "album_test_frame.jpg")
     with open(path, "wb") as fh:
         fh.write(_jpg("whole"))
     assert whole_jpeg(path)
@@ -212,8 +263,7 @@ def test_whole_jpeg_gate():
     with open(path, "wb") as fh:                      # right markers, too small to be real
         fh.write(SOI + b"x" * 10 + EOI)
     assert not whole_jpeg(path)
-    assert not whole_jpeg("/tmp/album_test_missing.jpg")
-    os.remove(path)
+    assert not whole_jpeg(str(tmp_path / "album_test_missing.jpg"))
 
 
 def test_album_rolls_past_the_cap_instead_of_freezing(tmp_path):
@@ -268,16 +318,191 @@ def test_capture_reports_frame_gone(tmp_path):
     assert not os.path.exists(os.path.join(album, "album.jsonl"))
 
 
-def test_capture_joins_only_its_own_stream_naming(tmp_path):
-    # cam0's frames are named "frame_*", not "cam0_cam0_*": no false joins.
-    ring = _ring(tmp_path, offsets_ms=[2000], prefix="frame")
+@pytest.mark.parametrize("indoor", ["cam0", "carbon", "office", ""])
+def test_declines_indoor_streams_even_when_ring_has_matching_prefix(tmp_path, indoor):
+    """Live ring inspection confirmed cam0_cam0_* frames exist alongside frame_*;
+    filename shape does NOT protect indoor streams. OUTDOOR_STREAMS enforces the
+    privacy boundary in code regardless of VISION_ALBUM_STREAMS."""
+    assert indoor not in OUTDOOR_STREAMS
+    ring = _ring(tmp_path, offsets_ms=[2000], prefix=f"{indoor}_{indoor}" if indoor else "frame")
     album = _album(tmp_path)
     assert capture_event_frame(
-        album_dir=album, stream_id="cam0", event_id="attention-cam0",
+        album_dir=album, stream_id=indoor, event_id=f"attention-{indoor or 'blank'}",
         event_type="attention_worthy", narrative="a desk chair moved",
         entities=["chair"], ring_dir=ring,
         event_at=NOW - timedelta(milliseconds=2000), now=NOW) is None
+    assert _rows(album) == [] and _files(album) == []
     assert frame_prefix("walkway") == "walkway_walkway"
+
+
+def test_dedupe_works_alongside_pre_hook_v1_seeded_rows(tmp_path):
+    """Pre-hook seeded rows from capture.py omit album_schema, frame, and stream_id;
+    seen_event_ids must still dedupe them and allow new album_schema=2 rows."""
+    ring = _ring(tmp_path, offsets_ms=[2000])
+    album = _album(tmp_path)
+    seeded = {
+        "event_id": "rhythm-seeded-1",
+        "source": "/mnt/telemetry/vision/frames/walkway_walkway_1798673751889_4bf1ac82.jpg",
+        "event_type": "expected_absent",
+        "entities": ["vehicle #d84f38"],
+    }
+    with open(os.path.join(album, "album.jsonl"), "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(seeded) + "\n")
+    assert capture_event_frame(
+        album_dir=album, stream_id="walkway", event_id="rhythm-seeded-1",
+        event_type="attention_worthy", narrative="already seeded",
+        entities=["vehicle"], ring_dir=ring,
+        event_at=NOW - timedelta(milliseconds=2000), now=NOW) is None
+    kept = capture_event_frame(
+        album_dir=album, stream_id="walkway", event_id="attention-new-1",
+        event_type="attention_worthy", narrative="fresh sighting",
+        entities=["vehicle"], individual_id="ind_99aa11",
+        components={"unknown": 1.0, "long_dwell": 0.8, "unusual_time": None, "few_prior_sightings": 0.0},
+        ring_dir=ring, event_at=NOW - timedelta(milliseconds=2000), now=NOW)
+    assert kept is not None and kept["album_schema"] == 2
+    assert len(_rows(album)) == 2
+
+
+def test_score_and_maybe_event_exercises_the_album_hook_end_to_end(tmp_path, monkeypatch):
+    """Actually execute vision_individuals._score_and_maybe_event with album_enabled=True
+    (not just inspect.getsource): verifies s.ended_at join, real attention_narrative +
+    components, and that ind.label never reaches the filename or album.jsonl."""
+    from zoneinfo import ZoneInfo
+    from app import vision_album, vision_individuals
+
+    ring = _ring(tmp_path, offsets_ms=[7000])
+    album = _album(tmp_path)
+    monkeypatch.setattr(vision_album, "RING_DIR", ring)
+
+    class _FakeRes:
+        def __init__(self, rowcount=1, rows=()):
+            self.rowcount = rowcount
+            self._rows = list(rows)
+
+        def fetchall(self):
+            return list(self._rows)
+
+    class _FakeConn:
+        def execute(self, stmt, params=None):
+            sql = str(stmt)
+            if "SELECT" in sql:
+                return _FakeRes(rowcount=0, rows=[])
+            return _FakeRes(rowcount=1)
+
+    sighting = vision_individuals.Sighting(
+        sighting_id="sig_e2e_1",
+        individual_id="ind_7f2ad84f38",
+        stream_id="walkway",
+        started_at=NOW - timedelta(seconds=247),
+        ended_at=NOW - timedelta(milliseconds=6800),
+        observation_count=10,
+        zone_counts={"walkway": 10},
+        stationary=False,
+    )
+    ind = vision_individuals.Individual(
+        individual_id="ind_7f2ad84f38",
+        stream_id="walkway",
+        kind="vehicle",
+        centroid=[0.0],
+        centroid_n=1,
+        sighting_count=1,
+        first_seen_at=sighting.started_at,
+        last_seen_at=sighting.ended_at,
+        label="typed-label-xyz",
+    )
+    cfg = vision_individuals.IndividualsConfig(
+        attention_threshold=0.2,
+        album_enabled=True,
+        album_dir=album,
+        album_streams=("walkway",),
+        album_tolerance_ms=3000,
+        album_max_frames=10,
+        album_retention_days=14.0,
+    )
+    # Pin datetime.now inside vision_album to NOW so min_age_sec sees the 7s-old frame as mature.
+    class _FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW if tz is not None else NOW.replace(tzinfo=None)
+
+    monkeypatch.setattr(vision_album, "datetime", _FixedDatetime)
+
+    fired = vision_individuals._score_and_maybe_event(
+        _FakeConn(), sighting, ind, {"walkway": 120.0}, ZoneInfo("UTC"), cfg)
+    assert fired is True
+    rows = _rows(album)
+    assert len(rows) == 1
+    assert rows[0]["event_id"] == "attention-sig_e2e_1"
+    assert rows[0]["album_schema"] == 2
+    assert rows[0]["delta_ms"] == 200
+    assert rows[0]["frame"] == "frames/vehicle-dwell-d84f38-20261231T145953Z.jpg"
+    assert "typed-label-xyz" not in json.dumps(rows[0])
+    assert _files(album) == ["vehicle-dwell-d84f38-20261231T145953Z.jpg"]
+
+
+def test_score_and_maybe_event_keeps_nothing_when_the_album_is_dark(tmp_path, monkeypatch):
+    """album_enabled=False must skip the hook even when a matching ring frame exists."""
+    from zoneinfo import ZoneInfo
+    from app import vision_album, vision_individuals
+
+    ring = _ring(tmp_path, offsets_ms=[7000])
+    album = _album(tmp_path)
+    monkeypatch.setattr(vision_album, "RING_DIR", ring)
+
+    class _FakeRes:
+        def __init__(self, rowcount=1, rows=()):
+            self.rowcount = rowcount
+            self._rows = list(rows)
+
+        def fetchall(self):
+            return list(self._rows)
+
+    class _FakeConn:
+        def execute(self, stmt, params=None):
+            sql = str(stmt)
+            if "SELECT" in sql:
+                return _FakeRes(rowcount=0, rows=[])
+            return _FakeRes(rowcount=1)
+
+    sighting = vision_individuals.Sighting(
+        sighting_id="sig_dark_1",
+        individual_id="ind_7f2ad84f38",
+        stream_id="walkway",
+        started_at=NOW - timedelta(seconds=247),
+        ended_at=NOW - timedelta(milliseconds=6800),
+        observation_count=10,
+        zone_counts={"walkway": 10},
+        stationary=False,
+    )
+    ind = vision_individuals.Individual(
+        individual_id="ind_7f2ad84f38",
+        stream_id="walkway",
+        kind="vehicle",
+        centroid=[0.0],
+        centroid_n=1,
+        sighting_count=1,
+        first_seen_at=sighting.started_at,
+        last_seen_at=sighting.ended_at,
+        label=None,
+    )
+    cfg = vision_individuals.IndividualsConfig(
+        attention_threshold=0.2,
+        album_enabled=False,
+        album_dir=album,
+        album_streams=("walkway",),
+    )
+
+    class _FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW if tz is not None else NOW.replace(tzinfo=None)
+
+    monkeypatch.setattr(vision_album, "datetime", _FixedDatetime)
+
+    fired = vision_individuals._score_and_maybe_event(
+        _FakeConn(), sighting, ind, {"walkway": 120.0}, ZoneInfo("UTC"), cfg)
+    assert fired is True
+    assert _rows(album) == [] and _files(album) == []
 
 
 def test_the_roll_knobs_reach_the_config_from_the_env(monkeypatch):

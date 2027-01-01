@@ -172,7 +172,9 @@ def dig_help_cap() -> int:
     # 9600 -> 9650 (2026-12-30): `self-test` (PR #6082) lands beside them, one short line.
     # 9650 -> 9750 (2026-12-31): `someone` added one line (the people Orion opened; help is at 9721 with it).
     # 9750 -> 9800 (2026-12-31): `play` names the rooms that missed; help is at 9757 with both.
-    return 9800
+    # 9800 -> 9850 (2026-12-31): `feelings` and `take-back` share one line.
+    # 9850 -> 9900 (2027-01-01): both landed together after merge of origin/main; help is at 9859.
+    return 9900
 
 
 def test_help_fits_and_teaches_the_source_labels(capsys):

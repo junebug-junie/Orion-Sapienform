@@ -26,7 +26,8 @@ CHAT_SQL = "SELECT prompt, response FROM chat_history_log"
 #: The answers that stood in the text of a sitting. A sitting whose first turn never came back showed Orion nothing that is on record.
 TOLD_SQL = f"""
 SELECT substr(r ->> 'ref', {len(REF) + 1}) AS answer_id, s.run_id,
-       to_char(s.started_at AT TIME ZONE 'America/Denver', 'YYYY-MM-DD') AS day
+       to_char(s.started_at AT TIME ZONE 'America/Denver', 'YYYY-MM-DD') AS day,
+       to_char(s.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"') AS started_at
   FROM self_now_sitting s, jsonb_array_elements(s.story_refs) r
  WHERE s.written_text IS NOT NULL AND starts_with(r ->> 'ref', '{REF}')
  ORDER BY s.started_at, s.run_id
@@ -107,6 +108,16 @@ def story_line(a: core.LookedBackV1, chat: Chat) -> Optional[tuple[str, str]]:
 def due(self_dir: str | Path, since: datetime, until: datetime) -> list[core.LookedBackV1]:
     """The answers saved in that time that may enter. With none, nobody needs to read the chat."""
     return [a for a in core.load_answers(self_dir)[0] if may_enter(a) and since <= datetime.fromisoformat(a.written_at) < until]
+
+
+def taken_back_refs(self_dir: str | Path, refs: Iterable[str]) -> set[str]:
+    """Of these ids from a stored text, those whose answer Orion has taken back or declined since. Ids in, ids out: no grade and no word."""
+    looked = {r for r in refs if r.startswith(REF)}
+    if not looked:
+        return set()
+    gone = {(a.day, a.n) for a in core.load_answers(self_dir)[0] if a.worth == "declined"}
+    saved = core.versions(self_dir)
+    return looked & {REF + answer_id for key in gone for answer_id in saved.get(key, ())}
 
 
 def story_lines(answers: Iterable[core.LookedBackV1], rows: Iterable[Mapping[str, Any]]) -> tuple[list[dict[str, str]], int]:

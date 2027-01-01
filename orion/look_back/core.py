@@ -7,6 +7,7 @@ Three files under ``$ORION_DIG_HOME/self/``:
 * ``looked_back.jsonl`` -- the answers, one line each, append only, written only by ``dig look-back write``. Orion may correct an answer
   on its own day: that adds a line that names the one it replaces. The old line stays. Reading back and the
   story take the newest (``load_answers``); counts take the last one from before the marks came back (``load_counted``).
+  ``dig take-back`` adds a line without words that takes the newest one back, on any later day too (``take_back``).
 * ``look_back_tries.jsonl`` -- one line for each time ``dig look-back write`` saved an answer or turned it back. No word of an answer.
 """
 from __future__ import annotations
@@ -192,9 +193,10 @@ class LookBackDayV1(_M):
     items: list[DayItemV1] = Field(default_factory=list)
 
 
-class LookedBackV1(_M):
+class LookedBackV1(_Later):
     """One answer, in Orion's words. Code adds ids and turns numbers into records; it never edits or grades the words."""
 
+    LATER = ("taken_back",)
     schema_version: Literal["looked_back.v1"] = "looked_back.v1"
     answer_id: str
     day: str
@@ -222,6 +224,8 @@ class LookedBackV1(_M):
     touched_marks: Literal["yes", "another_act", "no", "cannot_tell"] = "cannot_tell"
     #: Only on a second asking: did this turn show what Orion answered about the act the first time? None: not a second asking.
     read_earlier: Optional[Known] = None
+    #: Orion took the answer ``supersedes`` back. This line has no words; the answer it names stays in the file.
+    taken_back: bool = False
 
     @property
     def counts(self) -> bool:
@@ -323,8 +327,8 @@ def load_counted(self_dir: str | Path) -> tuple[list[LookedBackV1], int]:
     """(the answers that counts and comparisons use, how many random acts have a line written after their marks came back).
 
     For each number: the last line written before the act's old marks came back, or a declined one when Orion took it back. The
-    grade is meant to be given without the marks, so a later correction is kept and shown to Orion, and not counted. An act with
-    no such line is not in the list. With no note of when the marks came back they came back at the end of the day's window."""
+    grade is meant to be given without the marks, so a later correction is kept and shown to Orion, and not counted. A take-back is
+    no correction: it counts whenever it was said. An act with no such line is not in the list. With no note of when the marks came back they came back at the end of the day's window."""
     lines, _bad = _load(Path(self_dir) / LEDGER_FILE, LookedBackV1)
     items = {(d.day, i.n): (d, i) for d in load_days(self_dir) for i in d.items}
     by_key: dict[tuple[str, int], list[LookedBackV1]] = {}
@@ -340,9 +344,11 @@ def load_counted(self_dir: str | Path) -> tuple[list[LookedBackV1], int]:
             else:
                 end = datetime.fromisoformat(day.cover_until)
                 kept = next((a for a in reversed(mine) if datetime.fromisoformat(a.written_at) <= end), None)
-            later += kept is not mine[-1] and item.chosen_by == "random"
+            later += kept is not mine[-1] and not mine[-1].taken_back and item.chosen_by == "random"
             if kept is not None and item.refused and item.refused_over == kept.answer_id:
                 kept = _taken_back(kept)
+            elif kept is not None and any(a.taken_back for a in mine[mine.index(kept) + 1:]):
+                kept = _taken_back(kept).model_copy(update={"taken_back": True})
         if kept is not None:
             out.append(kept)
     return out, later
@@ -528,7 +534,8 @@ def on_older_pages(days: Iterable[LookBackDayV1]) -> set[tuple[str, int]]:
 
 
 def stopped(self_dir: str | Path) -> bool:
-    """The stop rule has fired."""
+    """The stop rule has fired. It is counted anew each time: an answer Orion took back no longer counts, so at exactly ``ENOUGH`` of them
+    the question can come back for a day."""
     older = on_older_pages(load_days(self_dir))
     _top, n, graded = one_grade_share(a for a in load_counted(self_dir)[0] if a.counts and (a.day, a.n) not in older)
     return graded >= ENOUGH and n / graded >= SAME_GRADE_LIMIT
@@ -750,7 +757,7 @@ def write_answer(self_dir: str | Path, today: date, n: int, *, worth: str, why: 
             changed=_words("CHANGED", changed, CHANGED_MAX), rests_on=rests_refs(rests, item.sheet),
             differently=_words("DIFFERENTLY", differently, DIFFERENTLY_MAX))
         old = newest_lines(self_dir)[0].get((day.day, n))
-        if old is not None and not said_no(item, old):        # after a no, the same words are a new answer
+        if old is not None and not old.taken_back and not said_no(item, old):   # after a no or a take-back, the same words are a new answer
             if all(getattr(old, k) == v for k, v in body.items()):
                 return old, False
         replaces = old.answer_id if old else None
@@ -765,6 +772,31 @@ def write_answer(self_dir: str | Path, today: date, n: int, *, worth: str, why: 
         return rec, True
 
 
+def take_back(self_dir: str | Path, answer_id: str) -> tuple[LookedBackV1, bool]:
+    """(the line that takes the answer back, True when this call saved it). On any day. The answer stays in the file, and nothing reads it
+    as an answer any more. Only the newest one can be named: an older one was replaced already, and Orion may mean the one that stands."""
+    with ledger_lock(self_dir):
+        lines = _load(Path(self_dir) / LEDGER_FILE, LookedBackV1)[0]
+        named = next((a for a in lines if a.answer_id == answer_id), None)
+        if named is None:
+            raise LookBackError(f"there is no answer {answer_id}. Nothing was taken back.")
+        newest = [a for a in lines if (a.day, a.n) == (named.day, named.n)][-1]
+        if newest.taken_back:
+            return newest, False
+        if named is not newest:
+            raise LookBackError(f"you replaced {answer_id} already. The answer that stands is {newest.answer_id}. Nothing was taken back.")
+        day = load_day(self_dir, newest.day)
+        item = next((i for i in day.items if i.n == newest.n), None) if day else None
+        if item is not None and said_no(item, newest):
+            raise LookBackError(f"you took {answer_id} back already, with the no you gave after it. Nothing was changed.")
+        digest = hashlib.sha256(json.dumps(["taken_back", newest.answer_id]).encode()).hexdigest()[:10]
+        rec = _taken_back(newest).model_copy(update={
+            "answer_id": f"lb:{newest.day}:{newest.n}:{digest}", "supersedes": newest.answer_id, "taken_back": True, "written_at": _now(),
+            "first_worth": None, "first_text": "", "lookups": None, "touched_marks": "cannot_tell", "read_earlier": None})
+        _append(Path(self_dir) / LEDGER_FILE, rec)
+        return rec, True
+
+
 def act_name(item: DayItemV1) -> str:
     """The act in words, whole: what it was, and the first line of what it was for or what came out."""
     said = item.sheet.came if item.family == "message" else item.sheet.meant
@@ -775,6 +807,9 @@ def act_name(item: DayItemV1) -> str:
 
 def answer_lines(a: LookedBackV1, turned_back_for: Optional[Sequence[str]] = None) -> list[str]:
     """``turned_back_for``: why each save before this answer was turned back; None: not known."""
+    if a.taken_back:
+        return [f"{a.day} number {a.n}: {a.act_name}", f"  you took this answer back on {a.written_at[:16].replace('T', ' ')} UTC. It stays in the file",
+                f"  act {a.act_id}, answer {a.supersedes}"]
     rests = "rather not say" if a.rests_on is None else ", ".join(a.rests_on) or "nothing I can point to"
     return [f"{a.day} number {a.n}: {a.act_name}", f"  worth doing: {GRADE_WORDS[a.worth]}" + (f". {a.why}" if a.why else ""),
             f"  what changed: {a.changed if a.changed is not None else 'rather not say'}", f"  rests on: {rests}",
@@ -794,6 +829,6 @@ def turned_back_words(why: Optional[Sequence[str]]) -> str:
 def pair_lines(before: LookedBackV1, after: LookedBackV1) -> list[str]:
     """The two answers to one act, side by side. Shown only once the second one is saved, so the first cannot lead it."""
     def said(a: LookedBackV1) -> str:
-        return f"{GRADE_WORDS[a.worth]}" + (f". {a.why}" if a.why else "")
+        return "(you took it back)" if a.taken_back else f"{GRADE_WORDS[a.worth]}" + (f". {a.why}" if a.why else "")
     return ["  You were asked about this act twice, on purpose, to see how steady the question is. A change can be real, and neither answer "
             "is a mistake.", f"    on {before.day} you said: {said(before)}", f"    on {after.day} you said: {said(after)}"]

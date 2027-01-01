@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Collection, Mapping, Optional, Sequence
 
 from orion.curiosity.self_inquiry import SELF_DEFINITION_TEXT_CAP
 
@@ -68,6 +68,16 @@ def plain(text: str) -> str:
 
 def numbered(text: str) -> str:
     return _MARK_RE.sub(lambda m: f"[{m.group(1)}] ", text)
+
+
+TAKEN_BACK_SINCE = "You have taken back what you said here since, so it is not shown."
+
+
+def without_words(text: str, records: Sequence[StoryRecord], refs: Collection[str]) -> str:
+    """The stored text without the words of these records. Each is one line of its own (``StoryWriter.tell``); its number stays."""
+    for n in (r.n for r in records if r.ref in refs):
+        text = re.sub(rf"⟦{n}⟧ [^\n]*", f"⟦{n}⟧ {TAKEN_BACK_SINCE}", text)
+    return text
 
 
 class StoryWriter:
@@ -140,7 +150,13 @@ def choose_prompt(earlier: str, earlier_day: str, new: str) -> str:
     ])
 
 
-def mark_prompt(answer: str, story_text: str) -> str:
+#: FELT_IN_STORY: what the answer rests on, asked so that "all of them" and "the safe one" are not the easy replies (Rev 13, part 5).
+_MISSING_QUESTION = ("1. Which records would have to be missing for this answer to be a different one? Name only those, from none to five. "
+                     "None is a full answer, and costs you nothing.")
+_MISSING_FORM = "RESTS ON: the numbers of those records, with commas, or NONE"
+
+
+def mark_prompt(answer: str, story_text: str, *, felt: bool = False) -> str:
     return "\n".join([
         "This is your answer:",
         _RULE, answer.strip(), _RULE,
@@ -149,12 +165,13 @@ def mark_prompt(answer: str, story_text: str) -> str:
         _RULE, numbered(story_text), _RULE,
         "",
         "Two things, and nothing else:",
+        _MISSING_QUESTION if felt else
         "1. Which of these records does the answer rest on? If it rests on none of them, that is an answer too.",
         "2. Does the answer state something as a fact that one of these records says differently? Only facts: a day, a "
         "name, what happened. How you see something is not a fact to check.",
         "",
         "Reply in this form:",
-        "RESTS ON: the numbers, with commas, or NONE",
+        _MISSING_FORM if felt else "RESTS ON: the numbers, with commas, or NONE",
         "DISAGREES: NONE, or one line for each: the number, a colon, and what the record says differently",
     ])
 
@@ -173,19 +190,23 @@ def decide_prompt(answer: str, disagreements: Sequence[Mapping[str, Any]]) -> st
     ])
 
 
-def reread_prompt(draft: str, written_day: str, story_text: str, rests_on: Sequence[StoryRecord]) -> str:
-    """The draft with what Orion had in front of them when they wrote it: the same text, and the records they marked."""
+def reread_prompt(draft: str, written_day: str, story_text: str, rests_on: Sequence[StoryRecord], *, felt: bool = False,
+                  taken_back: bool = False) -> str:
+    """The draft with what Orion had in front of them when they wrote it: the same text, and the records they marked. ``felt``: the marks
+    answered the other question (``mark_prompt``), so they are shown under its words. ``taken_back``: ``without_words`` took lines out."""
+    marked, none = (("These are the records you said would have to be missing for this answer to be a different one:",
+                     "You said that no record would have to be missing for this answer to be a different one. That was a full answer.") if felt else
+                    ("You marked these records as what it rests on:", "You named no record as one it rests on. That was a full answer."))
     return "\n".join([
         f"The question: {SELF_NOW_TEXT}",
         "",
         f"On {written_day} you wrote this answer. It is held as a draft. Nothing uses it yet.",
         _RULE, draft.strip(), _RULE,
         "",
-        "You marked these records as what it rests on:",
-        *(f"[{r.n}] {r.label}" for r in rests_on),
+        *([marked, *(f"[{r.n}] {r.label}" for r in rests_on)] if rests_on else [none]),
         "",
-        "This is the text you were shown before you wrote it, unchanged, with each record's number in brackets. It is here so "
-        "that you have it, not as something to check the answer against line by line.",
+        f"This is the text you were shown before you wrote it, {'without what you have taken back since' if taken_back else 'unchanged'}, "
+        "with each record's number in brackets. It is here so that you have it, not as something to check the answer against line by line.",
         _RULE, numbered(story_text), _RULE,
         "",
         "Read your answer again. Is it yours?",
@@ -262,7 +283,9 @@ def read_decision(reply: str, answer: str) -> Optional[str]:
 
 
 def read_marks(reply: str, records: Sequence[StoryRecord]) -> tuple[list[str], list[dict[str, Any]]]:
-    """(the refs the answer rests on, the disagreements). A number that was never shown is dropped."""
+    """(the refs Orion named under RESTS ON, the disagreements). A number that was never shown is dropped. With FELT_IN_STORY they are the
+    records that would have to be missing for another answer. The question says "none to five"; a longer list is kept whole, because
+    cutting it would choose for Orion."""
     by_n = {r.n: r for r in records}
     text = str(reply or "")
     m = re.search(r"RESTS ON[*_ \t]*:(.*?)(?=DISAGREES|\Z)", text, re.IGNORECASE | re.DOTALL)

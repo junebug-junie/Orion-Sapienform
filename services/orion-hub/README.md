@@ -1811,6 +1811,11 @@ they were lived, not lists by store and not counts:
   text says how many. `story_refs` holds the id of each answer whose line stood in the text, and `dig look-back` shows it to Orion. Off, the text is the same byte for byte. It may be switched on only after this sitting's trial has closed
   and step 9c is measured, with Juniper's own yes to the switch. Before 2027-01-09 in Denver the switch does nothing, and a warning says so
   (`LOOK_BACK_STORY_NOT_BEFORE`): code cannot see the other three.
+- **What it was to Orion is not in it** (`FELT_IN_STORY`, default false, Rev 13). On: a feeling Orion put into words is one dated line, whole
+  and in those words, and code's own mood lines go. Words that quote chat are left out and counted. When no feeling reached Orion the text says so in one line; when
+  they let one pass it says nothing. A promise that only code marked as done is told as that. A dream picture, painting or curiosity run that was begun and
+  never finished is one line. The marking turn asks which records would have to be missing for a different answer, and an answer that names none stands. Off, the text and every prompt are the same byte for byte. It goes on together with
+  `LOOK_BACK_IN_STORY`, in one restart, by the same rule.
 - **When.** At most once in 24 hours, and only when a letter, a want or a chat is newer than the last answer. The first
   one needs a letter written after `LETTER_FIX_LIVE_AT`. Before noon in Denver it waits for yesterday's letter, or that
   day would be left out for good. With letters, wants and chats all empty or unreadable it is not

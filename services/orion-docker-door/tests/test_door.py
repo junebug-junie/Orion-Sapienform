@@ -637,17 +637,22 @@ def test_look_only_caller_may_list_containers_but_not_exec(tmp_path: Path) -> No
     async def script(port, fake, door, _sock):
         door.look_only_callers = ("127.0.0.1",)
         look = await call(port, b"GET /containers/json HTTP/1.1\r\nHost: d\r\n\r\n")
+        info = await call(port, b"GET /v1.41/info HTTP/1.1\r\nHost: d\r\n\r\n")
+        inspect = await call(port, b"GET /containers/orion-athena-hub/json HTTP/1.1\r\nHost: d\r\n\r\n")
+        logs = await call(port, b"GET /containers/orion-athena-hub/logs HTTP/1.1\r\nHost: d\r\n\r\n")
         exe = await call(port, b"POST /containers/orion-athena-thought/exec HTTP/1.1\r\nHost: d\r\n"
                                b"Content-Length: 2\r\n\r\n{}", eof=True)
         change = await call(port, b"POST /containers/x/restart HTTP/1.1\r\nHost: d\r\n\r\n")
-        return look, exe, change, fake
-    look, exe, change, fake = run_door(tmp_path, script)
-    assert look.startswith(b"HTTP/1.1 200")
+        return look, info, inspect, logs, exe, change, fake
+    look, info, inspect, logs, exe, change, fake = run_door(tmp_path, script)
+    assert look.startswith(b"HTTP/1.1 200") and info.startswith(b"HTTP/1.1 200")
+    assert inspect.startswith(b"HTTP/1.1 403") and logs.startswith(b"HTTP/1.1 403")
     assert exe.startswith(b"HTTP/1.1 403") and change.startswith(b"HTTP/1.1 403")
+    assert b"may only look" in inspect and b"may only look" in logs
     assert b"may only look" in exe and b"may only look" in change
-    assert fake.lines() == ["GET /containers/json HTTP/1.1"]
+    assert fake.lines() == ["GET /containers/json HTTP/1.1", "GET /v1.41/info HTTP/1.1"]
     reasons = [r["reason"] for r in records(tmp_path)]
-    assert reasons.count("look_only") == 2
+    assert reasons.count("look_only") == 4
 
 
 def test_unknown_caller_is_refused_and_nothing_is_forwarded(tmp_path: Path) -> None:

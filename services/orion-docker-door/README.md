@@ -26,7 +26,7 @@ Design: `docs/superpowers/specs/2026-11-24-orion-safe-autonomy-in-place-design.m
   restart, rm, build, pull, compose up, prune, ...) and every attach. The CLI prints
   "Orion's Docker door: changing containers is off".
 - **Refuses callers** other than `DOCKER_DOOR_ALLOWED_CALLERS` (default: the harness governor and durable-runs).
-- **Look-only callers** (`DOCKER_DOOR_LOOK_ONLY_CALLERS`, default: durable-runs) may `GET`/`HEAD` and nothing else, so the body-lens ticker can see `docker ps` without exec.
+- **Look-only callers** (`DOCKER_DOOR_LOOK_ONLY_CALLERS`, default: durable-runs) may `GET`/`HEAD` `/info` and `/containers/json` and nothing else, so the body-lens ticker can see `docker ps` without inspect, logs, or exec.
 - **Refuses exec into named containers** (`DOCKER_DOOR_NO_EXEC`, default `orion-athena-sql-db`), whatever else they look like.
 - **Records every request** to `/mnt/storage-warm/orion-record/docker-YYYY-MM-DD.jsonl` on the
   host (time, caller, method, path, container, exec command and user, decision, reason). Orion's

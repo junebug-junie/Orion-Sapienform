@@ -71,6 +71,8 @@ REFUSE_HOST = "Orion's Docker door: exec into a container that leads back to the
 REFUSE_COPY = "Orion's Docker door: copying files out of a container that leads back to the host is off."
 REFUSE_CALLER = "Orion's Docker door: this caller is not allowed."
 REFUSE_LOOK_ONLY = "Orion's Docker door: this caller may only look."
+# durable-runs needs docker info and docker ps. Other GETs (inspect, logs) stay closed.
+LOOK_ONLY_PATHS = frozenset({"/info", "/containers/json"})
 REFUSE_RECORD = "Orion's Docker door: could not write the record, so nothing passes."
 REFUSE_NO_EXEC = ("Orion's Docker door: exec into this container is off (DOCKER_DOOR_NO_EXEC). "
                   "Read Postgres over TCP as orion_readonly instead (dig does).")
@@ -796,7 +798,9 @@ class Door:
                                "400 Bad Request")
             return
         route = classify(req.method, path)
-        if await self.caller_is_look_only(str(peer[0])) and route.kind != "look":
+        if await self.caller_is_look_only(str(peer[0])) and (
+            route.kind != "look" or path not in LOOK_ONLY_PATHS
+        ):
             await self._refuse(client_w, {**entry, "reason": "look_only"}, REFUSE_LOOK_ONLY)
             return
         try:

@@ -290,8 +290,8 @@
         {
           "id": "play-ledger",
           "title": "How did your play go?",
-          "description": "Orion reads their own play ledger: how often each skill worked, the last misses, and how the world-model shadow is graded against the chance each bet was served. Row ids included. Read-only.",
-          "message": "Please look at your play ledger and tell me how your skills are doing, what you last missed, and whether the world-model shadow is beating the served chance.",
+          "description": "Orion reads their own play ledger: how often each skill worked, which rooms missed, the last misses, and how the world-model shadow is graded against the chance each bet was served. Row ids included. Read-only.",
+          "message": "Please look at your play ledger and tell me how your skills are doing, which rooms missed, what you last missed, and whether the world-model shadow is beating the served chance.",
           "hint": "(dig: `python -P -m orion.dig play`)",
           "keywords": ["play", "zelda", "skill", "bet", "ledger", "shadow"],
           "covers": {"dig": ["play"]},

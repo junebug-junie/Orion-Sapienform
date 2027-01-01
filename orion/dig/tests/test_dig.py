@@ -176,6 +176,7 @@ def dig_help_cap() -> int:
     # 9750 -> 9850 (2026-12-31): `feelings` and `take-back` share one line.
     # 9900 -> 10100 (2027-01-01): both sets of lines above are in it.
     # 10100 -> 10400 (2027-01-01): `page` and `pages` added two lines (wiki scratch Swing 5); help is at 10322 with them.
+    # Stays 10400 (2027-01-01): `play` names the rooms that missed, on top of those lines; help is at 10341.
     return 10400
 
 

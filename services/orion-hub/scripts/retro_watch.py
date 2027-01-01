@@ -727,6 +727,7 @@ class WatchService:
         payload = ChatRequestPayload(
             messages=[LLMMessage(role="user", content=prompt)], route=W.POOL_ROUTE, attachments=refs,
             options={"max_tokens": W.MAX_TOKENS, "temperature": 0.2, "purpose": "retro_watch_look",
+                     "verb": "retro_watch_look",
                      "skip_spark_candidate_publish": True, "chat_template_kwargs": {"enable_thinking": False},
                      GPU_LEASE_OPTION: ref.model_dump(mode="json")})
         env = BaseEnvelope(kind="llm.chat.request", source=ServiceRef(name=SOURCE_NAME, version="1",

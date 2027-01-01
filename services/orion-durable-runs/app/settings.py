@@ -781,6 +781,9 @@ class Settings(BaseSettings):
     core_page_wiki_links_enabled: bool = Field(True, alias="CORE_PAGE_WIKI_LINKS_ENABLED")
     # Swing 6 graduation dry-run. Ships false. Even true, this patch refuses to write a concept page.
     orion_wiki_graduate_apply: bool = Field(False, alias="ORION_WIKI_GRADUATE_APPLY")
+    # Swing 5: Phase 2 birth apply. false = dry-run only (ladder rows, no page:concept:* write).
+    # Birth apply waits until Juniper has read the dry-run. Rollback is the same switch.
+    memory_page_birth_apply: bool = Field(False, alias="MEMORY_PAGE_BIRTH_APPLY")
     # Layer A1 daily clock measure. false on the first merge: the loop does not
     # start. GET /rhythm/clocks still reads the registry and any stored rows.
     # Rollback is the same switch (false, restart).

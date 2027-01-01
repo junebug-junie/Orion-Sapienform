@@ -143,6 +143,13 @@ CONTEXT_PROVENANCE_REGISTRY: dict[str, ContextKeyProvenance] = {
             "(produced_by juniper_anchor), shown first in RELATIONSHIP; the nightly fold never "
             "writes it (orion/memory/pages/anchor.py); hydrated by the felt-state reader.",
         ),
+        _entry(
+            "orion_concept_page_titles",
+            "memory_recall",
+            "Active page:concept:* ids from self_concept_history, minus archived rows in "
+            "memory_page_status. Titles only, never scratch wiki pages; hydrated by the "
+            "felt-state reader for the chat prompt title index.",
+        ),
         _entry("response_policy_summary", "static_identity_config", "Response policy summary lines."),
         _entry("identity_kernel_source", "static_identity_config", "Which identity kernel file was loaded."),
         _entry("personality_file", "static_identity_config", "Declared personality file for this turn."),

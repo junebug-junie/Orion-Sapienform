@@ -2267,7 +2267,7 @@ class CuriosityInvestigation:
                     items=items, started_at=started_at, route=route,
                     embed=http_embedder(client, self.finding_register_embed_url),
                     judge=lambda: judge_finding(
-                        self._bus, intake_channel=self.llm_intake_channel, gateway_service=self.llm_gateway_service,
+                        self._bus, intake_channel=self.cortex_request_channel, gateway_service=self.llm_gateway_service,
                         source_ref=self._source_ref, route=route, question=question, answer=answer),
                 )
             if written is not None:

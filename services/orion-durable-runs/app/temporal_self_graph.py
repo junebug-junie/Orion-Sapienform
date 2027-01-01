@@ -218,6 +218,8 @@ class TemporalSelfDeps:
     load_feeling_seed: Optional[Callable[[datetime], Awaitable[Optional[list[FeelingTransitionV1]]]]] = None
     load_feeling_rollup: Optional[Callable[[str], Awaitable[Optional[FeelingDailyRollup]]]] = None
     record_feeling_rollup: Optional[Callable[[FeelingDailyRollup], Awaitable[Optional[int]]]] = None
+    # Issue #5646: one marker a local day when the rollup write fails. None = do not write a marker.
+    record_feeling_rollup_lane_failed: Optional[Callable[[str, str], Awaitable[bool]]] = None
     feeling_news_config: Optional[FeelingNewsConfig] = None
     feeling_tz_name: str = "America/Denver"
     # Feelings that won attention: one row each, brought up to date (app/feeling_noticed_store.py). Never raises. None: not wired.
@@ -641,6 +643,15 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
                 )
             return store
 
+        async def _mark_rollup_lane_failed(error_class: str) -> None:
+            if deps.record_feeling_rollup_lane_failed is None:
+                return
+            try:
+                await deps.record_feeling_rollup_lane_failed(today_str, error_class)
+            except Exception:  # noqa: BLE001 - the marker must never break feeling/regulate
+                logger.warning("feeling_rollup_lane_marker_failed", exc_info=True)
+                problems.append("feeling_rollup_lane_marker_failed")
+
         async def run() -> tuple[
             FeelingFrameV1,
             Optional[FeelingNewsState],
@@ -747,12 +758,15 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
                 )
                 ticks_today_val: Optional[int] = None
                 rollup["attempted"] = True
+                write_error_class = "rollup_write_failed"
                 try:
                     ticks_today_val = await deps.record_feeling_rollup(tick_delta)
-                except Exception:  # noqa: BLE001
+                except Exception as exc:  # noqa: BLE001
                     logger.warning("feeling_rollup_record_failed", exc_info=True)
+                    write_error_class = type(exc).__name__
                 if ticks_today_val is None:
                     problems.append("feeling_rollup_write_failed")
+                    await _mark_rollup_lane_failed(write_error_class)
                 else:
                     rollup["written"] = True
                 return ticks_today_val
@@ -839,6 +853,8 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
             # A timeout cancels an in-flight upsert, so rollup_written=False means "not confirmed":
             # the tick's delta is lost unless the commit finished just before the cancel.
             store = _failed_store_warnings()
+            if rollup["written"] is False and rollup["attempted"]:
+                await _mark_rollup_lane_failed("TimeoutError")
             return {
                 "feeling": {
                     "error": f"timeout after {deps.feeling_timeout_sec:.0f} s",
@@ -852,6 +868,8 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
             elapsed_ms = round((time.monotonic() - t_start) * 1000.0, 1)
             logger.warning("feeling_node_failed elapsed_ms=%s", elapsed_ms, exc_info=True)
             store = _failed_store_warnings()
+            if rollup["written"] is False and rollup["attempted"]:
+                await _mark_rollup_lane_failed(type(exc).__name__)
             return {
                 "feeling": {
                     "error": f"{type(exc).__name__}: {str(exc)[:300]}",

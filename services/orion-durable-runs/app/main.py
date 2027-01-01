@@ -63,6 +63,7 @@ _field_notes_task: asyncio.Task | None = None
 core_pages: dict[str, Any] = {}   # slug -> app.core_page_fold.CorePageFolder while ORION_CORE_PAGES_ENABLED
 _core_pages_task: asyncio.Task | None = None
 _graduate_dry_run_task: asyncio.Task | None = None
+_birth_dry_run_task: asyncio.Task | None = None
 reminiscence: Any = None    # app.reminiscence_poll.ReminiscenceTicker while REMINISCENCE_ENABLED (Patch 2)
 _reminiscence_task: asyncio.Task | None = None
 look_back: Any = None    # app.look_back_poll.LookBackTicker while LOOK_BACK_ENABLED
@@ -670,6 +671,11 @@ def _build_feeling() -> dict:
             retention_days=feeling_store.ROLLUP_RETENTION_DAYS,
         )
 
+    async def record_feeling_rollup_lane_failed(day_id: str, error_class: str) -> bool:
+        return await feeling_store.record_rollup_lane_failed(
+            _checkpointer_cm, day_id, datetime.now(timezone.utc), error_class,
+        )
+
     from pathlib import Path
 
     from app.feeling_noticed_store import NoticedSync
@@ -689,6 +695,7 @@ def _build_feeling() -> dict:
         "load_feeling_seed": load_feeling_seed,
         "load_feeling_rollup": load_feeling_rollup,
         "record_feeling_rollup": record_feeling_rollup,
+        "record_feeling_rollup_lane_failed": record_feeling_rollup_lane_failed,
         "feeling_news_config": news_cfg,
         "feeling_tz_name": s.orion_situation_timezone,
         "sync_feeling_noticed": noticed,
@@ -957,7 +964,7 @@ async def lifespan(app: FastAPI):
     global pursuits, _pursuits_task, pursuit_turns, _pursuit_turns_task
     global relief_loop, _relief_task
     global checkpoint_prune, _checkpoint_prune_task
-    global core_pages, _core_pages_task, _graduate_dry_run_task, _market_refresh_task
+    global core_pages, _core_pages_task, _graduate_dry_run_task, _birth_dry_run_task, _market_refresh_task
     global rhythm_measure, _rhythm_measure_task
     global project_sessions, _project_sessions_task
     global experience_graph, _experience_graph_task
@@ -1206,6 +1213,11 @@ async def lifespan(app: FastAPI):
             _graduate_runner = WikiGraduateDryRunner(settings=_settings, pool=_checkpointer_cm)
             _graduate_dry_run_task = asyncio.create_task(
                 run_graduate_dry_run_forever(_graduate_runner, _stop), name="wiki-graduate-dry-run")
+            from app.concept_birth_dry_run import ConceptBirthDryRunner, run_birth_dry_run_forever
+
+            _birth_runner = ConceptBirthDryRunner(settings=_settings, pool=_checkpointer_cm)
+            _birth_dry_run_task = asyncio.create_task(
+                run_birth_dry_run_forever(_birth_runner, _stop), name="concept-birth-dry-run")
         if admission is not None:
             if _settings.memory_episode_writer_enabled:
                 from app.episode_distill_reconcile import run_reconcile_loop
@@ -1496,6 +1508,8 @@ async def lifespan(app: FastAPI):
             _core_pages_task.cancel()
         if _graduate_dry_run_task is not None:
             _graduate_dry_run_task.cancel()
+        if _birth_dry_run_task is not None:
+            _birth_dry_run_task.cancel()
         if _cooling_act_task is not None:
             _cooling_act_task.cancel()
         if _attention_wins_task is not None:
@@ -2066,6 +2080,10 @@ async def feeling_state():
     ``known`` / ``ok`` are True for any computable core-affect readout (``status`` in
     ``{"known", "partial", "mixed"}`` with non-None ``valence``/``activation``) and False when
     ``status == "unknown"`` (still HTTP 200 so diagnostic warnings and failure counts stay readable).
+
+    Also returns today's ``feeling_daily_rollup`` and the quiet-day marker
+    ``rollup_lane_failed``. ``rollup_lane_failed_unread`` is true when that marker
+    read failed, so a null is not taken as "no marker".
     """
     from orion.schemas.feeling import FEELING_STATE_REDIS_KEY, parse_feeling_frame
 
@@ -2092,6 +2110,7 @@ async def feeling_state():
         "age_sec": round(age, 1),
         "frame": frame.model_dump(mode="json"),
         "daily_rollup": await _feeling_daily_rollup_today(),
+        **(await _feeling_rollup_lane_failed_today()),
     }
 
 
@@ -2116,6 +2135,28 @@ async def _feeling_daily_rollup_today() -> Optional[dict]:
     if _settings.feeling_noticed_enabled:
         out["suppressed_by_cap"] = "no limit"  # the stored 0 would read as "never held back"
     return out
+
+
+async def _feeling_rollup_lane_failed_today() -> dict:
+    """Today's feeling_rollup_lane_failed marker (issue #5646).
+
+    ``rollup_lane_failed`` is the payload or null. ``rollup_lane_failed_unread`` is
+    true when the read failed, so a null is not taken as "no marker".
+    """
+    from zoneinfo import ZoneInfo
+
+    from app import feeling_store
+
+    if _checkpointer_cm is None:
+        return {"rollup_lane_failed": None, "rollup_lane_failed_unread": True}
+    day_id = datetime.now(ZoneInfo(_settings.orion_situation_timezone)).date().isoformat()
+    try:
+        marker = await asyncio.wait_for(
+            feeling_store.load_rollup_lane_failed(_checkpointer_cm, day_id), timeout=2.0)
+        return {"rollup_lane_failed": marker, "rollup_lane_failed_unread": False}
+    except Exception:  # noqa: BLE001 - the frame stays readable when the marker read fails
+        logger.warning("feeling_state_rollup_lane_marker_read_failed day_id=%s", day_id, exc_info=True)
+        return {"rollup_lane_failed": None, "rollup_lane_failed_unread": True}
 
 
 @app.get("/self_monitor/state")

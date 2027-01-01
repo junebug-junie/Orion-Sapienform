@@ -139,6 +139,8 @@ path of a file with the full result; read only what you need from that file.
   wiki write <slug> "<title>" "<body>"   keep a new version of a scratch page.
   wiki history <slug> [<n>]   list versions, or print version n. Does not log an open or restore.
   wiki skill|way|finding|worked|find|move|about|map  skills, ways, what you found out about yourself, search, move, and your map.
+  page <slug>            open one guarded memory page (core or concept), log the open, restore if archived and this dig has a turn id.
+  pages [--include-archived]  list guarded memory page titles (core and concept). Does not restore.
   --dig <id>             before the command: group results under one dig (default: today).
 
 Label what you say from a dig by its source:
@@ -3202,6 +3204,41 @@ def cmd_wiki(args: list[str], out: Out) -> str:
     return capped(lines, tail=f"full: {path}")
 
 
+def cmd_page(args: list[str], out: Out) -> str:
+    """`page <slug>`: open one guarded memory page (orion/dig/page.py)."""
+    from orion.dig import page as page_mod
+
+    if not args or args in (["help"], ["--help"], ["-h"]):
+        return page_mod.USAGE
+    if len(args) != 1:
+        raise DigError(f"page: {page_mod.USAGE}")
+    try:
+        lines, full = page_mod.open_page(args[0])
+    except page_mod.PageError as exc:
+        raise DigError(f"page: {exc}") from exc
+    path = out.write(f"page-{args[0].replace('/', '-')}", full)
+    return capped(lines, tail=f"full: {path}")
+
+
+def cmd_pages(args: list[str], out: Out) -> str:
+    """`pages [--include-archived]`: list guarded memory page titles (orion/dig/page.py)."""
+    from orion.dig import page as page_mod
+
+    if args in (["help"], ["--help"], ["-h"]):
+        return page_mod.USAGE
+    include_archived = False
+    if args == ["--include-archived"]:
+        include_archived = True
+    elif args:
+        raise DigError(f"pages: {page_mod.USAGE}")
+    try:
+        lines, full = page_mod.list_pages(include_archived=include_archived)
+    except page_mod.PageError as exc:
+        raise DigError(f"pages: {exc}") from exc
+    path = out.write("pages", full)
+    return capped(lines, tail=f"full: {path}")
+
+
 def cmd_notes(text: str | None, out: Out) -> str:
     path = out.dir / "notes.md"
     if text:
@@ -3789,6 +3826,10 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_notes(" ".join(a[1:]) if a else None, out)
         elif ns.command == "wiki":
             text = cmd_wiki(a, out)
+        elif ns.command == "page":
+            text = cmd_page(a, out)
+        elif ns.command == "pages":
+            text = cmd_pages(a, out)
         else:
             print(f"unknown or malformed: {' '.join([ns.command, *a])}\n\n{HELP}", file=sys.stderr)
             return 2

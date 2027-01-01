@@ -254,6 +254,9 @@ class GroundingCapsuleV1(BaseModel):
     # The positions Orion holds as theirs: printed lines, heading first (orion/curiosity/wonder_shown.py). Empty until
     # orion/curiosity/wonder_mine.py POSITIONS_OPEN. ADDITIVE as above. provenance["lived"]["positions"] says what was read.
     positions: list[str] = Field(default_factory=list)
+    # Guarded concept-page slugs (page:concept:*), titles only. ADDITIVE like positions: omitted when empty
+    # so a turn with no concept pages serializes as before. Scratch wiki pages never enter this list.
+    concept_page_titles: list[str] = Field(default_factory=list)
 
     @model_serializer(mode="wrap")
     def _no_empty_positions(self, handler: Any):  # no return type: with one, the published schema loses every field
@@ -261,6 +264,8 @@ class GroundingCapsuleV1(BaseModel):
         out = handler(self)
         if not self.positions:
             out.pop("positions", None)
+        if not self.concept_page_titles:
+            out.pop("concept_page_titles", None)
         return out
 
 

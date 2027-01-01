@@ -5,7 +5,7 @@ Pure parts (prompt, parser, novelty, corpus selection) live in ``orion/curiosity
 
 After a curiosity turn ends, Hub writes ONE row to ``curiosity_finding_register``:
 
-1. **Judge.** One LLM call through orion-llm-gateway on the curiosity lane's own route (Juniper,
+1. **Judge.** One LLM call through cortex verb `curiosity_finding_judge` on the curiosity lane's own route (Juniper,
    2026-11-15: the lane that wrote the finding judges it), with the pinned prompt v2, temperature 0,
    thinking off. Kept only when the served model passed the judge-agreement eval
    (``register.judge_model_passed``); otherwise ``judge_error = model_not_evaluated:<model>``. A gateway
@@ -32,7 +32,12 @@ from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
 from uuid import uuid4
 
-from orion.core.bus.bus_schemas import BaseEnvelope, ChatRequestPayload, LLMMessage
+from orion.cognition.cortex_payload_extract import (
+    cortex_exec_failure_detail,
+    gateway_chat_fields_from_cortex_payload,
+)
+from orion.core.bus.bus_schemas import BaseEnvelope, LLMMessage
+from orion.schemas.cortex.contracts import CortexClientContext, CortexClientRequest, RecallDirective
 from orion.curiosity.register import (
     CORPUS_VERSION,
     EMBED_CHARS,
@@ -104,35 +109,58 @@ async def judge_finding(
 ) -> JudgeResult:
     """One judge call on ``route``. Never raises: every failure is a ``JudgeResult`` with ``error``."""
     corr = str(uuid4())
-    reply_channel = f"orion:exec:result:{gateway_service}:{corr}"
-    payload = ChatRequestPayload(
-        messages=[LLMMessage(role=m["role"], content=m["content"]) for m in judge_messages(question, answer)],
-        route=route,
+    reply_channel = f"orion:cortex:result:{corr}"
+    payload = CortexClientRequest(
+        mode="brain",
+        route_intent="none",
+        verb="curiosity_finding_judge",
+        packs=[],
         options={
             "temperature": 0,
             "max_tokens": JUDGE_MAX_TOKENS,
             "llm_route": route,
+            "execution_lane": "background",
+            # Without this cortex-exec names the background lane, and the gateway then ignores the route and
+            # serves metacog_background: a 9B that is not in PASSED_JUDGE_MODELS, so no finding gets a label.
+            "llm_lane": "agent",
+            "caller_messages_verbatim": True,
+            "skip_brain_reply_context": True,
+            "skip_unified_beliefs": True,
+            "skip_autonomy_context": True,
+            "skip_chat_stance_inputs": True,
+            "no_write": True,
             "purpose": "classify",
             "skip_spark_candidate_publish": True,
             "chat_template_kwargs": {"enable_thinking": False},
+            "gateway_read_timeout_sec": timeout_sec,
         },
+        recall=RecallDirective(enabled=False),
+        context=CortexClientContext(
+            messages=[LLMMessage(role=m["role"], content=m["content"]) for m in judge_messages(question, answer)],
+            trace_id=corr,
+            metadata={"purpose": "classify"},
+        ),
     )
-    env = BaseEnvelope(kind="llm.chat.request", source=source_ref, correlation_id=corr, reply_to=reply_channel,
+    env = BaseEnvelope(kind="cortex.orch.request", source=source_ref, correlation_id=corr, reply_to=reply_channel,
                        payload=payload.model_dump(mode="json"))
     try:
-        msg = await bus.rpc_request(intake_channel, env, reply_channel=reply_channel, timeout_sec=timeout_sec)
+        msg = await bus.rpc_request(intake_channel, env, reply_channel=reply_channel, timeout_sec=timeout_sec + 5.0)
         decoded = bus.codec.decode(msg.get("data") if isinstance(msg, dict) else msg)
         if not decoded.ok:
             return JudgeResult(None, None, f"call: {decoded.error}"[:200], None)
         body = decoded.envelope.payload or {}
     except Exception as exc:  # noqa: BLE001
         return JudgeResult(None, None, f"call: {type(exc).__name__}: {exc}"[:200], None)
-    model = str(body.get("model_used") or "") or None
-    content = str(body.get("content") or body.get("text") or "")
-    raw = body.get("raw") if isinstance(body.get("raw"), dict) else {}
+    if not isinstance(body, dict):
+        body = {}
+    fields = gateway_chat_fields_from_cortex_payload(body)
+    raw = fields.get("raw") if isinstance(fields.get("raw"), dict) else {}
+    meta = body.get("metadata") if isinstance(body.get("metadata"), dict) else {}
+    model = str(meta.get("model") or raw.get("model") or "") or None
+    content = str(fields.get("content") or "")
     if raw.get("error") or not content.strip():
         # The gateway answers a refusal (pool unavailable, lease rejected, timeout) as an empty reply.
-        return JudgeResult(None, None, f"call: {raw.get('error') or 'empty_reply'}"[:200], model)
+        return JudgeResult(None, None, f"call: {raw.get('error') or cortex_exec_failure_detail(body) or 'empty_reply'}"[:200], model)
     if not judge_model_passed(model):
         return JudgeResult(None, None, f"model_not_evaluated: {model or 'unknown'}"[:200], model)
     reg, reason, err = parse_judge_reply(content)

@@ -1,0 +1,42 @@
+name: memory_concept_relation
+label: Memory concept relation
+description: >
+  One JSON completion that judges how a new crystallization relates to nearby
+  existing ones. The caller sends its own user message
+  (options.caller_messages_verbatim). No recall, no identity injection.
+
+category: ExecutiveControl
+priority: low
+
+interruptible: true
+can_interrupt_others: false
+
+requires_gpu: true
+requires_memory: false
+recall_enabled: false
+
+timeout_ms: 12000
+max_recursion_depth: 0
+
+services:
+  - LLMGatewayService
+
+prompt_template: memory_concept_relation.j2
+
+plan:
+  - name: llm_memory_concept_relation
+    description: Single JSON completion. Messages come from the caller.
+    order: 0
+    prompt_template: memory_concept_relation.j2
+    services:
+      - LLMGatewayService
+    requires_gpu: true
+    requires_memory: false
+
+safety_rules: []
+
+physiology:
+  tier: 1
+  family: memory.consolidation
+  lanes: [fast]
+  deferrable_window_s: 3600

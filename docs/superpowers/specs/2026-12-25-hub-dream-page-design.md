@@ -1,8 +1,8 @@
 # Hub Dream page: last night as a loop, not a sleep dump
 
-**Date:** 2026-12-25
+**Date:** 2026-12-25. Contrastive review 2026-12-31, against current main and live reads.
 **Status:** DESIGN. Nothing here is built.
-**Asked for by:** Juniper, 2026-12-25. She asked for a fresh Hub Dream page with the night-loop write-up.
+**Asked for by:** Juniper, 2026-12-25. She asked for a fresh Hub Dream page with the night-loop write-up. On 2026-12-31 she asked for a contrastive review before the pull request.
 **Builds on:** the current operator tab (`#dream`), `services/orion-hub/scripts/dream_routes.py`, `services/orion-hub/static/js/dream-tab.js`, `2026-12-25-night-ideation-loop-design.md`.
 
 This page is for Juniper and for coding sessions. It is not Orion’s view. Reading it does not offer a hypothesis, start a sleep, or write a memory.
@@ -11,7 +11,7 @@ This page is for Juniper and for coding sessions. It is not Orion’s view. Read
 
 Burn the idea that a longer dump of sleeps is a better Dream page.
 
-The live tab, re-read 2026-12-26, already tells the truth in one line and then hides the rest. Every recent sleep button reads `completed · 12 replayed · 0 links`. The newest sleep is `dc-9d7c534b9b33`. The detail pane can show the four declined pairs. The scorecard read failed: `GET /api/dream/scorecard` returned 503 `dream_worldview_unavailable`. The day dream is absent from the tab. `dream_day` has a 2026-12-25 row and no 2026-12-24 row. The footer still talks about compaction requests and resonance alerts, which have had no producer since 2026-11-24.
+The live tab, re-read 2026-12-31 evening Denver, already tells the truth in one line and then hides the rest. Every recent sleep button reads `completed · 12 replayed · 0 links`. The newest sleep is `dc-d2fbbe45939d`. The detail pane can show the four declined pairs. The scorecard read failed: `GET /api/dream/scorecard` returned 503 `dream_worldview_unavailable`. The graph is up. The query fails because one Prior stores `formed_from` as a list. The day dream is absent from the tab. The last written `dream_day` is 2026-12-25. 2026-12-24 failed on a stale day-read receipt. 2026-12-26 through 2026-12-30 failed with `workflow_deadline`. The carry after the newest sleep stopped at hop 1. The footer still talks about compaction requests and resonance alerts, which have had no producer since 2026-11-24.
 
 A fresh page answers four questions, in this order:
 
@@ -43,7 +43,7 @@ Hub reads Postgres with its own URI. That login can see arms. Orion’s `orion_r
 
 **What the page does not show.** The day dream. Whether last night’s tray was all alarms. A failed scorecard as a first-class night fact, beyond “Scorecard unavailable.” Whether carry started from a claim. Whether a held claim was tested.
 
-**Live, 2026-12-26.** Last five sleeps: 12 replayed, 0 links, 4 no-link. Newest sleep tray: 6 metacog, 3 arcs, 2 walkway, 1 crystallization. Scorecard unavailable. Day dream written for 2026-12-25; missing for 2026-12-24.
+**Live, 2026-12-31.** Last seven sleeps: 12 replayed, 0 links, 4 no-link. Newest sleep tray: 6 metacog, 4 arcs, 2 walkway. Scorecard unavailable, graph up, query type mismatch. Day dream written for 2026-12-25. Failed for 2026-12-24 and for 2026-12-26 through 2026-12-30. Newest carry stopped at hop 1.
 
 **Existing eval.** `services/orion-hub/evals/dream_browser.cjs` checks deep link, gates, pair answers, XSS escape, carry strip, empty and unavailable states, GET only.
 
@@ -71,8 +71,9 @@ Returns one object:
 - `sleeps`: that day’s cycles, newest first, each with `cycle_id`, `started_at`, `status`, `replay_count`, `hypothesis_count`, `no_link_count`, `replay_mix` (count by `source_kind`)
 - `tray_warning`: present when any sleep that day has metacog count above 3 once the night-loop Patch 1 is live, or when every sleep has `hypothesis_count = 0`. Hub hardcodes 3 to match the dream default. Hub does not read `DREAM_METACOG_REPLAY_CAP`. If that cap is rolled back to 6, Hub’s warning threshold stays 3 until a later Hub patch.
 - `carries`: carries whose `sleep_cycle_id` is one of that day’s sleeps
-- `day_dream`: `{status, produced, memories_written, day_text, created_at}` or `{missing: true, reason}` when no row exists. Read those named columns from `orion_scope.dream_day`. Never `SELECT *` from `public.dream_day`. Never include `material`. Do not embed `cycle_json`.
-- `scorecard`: the same body as `/scorecard`, or `{unavailable: true, reason}` when the worldview read fails. A failed scorecard does not fail the rest of the night.
+- `day_dream`: `{status, produced, memories_written, day_text, created_at}` when a row exists. When no row exists: `{missing: true, reason}` and, if Hub can read the night’s `dream.day` run, `run_id` and `terminal` (`failed` with the stored error, or no run). A failed night is not an empty success. Read named columns from `orion_scope.dream_day`. Never `SELECT *` from `public.dream_day`. Never include `material`. Do not embed `cycle_json`.
+- `carries` include `stopped_reason` when a carry stopped early.
+- `scorecard`: the same body as `/scorecard`, or `{unavailable: true, reason}` when the worldview read fails. The live reason may be a type mismatch, not a down graph. A failed scorecard does not fail the rest of the night.
 - `offer_enabled`
 
 A missing day dream is `missing`, not an empty success. A database failure is 503, never an empty night.
@@ -91,9 +92,9 @@ Top to bottom.
 
 1. **Header.** Title “Dream”. One sentence: last night’s sleeps, what they replayed, what survived waking. Refresh. The operator-only line stays.
 
-2. **Last night.** Denver day. Count of sleeps. Total links. Total declines. Carry finished or stopped. Day dream written, missing, or failed. Scorecard verdict, or “scorecard unavailable” with the reason. If every sleep made 0 links, that sentence is the heading, not a footnote.
+2. **Last night.** Denver day. Count of sleeps. Total links. Total declines. Carry finished or stopped, with `stopped_reason` when it stopped. Day dream written, missing, or failed, with the run error when the night failed. Scorecard verdict, or “scorecard unavailable” with the reason. If every sleep made 0 links, that sentence is the heading, not a footnote.
 
-3. **Tray.** For the selected sleep, a count by source. The newest sleep reads: metacog 6, arc 3, walkway 2, crystallization 1. Until Patch 1 ships, metacog 6 is legal and the warning is only “every sleep made 0 links.” After Patch 1 ships with flags on, metacog above 3 is a warning.
+3. **Tray.** For the selected sleep, a count by source. The newest sleep reads: metacog 6, arc 4, walkway 2. Until Patch 1 ships, metacog 6 is legal and the warning is only “every sleep made 0 links.” After Patch 1 ships with flags on, metacog above 3 is a warning.
 
 4. **Readiness.** The current pressure card, unchanged in meaning. New counts stay labeled as the drivers of pressure.
 
@@ -130,8 +131,9 @@ No change to `orion-dream` in the page patch. No new bus channel. No env key unl
 - Starting a sleep or a carry from the page
 - Showing the page to Orion as a blind-bypass
 - Drawing `dream_day.material`
-- Repairing the worldview graph that made the live scorecard 503
-- Repairing the missed 2026-12-24 day dream
+- Repairing the scorecard query, or rewriting the Prior whose `formed_from` is a list
+- Repairing the missed or failed day dreams
+- Showing wonder, pursuit, feeling, look-back, ways, or conversation threads as tray sources
 - Removing `arm` from the existing cycle-detail route (issue #5013); the new night routes simply never return it
 - Changing Hub’s visual system beyond this tab
 - A new Hub tab
@@ -140,7 +142,7 @@ No change to `orion-dream` in the page patch. No new bus channel. No env key unl
 
 1. `#dream` opens the new night strip. Last night’s live shape, replayed in a fixture of five 0-link sleeps, shows “0 links” in the heading.
 2. The tray for last night’s fixture shows metacog 6. After the cap ships, a fixture with metacog 6 shows the warning.
-3. A missing day dream shows missing, with the day named. It does not show “0 memories” as if a dream ran.
+3. A missing day dream shows missing, with the day named. A failed night shows failed, with the stored error when Hub can read it. Neither shows “0 memories” as if a dream ran.
 4. `/api/dream/night` with a broken worldview still returns sleeps, tray, carry, and day dream, and marks scorecard unavailable.
 5. `/api/dream/days` and `/night` never return `material`, per-pair or per-hypothesis `arm`, `cycle_json`, or unoffered claim text. The nested scorecard may still group by dream versus control. Cycle detail still shows arms to the operator (issue #5013). The new routes do not copy that payload.
 6. Cycle detail still does not write `offered_at`. The browser eval still sees GET only.
@@ -153,7 +155,7 @@ No change to `orion-dream` in the page patch. No new bus channel. No env key unl
 
 One Hub patch, read-only. Add `/api/dream/night` and `/api/dream/days`. Rebuild the tab around last night, tray, day dream, and the current sleep detail. Update the browser eval.
 
-This patch does not wait on life replay sources. It has to make today’s `0 links` and the missing day dream visible. The night-loop tray patch then changes the tray numbers the page already knows how to show.
+This patch does not wait on life replay sources. It has to make today’s `0 links`, the failed day dreams, the stopped carry, and the unavailable scorecard visible. The night-loop tray patch then changes the tray numbers the page already knows how to show.
 
 Deploy of Hub needs Juniper’s yes.
 

@@ -99,7 +99,7 @@ python3 scripts/check_postgres_table_writers.py --require-base -> ok
 python3 scripts/check_migration_required_by.py --base origin/main -> ok
 python3 scripts/check_env_template_parity.py -> PASS
 python3 scripts/sync_local_env_from_example.py --check -> exit 0
-  (ok for HEAD 0c8ffd07d8)
+  (ok for HEAD ae149f6a41)
 ```
 
 ## Evals run
@@ -152,6 +152,10 @@ plus the migration and the readonly grant. That deploy needs Juniper's yes.
 - Severity: low
 - Concern: `produced_by='wiki_graduate'` is apply-time and is not in this patch.
 - Mitigation: apply is a later patch after Juniper reads the list.
+
+- Severity: medium
+- Concern: this branch and the Swing 5 birth dry-run both edit durable-runs wiring. They will conflict if merged in the wrong order.
+- Mitigation: merge Swing 5 first, then merge main into this branch.
 
 ## PR link
 

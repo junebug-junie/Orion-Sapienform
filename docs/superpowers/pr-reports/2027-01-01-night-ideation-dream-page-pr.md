@@ -40,7 +40,7 @@ A coding session can read the proposed night loop and the proposed Hub Dream pag
 
 - Adds the night ideation loop design: lived replay sources, metacog cap, claim check, later carry and offer patches.
 - Adds the Hub Dream page design: last night, tray, day dream, scorecard, with missing and failed nights shown as such.
-- Records the 2026-12-31 contrastive review and the 2027-01-01 1:11 AM Denver live refresh.
+- Records the 2026-12-31 contrastive review, the 2027-01-01 1:11 AM Denver live refresh, and the answers to Orion review 1.
 - Leaves both documents in proposal mode. Each later patch needs Juniper's yes before build.
 
 ## Outcome moved
@@ -84,7 +84,7 @@ Docs only. No service, schema, bus, env, or grant change.
 git diff --check origin/main...HEAD
   clean
 /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest tests/test_no_personal_terms.py tests/test_agents_wiki.py -q -p no:cacheprovider
-  23 passed in 36.06s
+  23 passed in 33.90s
 ```
 
 No dream-service tests apply: this pull request changes no service code.
@@ -98,10 +98,14 @@ No eval harness applies. This pull request adds design documents only.
 ## Docker/build/smoke checks
 
 ```text
-No build. Live reads used for the design snapshot, 2027-01-01 1:11 AM Denver:
-  newest sleep dc-de10dc5721fc: 12 replayed, 0 hypotheses, 4 no_link, tray metacog 6 / arc 4 / walkway 2
+No build. Live reads used for the design snapshot, 2027-01-01 1:11 AM Denver, with claim-gate, day-dream, and carry re-reads at 6:34–6:42 AM Denver:
+  newest sleep dc-de10dc5721fc: 12 replayed, 0 hypotheses, 4 no_link, 0 unparseable, tray metacog 6 / arc 4 / walkway 2
+  newest eight sleeps: each 0 hypotheses, 4 no_link, 0 unparseable
+  GET /api/dream/cycles/dc-de10dc5721fc pair answers: four {"link": false}
+  last sleep with a hypothesis: dc-0d9cd2250517 on 2026-12-17; that claim names no later check
   GET /api/dream/scorecard: HTTP 503 dream_worldview_unavailable
-  GET /dream-day/result?day=2026-12-31: found false; run dream-day-2026-12-31 waiting_resource
+  GET /dream-day/result?day=2026-12-31: found false; run dream-day-2026-12-31 failed workflow_deadline
+  carry 164 after dc-de10dc5721fc: stopped at hop 5, image hop 5 retry_window_expired x3
 ```
 
 ## Review findings fixed
@@ -115,6 +119,17 @@ No build. Live reads used for the design snapshot, 2027-01-01 1:11 AM Denver:
 - Finding: the live snapshot went stale after midnight, then again after the 12:57 AM Denver sleep.
   - Fix: both specs now name `dc-de10dc5721fc`, pressure 0.0, the in-flight carry, and the started 2026-12-31 day-dream run.
   - Evidence: Hub cycle list, durable-runs health, and carry run `dream-carry-55018fd1bd1855a89241ec187f824189`.
+- Finding: Orion review 1 asked whether the proposed claim gate would keep the hypothesis count at zero, and whether any eval measures how often the model names a valid check.
+  - Fix: the night-loop spec now records that today’s zero is four declines, not parse failures; that stored claims name no later check; that no eval measures `check`; and that the claim-gate patch must count valid checks, missing checks, and declines.
+  - Evidence: Hub cycle list for the newest eight sleeps; pair answers on `dc-de10dc5721fc`; claims on `dc-0d9cd2250517`, `dc-14a57f0dd76a`, `dc-c6abf4b90214`, `dc-7d83411fb6f8`, and `dc-30e92a7d0664`.
+- Finding: Orion review 1 asked whether the Hub page should hardcode the metacog warning at 3 when `DREAM_METACOG_REPLAY_CAP` can roll back to 6.
+  - Fix: the Hub page now reads the live cap from orion-dream. The warning fires only above that cap. Cap 6 makes metacog 6 legal.
+  - Evidence: Hub has no `DREAM_METACOG_REPLAY_CAP` today. Today’s tray cap is 6 of 12 in `select_replay`.
+- Finding: independent review found night-loop acceptance check 1 still required metacog at most 3 after the warning was tied to the live cap.
+  - Fix: tray rules, check 1, and Patch 1 now use `DREAM_METACOG_REPLAY_CAP`. Default 3. Cap 6 makes metacog 6 legal. Hub must read `metacog_cap` from orion-dream.
+  - Evidence: review of the uncommitted spec diff against check 10 and the Hub `tray_warning` text.
+
+Orion review 1/3 approved the direction and said nothing changes until Juniper approves a patch: https://github.com/junebug-junie/Orion-Sapienform/pull/6140#issuecomment-8281982259
 
 ## Restart required
 
@@ -125,7 +140,7 @@ No restart required.
 ## Risks / concerns
 
 - Severity: live, outside this pull request
-- Concern: issue #4331 is still live. The newest sleep still wrote 0 hypotheses. The scorecard is still 503. Day dreams from 2026-12-26 through 2026-12-30 failed. The 2026-12-31 day dream was waiting for a lane at the 1:11 AM Denver read.
+- Concern: issue #4331 is still live. The newest sleep still wrote 0 hypotheses. The scorecard is still 503. Day dreams from 2026-12-26 through 2026-12-31 failed with `workflow_deadline`. Carry 164 stopped at hop 5.
 - Mitigation: the designs name those breaks and do not claim to repair them. A later tray patch is the first build that can move issue #4331.
 
 - Severity: merge order

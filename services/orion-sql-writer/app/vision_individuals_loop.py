@@ -76,6 +76,13 @@ def individuals_config(settings: Settings) -> IndividualsConfig:
         split_follow_margin=float(settings.vision_split_follow_margin),
         split_max_move_fraction=float(settings.vision_split_max_move_fraction),
         cannot_link_margin=float(settings.vision_individuals_cannot_link_margin),
+        album_enabled=bool(settings.vision_album_enabled),
+        album_dir=str(settings.vision_album_dir),
+        album_streams=tuple(x.strip() for x in str(settings.vision_album_streams or "").split(",") if x.strip()) or None,
+        album_tolerance_ms=int(settings.vision_album_tolerance_ms),
+        album_max_frames=int(settings.vision_album_max_frames),
+        album_retention_days=float(settings.vision_album_retention_days),
+        album_min_age_sec=float(settings.vision_album_min_age_sec),
     )
 
 

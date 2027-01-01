@@ -84,11 +84,11 @@ Extend `ReplaySourceKind` in `orion/schemas/dream_cycle.py`. Each row names the 
 |---|---|---|---|---|---|
 | `want` | `orion_want_event`: newest `spoke` or `changed` row per `want_id` in the window, that row’s `status = active`, `words` non-empty | `words` | `at` | `want:<want_id>` | 0.70 |
 | `project_step` | `orion_project_step` join `orion_project` on `project_id`, `closed_at` in the window | project `title`, then step `note` | `closed_at` | `project_step:<step_id>` | 0.70 |
-| `painting` | `reverie_visual_chain`: `terminal_reason = max_steps`, `prior_description` non-empty. Dream hops write no chain row. Live 2026-12-31: `max_steps` 2286; deferred and failed rows stay out | `prior_description` | `created_at` | `painting:<chain_id>` | 0.65 |
+| `painting` | `reverie_visual_chain`: `terminal_reason = max_steps`, `prior_description` non-empty. Dream hops write no chain row. Live 2026-12-31 late evening Denver: `max_steps` 2287; deferred and failed rows stay out | `prior_description` | `created_at` | `painting:<chain_id>` | 0.65 |
 | `reverie_question` | `reverie_question`: `question` non-empty, `none_reason` empty, `refused_reason` empty | `question` | `created_at` | `reverie_question:<question_id>` | 0.65 |
 | `play` | `retro_play_sessions`: `kind` in (`leisure`, `co_play`), `ended_at` in the window. Drop `human_play`: that sitting is a person’s, not Orion’s. Live 2026-12-31: human_play 85, leisure 60, co_play 50 | `game_title` plus `kind` | `ended_at` | `play:<session_id>` | 0.60 |
 
-The six tables still have the columns this table names. `orion_want_event` gained `about`, `wait_for`, `expect`, `serves`, and `from_need`. Replay still uses `words`, `status`, `at`, and `want_id`. Live 2026-12-31: 306 want events. These sources have rows. Sleep still does not read them.
+The six tables still have the columns this table names. `orion_want_event` gained `about`, `wait_for`, `expect`, `serves`, and `from_need`. Replay still uses `words`, `status`, `at`, and `want_id`. Live 2026-12-31 late evening Denver: 309 want events. These sources have rows. Sleep still does not read them.
 
 AI Town sessions stay out of this design. They live in Redis `orion:aitown:sessions`, and `orion-dream` does not read that store today.
 

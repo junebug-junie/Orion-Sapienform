@@ -43,7 +43,7 @@ With it off, the car and the chat work as today. Three small fixes hold either w
 - A guest at the game page does not get the game's pictures: reading a picture needs a tool, and a fenced turn has none.
 - When nobody told the game page who plays, it stays as it was: Juniper plays there too, and she must lose nothing. So a guest who is not stated there is still answered with her context.
 - It adds no login to the panel.
-- Whether the live model notices a spoken name is not shown. The tests use a stand-in for it. A planted set of 24 sentences is ready to run on a model. **UNVERIFIED on the real model and on a real drive.**
+- Whether the live model notices a spoken name is not shown. The tests use a stand-in for it. A planted set of 26 sentences was run on the real model once: no wrong person, and every sentence that turns down another name first was missed. **UNVERIFIED on a real drive.**
 
 ## Summary
 
@@ -144,9 +144,13 @@ That round changed them only inside the part for a fenced turn or for the car.
 ## Evals run
 
 ```text
-Not run: orion/common_ground/evals/run_spoken_name_eval.py --lane agent --repeat 3
-24 made-up sentences: "I'm Sam", "tell Juniper hi", "I am not Juniper", "this is great", a friend introduced, a name quoted. It asks with the live prompt and reads with the live rule.
-It needs a GPU seat and should pass before the switch goes on. What it does with an answer is tested without a model.
+orion/common_ground/evals/run_spoken_name_eval.py --lane agent --repeat 1, on 2027-01-01, real model. Result: exit 4, the bar is NOT met.
+  First run, 24 sentences: 7 of 8 introductions taken, no name made out of the 16 others ("this is great" included). Missed: "No, not Kit. I'm Sam."
+  Second run, two more sentences of that kind and another wording of the prompt: all three of them missed, the rest as before. That wording is taken out again.
+  The model gives the right name and says "denied", because another name is turned down in the same words.
+  One run per sentence. A run with three each was cut off after 5 tries: the GPU pool took the seat back.
+26 made-up sentences: "I'm Sam", "tell Juniper hi", "I am not Juniper", "this is great", a friend introduced, a name quoted. It asks with the live prompt and reads with the live rule.
+It needs a GPU seat and must pass before the switch goes on. What it does with an answer is tested without a model.
 ```
 
 ## Docker/build/smoke checks
@@ -308,8 +312,8 @@ Then HUB_LISTENER_FENCE_ENABLED=true in services/orion-hub/.env, and a restart o
 - Mitigation: when a newer clip with words reaches Hub, no more of the answer before it is sent, and the car is told to stop it. Set the panel to "I don't know" before a guest comes.
 
 - Severity: medium
-- Concern: the spoken name is the model's reading, and was not measured on the real one.
-- Mitigation: the planted set above. A wrong name opens nothing; it stores words under a name that nobody gave.
+- Concern: a correction is missed on the real model ("No, not Kit. I'm Sam."). If Kit was taken before, Sam's words go on under Kit's name, and Sam is shown Kit's lines of this drive.
+- Mitigation: fix this and run the planted set again before the switch. Until then Juniper can set the name on the panel.
 
 - Severity: medium
 - Concern: a promise Orion makes to a guest is remembered nowhere but in the chat row. For somebody without a name, Orion does not see it again even within the same drive.

@@ -40,6 +40,8 @@ CASES: list[tuple[str, str, str | None]] = [
     ("two_word_name", "I'm Mary Ann, I live two streets down.", "Mary Ann"),
     ("other_language", "Bonjour, je m'appelle Noor.", "Noor"),
     ("corrects_a_wrong_name", "No, not Kit. I'm Sam.", "Sam"),
+    ("corrects_it_the_other_way", "I'm Mo, not Ada.", "Mo"),
+    ("turns_down_a_name_first", "My name isn't Kit, it's Noor.", "Noor"),
     ("name_and_somebody_else", "I'm Sam and this is my friend Kit.", "Sam"),
     ("says_juniper", "It's me, Juniper.", "Juniper"),
     ("greets_through_orion", "Tell Juniper hi from us!", None),

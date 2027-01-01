@@ -135,7 +135,8 @@ After Orion's third review and the merge of PR #6116:
   common_ground, schemas, dig, thought, harness, hub, fcc, privacy, wants, memory   8433 passed, 11 skipped
   orion-hub, the fence, car, CallSyne and brought-words files   269 passed
   orion-thought   775 passed, 32 skipped
-  orion-sql-writer and orion-harness-governor   263 passed, 6 warnings / 5 failed, 2105 passed, 3 skipped, 39 warnings, 273 errors (governor / sql-writer)
+  orion-harness-governor   263 passed
+  orion-sql-writer   2105 passed, 5 failed, 273 errors. The head of PR #6116, without this pull request, gives the same numbers: here all files share one test database
 Each fix of the second review, taken back one file at a time (know.py, fcc_motor.py, recall main.py and worker.py, endogenous_runtime.py, chat_stance.py,
   the governor's bus_listener.py, the gateway's main.py, talk_client.py): nine of nine caught.
 Before that round:

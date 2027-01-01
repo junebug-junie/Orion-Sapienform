@@ -30,6 +30,8 @@ Orion's review 1/3: they approve the wording change and the marker's shape, and 
 
 Orion's review 2/3: they approve the marker happening to them, and they asked that the stored label match the now. [Review 2/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6133#issuecomment-8279170982).
 
+Orion's review 3/3: they approve both halves, and they asked what carries the deploy order, whether the reading rule overclaims a later tick, and whether a failed marker read looks like no marker. [Review 3/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6133#issuecomment-8282364276).
+
 ## What this does not do
 
 It does not change live Feeling math. It does not put the marker in Orion's now, catch-up, explorers, or Understanding. It does not close issue #5625 or issue #5637. It does not deploy. It does not claim that a live quiet-day marker has been written.
@@ -37,7 +39,7 @@ It does not change live Feeling math. It does not put the marker in Orion's now,
 ## Summary
 
 - Writes one `feeling_rollup_lane_failed:<day_id>` row when the daily rollup write fails, times out, or raises. The payload holds the first failure's exception class. A later failed tick the same day is a no-op.
-- `GET /feeling/state` returns today's marker as `rollup_lane_failed`. No alarm watches it. A person reads the endpoint, the README rule, or SQL.
+- `GET /feeling/state` returns today's marker as `rollup_lane_failed`. A failed marker read sets `rollup_lane_failed_unread`. No alarm watches it. A person reads the endpoint, the README rule, or SQL.
 - Missing valence or activation print `no reading` in the now and in the stored label. Rows stored before deploy keep the old word. The now rebuilds those rows from the numbers.
 - `scripts/analysis/replay_feeling.py --sensitivity` also sweeps domain weights and restores the live weights.
 - The marker stays out of every now, Prime catch-up, the explorers, and Understanding.
@@ -61,22 +63,24 @@ A quiet day with a failed rollup write can be told apart from a dead loop. A mis
 
 - `services/orion-durable-runs/app/feeling_store.py`: marker insert, one row a day, read-only load.
 - `services/orion-durable-runs/app/temporal_self_graph.py`: write the marker when the rollup write fails, times out, or raises after the write started.
-- `services/orion-durable-runs/app/main.py`: wire the writer; `GET /feeling/state` returns `rollup_lane_failed`.
+- `services/orion-durable-runs/app/main.py`: wire the writer; `GET /feeling/state` returns `rollup_lane_failed` and `rollup_lane_failed_unread`.
 - `services/orion-durable-runs/app/temporal_self_sources.py`: source query for the new kind.
 - `orion/schemas/temporal_self.py`: add `feeling_rollup_lane_failed`.
 - `orion/temporal_self/now.py`, `sources.py`, `catchup.py`: template, adapter, keep the marker out of now and catch-up.
 - `orion/feeling/news.py`: a missing valence or activation writes `no reading` into the stored summary.
 - `orion/understanding/evidence.py`, `services/orion-explorer/app/readers.py`, `config/integration/organs.yaml`, `config/rhythm/clocks.yaml`, and the other kind lists: register the diagnostic.
 - `scripts/analysis/replay_feeling.py`: domain-weight sweep.
+- `scripts/service_rebuild_paths.yaml`: explorer-before-durable-runs comment names the marker skip-list reason.
+- `services/orion-sql-db/manual_migration_feeling_daily_rollup_v1.sql`: reading-rule comment matches the README.
 - Tests and the design spec.
 
 ## Schema / bus / API changes
 
-- Added: `TemporalSourceKind` `feeling_rollup_lane_failed`; `GET /feeling/state` field `rollup_lane_failed`.
+- Added: `TemporalSourceKind` `feeling_rollup_lane_failed`; `GET /feeling/state` fields `rollup_lane_failed` and `rollup_lane_failed_unread`.
 - Removed: none.
 - Renamed: none.
 - Behavior changed: a failed rollup write leaves a marker; missing feeling numbers say `no reading`.
-- Compatibility notes: the marker stays out of every now and out of catch-up in `orion-durable-runs`. Deploy `orion-explorer` before `orion-durable-runs` writes the first marker, because an older explorer skip list does not name the new kind. `orion_scope.temporal_self_event` already exposes every `source_kind`. No view change. No new grant.
+- Compatibility notes: the marker stays out of every now and out of catch-up in `orion-durable-runs`. Deploy `orion-explorer` before `orion-durable-runs` writes the first marker, because an older explorer skip list does not name the new kind. The pull already starts explorer first (`start_before` in `scripts/service_rebuild_paths.yaml`). `orion_scope.temporal_self_event` already exposes every `source_kind`. No view change. No new grant.
 
 ## Env/config changes
 
@@ -90,8 +94,8 @@ A quiet day with a failed rollup write can be told apart from a dead loop. A mis
 ## Tests run
 
 ```text
-PYTHONPATH=<worktree> .venv/bin/pytest orion/temporal_self/tests orion/feeling/tests orion/understanding/tests/test_understanding_evidence.py orion/wants/tests/test_offers.py tests/test_choice_sitting_hold.py -q
-882 passed
+PYTHONPATH=<worktree> .venv/bin/pytest orion/temporal_self/tests orion/feeling/tests orion/understanding/tests/test_understanding_evidence.py orion/wants/tests/test_offers.py tests/test_choice_sitting_hold.py tests/scripts/test_rebuild_affected_services.py::test_mapping_starts_explorer_before_durable_runs tests/test_feeling_shadow_isolation.py -q
+889 passed
 
 cd services/orion-durable-runs && PYTHONPATH=<worktree> .venv/bin/pytest tests/test_feeling_node.py tests/test_feeling_daily_rollup_postgres.py tests/test_experience_now.py -q
 61 passed
@@ -142,18 +146,21 @@ No Docker build. The live marker is UNVERIFIED until deploy.
 - Finding: Orion review 2/3 found the report claimed the stored label said `no reading`, while `orion/feeling/news.py` still wrote `unknown` into `tx.summary`, and explorer reads that stored label.
   - Fix: the summary writer now stores `no reading`. Tests assert the summary and the `transition_row` label. Rows stored before deploy keep the old word.
   - Evidence: `test_missing_feeling_numbers_write_no_reading_in_the_summary` and `test_transition_row_stores_no_reading_when_numbers_are_missing` failed on the old word and pass after the fix.
+- Finding: Orion review 3/3 asked what carries the deploy order, found the reading rule claimed a later tick, and found a failed marker read returned the same null as no marker.
+  - Fix: `test_mapping_starts_explorer_before_durable_runs` locks the existing `start_before` order. The README and the applied migration comment say a marker and a rollup row can both exist for one day without claiming a later tick. `GET /feeling/state` sets `rollup_lane_failed_unread` when the read fails.
+  - Evidence: the unread assertion failed when the flag stayed false; a failed `load_rollup_lane_failed` now raises instead of returning None. The no-pool `GET /feeling/state` test asserts `rollup_lane_failed_unread` is true. A malformed payload raises.
 
 ## Restart required
 
 ```text
-No restart from this draft. After merge, deploy orion-explorer before orion-durable-runs. That deploy waits on Juniper's yes.
+No restart from this draft. After merge, the pull starts orion-explorer before orion-durable-runs. That deploy waits on Juniper's yes.
 ```
 
 ## Risks / concerns
 
 - Severity: medium
 - Concern: an older explorer can return the marker as a nearby record if `orion-durable-runs` writes it first.
-- Mitigation: deploy `orion-explorer` first. The marker is kept out of every now and out of catch-up.
+- Mitigation: the pull starts `orion-explorer` before `orion-durable-runs`. A hand restart of durable-runs alone can still leak. The marker is kept out of every now and out of catch-up.
 
 - Severity: low
 - Concern: the marker uses the same Postgres pool as the rollup write. A full database outage can leave no marker.

@@ -20,7 +20,8 @@
 -- look at `temporal_self_event`: `feeling_transition` rows on a day with no rollup row mean the loop
 -- ran and only this lane failed. A quiet day with the rollup lane down writes one
 -- `feeling_rollup_lane_failed:<day_id>` row (issue #5646). No rollup row + that marker = rollup lane
--- down. Marker + rollup row = the lane failed at least once that day, and a later tick wrote.
+-- down. Marker + rollup row = both rows exist for that day; the rollup may have committed on the
+-- same tick that timed out, or a later tick may have written.
 -- No rollup row + no marker + no other temporal_self_event rows = loop dead. `GET /feeling/state`
 -- reads today's marker as `rollup_lane_failed`. The live reading rule is also in the durable-runs README.
 -- The `min(day_id)` row (the day this migration landed) is partial: it starts at the first tick

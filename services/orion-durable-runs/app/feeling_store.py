@@ -967,21 +967,19 @@ async def record_rollup_lane_failed(
 
 
 async def load_rollup_lane_failed(pool: Any, day_id: str) -> Optional[dict[str, Any]]:
-    """Today's marker payload, or None when there is none or the read failed."""
-    try:
-        rows = await _ro_fetchall(
-            pool,
-            LOAD_FEELING_ROLLUP_LANE_FAILED_SQL,
-            {"event_id": f"feeling_rollup_lane_failed:{day_id}"},
-        )
-        if not rows:
-            return None
-        raw = rows[0]["payload_json"] if isinstance(rows[0], Mapping) else rows[0][0]
-        payload = json.loads(raw) if isinstance(raw, (str, bytes)) else raw
-        return dict(payload) if isinstance(payload, Mapping) else None
-    except Exception:  # noqa: BLE001
-        logger.warning("feeling_rollup_lane_marker_read_failed day_id=%s", day_id, exc_info=True)
+    """Today's marker payload, or None when there is none. A failed read raises."""
+    rows = await _ro_fetchall(
+        pool,
+        LOAD_FEELING_ROLLUP_LANE_FAILED_SQL,
+        {"event_id": f"feeling_rollup_lane_failed:{day_id}"},
+    )
+    if not rows:
         return None
+    raw = rows[0]["payload_json"] if isinstance(rows[0], Mapping) else rows[0][0]
+    payload = json.loads(raw) if isinstance(raw, (str, bytes)) else raw
+    if not isinstance(payload, Mapping):
+        raise ValueError(f"feeling_rollup_lane_failed payload is not a mapping: {type(payload).__name__}")
+    return dict(payload)
 
 
 __all__ = [

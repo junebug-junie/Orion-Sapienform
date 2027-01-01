@@ -631,6 +631,8 @@ def test_feeling_state_route_and_shadow_non_goal_isolation(monkeypatch):
     assert body["frame"]["arousal_read_failures_today"] == 0
     assert body["frame"]["arousal_age_sec"] is not None
     assert body["daily_rollup"] is None  # no Postgres pool in this test
+    assert body["rollup_lane_failed"] is None
+    assert body["rollup_lane_failed_unread"] is True  # no pool is unread, not "no marker"
     # Strip evidence item direction="neutral" before scanning for banned quadrant place words.
     cleaned = json.loads(json.dumps(body))
     for it in cleaned["frame"]["evidence"]:
@@ -1589,6 +1591,7 @@ def test_feeling_state_reports_todays_rollup_lane_marker(monkeypatch):
     assert body["daily_rollup"] is None
     assert body["rollup_lane_failed"]["day_id"] == today
     assert body["rollup_lane_failed"]["error_class"] == "UndefinedTable"
+    assert body["rollup_lane_failed_unread"] is False
 
     async def marker_absent(_pool, _day_id: str):
         return None
@@ -1596,6 +1599,16 @@ def test_feeling_state_reports_todays_rollup_lane_marker(monkeypatch):
     monkeypatch.setattr(feeling_store, "load_rollup_lane_failed", marker_absent)
     body = asyncio.run(main_mod.feeling_state())
     assert body["rollup_lane_failed"] is None
+    assert body["rollup_lane_failed_unread"] is False
+
+    async def marker_unread(_pool, _day_id: str):
+        raise RuntimeError("marker read timed out")
+
+    monkeypatch.setattr(feeling_store, "load_rollup_lane_failed", marker_unread)
+    body = asyncio.run(main_mod.feeling_state())
+    assert body["rollup_lane_failed"] is None
+    assert body["rollup_lane_failed_unread"] is True
+    assert body["frame"] is not None
 
 
 def test_load_rollup_lane_failed_reads_inside_a_read_only_timeout():
@@ -1657,6 +1670,28 @@ def test_load_rollup_lane_failed_reads_inside_a_read_only_timeout():
     }
     assert conn.saw_readonly
     assert conn.timeout_in_tx
+
+    class _FailConn(_Conn):
+        async def fetchall(self) -> list[dict[str, Any]]:
+            raise RuntimeError("marker table unread")
+
+    try:
+        asyncio.run(feeling_store.load_rollup_lane_failed(_Pool(_FailConn()), "2026-12-21"))
+    except RuntimeError as exc:
+        assert "marker table unread" in str(exc)
+    else:
+        raise AssertionError("a failed marker read must not look like no marker")
+
+    class _BadConn(_Conn):
+        async def fetchall(self) -> list[dict[str, Any]]:
+            return [{"payload_json": []}]
+
+    try:
+        asyncio.run(feeling_store.load_rollup_lane_failed(_Pool(_BadConn()), "2026-12-21"))
+    except ValueError as exc:
+        assert "not a mapping" in str(exc)
+    else:
+        raise AssertionError("a malformed marker payload must not look like no marker")
 
 
 def test_build_feeling_wires_the_rollup_lane_marker(monkeypatch):

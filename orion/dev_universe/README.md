@@ -58,6 +58,7 @@ The ledger is Claude Code's own `~/.claude/history.jsonl`: one line per submitte
 ```bash
 scripts/universe close-old [--days 5]    # lists the ones that look safe to close, and the rest with the reason. Closes nothing
 scripts/universe close-old --yes <code>  # closes that list. The code is printed by the list
+scripts/universe close-old --yes <code> --only <name> <name>   # just these from it. The same code still works for the rest
 ```
 
 A terminal is safe when she has not typed in it for that long and all of this holds:
@@ -71,7 +72,7 @@ A terminal is safe when she has not typed in it for that long and all of this ho
 
 A check that cannot be made keeps the terminal open. When her prompts, Claude's own list, GitHub, the worktree list or the Prime seat file cannot be read, the command stops and judges nothing. A GitHub answer that names no open pull request counts as not read. The activity rule also covers the `/clear` gap above: a `/clear` inside the window leaves a newer transcript, or none, and both keep the terminal open.
 
-`--yes` takes only the newest list (`~/.orion/dev-universe/close-plan.json`) and judges each terminal in it again. Right before it stops each one it looks once more for a window, a changed transcript, or another session. One that changed stays open and is named, and the command exits 1. It counts a terminal as closed only when tmux says the server is gone. Each run adds one line per terminal to `~/.orion/dev-universe/close-old.jsonl`: closed or kept, the reason, the time, the session id, and whether Claude had already ended. When that file cannot be written, nothing is closed. The conversation stays on disk, and a saved row keeps it in `claude-reopen` for 3 days, for the session with the newest activity.
+`--yes` takes only the newest list (`~/.orion/dev-universe/close-plan.json`) and judges each terminal in it again. Right before it stops each one it looks once more for a window, a changed transcript, or another session. One that changed stays open and is named, and the command exits 1. It counts a terminal as closed only when tmux says the server is gone. Each run adds one line per terminal to `~/.orion/dev-universe/close-old.jsonl`: closed or kept, the reason, the time, the session id, whether Claude had already ended, and whether there is a brief. When that file cannot be written at the start, nothing is closed. When a write fails later, the run stops there and says how many it really closed. Each closed terminal gets the brief a normal exit leaves (`ended/<name>.brief.txt`), and one that was there already is kept. One that could not be written is named. The conversation stays on disk, and a saved row keeps it in `claude-reopen` for 3 days, for the session with the newest activity.
 
 What it cannot see: a prompt typed but not sent, and work in a folder that no tool call names by its full path. A folder that was only looked at also counts, so some terminals stay open for nothing.
 

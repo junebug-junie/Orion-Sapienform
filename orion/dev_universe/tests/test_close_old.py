@@ -130,7 +130,15 @@ def _closable(kw):
 
 
 def _code(text):
-    return text.rsplit("--yes ", 1)[1].strip()
+    return text.rsplit("--yes ", 1)[1].split()[0]
+
+
+@pytest.fixture(autouse=True)
+def no_hub(monkeypatch):
+    """A brief asks Hub about Orion's reviews. No test may do that."""
+    def down(path, timeout):
+        raise OSError("no Hub in tests")
+    monkeypatch.setattr(close_old.brief_mod, "default_hub_get", down)
 
 
 def test_the_list_closes_nothing_and_yes_closes_that_list(tmp_path):
@@ -379,7 +387,9 @@ def test_a_run_leaves_one_line_per_terminal(tmp_path):
     assert not (tmp_path / close_old.LOG).exists()  # listing is not a run
     _transcript(tmp_path, B, 0.1)
     close_old.close(tmp_path, code, now=NOW, me="agent-1", **kw)
-    rows = {r["tmux"]: r for r in map(json.loads, (tmp_path / close_old.LOG).read_text().splitlines())}
+    start, *rest = map(json.loads, (tmp_path / close_old.LOG).read_text().splitlines())
+    assert start["what"] == "start" and start["asked"] == 2
+    rows = {r["tmux"]: r for r in rest}
     assert {n: (r["what"], r["why"]) for n, r in rows.items()} == {
         "cc-t-0001": ("closed", None), "cc-t-0002": ("kept", "it was active in this time without you"),
         "cc-t-0003": ("kept", "working now")}
@@ -393,4 +403,83 @@ def test_without_a_log_nothing_is_closed(tmp_path):
     (tmp_path / close_old.LOG).mkdir()
     with pytest.raises(OSError):
         close_old.close(tmp_path, code, now=NOW, **kw)
+    assert killed == []
+
+
+@pytest.mark.parametrize("at", ["log", "row"])
+def test_a_failed_write_ends_the_run_and_the_count_stays_true(tmp_path, monkeypatch, at):
+    """Orion's question on PR #6114: the command used to say that nothing was closed."""
+    kw, killed = _closable(_setup(tmp_path, (A, "idle"), (B, "idle"), (C, "idle")))
+    code = _code(close_old.plan(tmp_path, 5, now=NOW, **kw))
+    real_log = close_old._log
+
+    def full(*a, **k):
+        raise OSError(28, "No space left on device")
+
+    if at == "log":
+        monkeypatch.setattr(close_old, "_log", lambda s, rows: full() if killed else real_log(s, rows))
+    else:
+        monkeypatch.setattr(close_old, "_save_ended", full)
+    monkeypatch.setattr(cli, "state_dir", lambda: tmp_path)
+    monkeypatch.setattr(cli.close_mod, "close", lambda s, c, _close=close_old.close, **k: _close(s, c, now=NOW, **{**kw, **k}))
+    out, err = StringIO(), StringIO()
+    monkeypatch.setattr(sys, "stderr", err)
+    assert cli.run(["close-old", "--yes", code], env={}, out=out) == 1
+    assert len(killed) == 1  # it stops there
+    text = out.getvalue()
+    assert "Stopped early" in text and "No space left" in text and "Closed 1 of 3." in text and f"  {killed[0]}\n" in text
+    assert text.count("not tried") == 2 and "Nothing was closed" not in text + err.getvalue()
+    assert ("claude --resume " in text and "For 3 days" not in text) is (at == "row")  # its only way back is printed
+
+
+def test_only_closes_the_named_ones_and_the_code_still_works_for_the_rest(tmp_path):
+    kw, killed = _closable(_setup(tmp_path, (A, "idle"), (B, "idle"), (C, "idle")))
+    code = _code(close_old.plan(tmp_path, 5, now=NOW, **kw))
+    with pytest.raises(RuntimeError, match="not on that list: cc-other"):
+        close_old.close(tmp_path, code, now=NOW, only=["cc-t-0001", "cc-other"], **kw)
+    assert killed == []
+    out, ok = close_old.close(tmp_path, code, now=NOW, only=["cc-t-0002"], **kw)
+    assert ok and killed == ["cc-t-0002"] and "Closed 1 of 1." in out and "1 of the 3" in out
+    out, ok = close_old.close(tmp_path, code, now=NOW, **kw)
+    assert ok and sorted(killed) == ["cc-t-0001", "cc-t-0002", "cc-t-0003"] and "Closed 2 of 3." in out
+
+
+def test_only_without_yes_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "state_dir", lambda: tmp_path)
+    err = StringIO()
+    monkeypatch.setattr(sys, "stderr", err)
+    assert cli.run(["close-old", "--only", "cc-a"], env={}, out=StringIO()) != 0 and "goes with --yes" in err.getvalue()
+
+
+def test_a_close_leaves_the_brief_and_keeps_one_that_was_there(tmp_path):
+    kw, _ = _closable(_setup(tmp_path, (A, "idle"), (B, "idle")))
+    (tmp_path / "ended").mkdir()
+    (tmp_path / "ended" / "cc-t-0002.brief.txt").write_text("from its own exit\n")
+    (tmp_path / "snapshot.json").write_text(json.dumps({"built_at": "2027-01-01T00:00:00Z", "bodies": [], "sessions": [
+        {"id": A, "title": "Sky map", "last_prompt": "ship the tests", "cwd": "/r"}]}))
+    close_old.close(tmp_path, _code(close_old.plan(tmp_path, 5, now=NOW, **kw)), now=NOW, **kw)
+    text = (tmp_path / "ended" / "cc-t-0001.brief.txt").read_text()
+    assert "first prompt: Sky map" in text and "last prompt: ship the tests" in text
+    assert (tmp_path / "ended" / "cc-t-0002.brief.txt").read_text() == "from its own exit\n"
+    assert all(json.loads(ln)["brief"] for ln in (tmp_path / close_old.LOG).read_text().splitlines()[1:])
+
+
+def test_a_brief_that_cannot_be_written_does_not_stop_the_run(tmp_path, monkeypatch):
+    kw, killed = _closable(_setup(tmp_path, (A, "idle"), (B, "idle")))
+    code = _code(close_old.plan(tmp_path, 5, now=NOW, **kw))
+    monkeypatch.setattr(close_old.brief_mod, "write_brief_file", lambda **k: 1 / 0)
+    out, ok = close_old.close(tmp_path, code, now=NOW, **kw)
+    assert ok and len(killed) == 2
+    assert [json.loads(ln)["brief"] for ln in (tmp_path / close_old.LOG).read_text().splitlines()[1:]] == [False, False]
+    assert "no brief could be written for: cc-t-000" in out
+
+
+@pytest.mark.skipif(not os.path.exists("/dev/full"), reason="needs /dev/full")
+@pytest.mark.parametrize("only", [None, ["cc-t-0001"]])
+def test_a_full_disk_is_noticed_before_the_first_close(tmp_path, only):
+    kw, killed = _closable(_setup(tmp_path, (A, "idle"), (B, "idle")))
+    code = _code(close_old.plan(tmp_path, 5, now=NOW, **kw))
+    (tmp_path / close_old.LOG).symlink_to("/dev/full")
+    with pytest.raises(OSError):
+        close_old.close(tmp_path, code, now=NOW, only=only, **kw)
     assert killed == []

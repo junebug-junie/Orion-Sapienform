@@ -14,7 +14,7 @@
     digest [--since N] [--mark-read]      print Prime's digest (Prime's own read moves its cursor)
     prime start                           start the one Prime seat
     touched [--days 5] [--orphans]        open terminals by when Juniper last typed in them (no control plane)
-    close-old [--days 5] [--yes <code>]   old terminals that are safe to close; closes them only with --yes (no control plane)
+    close-old [--days 5] [--yes <code> [--only <name>...]]   old terminals that are safe to close; closes them only with --yes (no control plane)
 
 Who is acting: the Prime seat (ORION_DEV_UNIVERSE_SEAT=prime) acts as prime with prime.token.
 Otherwise a Claude session acts as session:<id> (CLAUDE_CODE_SESSION_ID, or --session), and
@@ -286,6 +286,7 @@ def build_parser() -> argparse.ArgumentParser:
     co = sub.add_parser("close-old", help="list old terminals that are safe to close; --yes closes that list")
     co.add_argument("--days", type=float, default=touched_mod.DEFAULT_DAYS)
     co.add_argument("--yes", metavar="CODE", help="the code the list printed. Only with Juniper's yes to that list")
+    co.add_argument("--only", metavar="NAME", nargs="+", help="with --yes: close just these terminals from that list")
     return ap
 
 
@@ -328,12 +329,14 @@ def run(argv: list[str] | None = None, *, env: dict[str, str] | None = None, cli
         if args.cmd == "close-old":  # also local
             if not args.days > 0:
                 raise CliError("--days must be more than 0")
+            if args.only and not args.yes:
+                raise CliError("--only goes with --yes <code>. Nothing was closed")
             me = args.session or (os.environ if env is None else env).get("CLAUDE_CODE_SESSION_ID") or None
             try:
                 if not args.yes:
                     print(close_mod.plan(state, args.days, me=me), file=out)
                     return 0
-                text, all_closed = close_mod.close(state, args.yes, me=me)
+                text, all_closed = close_mod.close(state, args.yes, me=me, only=args.only)
             except (RuntimeError, ValueError, OSError) as exc:
                 raise CliError(f"{exc}. Nothing was closed") from None
             print(text, file=out)

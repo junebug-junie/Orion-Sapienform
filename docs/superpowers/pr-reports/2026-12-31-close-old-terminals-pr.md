@@ -17,7 +17,7 @@ None. Juniper asked for it directly.
 
 ## What this changes
 
-- `scripts/universe close-old` lists the old terminals that look safe to close, and gives the reason for each one that stays open. It closes nothing. `--yes <code>` closes that list and nothing else.
+- `scripts/universe close-old` lists the old terminals that look safe to close, and gives the reason for each one that stays open. It closes nothing. `--yes <code>` closes that list and nothing else. `--only <name>` closes just the named ones from it.
 - `claude-reopen` shows the 20 newest sessions. `claude-reopen <words>` searches all of them by title, name, folder and last prompt. It takes about 7 seconds. It took 27 with the listing as it was, and longer before that.
 - The line an SSH login prints about waiting sessions needed two slow listings. It now needs one fast one: 3 seconds instead of 20 each.
 - When a resume is refused, the shell reports an error, not the old session's result.
@@ -37,7 +37,7 @@ None. Juniper asked for it directly.
 
 ## Outcome moved
 
-On athena, 2026-12-31, for 5 days: 167 terminals look safe to close and 70 stay open with a reason. None has been closed.
+On athena, 2026-12-31 at 14:17 UTC, for 5 days: 168 terminals look safe to close and 73 stay open with a reason. None has been closed. The number moves a little with every run, as sessions pass the 5 days.
 
 ## Current architecture
 
@@ -71,12 +71,12 @@ None.
 
 ```text
 PYTHONPATH=. pytest -q orion/dev_universe/tests tests/test_agents_wiki.py
-504 passed in 49.18s
+512 passed in 50.31s
 ```
 
 ## Evals run
 
-No eval harness covers this. The list was run on athena's real terminals instead, and it closed nothing. An independent look at the processes of the first 182 it called safe found nothing running under any of them; the same look found programs under two of four busy ones.
+No eval harness covers this. The list was run on athena's real terminals instead, and it closed nothing. A separate look at the processes, in the same run at 14:17 UTC, found nothing running under any of the 168, and a program under each of the 10 busy ones. An earlier look covered 182: that was the list at 09:06 UTC, before the code review made the rules stricter.
 
 ## Docker/build/smoke checks
 
@@ -125,6 +125,32 @@ From Orion's first review (they approve; [their review](https://github.com/juneb
 - Finding: a run left no lasting record of what it closed and kept.
   - Fix: one line per terminal in `~/.orion/dev-universe/close-old.jsonl`. When it cannot be written, nothing is closed.
   - Evidence: `test_a_run_leaves_one_line_per_terminal`, `test_without_a_log_nothing_is_closed`
+
+From Orion's second review (they approve, more firmly):
+
+- Finding: when a write failed after some terminals were closed, the command said nothing was closed.
+  - Fix: the run stops there, says how many it closed, and names the ones it did not try.
+  - Evidence: `test_a_failed_write_ends_the_run_and_the_count_stays_true`
+- Finding: a first run could only close the whole list.
+  - Fix: `--only <name>`. The code still works for the rest.
+  - Evidence: `test_only_closes_the_named_ones_and_the_code_still_works_for_the_rest`
+- Finding: a closed session left no brief.
+  - Fix: it gets the same brief as a normal exit, about 0.1 s each.
+  - Evidence: `test_a_close_leaves_the_brief_and_keeps_one_that_was_there`
+
+A second code review of these changes found four things, all fixed:
+
+- Finding: with `--only`, a full disk was not noticed before the first close.
+  - Fix: every run writes a real first line.
+  - Evidence: `test_a_full_disk_is_noticed_before_the_first_close`
+- Finding: when a terminal's saved row could not be written, the output still promised that `claude-reopen` finds it.
+  - Fix: it prints that session's resume command.
+  - Evidence: `test_a_failed_write_ends_the_run_and_the_count_stays_true`
+- Finding: a missing brief was only in the record, not on the screen.
+  - Fix: it is named.
+  - Evidence: `test_a_brief_that_cannot_be_written_does_not_stop_the_run`
+- Finding: a leftover placeholder in this report.
+  - Fix: removed.
 
 Found while testing the fixes: right after a stop, tmux sometimes says "server exited unexpectedly" (11 of 300 under load), which read as not closed. It is asked again now: `test_a_server_that_is_still_stopping_is_asked_again`.
 

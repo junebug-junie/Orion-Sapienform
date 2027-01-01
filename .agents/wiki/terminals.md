@@ -38,7 +38,7 @@ Left cc-main-1a2b (ended). Resume: cd <folder> && claude --resume <id>
 
 ## Before anyone closes a terminal
 
-Close a terminal only when Juniper says so. For old ones, run `scripts/universe close-old`: it closes nothing, lists the ones that look safe, and gives the reason for each one that stays open. Show her that list. After her yes to it, run the line it prints (`close-old --yes <code>`). That closes only terminals on that list, and skips any that changed since. Her yes covers that one list.
+Close a terminal only when Juniper says so. For old ones, run `scripts/universe close-old`: it closes nothing, lists the ones that look safe, and gives the reason for each one that stays open. Show her that list. After her yes to it, run the line it prints (`close-old --yes <code>`). That closes only terminals on that list, and skips any that changed since. Her yes covers that one list, all of it, unless she says fewer. To try a few first, add their names: `close-old --yes <code> --only <name> <name>`. The same code still works for the rest, until someone makes a new list.
 
 It cannot see a prompt she typed but did not send. A closed session can be found with `claude-reopen <words>` for 3 days.
 

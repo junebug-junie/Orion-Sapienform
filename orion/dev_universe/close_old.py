@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -27,6 +28,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from orion.dev_universe import live as live_mod
+from orion.dev_universe import session_brief as brief_mod
 from orion.dev_universe import touched as touched_mod
 
 PROJECTS = Path.home() / ".claude" / "projects"
@@ -269,6 +271,7 @@ def plan(state: Path, days: float, *, now: float | None = None, me: str | None =
                                    "kept": [{"tmux": r["tmux"], "why": r["why"]} for r in got["kept"]]}))
         tmp.replace(state / PLAN)
         out.append(f"To close those {len(names)}: {REPO}/scripts/universe close-old --yes {code}")
+        out.append("To try a few first, add: --only <name> <name>")
     return "\n".join(out)
 
 
@@ -316,9 +319,47 @@ def _log(state: Path, rows: list[dict[str, Any]]) -> None:
         fh.writelines(json.dumps(r) + "\n" for r in rows)
 
 
+def _brief(state: Path, name: str, projects: Path) -> bool:
+    """Write the brief a normal exit leaves, and say whether there is one. tmux's own hook does not
+    run when the whole server is stopped. One that is there already, from Claude's own exit, stays."""
+    path = state / "ended" / f"{name}.brief.txt"
+    if not path.exists():
+        try:
+            brief_mod.write_brief_file(tmux=name, ended_dir=state / "ended", snapshot_path=state / "snapshot.json",
+                                       projects_root=projects)
+        except Exception:  # noqa: BLE001 -- the terminal is closed already, and the log says there is no brief
+            return False
+    return path.exists()
+
+
+def _close_one(name: str, rows: list[dict[str, Any]], ids: list[str], found: dict[str, Path], state: Path,
+               run: live_mod.Runner, sessions_dir: Path) -> str | None:
+    """Close one terminal and return None, or say why it was left. The judging of the whole list
+    was a while ago, and closing it takes time too, so this looks again first."""
+    if sorted(i for r in rows for i in r["ids"]) != sorted(ids):
+        return "it holds another session now"
+    try:
+        windows = run(["tmux", "-L", name, "list-panes", "-a", "-F", "#{session_attached}"]).split()
+    except (OSError, RuntimeError, subprocess.TimeoutExpired):
+        return "it did not answer"
+    if any(w != "0" for w in windows):
+        return "a window is showing it"
+    if any(_mark(r, found, sessions_dir) != r["mark"] for r in rows):
+        return "something happened in it just now"
+    rows[0]["saved_lines"] = _saved_lines(state / "ended", name, rows[0]["cwd"])  # before the tracker cleans up
+    try:
+        run(["tmux", "-L", name, "kill-server"])
+    except (OSError, RuntimeError, subprocess.TimeoutExpired):
+        pass  # what counts is whether it is still there
+    return None if _gone(name, run) else "tmux did not confirm that it stopped, so look at it"
+
+
 def close(state: Path, code: str, *, now: float | None = None, me: str | None = None, run=live_mod._run,
-          socket_dir: Path | None = None, sessions_dir: Path | None = None, **kw: Any) -> tuple[str, bool]:
-    """(what happened, whether every terminal in the plan is closed)."""
+          socket_dir: Path | None = None, sessions_dir: Path | None = None, only: list[str] | None = None,
+          **kw: Any) -> tuple[str, bool]:
+    """(what happened, whether every terminal asked for is closed). only: just these names from the
+    plan. The plan and its code stay, so the rest can follow. An exception means nothing was
+    closed: once the closing has begun, what goes wrong ends it and is in the answer."""
     now = time.time() if now is None else now
     try:
         saved = json.loads((state / PLAN).read_text())
@@ -327,6 +368,12 @@ def close(state: Path, code: str, *, now: float | None = None, me: str | None = 
     if saved.get("code") != code:
         raise RuntimeError(f"{code} is not the newest list. Run scripts/universe close-old again")
     want = {t["tmux"]: t["ids"] for t in saved["terminals"]}
+    listed = len(want)
+    if only:
+        strange = sorted(set(only) - set(want))
+        if strange:
+            raise RuntimeError(f"not on that list: {', '.join(strange)}")
+        want = {n: want[n] for n in want if n in only}
     got = survey(state, saved["days"], now=now, me=me, run=run, socket_dir=socket_dir, sessions_dir=sessions_dir,
                  only=set(want), **kw)
     skipped = {r["tmux"]: r["why"] for r in got["kept"]}
@@ -334,52 +381,63 @@ def close(state: Path, code: str, *, now: float | None = None, me: str | None = 
     by_name: dict[str, list[dict[str, Any]]] = {}
     for r in got["safe"]:
         by_name.setdefault(r["tmux"], []).append(r)
-    done = []
+    done: list[str] = []
+    broke = None
 
-    def note(name: str, what: str, why: str | None = None, **more: Any) -> dict[str, Any]:
+    def note(name: str | None, what: str, why: str | None = None, **more: Any) -> dict[str, Any]:
         return {"at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "code": code, "tmux": name,
                 "what": what, "why": why, "by": me, **more}
 
-    # Before the first close: when this cannot be written, nothing is closed.
-    _log(state, [note(k["tmux"], "kept", k["why"]) for k in saved.get("kept") or []])
+    # Before the first close: when this cannot be written, nothing is closed. Always one real line,
+    # because opening the file alone does not notice a full disk.
+    _log(state, [note(None, "start", asked=len(want), only=only)] + ([] if only else [note(k["tmux"], "kept", k["why"]) for k in saved.get("kept") or []]))
+    lost, unbriefed = [], []
     for name, rows in by_name.items():
-        if sorted(i for r in rows for i in r["ids"]) != sorted(want[name]):
-            skipped[name] = "it holds another session now"
-            continue
-        # The judging of the whole list was a while ago, and closing it takes time too: look again now.
         try:
-            windows = run(["tmux", "-L", name, "list-panes", "-a", "-F", "#{session_attached}"]).split()
-        except (OSError, RuntimeError, subprocess.TimeoutExpired):
-            skipped[name] = "it did not answer"
-            continue
-        if any(w != "0" for w in windows):
-            skipped[name] = "a window is showing it"
-            continue
-        if any(_mark(r, got["found"], sessions_dir or touched_mod.SESSIONS_DIR) != r["mark"] for r in rows):
-            skipped[name] = "something happened in it just now"
-            continue
-        lines = _saved_lines(state / "ended", name, rows[0]["cwd"])  # read before the tracker cleans up
-        try:
-            run(["tmux", "-L", name, "kill-server"])
-        except (OSError, RuntimeError, subprocess.TimeoutExpired):
-            pass  # what counts is whether it is still there
-        if _gone(name, run):
-            _save_ended(state / "ended", name, rows[0]["last_id"], lines, now)
-            done.append(name)
-            _log(state, [note(name, "closed", was=rows[0]["state"], session_id=rows[0]["last_id"], cwd=rows[0]["cwd"])])
-        else:
-            skipped[name] = "tmux did not confirm that it stopped, so look at it"
-    _log(state, [note(n, "kept", w) for n, w in sorted(skipped.items())])
+            why = _close_one(name, rows, want[name], got["found"], state, run, sessions_dir or touched_mod.SESSIONS_DIR)
+            if why:
+                skipped[name] = why
+                continue
+            done.append(name)  # first, so that it counts whatever fails after this
+            lost.append(rows[0])  # until its row is saved
+            _save_ended(state / "ended", name, rows[0]["last_id"], rows[0]["saved_lines"], now)
+            lost.pop()
+            brief = _brief(state, name, kw.get("projects") or PROJECTS)
+            if not brief:
+                unbriefed.append(name)
+            _log(state, [note(name, "closed", was=rows[0]["state"], session_id=rows[0]["last_id"], cwd=rows[0]["cwd"],
+                              brief=brief)])
+        except (OSError, RuntimeError, ValueError) as exc:
+            broke = f"{name}: {exc}"
+            break
+    for n in want:
+        if broke and n in by_name and n not in done and n not in skipped:
+            skipped[n] = "not tried, because the run stopped early"
+    try:
+        _log(state, [note(n, "kept", w) for n, w in sorted(skipped.items())])
+    except OSError as exc:
+        broke = broke or str(exc)
     gone = sorted(set(want) - set(done) - set(skipped))
     out = [f"Closed {len(done)} of {len(want)}."]
+    if broke:
+        out.insert(0, f"Stopped early: something could not be read or written ({broke}). What follows is what really "
+                      f"happened, but {state / LOG} is not complete.")
+    if only:
+        out.append(f"You named {len(want)} of the {listed} on that list. The code still works for the others.")
     out += [f"  {n}" for n in done]
     if gone:
         out.append(f"{len(gone)} had already closed: " + ", ".join(gone))
     if skipped:
         out.append(f"{len(skipped)} were not closed:")
         out += [f"  {n}  {w}" for n, w in sorted(skipped.items())]
-    if done:
+    if unbriefed:
+        out.append("Closed, but no brief could be written for: " + ", ".join(unbriefed))
+    for r in lost:
+        out.append(f"claude-reopen will not find {r['tmux']}, because its row was not saved. To get it back: "
+                   f"cd {shlex.quote(r['cwd'] or '?')} && claude --resume {r['last_id']}")
+    if len(done) > len(lost):
         out.append(f"What was closed and kept, and why: {state / LOG}")
-        out.append("The conversations are kept. For 3 days, claude-reopen <part of the name> gets one back. After that, "
+        out.append("The conversations are kept. For 3 days, claude-reopen <part of the name> gets "
+                   + ("any of the others" if lost else "one") + " back. After that, "
                    f"the id and folder are in {state / 'ended'}.")
-    return "\n".join(out), not skipped
+    return "\n".join(out), not skipped and not broke

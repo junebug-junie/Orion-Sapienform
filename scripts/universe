@@ -7,7 +7,7 @@
 #   scripts/universe tangent resolve <id> --built <PR> | --filed <issue> | --killed "<reason>"
 #   scripts/universe blocked "<reason>" | scope "<new scope>" | digest | prime start
 #   scripts/universe touched [--days 5] [--orphans]
-#   scripts/universe close-old [--days 5] [--yes <code>]
+#   scripts/universe close-old [--days 5] [--yes <code> [--only <name>...]]
 #
 # It runs orion.dev_universe.control.cli from the checkout this script lives in, whatever
 # folder you call it from. The name is not "du": that is the disk-usage command.

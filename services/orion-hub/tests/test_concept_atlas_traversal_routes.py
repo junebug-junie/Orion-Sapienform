@@ -299,7 +299,8 @@ def test_the_blocking_traversal_runs_off_the_event_loop():
     import scripts.concept_atlas_routes as mod
 
     for fn in (mod.concept_atlas_neighborhood, mod.concept_atlas_path):
-        assert "asyncio.to_thread" in inspect.getsource(fn), fn.__name__
+        assert "await _graph_read(_collect)" in inspect.getsource(fn), fn.__name__
+    assert "asyncio.to_thread" in inspect.getsource(mod._graph_read)
 
 
 def test_path_reports_candidates_only_for_the_endpoint_that_failed(client, stub):

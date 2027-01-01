@@ -124,6 +124,8 @@ With main merged at 6ac7f9a62d (PR #6115 in it), on 2027-01-01. "Same on main" w
   orion-llm-gateway 839, orion-whisper-tts 15, bus mirror private payloads 11: all passed, before the last commits, which do not touch them
   embodiment panel page       37 passed, with a page (jsdom), before the last merge, which does not touch it
   repo gates                  70 steps of orion-static-gates.yml passed here. Not run here: the watchdog step, the safe-sandbox step and the Hub page step, which install packages or need the CI's values
+After that main was merged once more (only the Hub README in common). Again: orion/common_ground, harness, hub and schemas 1763 passed;
+  the Hub files for the fence, the car, CallSyne, the lanes, brought words and the quick reply 238 passed.
 Breaking the code on purpose: 60 changes in the first round (54 caught, the rest answered with a test or taken out).
 17 more for the fixes after the reviews: 14 caught. The other three showed a check that was there twice. One of the two is gone, and the change is caught now.
 4 more for the words Juniper brings: all 4 caught.

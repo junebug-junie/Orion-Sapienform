@@ -229,6 +229,8 @@ def test_a_readable_label_is_reported_after_one_blind_gate_line() -> None:
     slow = _step("2026-12-02T09:00:00Z", "BLIND_GATE failed reason=unswept problems=2 kinds=unswept first=x")
     mixed = _step("2026-12-02T09:00:00Z", "BLIND_GATE failed reason=grant_missing problems=2 kinds=blind_mark,grant_missing first=x")
     assert len(crl.stuck_steps([mixed])) == 1
+    mark = _step("2026-12-02T09:00:00Z", "BLIND_GATE failed reason=row_mark problems=1 kinds=row_mark first=x")
+    assert len(crl.stuck_steps([mark])) == 1          # the wiki promised it, the set left it out
     assert len(crl.stuck_steps([leak])) == 1 and crl.stuck_steps([slow]) == [] and len(crl.stuck_steps([slow, slow])) == 1
 
 

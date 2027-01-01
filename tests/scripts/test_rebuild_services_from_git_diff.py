@@ -1516,6 +1516,26 @@ def test_the_log_names_services_whose_tests_alone_changed(tmp_path: Path, plan: 
     assert _undeployed_report(tmp_path / "post_pull_rebuild.log") == []
 
 
+def test_a_deploys_blind_check_line_is_copied_to_where_orion_can_read_it(tmp_path: Path) -> None:
+    """Only the cron's lines were there, so the newest one Orion saw could be older than the one the grant script used."""
+    (tmp_path / "repo" / "logs").mkdir(parents=True)
+    completed, _ = _run(tmp_path, plan="orion-a,build", init_git=True)
+    assert completed.returncode == 0, completed.stderr
+    lines = [ln.split(" ", 1)[1] for ln in _log_lines(tmp_path) if " BLIND_GATE " in ln]     # without the time: two writes
+    copy = (tmp_path / "repo" / "logs" / "orion-readonly-blind-gate.log").read_text().splitlines()
+    assert lines and [ln.split(" ", 1)[1] for ln in copy] == lines
+
+
+def test_the_copied_blind_check_line_is_not_read_back_from_the_run_log(tmp_path: Path) -> None:
+    """Another process may append to the run log in between. Here the log cannot be read at all, and the copy still has the line."""
+    (tmp_path / "repo" / "logs").mkdir(parents=True)
+    (tmp_path / "post_pull_rebuild.log").mkdir()
+    completed, _ = _run(tmp_path, plan="orion-a,build", init_git=True)
+    assert completed.returncode == 0, completed.stderr
+    [line] = (tmp_path / "repo" / "logs" / "orion-readonly-blind-gate.log").read_text().splitlines()
+    assert " BLIND_GATE " in line
+
+
 def test_the_tests_only_line_leaves_out_a_service_the_run_adds_itself(tmp_path: Path) -> None:
     completed, calls = _run(tmp_path, plan="orion-cortex-exec,build", init_git=True,
                             env_extra={"FAKE_TESTS_ONLY": "orion-cortex-orch orion-c"})

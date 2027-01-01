@@ -2,6 +2,8 @@
 
 Status: proposal. Juniper asked for this on 2026-12-18. The trigger, the two deliveries, and the correlation id are her decisions. The rest is the mechanism that makes those true.
 
+Changed 2026-12-31, on Juniper's word: the notice no longer repeats the turn, and nothing is cut. It is the picture, Orion's words for it, and one line that names the chat and the correlation id. The 45-word clip is gone for an asked picture, because the painter (FLUX) reads 256 tokens; over 700 characters is refused with the count (a dense prompt reaches 256 tokens at about 750). Where the text below says "clipped", "up to 2000 characters" or `file:`, this paragraph wins.
+
 ## Arsonist summary
 
 During a turn, Orion has no way to know a painting can be asked for. The painter already exists. A new clock painting becomes due 5,400 seconds after the last picture that succeeded, from that picture plus a slice of recent thought. A dream can also aim it. A chat, a curiosity run, and a project cannot.

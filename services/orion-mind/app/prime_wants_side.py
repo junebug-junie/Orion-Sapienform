@@ -45,7 +45,7 @@ class WantsSide:
             return
         held = [c.event_ref for c in (*self.state.concerns, *self.state.waiting)]
         wants = wm.without_held(listed, [*held, *event_ids(inputs)], it.cooling_goals(self.intentions, now))
-        inputs.wants_menu = wm.frame_lines(wants, listed.open_wants - len(listed.wants), now)
+        inputs.wants_menu = wm.frame_lines(wants, listed, now)
         self._wants_known, self._wants_listed = {w.want_id: w for w in wants}, [w.want_id for w in wants]
 
     def _wants_moves(self) -> tuple[str, ...]:

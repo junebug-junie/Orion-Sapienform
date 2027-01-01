@@ -822,6 +822,7 @@
           <button type="button" class="hub-tile" data-hub-tile="arcs" aria-pressed="false"><span class="hub-tile__top"><span>Work in play</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">arcs</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
           <button type="button" class="hub-tile" data-hub-tile="wants" aria-pressed="false"><span class="hub-tile__top"><span>Orion's wants</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">held</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
           <button type="button" class="hub-tile" data-hub-tile="shown" aria-pressed="false" hidden><span class="hub-tile__top"><span>What Orion is shown</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">changed</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
+          <button type="button" class="hub-tile" data-hub-tile="round" aria-pressed="false" hidden><span class="hub-tile__top"><span>What came back</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">to read</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
           <button type="button" class="hub-tile" data-hub-tile="selftests" aria-pressed="false" hidden><span class="hub-tile__top"><span>Tests on Orion's mind</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">open</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
           <button type="button" class="hub-tile" data-hub-tile="pursuits" aria-pressed="false"><span class="hub-tile__top"><span>Orion's pursuits</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">going on</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
         </div>
@@ -959,6 +960,17 @@
           <span id="shownStatus" class="text-[11px] text-gray-400">Loading…</span>
         </div>
         <div id="shownList" class="mt-2 space-y-2 max-h-[32rem] overflow-y-auto pr-1"></div>
+      </div>
+<!-- What came back (docs/superpowers/plans/2026-12-31-way-round-build.md, "Shown"): a wrong guess, a lost bet, an article that went against
+           a belief: where it went, what Orion answered, what changed and where it stopped. From GET /api/way-round
+           (scripts/way_round_routes.py); `dig round` tells Orion the same. Read-only, no score. Its tile is hidden while every WAY_ROUND
+           switch is off. Wired by static/js/way-round.js. -->
+<div id="roundCard" class="w-full bg-gray-900 rounded-2xl shadow-lg p-5 space-y-2">
+        <div class="hub-deck-head">
+          <h2 class="text-xl font-bold text-white inline">What came back</h2>
+          <span id="roundStatus" class="text-[11px] text-gray-400">Loading…</span>
+        </div>
+        <div id="roundList" class="mt-2 space-y-2 max-h-[32rem] overflow-y-auto pr-1"></div>
       </div>
 <!-- Tests on Orion's own mind (docs/superpowers/specs/2026-12-30-orion-runs-experiments-on-their-own-mind-design.md): from GET
            /api/self-tests (scripts/self_test_routes.py). Juniper says yes to one test, or stops it. Which run drew what is never sent.
@@ -3354,7 +3366,7 @@
         <div class="flex flex-wrap gap-2 items-center text-xs">
           <input id="devSessionsQuery" type="search" placeholder="Filter: title, prompt, worktree, branch, PR…" class="px-2 py-1 rounded bg-gray-800 border border-gray-700 text-gray-100 w-80" autocomplete="off" />
           <select id="devSessionsSource" class="px-2 py-1 rounded bg-gray-800 border border-gray-700 text-gray-100"><option value="">Claude + Cursor</option><option value="claude">Claude only</option><option value="cursor">Cursor only</option></select>
-          <select id="devSessionsLive" class="px-2 py-1 rounded bg-gray-800 border border-gray-700 text-gray-100"><option value="">running + ended</option><option value="running">running now</option><option value="ended">ended</option></select>
+          <select id="devSessionsLive" class="px-2 py-1 rounded bg-gray-800 border border-gray-700 text-gray-100"><option value="">running + ended</option><option value="running">running now</option><option value="on-screen">on screen, still running</option><option value="ended">ended</option></select>
           <select id="devSessionsHeadless" title="Headless runs: claude -p scripts such as Orion's PR keep-up. Hidden by default." class="px-2 py-1 rounded bg-gray-800 border border-gray-700 text-gray-100"><option value="">hide headless runs</option><option value="show">show headless runs</option><option value="only">only headless runs</option></select>
           <a id="devSessionsMapLink" href="#" target="_blank" rel="noopener" class="px-2 py-1 rounded border border-gray-700 bg-gray-800 text-gray-100">Open the map server's own table</a>
           <span id="devSessionsStatus" class="text-gray-400 ml-auto">not loaded</span>
@@ -3362,7 +3374,7 @@
         <div class="overflow-x-auto rounded-xl border border-gray-800">
           <table class="w-full text-xs text-left">
             <thead class="text-gray-400 bg-gray-950/60"><tr>
-              <th class="p-2">Title</th><th class="p-2">Source</th><th class="p-2">State</th><th class="p-2">Last active</th><th class="p-2">Started</th>
+              <th class="p-2">Title</th><th class="p-2">Source</th><th class="p-2">State</th><th class="p-2">Last typed</th><th class="p-2">Started</th>
               <th class="p-2">Worktree · branch</th><th class="p-2">Model</th><th class="p-2">Prompts</th><th class="p-2">PRs · issues</th>
               <th class="p-2" title="Claude Code's own list-price estimate. Not a bill. Never add these up.">Est. cost (not a bill)</th><th class="p-2">Last prompt</th><th class="p-2">Get back in</th>
             </tr></thead>
@@ -5363,6 +5375,7 @@
   <script src="/static/js/arcs.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/wants.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/shown.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/way-round.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/self-tests.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/pursuits.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/thought-process.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>

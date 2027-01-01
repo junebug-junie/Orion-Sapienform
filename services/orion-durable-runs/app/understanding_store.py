@@ -14,7 +14,7 @@ from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional, Sequen
 
 from psycopg import OperationalError
 
-from app.expecting_store import feeling_line, insert_answers, read_waiting
+from app.expecting_store import feeling_line, insert_answers, read_left, read_refused, read_roots, read_waiting
 from orion.expecting.misses import Miss
 from orion.expecting.score import WAKE_LINE
 from orion.exploration.words import read_finding_words
@@ -25,6 +25,7 @@ from orion.schemas.expecting import UnderstandingMissAnswerV1
 from orion.schemas.understanding import (
     UnderstandingCitationV1, UnderstandingClaimV1, UnderstandingMissV1, UnderstandingRunBriefV1, UnderstandingVersionV1,
 )
+from orion.understanding.back import LeftMiss, told_lines
 from orion.understanding.evidence import ALLOWED_KINDS
 from orion.understanding.gather import gather
 from orion.understanding.prompt import Concern, build_prompt
@@ -86,6 +87,9 @@ INSERT_CLAIM_SQL = _insert("understanding_claim", _CLAIM_COLUMNS, "claim_id")
 INSERT_MISS_SQL = _insert("understanding_miss", MISS_COLUMNS, "miss_id")
 
 Situation = Callable[[datetime, datetime], Awaitable[list[str]]]
+Links = Callable[..., Awaitable[tuple[list[dict[str, Any]], dict[str, list[str]]]]]  # WayRoundStore.linked
+# Each of these has a comparison that holds it back on half of the runs, so a link must not bring one in by another door.
+NOT_BY_LINK = frozenset({"arousal_transition", "feeling_transition", "feeling_noticed"})
 
 
 class ParentMoved(RuntimeError):
@@ -251,16 +255,46 @@ async def feeling_part(conn: Any, trigger_ref: str, *, since: datetime, as_of: d
             "rows": await _all(conn, EVENTS_BY_ID_SQL, {"ids": list(words)}) if words else []}
 
 
+async def _with_links(pool: Any, links: Links, previous: Sequence[UnderstandingClaimV1], rows: list[dict[str, Any]],
+                      bodies: dict[str, Any], *, as_of: datetime) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, list[str]]]:
+    """The run's rows and bodies with the linked events from before its window, and what each linked one is about. A read that fails
+    leaves the run as it was."""
+    from typing import get_args
+
+    from orion.schemas.temporal_self import TemporalSourceKind
+
+    try:
+        async with pool.connection() as conn:
+            roots = await read_roots(conn, previous) if previous else {}
+        found, linked = await links([f"understanding_claim:{r}" for r in dict.fromkeys(roots.values())], reader="understanding", as_of=as_of,
+                                    hidden_kinds=set(get_args(TemporalSourceKind)) - (set(ALLOWED_KINDS) - NOT_BY_LINK))
+        here = {str(r["event_id"]) for r in rows}
+        older = [str(r["event_id"]) for r in found if str(r["event_id"]) not in here]
+        if older:
+            async with pool.connection() as conn:
+                extra = await _all(conn, EVENTS_BY_ID_SQL, {"ids": older})
+                bodies = {**await read_bodies(conn, extra), **bodies}
+            rows = [*rows, *extra]
+        return rows, bodies, linked
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("understanding_links_unread err=%s: %s", type(exc).__name__, str(exc)[:200])
+        return rows, bodies, {}
+
+
 async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brief: UnderstandingRunBriefV1, run_id: str, *,
                      now: datetime, expecting: bool = True, feeling: bool = False, reads_self: bool = False,
-                     feeling_transitions: bool = False,
-                     situation: Optional[Situation] = None) -> dict[str, Any]:
+                     feeling_transitions: bool = False, asks_back: bool = False,
+                     situation: Optional[Situation] = None, links: Optional[Links] = None) -> dict[str, Any]:
     """Everything the run needs, as plain data for its checkpoint. ``expecting`` False: no guess that went wrong is asked about.
     ``feeling``: AROUSAL_SPELL_UNDERSTANDING_ENABLED.
     ``feeling_transitions``: FEELING_UNDERSTANDING_ENABLED. Half of the runs are held back.
     ``situation`` (UNDERSTANDING_REPLY_OUTCOMES_ENABLED): what came of the replies since the last picture, one line of context, apart
     from the guesses. None: nothing is read and the prompt has no such line.
-    ``reads_self``: the model is also shown Orion's own words about themself (step 9b)."""
+    ``asks_back``: WAY_ROUND_ANSWERS_ENABLED. Read without looking at any arm, so both halves of every comparison get the same questions.
+    While mind_answer cannot be read nobody can say how often a thing was asked, so the run goes on as with the switch off.
+    ``reads_self``: the model is also shown Orion's own words about themself (step 9b).
+    ``links`` (WAY_ROUND_SEATS_ENABLED): WayRoundStore.linked. What happened to the picture's claims, the held wants and the live pursuits
+    gets up to three seats. None: nothing is read, and the run is what it was."""
     from orion.integration.organs import load_organs
 
     concerns, held, prime_ref = prime_view(await asyncio.wait_for(redis_get(PRIME_STATE_KEY), timeout=5.0))
@@ -270,6 +304,9 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
     line = brief.wake_line or await feeling_line(redis_get)
     misses: list[Miss] = []
     lost: list[str] = []
+    left: list[LeftMiss] = []
+    told_back: list[str] = []
+    asks_back = asks_back and expecting
     async with pool.connection() as conn:
         parent, previous = await read_picture(conn)
         asked_at = (await _all(conn, LAST_ASKED_SQL, {"not_asked": NO_NEW_EVENTS}))[0]["at"]
@@ -291,6 +328,11 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
         bodies = await read_bodies(conn, rows)
         cited, cited_bodies = await read_events(conn, sorted({x.event_id for c in previous for x in c.citations}))
         felt = await feeling_part(conn, brief.trigger_ref, since=since, as_of=as_of) if feeling else None
+    linked: Optional[dict[str, list[str]]] = None
+    about_seats: dict[str, list[str]] = {}
+    in_window = {str(r["event_id"]) for r in rows}
+    if links is not None:
+        rows, bodies, linked = await _with_links(pool, links, previous, rows, bodies, as_of=as_of)
     # What an earlier claim was told stays with it, in both halves and also after the switch went off. No claim: no words.
     told = said_in_labels(previous)
     pinned: list[str] = []
@@ -304,10 +346,18 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
         bodies, cited_bodies = with_words(bodies, told), with_words(cited_bodies, told)
     lines = await situation(since, as_of) if situation is not None else []
 
+    if asks_back:
+        try:
+            async with pool.connection() as conn:
+                left = await read_left(conn, previous, line=line, now=now)
+                told_back = told_lines(await read_refused(conn, asked_at)) if asked_at is not None else []
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("understanding_back_unread run=%s err=%s: %s", run_id, type(exc).__name__, str(exc)[:200])
+            asks_back, left, told_back = False, [], []
     if expecting:
         try:  # on a connection of its own: what cannot be read is not asked about, and the picture goes on
             async with pool.connection() as conn:
-                misses, lost = await read_waiting(conn, previous, line=line, now=now)
+                misses, lost = await read_waiting(conn, previous, line=line, now=now, **({"asks_back": True} if asks_back else {}))
         except Exception as exc:  # noqa: BLE001
             logger.warning("understanding_misses_unread run=%s err=%s: %s", run_id, type(exc).__name__, str(exc)[:200])
     due = [c for c in previous if c.expect_by is not None and c.expect_by <= as_of]
@@ -315,14 +365,15 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
 
     def build() -> dict[str, Any]:
         got = gather(rows, bodies, since=since, as_of=as_of, run_ref=run_id, registry=load_organs(), held=held,
-                     arc_subjects=subjects, pinned=pinned)
+                     arc_subjects=subjects, pinned=pinned, linked=linked, about_seats=about_seats)
         displaced: list[dict[str, str]] = []
         if pinned:  # the same run without the spell: what lost its seat to it
             kept = {e.event_id for e in got.events}
-            plain = gather(before_pin, bodies, since=since, as_of=as_of, run_ref=run_id, registry=load_organs(), held=held, arc_subjects=subjects)
+            plain = gather(before_pin, bodies, since=since, as_of=as_of, run_ref=run_id, registry=load_organs(), held=held, arc_subjects=subjects, linked=linked)
             displaced = [{"event_id": e.event_id, "source_kind": e.source_kind} for e in plain.events if e.event_id not in kept]
         ask_with = dict(as_of=as_of, concerns=concerns, previous=previous, misses=misses, situation=lines,
-                        standing=standing_text(previous, events=cited, bodies=cited_bodies, as_of=as_of))
+                        standing=standing_text(previous, events=cited, bodies=cited_bodies, as_of=as_of),
+                        **({"left": left, "told_back": told_back, "asks_back": True} if asks_back else {}))
         shown = build_prompt(got.events, **ask_with)
         # The same prompt with a place for Orion's words. The graph puts them in when it asks, and asks without them when it cannot.
         place = build_prompt(got.events, **ask_with, self_lines=(SELF_PLACE,)).prompt if me else None
@@ -337,13 +388,16 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
             "concerns": {c.concern_id: c.text for c in concerns},
             "events_shown": len(got.events),
             # A claim that ran out of time, or a guess that went wrong, is a question of its own: no new event is needed to ask it.
-            "ask": bool(got.events or shown.due or shown.misses),
+            # An older row that only a link brought in is not new either: while a pursuit is live it would ask in every run.
+            "ask": bool(shown.due or shown.misses or any(linked is None or not linked.get(str(e.event_id)) or str(e.event_id) in in_window for e in got.events)),
             # Shown before with its time already up, so this is the second and last time.
             "time_up": sorted(c.claim_id for c in due if asked_at is not None and asked_at >= c.expect_by),
             "lost_texts": [t for t in lost if t not in spared], "wake_line": line,
             "shown": {"prompt": shown.prompt, "events": dict(shown.events), "concerns": dict(shown.concerns),
                       "previous": {h: c.claim_id for h, c in shown.previous.items()}, "due": sorted(shown.due),
-                      "misses": {h: m.plain() for h, m in shown.misses.items()}},
+                      "misses": {h: m.plain() for h, m in shown.misses.items()},
+                      # A claim that left asks for no model call of its own: it is asked about when a run asks something anyway.
+                      **({"left": {h: m.plain() for h, m in shown.left.items()}, "asks_back": True} if asks_back else {})},
             "label_lost_by_kind": got.label_lost_by_kind,
             "self": {"shown": me.refs() if me else None, "why_not": no_self, "prompt": place},
             "counts": {"claims_before": len(previous), "seen_by_kind": got.seen_by_kind, "read_by_kind": got.read_by_kind,
@@ -351,6 +405,7 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
                        "gathered_by_kind": got.gathered_by_kind},
             # The words this run was shown, for its own check of the reply: a spell may cross its line while it waits.
             **({"told": told} if told else {}),
+            **({"about_seats": about_seats} if about_seats else {}),
             **({"feeling": {"arm": felt["arm"], "event_ids": list(felt["words"]),
                             "seated": [e.event_id for e in got.events if e.event_id in pinned], "displaced": displaced}} if felt is not None else {}),
             **({"feeling_transitions": {**transitions, "seated": sum(e.source_kind == FEELING_TRANSITION_KIND for e in got.events)}}

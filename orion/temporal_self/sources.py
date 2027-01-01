@@ -1357,6 +1357,26 @@ def feeling_noticed(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
     )
 
 
+def mind_change(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """mind_change rows orion-hub wrote: a belief, finding or concept of Orion's got new words, was closed, or was opened again
+    (experience only). No words of it: they are in the table. When Hub cannot name the run, the label says so and the payload has
+    the two times it lies between."""
+    from orion.curiosity.mind_change import CHANGE_KINDS, wordless
+
+    kind, node_key = str(row.get("kind") or ""), str(row.get("node_key") or "")
+    if kind not in CHANGE_KINDS or node_key.partition(":")[0] not in ("prior", "finding", "concept"):
+        return None
+    run_id = str(row.get("run_id") or "") or None
+    made_by = str(row.get("made_by") or "unknown")
+    return _event(
+        kind="mind_change", table="mind_change", ref=row.get("change_id"), at=row.get("created_at"), tz_name=tz_name, subject_ref=node_key,
+        verdict=kind, related_refs=[node_key, *(str(r) for r in row.get("event_ids") or [])],
+        label=wordless(kind, node_key, known_hand=made_by != "unknown"),
+        payload={"change_id": str(row.get("change_id")), "node_key": node_key, "kind": kind, "made_by": made_by, "run_id": run_id,
+                 "between_from": _iso(row.get("between_from")), "between_to": _iso(row.get("between_to"))},
+    )
+
+
 def street_event(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """One notable outside event, from one of three driver reads (``row['origin']``):
 
@@ -3064,6 +3084,7 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "camera_switch": camera_switch,
     "feeling_transition": feeling_transition,
     "feeling_noticed": feeling_noticed,
+    "mind_change": mind_change,
     "integration_measure": integration_measure,
     "choice_sitting": choice_sitting,
     "camera_answer": camera_answer,
@@ -3093,7 +3114,7 @@ EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime
                                    "camera_switch", "integration_measure", "choice_sitting",
                                    "name_told", "name_correction", "who_told",
                                    "camera_answer", "understanding_version", "way_moment", "wonder_sitting", "look_back_day",
-                                   "autopilot_turn", "feeling_noticed", "someone_moment"})
+                                   "autopilot_turn", "feeling_noticed", "mind_change", "someone_moment"})
 EXPERIENCE_ONLY_TABLES = frozenset({"prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
                                     "field_goal_episode", "rhythm_clock_measure",
@@ -3102,7 +3123,7 @@ EXPERIENCE_ONLY_TABLES = frozenset({"prediction_exceedance", "prediction_effect_
                                     "integration_measure", "personality_choice",
                                     "cockpit_turn_sighting", "vision_name_correction", "vision_who_told",
                                     "prime_look", "understanding_version", "wiki_ways", "wonder_sitting", "look_back",
-                                    "chat_autopilot_line"})
+                                    "chat_autopilot_line", "mind_change"})
 
 
 def adapt(kind: str, rows: Iterable[Row], tz_name: str = DEFAULT_TZ) -> list[TemporalSelfEventV1]:

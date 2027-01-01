@@ -64,6 +64,7 @@ from orion.orion_day.budget import (
 from orion.orion_day.gather import DEFAULT_GITHUB_REPO, gather_orion_day
 from orion.orion_day.pursuit_day import pursuits_section
 from orion.orion_day.ways_day import ways_section
+from orion.orion_day.changes_day import changes_section
 from orion.orion_day.whole_self import built_section, prime_section, reviews_section, was_and_is_section
 from orion.schemas.orion_day import (
     OrionDayCondensationV1,
@@ -90,7 +91,7 @@ TAIL_ITEM_CHARS = 280
 VISUAL_TAIL_ITEMS = 6
 
 # Source names in source_chars / source_shares, in digest order. "frame" = header, headings, joins.
-SOURCES = ("frame", "prime_day", "pursuits", "ways", "was_and_is", "reviews", "built", "chronology", "temporal_core", "juniper", "corrections", "dream_day", "roundup", "curiosity", "self_sense", "reveries",
+SOURCES = ("frame", "prime_day", "pursuits", "ways", "mind_changes", "was_and_is", "reviews", "built", "chronology", "temporal_core", "juniper", "corrections", "dream_day", "roundup", "curiosity", "self_sense", "reveries",
            "walkway", "world_pulse", "dreams", "visual_reveries", "readings")
 
 
@@ -400,6 +401,7 @@ def render_day_input(
     for source, text in (("prime_day", prime_section(material.prime_day, tz)),
                          ("pursuits", pursuits_section(material.pursuits)),
                          ("ways", ways_section(material.ways)),
+                         ("mind_changes", changes_section(material.mind_changes)),
                          ("was_and_is", was_and_is_section(material.reminiscence, material.self_description)),
                          ("reviews", reviews_section(material.built, material)),
                          ("built", built_section(material.built, material))):

@@ -22,7 +22,8 @@ Declared (read from the checkout, so a past export works too):
 
 Live (only with ``live=True``):
 
-* docker on this host (``docker info`` / ``docker ps``): observed placement.
+* docker on this host (``docker info`` / ``docker ps``): observed placement. If the CLI is
+  missing, the same two reads go to ``DOCKER_HOST`` over HTTP (Orion's Docker door).
 * Postgres as ``orion_readonly`` in a READ ONLY transaction (the model-replay sandbox's
   ``ReadOnlyPsql``): table row counts, biometrics last-seen per host, durable run activity,
   reducer cursors, camera activity.
@@ -49,6 +50,8 @@ import json
 import os
 import re
 import subprocess
+import time
+import urllib.error
 import urllib.request
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
@@ -640,8 +643,83 @@ SQL_CAMERAS = (f"SELECT stream_id, count(*) AS events, max(created_at) AS last_s
                "GROUP BY stream_id")
 
 
+def _docker_http_base() -> str:
+    """``tcp://host:port`` Docker API, or "" when unset. unix:// is not used: this path is for the door."""
+    host = (os.environ.get("DOCKER_HOST") or "").strip()
+    if not host.startswith("tcp://"):
+        return ""
+    return "http://" + host[len("tcp://"):].rstrip("/")
+
+
+# A name Docker will not have. The new door refuses this inspect for a look-only caller
+# before it asks the daemon. An old door that treats the caller as full forwards it and
+# Docker answers 404. Only the look-only refusal is proof the fence is in the running image.
+_LOOK_ONLY_PROBE = "/containers/orion-body-lens-look-only-probe/json"
+_LOOK_ONLY_REFUSAL = "may only look"
+# One successful probe covers the info read and the ps read of the same cache tick.
+_LOOK_ONLY_OK_SEC = 30.0
+_look_only_ok_until = 0.0
+
+
+def _require_door_look_only(base: str) -> None:
+    """Refuse to read docker through the door unless this caller is look-only."""
+    global _look_only_ok_until
+    if time.monotonic() < _look_only_ok_until:
+        return
+    url = base + _LOOK_ONLY_PROBE
+    try:
+        with urllib.request.urlopen(url, timeout=10) as resp:  # noqa: S310 - door is a fixed internal GET
+            resp.read()
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", "replace")
+        if exc.code == 403 and _LOOK_ONLY_REFUSAL in body:
+            _look_only_ok_until = time.monotonic() + _LOOK_ONLY_OK_SEC
+            return
+        raise RuntimeError(
+            "atlas Docker HTTP path needs a look-only Docker door "
+            f"(inspect probe HTTP {exc.code})"
+        ) from exc
+    raise RuntimeError("atlas Docker HTTP path needs a look-only Docker door (inspect probe allowed)")
+
+
+def _docker_http(argv: list[str]) -> str:
+    """Read-only Docker Engine HTTP for ``info`` and ``ps`` when the CLI is absent (durable-runs).
+
+    Talks to ``DOCKER_HOST`` (Orion's Docker door). Any other docker verb is refused here so this
+    fallback cannot exec, copy, or change a container. The door must refuse inspect: an old door
+    image that lists durable-runs as a full caller is not used.
+    """
+    base = _docker_http_base()
+    if not base:
+        raise FileNotFoundError("docker")
+
+    def get(path: str) -> Any:
+        with urllib.request.urlopen(base + path, timeout=10) as resp:  # noqa: S310 - door is a fixed internal GET
+            return json.loads(resp.read().decode("utf-8"))
+
+    if argv and argv[0] in ("info", "ps"):
+        _require_door_look_only(base)
+    if argv and argv[0] == "info":
+        info = get("/info")
+        name = str((info or {}).get("Name") or "").strip()
+        if not name:
+            raise RuntimeError("docker info returned no host Name")
+        return name + "\n"
+    if argv and argv[0] == "ps":
+        rows = get("/containers/json") or []
+        names: list[str] = []
+        for row in rows:
+            for name in row.get("Names") or []:
+                names.append(str(name).lstrip("/"))
+        return ("\n".join(names) + "\n") if names else ""
+    raise RuntimeError("atlas Docker HTTP path only reads docker info and docker ps")
+
+
 def _docker(argv: list[str]) -> str:
-    p = subprocess.run(["docker", *argv], capture_output=True, text=True, timeout=30)
+    try:
+        p = subprocess.run(["docker", *argv], capture_output=True, text=True, timeout=30)
+    except FileNotFoundError:
+        return _docker_http(argv)
     if p.returncode != 0:
         raise RuntimeError(p.stderr.strip()[:240] or f"docker exit {p.returncode}")
     return p.stdout
@@ -854,6 +932,8 @@ def gather_body(root: Path, catalog: list[dict], *, live: LiveReaders | None) ->
         def _ps() -> list[PlacementIn]:
             run = _require(live.docker, "docker")
             host = run(["info", "--format", "{{.Name}}"]).strip().lower()
+            if not host:
+                raise RuntimeError("docker info returned no host Name")
             names = [n.strip() for n in run(["ps", "--format", "{{.Names}}"]).splitlines() if n.strip()]
             return [PlacementIn(service=n, host=host, evidence="observed_placement") for n in names]
 

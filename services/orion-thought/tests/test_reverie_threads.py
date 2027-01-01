@@ -66,7 +66,8 @@ class Fake:
 
         async def gate_rows():
             return {"last_winner_at": NOW - timedelta(minutes=30), "latest_tick_at": NOW,
-                    "rows_since_stretch": len(self.persisted), "rows_last_24h": len(self.persisted)}
+                    "rows_since_stretch": len(self.persisted), "rows_last_24h": len(self.persisted),
+                    "waiting_count": len(self.waiting)}
 
         async def state():
             return {"last_used": {}, "spent_refs": set(), "threads": {}}
@@ -107,6 +108,8 @@ class Fake:
 
         async def update(qid, to, note, offer_status=None):
             self.updates.append((qid, to, note, offer_status))
+            if offer_status in ("lapsed", "sent", "dropped"):
+                self.waiting = [w for w in self.waiting if str(w["question_id"]) != str(qid)]
             return True
 
         async def use(cue, q):
@@ -187,10 +190,35 @@ def test_a_question_turned_away_for_a_full_slot_waits(r):
     assert f.updates[-1][3] == "waiting"
 
 
-def test_a_question_refused_for_the_cap_does_not_wait(r):
+def test_a_question_refused_for_the_cap_waits(r):
     f = Fake(routes=3)
     q = asyncio.run(r.run_reverie_once(f.deps()))
-    assert q.routed_to == "none" and "cap reached" in q.route_note and f.updates[-1][3] is None
+    assert q.routed_to == "none" and f.routed == []
+    assert f.updates[-1][3] == "waiting"
+    assert q.route_note == "waiting to be offered again: the daily cap is reached"
+
+
+def test_hub_cap_refusal_on_a_fresh_mint_waits(r):
+    note = "focus refused: the reverie focus cap is reached (3 of 3 in 24 h)"
+    f = Fake(route_result=("none", note))
+    q = asyncio.run(r.run_reverie_once(f.deps()))
+    assert q.routed_to == "none" and f.updates[-1][3] == "waiting"
+    assert q.route_note == "waiting to be offered again: the daily cap is reached"
+
+
+def test_is_cap_refusal_matches_hubs_literal_and_nothing_else():
+    from orion.curiosity.focus import JUNIPER_PROTECTED, PENDING_KEPT
+
+    t = th()
+    assert t.is_cap_refusal("focus refused: the reverie focus cap is reached (3 of 3 in 24 h)")
+    assert not t.is_cap_refusal(f"focus refused: {PENDING_KEPT} (pending: 'x')")
+    assert not t.is_cap_refusal(f"focus refused: {JUNIPER_PROTECTED} (pending: 'x')")
+    assert not t.is_cap_refusal(
+        "focus refused: reverie questions are switched off for the focus slot (ORION_REVERIE_FOCUS_MAX_PER_DAY=0)"
+    )
+    assert not t.is_cap_refusal("focus: no answer (TimeoutError; answer unknown)")
+    assert not t.is_cap_refusal(None)
+    assert not t.is_slot_full_refusal("focus refused: the reverie focus cap is reached (3 of 3 in 24 h)")
 
 
 def test_no_reoffer_while_the_slot_is_full_then_reoffer_when_it_frees(r):
@@ -229,11 +257,38 @@ def test_reoffer_holds_the_daily_focus_cap(r):
     assert "w1" not in f.routed
 
 
+def test_a_cap_waiter_is_sent_once_the_24h_count_has_room(r):
+    """Mint a cap waiter, hold that same id at count 3, then send it when the count falls."""
+    minted = Fake(routes=3)
+    q = asyncio.run(r.run_reverie_once(minted.deps()))
+    assert q.route_note == "waiting to be offered again: the daily cap is reached"
+    assert minted.updates[-1][3] == "waiting"
+    row = _waiting_row(qid=q.question_id, created=q.created_at, question=q.question)
+    row["route_note"] = q.route_note
+    held = Fake(waiting=[row], routes=3)
+    asyncio.run(r.run_reverie_once(held.deps()))
+    assert q.question_id not in held.routed
+    freed = Fake(waiting=[dict(row)], routes=2)
+    sent = asyncio.run(r.run_reverie_once(freed.deps()))
+    assert sent.question_id == q.question_id and sent.routed_to == "focus:f9"
+    assert freed.updates[-1][3] == "sent" and "re-offered" in freed.updates[-1][2]
+
+
 def test_a_waiting_question_older_than_the_lapse_window_lapses(r):
     f = Fake(waiting=[_waiting_row(created=NOW - timedelta(days=15))])
     asyncio.run(r.run_reverie_once(f.deps()))
-    assert ("w1", "none", "lapsed: waited 14 days for the focus slot", "lapsed") in f.updates
+    assert ("w1", "none", "lapsed: waited 14 days to be offered again", "lapsed") in f.updates
     assert "w1" not in f.routed
+
+
+def test_a_cap_wait_older_than_the_lapse_window_lapses(r):
+    row = _waiting_row(created=NOW - timedelta(days=15))
+    row["route_note"] = "waiting to be offered again: the daily cap is reached"
+    f = Fake(waiting=[row])
+    asyncio.run(r.run_reverie_once(f.deps()))
+    assert ("w1", "none", "lapsed: waited 14 days to be offered again", "lapsed") in f.updates
+    assert "w1" not in f.routed
+    assert "focus slot" not in f.updates[-1][2]
 
 
 def test_reoffer_applies_the_near_duplicate_rule_again(r):
@@ -473,8 +528,8 @@ def test_routed_words_say_waiting():
     from orion.reverie.questions import COLUMNS, routed_words
 
     assert "offer_status" in COLUMNS
-    assert routed_words({"routed_to": "none", "offer_status": "waiting"}) == "waiting for the focus slot"
-    assert routed_words({"routed_to": "none", "offer_status": "lapsed"}).endswith("lapsed")
+    assert routed_words({"routed_to": "none", "offer_status": "waiting"}) == "waiting to be offered again"
+    assert routed_words({"routed_to": "none", "offer_status": "lapsed"}) == "waited to be offered again, lapsed"
     assert routed_words({"routed_to": "none"}) == "kept, not sent"
     assert routed_words({"routed_to": "focus:x", "offer_status": "sent"}) == "sent to curiosity"
 
@@ -511,4 +566,16 @@ def test_the_lapse_check_takes_a_naive_timestamp(r):
     naive = (NOW - timedelta(days=15)).replace(tzinfo=None)
     f = Fake(waiting=[_waiting_row(created=naive)])
     asyncio.run(r.run_reverie_once(f.deps()))
-    assert ("w1", "none", "lapsed: waited 14 days for the focus slot", "lapsed") in f.updates
+    assert ("w1", "none", "lapsed: waited 14 days to be offered again", "lapsed") in f.updates
+
+
+def test_threads_back_on_lapses_old_waiters_then_mints(r, monkeypatch):
+    """Leftover waiting rows older than 14 days lapse on the first poll, then the pause sees none."""
+    monkeypatch.setattr(r.settings, "reverie_waiting_backlog_max", 3)
+    old = NOW - timedelta(days=15)
+    f = Fake(waiting=[_waiting_row("w1", created=old), _waiting_row("w2", created=old),
+                      _waiting_row("w3", created=old)])
+    q = asyncio.run(r.run_reverie_once(f.deps()))
+    assert {u[0] for u in f.updates if u[3] == "lapsed"} == {"w1", "w2", "w3"}
+    assert f.waiting == []
+    assert q is not None and f.asked == 1

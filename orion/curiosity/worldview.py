@@ -200,6 +200,9 @@ class Prior:
     bets: str = ""
     lost_bet_note: str = ""
     lost_bet_run_id: str = ""
+    strain_id: str = ""  # the reading_resonance row behind strain_note
+    # What this run asks about that note (orion/curiosity/asked_back.py). Empty while WAY_ROUND_ANSWERS_ENABLED is off.
+    question: str = ""
 
     @property
     def uncertainty(self) -> float:
@@ -254,6 +257,8 @@ class Prior:
             line += "\n      " + self.strain_note
         if self.lost_bet_note:
             line += "\n      " + self.lost_bet_note
+        if self.question:
+            line += "\n      " + self.question
         if self.bets:
             line += f"\n      bets: {self.bets}"
         if self.formed_from:
@@ -1245,7 +1250,7 @@ def select_priors(
     for p in priors:
         note = (strained or {}).get(p.prior_id)
         if note and (_stamp_ms(p.last_tested_at) or 0) < int(note.strained_at.timestamp() * 1000):
-            strain_picks.append(replace(p, strain_note=note.preview()))
+            strain_picks.append(replace(p, strain_note=note.preview(), strain_id=str(note.resonance_id or "")))
     strain_picks.sort(key=lambda p: (-(strained[p.prior_id].strained_at.timestamp()), p.prior_id))
     places = min(2, max(0, sample - max(0, coverage_slots)))
     strain_picks = strain_picks[:places]

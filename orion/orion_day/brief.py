@@ -95,11 +95,13 @@ async def build_orion_day_brief(
     prime_readings: Any = None,
     built_reader: Any = None,
     self_dir: str | None = None,
+    mind_changes: bool = False,
 ) -> OrionDayRunBriefV1:
     material = await gather_orion_day(conn, letter_date, now=now, github_repo=github_repo,
                                       temporal_day=temporal_day, prior_lookup=prior_lookup,
                                       organ_roundup=organ_roundup, body_change_reviews=body_change_reviews,
-                                      prime_readings=prime_readings, built_reader=built_reader, self_dir=self_dir)
+                                      prime_readings=prime_readings, built_reader=built_reader, self_dir=self_dir,
+                                      mind_changes=mind_changes)
     return brief_from_material(material, budget_tokens=budget_tokens, timeout_sec=timeout_sec,
                                prime_act_id=prime_act_id, missed_letters=missed_letters)
 

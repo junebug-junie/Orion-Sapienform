@@ -163,3 +163,11 @@ def test_reader_pins_utc_hours_inside_its_transaction():
     assert conn.executed == ["set local timezone = 'UTC'"]
     assert "insert" not in pa.POOL_BUSY_SQL.lower() and "update" not in pa.POOL_BUSY_SQL.lower()
     assert "opens as" in pa.POOL_BUSY_SQL  # leases still held at the window's end count
+
+
+def test_pool_busy_sql_uses_the_shared_hold_child_predicate():
+    """PR #6129 review 3/3: power attribution must use the same admitted-row test as the other readers."""
+    from orion.gpu_pool.priority_ceiling import not_a_hold_child_sql
+
+    assert not_a_hold_child_sql("s") in pa.POOL_BUSY_SQL
+    assert "s.holder not like 'operator:%'" in pa.POOL_BUSY_SQL.lower()

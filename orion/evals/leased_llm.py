@@ -154,7 +154,12 @@ class OperatorLane:
     def headers(self) -> dict[str, str]:
         from orion.llm.resource_lease import GPU_LEASE_HEADER, encode_gpu_lease_header
 
-        return {"Content-Type": "application/json", GPU_LEASE_HEADER: encode_gpu_lease_header(self.ref())}
+        return {
+            "Content-Type": "application/json",
+            GPU_LEASE_HEADER: encode_gpu_lease_header(self.ref()),
+            OPERATOR_HOLDER_HEADER: self.holder,
+            CALLER_HEADER: caller_name_from_holder(self.holder),
+        }
 
     def summary(self) -> dict[str, Any]:
         """What an eval report records about its seat."""
@@ -308,6 +313,20 @@ class LaneClient:
 
 
 OPERATOR_HOLDER_HEADER = "X-Orion-Operator-Holder"   # services/orion-llm-gateway/app/passthrough_proxy.py
+CALLER_HEADER = "X-Orion-Caller"   # issue #4260: names the program on the HTTP doors
+
+
+def caller_name_from_holder(holder: str) -> str:
+    """Turn ``operator:<eval>`` into a valid ``X-Orion-Caller`` name.
+
+    The gateway stores a valid name as ``http:openai/<name>``. A colon is not allowed, so the
+    ``operator:`` prefix is dropped. Other illegal characters become ``-``.
+    """
+    raw = holder.split(":", 1)[1] if holder.startswith("operator:") else holder
+    cleaned = "".join(ch if (ch.isalnum() or ch in "._-") else "-" for ch in raw).strip("-._")
+    if not cleaned or not cleaned[0].isalnum():
+        cleaned = "eval"
+    return cleaned[:64]
 
 
 def gateway_call(lane: str, body: dict[str, Any], *, holder: str, gateway: Optional[str] = None,
@@ -327,7 +346,8 @@ def gateway_call(lane: str, body: dict[str, Any], *, holder: str, gateway: Optio
     client = httpx.Client(transport=transport) if transport is not None else httpx.Client()
     try:
         return client.post(f"{gateway_url(gateway)}{path}", json={**body, "model": route},
-                           headers={"Content-Type": "application/json", OPERATOR_HOLDER_HEADER: holder},
+                           headers={"Content-Type": "application/json", OPERATOR_HOLDER_HEADER: holder,
+                                    CALLER_HEADER: caller_name_from_holder(holder)},
                            timeout=timeout_sec)
     finally:
         client.close()
@@ -644,9 +664,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     return _cli_chat(args) if args.verb == "chat" else _cli_hold(args)
 
 
-__all__ = ["DEFAULT_GATEWAY_URL", "EXIT_RECALLED", "EXIT_UNAVAILABLE", "INFERENCE_PATHS", "LaneCallError",
+__all__ = ["CALLER_HEADER", "DEFAULT_GATEWAY_URL", "EXIT_RECALLED", "EXIT_UNAVAILABLE", "INFERENCE_PATHS", "LaneCallError",
            "LaneClient", "LaneRecalled", "LaneUnavailable", "OPERATOR_HOLDER_HEADER", "OPERATOR_LANES", "OPERATOR_PRIORITY", "OperatorLane",
-           "OperatorLanes", "WORKER_READ_GET_PATHS", "WORKER_READ_POST_PATHS", "gateway_call", "gateway_url",
+           "OperatorLanes", "WORKER_READ_GET_PATHS", "WORKER_READ_POST_PATHS", "caller_name_from_holder", "gateway_call", "gateway_url",
            "operator_class", "operator_lane", "operator_lane_sync"]
 
 

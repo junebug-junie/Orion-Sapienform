@@ -21,6 +21,7 @@ from typing import Optional, Sequence
 
 from orion.curiosity.now_section import format_now_section
 from orion.curiosity.self_question_pool import Family, SelfQuestion
+from orion.curiosity.asked_back import handles_on
 from orion.curiosity.kickoff_prompt import (
     DIG_HELP_FIRST,
     _access_section,
@@ -932,7 +933,7 @@ def build_self_inquiry_prompt(
                     "write the answer.",
                 ),
             )
-        lines += _outcome_section(run_id=run_id)
+        lines += _outcome_section(run_id=run_id, questions=handles_on(view))
 
     lines.append(_INSTRUCTION)
     text = "\n".join(lines)

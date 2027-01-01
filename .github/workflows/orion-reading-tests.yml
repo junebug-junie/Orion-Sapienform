@@ -87,6 +87,7 @@ jobs:
             services/orion-hub/tests/test_curiosity_introspect_listener.py \
             services/orion-hub/tests/test_curiosity_routes_runs.py \
             services/orion-hub/tests/test_curiosity_focus.py \
+            services/orion-hub/tests/test_reverie_routes.py \
             services/orion-hub/tests/test_curiosity_focus_refusal_listener.py \
             services/orion-hub/tests/test_curiosity_replica_plan.py \
             services/orion-hub/evals/test_curiosity_focus_eval.py \

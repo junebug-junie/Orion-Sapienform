@@ -388,7 +388,9 @@ class WorldPulseReadStage2Pipeline:
         concept_search: Optional[SearchConfig] = None,
         resonance: Optional[dict[str, Any]] = None,
         choice_enabled: bool = True,
+        mind_list: Optional[Callable[[], Any]] = None,
     ) -> None:
+        self._mind_list = mind_list  # scripts/way_round_lists.py reading_list; None: the prompt has no list
         self._resonance = resonance
         # HUB_WORLD_PULSE_READ_CHOICE_ENABLED: show the next-read link list in the Stage 2
         # prompt and publish Orion's pick as a PersonalityChoiceV1 (lane reading).
@@ -1188,10 +1190,13 @@ class WorldPulseReadStage2Pipeline:
     async def _stage2_pass(self, handoff: WorldPulseReadHandoffV1) -> WorldPulseReadStage2ResultV1:
         """Production path: unified turn + fenced JSON. Tests replace this."""
         trace_id = str(uuid4())
+        prompt = _build_stage2_prompt(handoff, trace_id, self._claim_context,
+                                      prior_error=getattr(self, "_prior_stage2_error", None),
+                                      next_read=getattr(self, "_next_read", None))
+        if (mind_list := getattr(self, "_mind_list", None)) is not None:
+            prompt += defuse_fence_markers(await mind_list())
         outcome = await self._generate(
-            _build_stage2_prompt(handoff, trace_id, self._claim_context,
-                                 prior_error=getattr(self, "_prior_stage2_error", None),
-                                 next_read=getattr(self, "_next_read", None)), trace_id,
+            prompt, trace_id,
             seed_id=handoff.seed_ref.seed_id,
             # Recall searches the source and what stage 1 concluded, not the
             # stage-2 prompt (which embeds the whole stage-1 handoff JSON).

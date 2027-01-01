@@ -670,16 +670,17 @@ def _build_feeling() -> dict:
             retention_days=feeling_store.ROLLUP_RETENTION_DAYS,
         )
 
-    noticed = None
+    from pathlib import Path
+
+    from app.feeling_noticed_store import NoticedSync
+    from orion.fcc.feeling_hook import folder_id
+
+    root = Path(s.field_note_ledger_dir) / "feelings"
     if s.feeling_noticed_enabled:
-        from pathlib import Path
-
-        from app.feeling_noticed_store import NoticedSync
-        from orion.fcc.feeling_hook import folder_id
-
-        root = Path(s.field_note_ledger_dir) / "feelings"
         logger.info("feeling_noticed_folder folder=%s", folder_id(root))    # the governor logs its own as feeling_hook_check
-        noticed = NoticedSync(lambda: _checkpointer_cm, lambda: rpc_bus.redis, s.orion_situation_timezone, root).step
+    # With noticing off it still brings in what Orion took back.
+    noticed = NoticedSync(lambda: _checkpointer_cm, lambda: rpc_bus.redis, s.orion_situation_timezone, root,
+                          noticing=s.feeling_noticed_enabled).step
 
     return {
         "read_feeling_inputs": read_inputs,
@@ -1148,7 +1149,16 @@ async def lifespan(app: FastAPI):
             if _settings.need_reach_enabled:  # what Prime's own needs are read from
                 reads = {"need_inputs": lambda: hunger_inputs_body("prime", reader="need_reach"),
                          "learning": lambda: read_learning(_settings.physiology_prediction_url.strip())}
-            want_life = WantLifeLoop(_checkpointer_cm, lambda: market, offers_enabled=_settings.want_offers_enabled,
+            someone = None
+            if _settings.someone_enabled:  # the people Orion opened (design 2026-12-30-someone-else-is-here)
+                from app.someone_life import SomeoneLife
+                from orion.schemas.orion_someone import ORION_SOMEONE_CHANNEL, ORION_SOMEONE_KIND
+
+                async def _looked(event) -> bool:
+                    return runner is not None and bool(await runner._publish(ORION_SOMEONE_CHANNEL, ORION_SOMEONE_KIND, event, uuid4()))
+
+                someone = SomeoneLife(_looked)
+            want_life = WantLifeLoop(_checkpointer_cm, lambda: market, offers_enabled=_settings.want_offers_enabled, someone=someone,
                                      pursuits_start=lambda: pursuits is not None and pursuits.turns_start(), **reads)
             _want_life_task = asyncio.create_task(want_life.run_forever(_stop), name="want-life")
             from app.pursuit_store import Pursuits

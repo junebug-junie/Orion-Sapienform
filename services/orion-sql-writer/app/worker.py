@@ -100,6 +100,7 @@ from app.models import (
     OrionProjectChoiceSQL,
     OrionWantEventSQL,
     OrionWantTouchMarkSQL,
+    OrionSomeoneEventSQL,
     OrionTurnStepSQL,
     ClaudeToolCallLogSQL,
     LlmCallUsageSQL,
@@ -171,12 +172,14 @@ from app.models.orion_project import orion_project_row, prepare_project_write
 from app.models.orion_project_shelf import (
     orion_project_choice_row, orion_project_idea_row, prepare_idea_write,
 )
+from app.models.orion_someone import orion_someone_event_row
 from app.models.orion_want import orion_want_event_row, orion_want_touch_mark_row
 from app.models.ladder_watch import ladder_watch_run_row
 from orion.schemas.docker_door import DockerDoorCallV1, HostReachCensusV1
 from orion.schemas.ladder_watch import LadderWatchRunV1
 from orion.schemas.orion_project import OrionProjectV1
 from orion.schemas.orion_project_shelf import OrionProjectChoiceV1, OrionProjectIdeaV1
+from orion.schemas.orion_someone import OrionSomeoneEventV1
 from orion.schemas.orion_want import OrionWantEventV1, OrionWantTouchMarkV1
 from orion.schemas.harness_finalize import HarnessRunStepV1
 from orion.schemas.physiology_want import WantDecisionV1
@@ -661,6 +664,7 @@ MODEL_MAP: Dict[str, Tuple[Type[Any], Optional[Type[BaseModel]]]] = {
     "OrionProjectChoiceSQL": (OrionProjectChoiceSQL, OrionProjectChoiceV1),
     "OrionWantEventSQL": (OrionWantEventSQL, OrionWantEventV1),
     "OrionWantTouchMarkSQL": (OrionWantTouchMarkSQL, OrionWantTouchMarkV1),
+    "OrionSomeoneEventSQL": (OrionSomeoneEventSQL, OrionSomeoneEventV1),
     "ClaudeToolCallLogSQL": (ClaudeToolCallLogSQL, ClaudeToolCallV1),
     "LlmCallUsageSQL": (LlmCallUsageSQL, LlmCallUsageV1),
     "TransportBaselineHourlySQL": (TransportBaselineHourlySQL, TransportBaselineHourlyV1),
@@ -1794,8 +1798,9 @@ def _ensure_chat_history_from_message(
         response_identity = str(model or speaker or "").strip()
         if response_identity:
             values["response_identity"] = response_identity
-        # Orion's outreach has no turn event, so its speaker is set here. Any other message leaves it to the turn.
-        if isinstance(client_meta, dict) and str(client_meta.get("unsolicited")).lower() == "true":
+        # Orion's outreach and the notice of a finished painting have no turn event, so their speaker is set here. Any other message
+        # leaves it to the turn.
+        if isinstance(client_meta, dict) and (str(client_meta.get("unsolicited")).lower() == "true" or client_meta.get("source") == "orion_paint"):
             said = said_at_door(source=None, prompt=None, client_meta=client_meta)
             values.update(speaker=said.speaker, speaker_basis=said.speaker_basis, door=said.door)
     else:
@@ -2241,6 +2246,12 @@ def _write_row(sql_model_cls, data: dict) -> bool | None:
         if sql_model_cls is CockpitTurnSightingSQL:
             return append_cockpit_hop(sess, write_data)
 
+        if sql_model_cls is OrionSomeoneEventSQL:
+            # The act, and what it changes in person and person_link, in one transaction.
+            from app.someone_record import store_someone_event
+
+            return store_someone_event(sess, filtered_data)
+
         if sql_model_cls is ChatMessageSQL:
             client_meta = data.get("client_meta")
             if client_meta is not None:
@@ -2652,6 +2663,7 @@ async def _write(
                 orion_project_choice_row(obj) if sql_model_cls is OrionProjectChoiceSQL else
                 orion_want_event_row(obj) if sql_model_cls is OrionWantEventSQL else
                 orion_want_touch_mark_row(obj) if sql_model_cls is OrionWantTouchMarkSQL else
+                orion_someone_event_row(obj) if sql_model_cls is OrionSomeoneEventSQL else
                 obj.model_dump() if hasattr(obj, "model_dump") else obj.dict())
         # Cockpit markers (step_index < 0) are not durable audit rows.
         if sql_model_cls is OrionTurnStepSQL and data is None:

@@ -88,6 +88,11 @@ PYTHONPATH=. python orion/person_model/evals/run_linkage_eval.py \
 PYTHONPATH=. python -m pytest orion/person_model/tests -q
 ```
 
+## Who said it
+
+`resolve.py` turns a stored speaker (a person id, a role's label, or a handle such as `reddit:name`) into one person or nobody. It reads the `handle`,
+`login` and `referent` links and never a camera link. What Orion holds about somebody is `orion/someone/`.
+
 ## Not here yet
 
 Attribute store and categories (P3/P4, with their first writer), the person-study

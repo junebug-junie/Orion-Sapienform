@@ -43,6 +43,23 @@ def test_a_name_that_is_also_a_word_only_counts_with_a_capital():
     assert pub.leave_names_out("then Will left", set(), people)[0] == f"then {pub.LEFT_OUT} left"
 
 
+def test_a_public_handle_on_record_is_read_as_a_handle_and_the_name_beside_it_as_a_name():
+    people = pub.name_hashes(["Quillon Vantreese"]) | pub.handle_marks(["reddit:Quillon", "reddit:Zoë_V", "email:Quillon@example.org", "signal:Quillon", "mail:Quillon", "hub:Quillon"])
+    for text in ("To reddit:Quillon", "(reddit:Quillon), then", "`reddit:quillon`.", "**reddit:QUILLON**", "reddit:Quillon's post", "Is it reddit:Quillon?"):
+        assert not pub.holds_name(text, set(), people), text
+        assert pub.leave_names_out(text, set(), people) == (text, 0)
+    # The name alone, a handle nobody has on record, a longer one, and an address: still held.
+    for text in ("Quillon wrote", "discord:Quillon", "reddit:Quillon-Vantreese", "reddit:Quillon/Vantreese", "u/Quillon", "https://reddit.com/u/Quillon",
+                 "email:Quillon@example.org", "xreddit:Quillon", "signal:Quillon", "mail:Quillon", "hub:Quillon"):
+        assert pub.holds_name(text, set(), people), text
+    assert pub.leave_names_out("reddit:Quillon is Quillon", set(), people) == (f"reddit:Quillon is {pub.LEFT_OUT}", 1)
+    # The hashed list is over all of it, and so is the check of branch and file names.
+    assert pub.holds_name("reddit:Quillon", {_h("quillon")}, people)
+    assert "uillon" not in pub.leave_names_out("reddit:Quillon", {_h("quillon")}, people)[0]
+    assert pub.holds_name("docs/quillon.md", set(), people, any_case=True)
+    assert pub.name_hashes(["Quillon"]).isdisjoint(pub.handle_marks(["reddit:Quillon"]))
+
+
 def test_a_missing_or_empty_list_raises(tmp_path):
     with pytest.raises(OSError):
         pub.load_hashes(tmp_path)
@@ -99,15 +116,17 @@ def test_only_pets_and_cards_marked_not_a_person_are_left_unprotected():
     does a second row with Juniper's role: only PUBLIC_NAMES says who may be named."""
     import sqlite3
 
-    from orion.memory.mesh_edge import PERSON_NAMES_SQL
+    from orion.memory.mesh_edge import CARD_NAMES_SQL, PERSON_NAMES_SQL
 
+    # The other half, the names Orion was told, needs Postgres: services/orion-sql-writer/tests/test_orion_someone_pg.py.
+    assert PERSON_NAMES_SQL.startswith(CARD_NAMES_SQL + " UNION ALL ")
     db = sqlite3.connect(":memory:")
     db.execute("CREATE TABLE person (display_name, role, status)")
     db.executemany("INSERT INTO person VALUES (?, ?, ?)", [
         ("Juniper", "interlocutor", "active"), ("Orion", "self", "active"), ("Rex", "animal", "active"),
         ("Scarecrow", "other", "not_a_person"), ("Quillon", "interlocutor", "active"), ("Vantreese", "Animal", "active"),
         ("Zorblax", "visitor", "active"), ("Tamsin", None, None), ("Bexley", "other", "Not_A_Person")])
-    names = pub.name_hashes(r[0] for r in db.execute(PERSON_NAMES_SQL))
+    names = pub.name_hashes(r[0] for r in db.execute(CARD_NAMES_SQL))
     assert names == {_h(n) for n in ("quillon", "vantreese", "zorblax", "tamsin", "bexley")}
     assert not pub.holds_name("Juniper asked Orion", set(), names)
 

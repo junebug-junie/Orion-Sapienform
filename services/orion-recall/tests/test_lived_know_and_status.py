@@ -352,3 +352,23 @@ def test_know_endpoint_gives_the_end_day_in_the_local_zone_like_chat(no_dense):
         mp.undo()
     (hit,) = [h for h in resp.json()["hits"] if h["id"] == "episode_memory:trip"]
     assert hit["ended"] == "2026-09-30"
+
+
+@pytest.mark.parametrize("more, stored", [({}, 1), ({"keep": False}, 0)])
+def test_a_question_of_a_turn_that_is_not_kept_is_answered_and_not_stored(monkeypatch, no_dense, more, stored):
+    from fastapi.testclient import TestClient
+
+    from app import main, worker
+
+    persisted: List[Any] = []
+
+    async def persist(decision):
+        persisted.append(decision)
+
+    monkeypatch.setattr(main, "persist_decision_async", persist)
+    worker.set_lived_memory(LivedMemoryRecall(Pool({"episode_memory": [RIBBON, GARDEN]}), _cfg(), reranker=overlap_reranker, clock=lambda: NOW))
+    try:
+        answer = TestClient(main.app).post("/lived/know", json={"words": "dog ribbon show", **more})
+    finally:
+        worker.set_lived_memory(None)
+    assert answer.json()["hits"][0]["id"] == "episode_memory:p1" and len(persisted) == stored

@@ -46,6 +46,8 @@ CREATE TABLE episode_distill_run (episode_id text PRIMARY KEY, run_id text NOT N
 CREATE TABLE self_concept_history (entry_id varchar PRIMARY KEY, created_at timestamptz NOT NULL DEFAULT now(),
   concept_id varchar NOT NULL, version integer NOT NULL, content text NOT NULL, evidence_refs json,
   produced_by varchar NOT NULL);
+CREATE TABLE temporal_self_event (event_id text PRIMARY KEY, source_kind text NOT NULL, source_ref text NOT NULL, label text NOT NULL, payload_json jsonb NOT NULL DEFAULT '{}'::jsonb,
+  occurred_at timestamptz NOT NULL, ingested_at timestamptz NOT NULL DEFAULT now());
 """
 OLD_CLAIM = uuid.uuid4()   # active, but an active correction points at it (pointer form)
 

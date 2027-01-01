@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable
 
 from orion.cockpit.markers import COCKPIT_MOTOR_BOOT_MARKER, COCKPIT_WORKING_NOTES_MARKER
+from orion.common_ground.fence import fence_run_request, is_fenced
+from orion.core.bus.not_kept import nothing_is_kept
 from orion.harness import working_notes
 from orion.fcc.context_budget import (
     apply_context_overflow_hint,
@@ -260,7 +262,12 @@ def is_chat_reply_request(request: Any) -> bool:
     Curiosity, self-inquiry and urgent runs carry utterance_origin="orion";
     outreach, collapse-mirror and reading turns carry none. Missing field (an
     older Hub build) reads as not-a-chat-reply, which is the pre-L7 behavior.
+
+    Never a turn somebody else hears, though Juniper typed it: what a chat reply gets (the session's notes, the refs of its last
+    turn, the warm process) is Juniper's. And never a turn that is not kept: each of those writes its words down.
     """
+    if is_fenced(getattr(request, "listener", None)) or getattr(request, "keep_nothing", False) is True:
+        return False
     return str(getattr(request, "utterance_origin", None) or "").strip().lower() == "juniper"
 
 
@@ -395,6 +402,8 @@ async def default_fcc_runner(
     max_output_tokens: int | None = None,
     reply_cap: dict[str, Any] | None = None,
     workspace: str | None = None,
+    no_tools: bool = False,
+    no_transcript: bool = False,
     **_: Any,
 ) -> AsyncIterator[dict[str, Any]]:
     env_path = expand_env_path(os.environ.get("HARNESS_FCC_ENV_PATH", "~/.fcc/.env"))
@@ -418,6 +427,8 @@ async def default_fcc_runner(
         reading_binding=reading_binding,
         reading_only=reading_only,
         wonder_binding=wonder_binding,
+        no_tools=no_tools,
+        no_transcript=no_transcript,
         prompt=prompt,
         correlation_id=correlation_id,
         fcc_model_label=fcc_model_label,
@@ -492,6 +503,10 @@ class HarnessRunner:
                 if notes.suspicious:
                     logger.warning("fcc_working_notes_suspicious corr=%s lines=%s", correlation_id,
                                    notes.suspicious)
+                if nothing_is_kept():
+                    notes = None    # the file is gone; its lines go to no later turn and to no record
+                    notes_file = None
+                    return
                 if notes.carried:
                     logger.info("fcc_working_notes_carried corr=%s kept=%s", correlation_id, len(notes.kept))
                 if notes.raw_text.strip():
@@ -550,6 +565,10 @@ class HarnessRunner:
         # the leg the 2400s deadline governs, so excluding them would understate
         # it in exactly the direction that hides a budget problem.
         fcc_started = time.monotonic()
+        fenced = is_fenced(getattr(request, "listener", None))
+        keep_nothing = getattr(request, "keep_nothing", False) is True or nothing_is_kept()
+        if fenced:
+            request = fence_run_request(request, request.listener, gate="motor")
         thought = request.thought_event
         overlay = repair_overlay or map_repair_pressure_contract(request.repair_pressure_contract)
         coalition = coalition_snapshot or build_coalition_snapshot(thought)
@@ -614,7 +633,7 @@ class HarnessRunner:
             return None
 
         prior_tool_fetch, serving_placement, notes_carry = await asyncio.gather(
-            read_last_tool_fetch(self.bus, session_id=thought.session_id),
+            _no_carry() if fenced else read_last_tool_fetch(self.bus, session_id=thought.session_id),
             _probe_serving_placement(),
             working_notes.read_carry(self.bus, session_id=notes_session) if notes_on else _no_carry(),
         )
@@ -648,6 +667,9 @@ class HarnessRunner:
             if isinstance(wonder_binding, dict)
             else None
         )
+        if wonder_pointer is None and keep_nothing:
+            # The Talk panel's "Don't keep what is said": the step records name the turn and hold none of its words.
+            wonder_pointer = f"not_kept:{request.correlation_id}"
         map_reminder_block: str | None = None
         held_way_offers: list[dict[str, Any]] = []
         refs_session = notes_session if wonder_binding is None else None  # chat replies only
@@ -700,6 +722,8 @@ class HarnessRunner:
             prime_block=None if wonder_binding is not None else getattr(request, "prime_block", None),
             first_reply=None if wonder_binding is not None else getattr(request, "first_reply", None),
             earlier_lines=[] if wonder_binding is not None else list(getattr(request, "earlier_lines", None) or []),
+            listener=getattr(request, "listener", None),
+            at_the_door=getattr(request, "at_the_door", None),
         )
 
         lived_block: dict[str, Any] | None = None
@@ -851,7 +875,9 @@ class HarnessRunner:
                    if getattr(request, "gpu_lease", None) is not None else {}),
                 **({"pool_state": turn_pool_state} if isinstance(turn_pool_state, dict) else {}),
                 **({"resume_key": request.resume_key} if getattr(request, "resume_key", None) else {}),
-                **({"task_anchor": anchor} if (wonder_binding is None and (anchor := compose_task_anchor(
+                **({"no_tools": True} if fenced else {}),
+                **({"no_transcript": True} if keep_nothing else {}),
+                **({"task_anchor": anchor} if (wonder_binding is None and not fenced and (anchor := compose_task_anchor(
                     build_task_anchor(
                         # Her words alone: a thread she brought, or a retry's cut text, is not the request.
                         request.user_message if getattr(request, "heard_message", None) is None else request.heard_message,
@@ -905,7 +931,9 @@ class HarnessRunner:
                             tool_failure_streak = 1
                             _last_tool_failure_kind = kind
                         tool_failure_streak_max = max(tool_failure_streak_max, tool_failure_streak)
-                    summary = wonder_pointer if wonder_pointer else summarize_harness_step(step, index=step_count)
+                    # Asked at each step: "Don't keep" can be pressed while the motor runs.
+                    step_pointer = wonder_pointer or (f"not_kept:{request.correlation_id}" if nothing_is_kept() else None)
+                    summary = step_pointer if step_pointer else summarize_harness_step(step, index=step_count)
                     if not progress_frame:
                         last_recorded_step_order = step_count + 1
                         collector.record_step_started(order=step_count + 1, summary=summary)
@@ -932,12 +960,12 @@ class HarnessRunner:
                     if not progress_frame:
                         collector.record_step_completed(order=step_count)
                     try:
-                        if wonder_pointer:
+                        if step_pointer:
                             # Section 9: cockpit_turn_sighting and step bus messages carry only the pointer.
                             step_for_record = {
                                 "type": tool_name or "step",
-                                "wonder_turn_ref": wonder_pointer,
-                                "summary": wonder_pointer,
+                                "wonder_turn_ref": step_pointer,
+                                "summary": step_pointer,
                                 "redacted": True,
                             }
                         else:

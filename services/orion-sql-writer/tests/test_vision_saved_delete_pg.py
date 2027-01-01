@@ -930,3 +930,27 @@ def test_request_to_reply_with_the_real_contracts(world) -> None:
     assert ask("everything", "per-a").error.startswith("failed:")
     assert [(r.asked_by, r.scope, r.target_id, r.status) for r in world.receipts()] == [
         ("hub", "person", "per-a", "not_done"), ("hub", "person", "per-a", "done")]
+
+
+@needs_pg
+def test_people_with_no_name_neither_block_a_persons_pictures_nor_get_anybodys(world):
+    """Somebody Orion opened has an empty display_name. Several of them are not "two people with one name"."""
+    from sqlalchemy import text
+
+    from orion.person_model.pictures import confirmed_pictures_sql
+    from orion.person_model.saved_pictures import counts_sql
+
+    two_people(world)
+    world.exemplar("b1", "Marlow", source="confirm_pick_yes")
+
+    def crops(pid):
+        with world.engine.connect() as c:
+            return c.execute(text(counts_sql("person", ":id")), {"id": pid}).mappings().one()["crops"]
+
+    before = crops("per-a"), crops("per-b")
+    assert before[0] == 3
+    world.x("INSERT INTO person (person_id, display_name, status) VALUES ('met-1', '', 'met'), ('met-2', '', 'met')")
+    assert (crops("per-a"), crops("per-b")) == before and crops("met-1") == crops("met-2") == 0
+    world.x("DELETE FROM person WHERE person_id = 'met-2'")
+    world.exemplar("a1", "", source="confirm_pick_yes")     # an example with an empty label is nobody's
+    assert crops("met-1") == 0 and not world.x(confirmed_pictures_sql(":ids"), ids=["met-1"])

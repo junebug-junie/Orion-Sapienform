@@ -20,6 +20,7 @@ except Exception:  # pragma: no cover - fallback when loguru is unavailable
 from .async_service import OrionBusAsync
 from .resilience import subscription_health
 from .bus_schemas import BaseEnvelope, ErrorInfo, ServiceRef
+from .not_kept import handling, is_marked, keeping_nothing, nothing_is_kept
 from .rpc_degraded import (
     DEGRADED_TRACE_KEY,
     begin_collecting,
@@ -249,7 +250,8 @@ class BaseChassis:
                 causality_chain=(env.causality_chain if env else []),
                 payload=payload,
             )
-            await self.bus.publish(self.cfg.error_channel, out)
+            with keeping_nothing(env is not None and is_marked(env.trace)):
+                await self.bus.publish(self.cfg.error_channel, out)
         except Exception:
             logger.exception("Failed publishing system.error")
 
@@ -340,6 +342,10 @@ class Rabbit(BaseChassis):
         self._inflight_tasks: set[asyncio.Task] = set()
 
     async def _handle_decoded_envelope(self, *, channel: str, env: BaseEnvelope) -> None:
+        with handling(env):
+            await self._answer(channel=channel, env=env)
+
+    async def _answer(self, *, channel: str, env: BaseEnvelope) -> None:
         trace_id = (env.trace or {}).get("trace_id") or str(env.correlation_id)
         logger.info(
             f"Rabbit request received channel={channel} kind={env.kind} "
@@ -385,7 +391,7 @@ class Rabbit(BaseChassis):
                     payload_keys = [type(payload_obj).__name__]
             else:
                 payload_keys = [type(payload_obj).__name__ if payload_obj is not None else "NoneType"]
-            preview_text = str(reasoning_content or trace_content or "")[:220]
+            preview_text = "" if nothing_is_kept() else str(reasoning_content or trace_content or "")[:220]
             print(
                 "===THINK_HOP=== hop=llm_gateway_bus_reply "
                 f"corr={getattr(out, 'correlation_id', None) or env.correlation_id} "
@@ -654,7 +660,8 @@ class Hunter(BaseChassis):
                             if self.concurrent_handlers:
                                 async def _run_handler(envelope: BaseEnvelope) -> None:
                                     try:
-                                        await self.handler(envelope)
+                                        with handling(envelope):
+                                            await self.handler(envelope)
                                     except Exception as e:
                                         await self._publish_error(e, when="hunter.handle", env=envelope)
 
@@ -664,7 +671,8 @@ class Hunter(BaseChassis):
                                 continue
 
                             try:
-                                await self.handler(env)
+                                with handling(env):
+                                    await self.handler(env)
                             except Exception as e:
                                 await self._publish_error(e, when="hunter.handle", env=env)
                     except Exception:

@@ -92,6 +92,7 @@ def test_each_rule_names_a_link_its_writer_really_writes() -> None:
              "curiosity.replica.answer": f"{answers} orion/schemas/curiosity_replica.py",
              "orion.look": "orion/dig/look.py", "orion.look_check": "orion/dig/look.py", "orion.watch_choice": "orion/dig/watch.py orion/retro/watch.py",
              "orion.memory_hold": "orion/dig/holding.py orion/schemas/living_memory.py",
+             "orion.someone": "orion/dig/someone.py orion/schemas/orion_someone.py",
              "topic_foundry.run": "services/orion-topic-foundry/app/services/act_emit.py"}
     for actor, verb, prefix in (*WIRED_ACT_OBJECTS, *CHOSEN_ACT_OBJECTS):
         path = where.get(actor) or where[prefix]
@@ -160,6 +161,7 @@ def test_only_an_act_whose_object_orion_picked_is_a_find_and_a_kind_nobody_judge
     ("orion.look", "look", "camera:office", True), ("orion.look_check", "infer", "vision_record:1", True),
     ("orion.memory_hold", "regulate", "episode_memory:1", True), ("orion.memory_hold", "regulate", "stance:1", True),
     ("orion.memory_hold", "regulate", "person_fact:1", True), ("orion.watch_choice", "regulate", "retro_game:1", True),
+    ("orion.someone", "infer", "someone:person-1", True),
     ("prime", "look", "camera:office", True),
 ])
 def test_each_act_that_names_a_thing_on_another_surface_has_the_answer_we_gave_it(caplog, actor: str, verb: str, obj: str, orions: bool) -> None:

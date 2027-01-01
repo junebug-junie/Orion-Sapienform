@@ -3401,6 +3401,7 @@ channels:
     single_consumer: true
     stability: "experimental"
     since: "2026-07-05"
+    description: "listener (ListenerV1, 2026-12-31) says who hears the turn: a consumer that ignores it loads Juniper's context for somebody else, so consumers deploy before Hub's HUB_LISTENER_FENCE_ENABLED goes on. It is set only for a turn that somebody other than Juniper hears. No run request on orion:harness:run:request or orion:harness:run:request:agent ever carries one: such a run goes to orion:harness:run:request:fenced."
 
   - name: "orion:thought:result:*"
     kind: "result"
@@ -3888,6 +3889,17 @@ channels:
     since: "2026-09-07"
     description: "Agent compute lane's own request channel (curiosity investigations, Mode=Agent+Compute=Agent chat turns -- anything whose resolved fcc_model_label targets the agent route, see orion.hub.turn_orchestrator._is_agent_compute_lane). Sibling of orion:harness:run:request, not a replacement; the governor runs one independent dispatch loop per channel."
 
+  - name: "orion:harness:run:request:fenced"
+    kind: "request"
+    schema_id: "HarnessRunRequestV1"
+    message_kind: "harness.run.request.v1"
+    producer_services: ["orion-hub"]
+    consumer_services: ["orion-harness-governor"]
+    single_consumer: true
+    stability: "experimental"
+    since: "2026-12-31"
+    description: "A turn somebody other than Juniper hears (HarnessRunRequestV1.listener, orion/common_ground). Its own channel so that a governor from before the fence, which would give the turn every tool, cannot receive it: Hub finds nobody listening and ends the turn. HUB_LISTENER_FENCE_ENABLED off: nothing is sent here."
+
   - name: "orion:harness:run:cancel"
     kind: "event"
     schema_id: "HarnessRunCancelV1"
@@ -3906,7 +3918,7 @@ channels:
     single_consumer: true
     stability: "experimental"
     since: "2026-12-30"
-    description: "A message Juniper sent while a chat turn runs. The governor puts it where the running motor's hook reads it at the next step. The reply says whether that turn can still be offered it; whether it was read is in HarnessRunV1.interjections."
+    description: "A message Juniper sent while a chat turn runs. The governor puts it where the running motor's hook reads it at the next step. The reply says whether that turn can still be offered it; whether it was read is in HarnessRunV1.interjections. Op keep_nothing: 'Don't keep what is said' was pressed while the turn runs, and the run leaves no record from then on."
 
   - name: "orion:harness:run:interject:result:*"
     kind: "result"
@@ -4701,3 +4713,13 @@ channels:
     stability: "experimental"
     since: "2026-12-24"
     description: "Orion's own word on one touch of a want they hold: it is about this want, or it is not. With want_id and record_ref it links a record nothing had linked, and orion-durable-runs makes the touch row from it. sql-writer appends orion_want_touch_mark; the newest mark of a touch counts, and a touch marked not about it never brings the want to Prime."
+
+  - name: "orion:dig:someone"
+    kind: "event"
+    schema_id: "OrionSomeoneEventV1"
+    message_kind: "orion.someone.v1"
+    producer_services: ["orion-harness-governor", "orion-durable-runs"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-31"
+    description: "One act of Orion's on somebody (dig someone): open, same, apart, matters, changed, let_go, still, did_not_survive, asked, answered. orion-durable-runs publishes only looked: the day to look again came, Orion was shown it and said nothing. sql-writer appends orion_someone_event and keeps person and person_link in step; an act it can not do is stored with refused."

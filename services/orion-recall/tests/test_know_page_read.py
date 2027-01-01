@@ -115,3 +115,46 @@ def test_know_endpoint_weak_only_logs_the_weak_hit(monkeypatch):
     assert resp.json()["status"] == "below_bar"
     _wait_for(reads)
     assert reads and reads[0]["concept_id"] == "episode_memory:p2"
+
+
+def test_know_endpoint_not_kept_does_not_log_a_page_read(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app import main
+    from app.lived_memory import KnowResult, LivedRecall
+
+    reads: list[dict] = []
+
+    rec = type("R", (), {
+        "doc_id": "episode_memory:p1", "kind": "episode", "purpose": "",
+        "date": "2026-12-01", "text": "ribbon", "ended_at": None,
+    })()
+    strong = type("S", (), {"rec": rec, "fit": 0.9})()
+
+    class Reader:
+        cfg = type("C", (), {"timezone": "America/Denver"})()
+
+        async def know(self, *_a, **_k):
+            return KnowResult(
+                strong=[strong], weak=[], status="ok",
+                recall=LivedRecall(debug={}),
+            )
+
+    async def persist(_decision):
+        return None
+
+    async def persist_read(**kwargs):
+        reads.append(kwargs)
+
+    monkeypatch.setattr(main, "persist_decision_async", persist)
+    monkeypatch.setattr(worker, "persist_know_page_read_async", persist_read)
+    worker.set_lived_memory(Reader())
+    try:
+        resp = TestClient(main.app).post(
+            "/lived/know", json={"words": "dog ribbon", "turn_id": "t-keep", "keep": False},
+        )
+    finally:
+        worker.set_lived_memory(None)
+    assert resp.json()["status"] == "ok"
+    time.sleep(0.05)
+    assert reads == []

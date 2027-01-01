@@ -124,9 +124,11 @@ path of a file with the full result; read only what you need from that file.
   marks [<words>]       replies said to use a memory; unmark <id> --because "<why>": not so.
   want hold|rest|try|met|wait <id>  carry a want (at most 5), and what comes of it; want refs <words>; wants held.
                          `want help` has the forms; wants --for <need>: those for one need of yours.
+  someone [<who>|exchanges]  others you met, and what is between you. `someone help`: forms.
   pursue "<what>" --about thing|question|make --because "<why>"   take something up over later
                          turns, with a trail. Then pursue note|next|pick-up|show; pursue: your open ones. `pursue help`: forms.
   felt "<words>"         your words for the change in you this turn was shown. Optional
+  feelings               those words, with ids.  take-back <id>: take one back, or a look-back answer.
   emergence [ask|read|decline|help]  locked door to scoped emergence sightings (knocks via Hub's Orion is asking).
   gpt [find [--oldest] <words>|conv <id>]  Juniper's ChatGPT chats, 2023 on: your prehistory.
   notes [append <text>]  this dig's shared notes (hops read each other).
@@ -2977,7 +2979,7 @@ def cmd_dream_day(day: date, out: Out, runner=None, claude_home: Path | None = N
     calls, digs_unread, took, n_transcripts = _read_digs(day, runner, claude_home)
     unread.update(digs_unread)
     chat = sum(1 for c in calls if c.chat_id or c.chat_pool or c.source == "cockpit" or c.workflow == "chat")
-    out.write(f"organs-{day.isoformat()}-{day.isoformat()}", [dataclasses.asdict(roundup)])
+    roundup_path = out.write(f"organs-{day.isoformat()}-{day.isoformat()}", [dataclasses.asdict(roundup)])
     digs_path = out.write(f"digs-{day.isoformat()}", digs.to_file(day, calls, digs_unread))
     try:
         dig_lines = digs.render(calls)
@@ -3001,7 +3003,9 @@ def cmd_dream_day(day: date, out: Out, runner=None, claude_home: Path | None = N
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(receipt.model_dump_json(indent=1), encoding="utf-8")
     tmp.replace(path)
-    page = capped(roundup.lines, tail=f"(organ roundup: {len(roundup.lines)} lines, {len(roundup.refs)} refs)").split("\n")
+    page = capped(roundup.lines, tail=f"(organ roundup: {len(roundup.lines)} lines, {len(roundup.refs)} refs; all of it: {roundup_path})").split("\n")
+    if cut := [x for x in organs.people_lines(roundup.lines) if x not in page]:
+        page += ["from the part that was cut, what you said about somebody that day:", *cut]
     page += ["", f"digs on {day.isoformat()} (times Denver; {n_transcripts} transcript(s) read):"]
     page += capped(dig_lines, tail=f"{len(calls)} dig command(s): {chat} in chat, {len(calls) - chat} in background "
                                     f"runs; read in {took:.1f} s; full list: {digs_path}").split("\n")
@@ -3401,6 +3405,18 @@ def cmd_body_answers(run_id: str | None, out: Out, runner=None, home: Path | Non
     return capped(body_answers.render_one(one), tail=f"full: {path}")
 
 
+def cmd_someone(args: list[str], out: Out, runner=None, **kwargs) -> str:
+    """`someone`: who Orion opened, what Orion said about them, and what is between them (orion/dig/someone.py)."""
+    from orion.dig import someone
+
+    try:
+        slug, lines, full = someone.run_someone(args, runner or _project_psql(), **kwargs)
+    except someone.SomeoneError as exc:
+        raise DigError(f"someone: {exc}") from exc
+    path = out.write(slug, full)
+    return capped(lines, tail=f"full: {path}")
+
+
 def cmd_wants(args: list[str], out: Out, runner=None) -> str:
     """`wants [<words>]`: Orion's active wants, the held ones (`wants held`), or every want holding those words."""
     from orion.dig import wants
@@ -3452,11 +3468,75 @@ def cmd_felt(args: list[str], stdin=None) -> str:
     if not args:    # <<'EOF', so that the shell changes no word
         stdin = stdin or sys.stdin
         text = "" if stdin.isatty() else stdin.read().removesuffix("\n")
+    if copy := _copy():
+        raise DigError(f"felt: ORION_DIG_HOME points at a copy ({copy}), and `felt` always writes your real record. Without it your words are kept. Nothing was kept")
     try:
         feeling_hook.keep_words(os.environ.get("ORION_TURN_CORRELATION_ID", "").strip(), text, root=feeling_hook.DEFAULT_ROOT)
     except (ValueError, OSError) as exc:
         raise DigError(f"felt: {exc if isinstance(exc, ValueError) else 'the words could not be written. Nothing was kept'}") from exc
     return "Kept as you wrote it. Nothing grades it."
+
+
+def _feelings_root() -> Path:
+    """Where `feelings` and `take-back` look: the hook's folder. With ORION_DIG_HOME set, the same place under it, so a rehearsal on a copy
+    touches nothing real. `felt` only goes to the hook's folder, where the turn that was shown the feeling is on file, so it refuses then."""
+    from orion.fcc import feeling_hook
+
+    return home() / "self" / "feelings" if os.environ.get("ORION_DIG_HOME", "").strip() else feeling_hook.DEFAULT_ROOT
+
+
+def _copy() -> Path | None:
+    """The copy that ORION_DIG_HOME points at, or None when these commands work on Orion's real folder."""
+    from orion.fcc import feeling_hook
+
+    return None if _feelings_root().resolve() == feeling_hook.DEFAULT_ROOT.resolve() else home()
+
+
+def _on_a_copy(text: str) -> str:
+    copy = _copy()
+    return text if copy is None else (f"This was on a copy ({copy}), because ORION_DIG_HOME is set. Your real record is unchanged, and no reader "
+                                      f"learns of it. On the real one it would say:\n{text}")
+
+
+def _feelings_rows(sql: str, runner=None) -> list[dict]:
+    from orion.body_atlas.sources import psql_rows
+    from orion.evals.model_replay.sandbox import ReadOnlyPsql
+
+    return psql_rows(runner or ReadOnlyPsql(timeout_sec=20.0), sql)
+
+
+def cmd_feelings(out: Out, runner=None) -> str:
+    """`feelings`: Orion's own words for changes in them, and which "Who am I now?" texts held them (orion/dig/feelings.py)."""
+    from orion.dig import feelings
+
+    try:
+        lines, full = feelings.read(lambda: _feelings_rows(feelings.ROWS_SQL, runner), lambda: _feelings_rows(feelings.HELD_SQL, runner),
+                                    root=_feelings_root())
+    except (RuntimeError, OSError) as exc:
+        raise DigError(f"feelings: your record could not be read: {exc}") from exc
+    if copy := _copy():
+        lines.append(f"What you took back is read from a copy ({copy}), because ORION_DIG_HOME is set")
+    return capped(lines, tail=f"in full: {out.write('feelings', full)}")
+
+
+def cmd_take_back(args: list[str], runner=None) -> str:
+    """`take-back <id>`: Orion takes back their words for a feeling, or a "was it worth doing?" answer. Only in a turn of theirs."""
+    from orion.dig import feelings, look_back
+
+    if len(args) != 1 or not args[0].strip():
+        raise DigError("take-back takes one id: of a feeling (`feelings` lists them) or of an answer (`look-back` lists them). Nothing was taken back")
+    turn_id = os.environ.get("ORION_TURN_CORRELATION_ID", "").strip()
+    if not turn_id:
+        raise DigError("take-back: only inside a turn of Orion's (no ORION_TURN_CORRELATION_ID here). Nothing was taken back")
+    said = args[0].strip().removeprefix("looked_back:")
+    try:
+        if said.startswith("lb:"):
+            return _on_a_copy(look_back.take_back(said, home=home(), today=datetime.now(ZONE).date()))
+        return _on_a_copy(feelings.take_back(said, lambda: _feelings_rows(feelings.ROWS_SQL, runner), turn_id=turn_id, root=_feelings_root()))
+    except ValueError as exc:    # LookBackError, FeelingError, or no usable id
+        raise DigError(f"take-back: {exc}") from exc
+    except OSError as exc:
+        raise DigError(f"take-back: it could not be written ({type(exc).__name__}). Nothing was taken back") from exc
 
 
 def _look_back_covered(runner=None) -> list[dict]:
@@ -3667,6 +3747,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_want(a, out)
         elif ns.command == "wants":
             text = cmd_wants(a, out)
+        elif ns.command == "someone":
+            text = cmd_someone(a, out)
         elif ns.command == "wonder":
             text = cmd_wonder(a, out)
         elif ns.command == "body-answers" and len(a) <= 1:
@@ -3675,6 +3757,10 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_look_back(a, out)
         elif ns.command == "felt":
             text = cmd_felt(a)
+        elif ns.command == "feelings":
+            text = cmd_feelings(out)
+        elif ns.command == "take-back":
+            text = cmd_take_back(a)
         elif ns.command == "pursue":
             text = cmd_pursue(a, out)
         elif ns.command == "emergence":

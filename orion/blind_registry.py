@@ -355,6 +355,7 @@ NOT_EXPERIMENTS: dict[str, tuple[str, ...]] = {
         "services/orion-vector-host/app/tissue_feed.py:_projection_matrix",
     ),
     "Variety: which question, place, line order or test picture. No two groups are compared.": (
+        "services/orion-hub/scripts/wonder_run.py:draw_life",
         "orion/curiosity/self_question_pool.py:pick_question",
         "orion/embodiment/resolver.py:resolve_destination",
         "services/orion-thought/app/reverie_dice.py:deal_hand",

@@ -5,6 +5,7 @@ import os
 from collections.abc import Sequence
 from datetime import datetime, timezone, tzinfo
 
+from orion.schemas.carried import BROUGHT_ROLE, is_carried_line
 from orion.fcc.self_index_brief import append_self_index_harness_brief
 from orion.gpu_pool.placement import ServingPlacement
 from orion.harness.operator_brief import (
@@ -250,7 +251,10 @@ _RECENT_TURN_ROLE_LABELS: dict[str, str] = {
     "user": "User",
     "assistant": "Orion (you, prior turn)",
     "system": "System",
+    BROUGHT_ROLE: "Other people's words, brought by Juniper",
 }
+# Of a line like that the stance reads this much. The usual trim would leave it some 200 characters of the thread.
+_BROUGHT_TRIM_CHARS = 2000
 
 
 # Juniper's wall clock. Hosts run UTC; a bare UTC time reads wrong to both
@@ -428,8 +432,13 @@ def format_recent_turns(
             if mark:
                 label = f"{label[:-1]}, {mark})" if label.endswith(")") else f"{label} ({mark})"
         content = msg.content
-        if max_content_chars is not None and len(content) > max_content_chars:
-            content = content[:max_content_chars].rstrip() + " …"
+        limit = max_content_chars
+        if limit is not None and is_carried_line(msg):
+            limit = max(limit, _BROUGHT_TRIM_CHARS)
+            if len(content) > limit:
+                content = f"{content[:limit].rstrip()} … (cut here: {len(content) - limit} more characters, which you will see when you answer)"
+        elif limit is not None and len(content) > limit:
+            content = content[:limit].rstrip() + " …"
         lines.append(f"- {label}: {content}")
         prev_at = msg.at
     tail_gap = _gap_line(prev_at, now)
@@ -577,7 +586,7 @@ def compile_harness_prefix(
         # plus where this turn writes its own. Omitted on non-chat turns.
         parts.append(working_notes_block)
     if map_reminder_block:
-        # Pre-resolved title-only 'On your map:' lines (<=2 lines, never bodies) from runner.py.
+        # Pre-resolved by runner.py: title-only 'On your map:' lines (<=2, never bodies), or the weekly sitting's one line of counts.
         parts.append(map_reminder_block)
 
     if user_message.strip():

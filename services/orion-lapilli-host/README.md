@@ -4,6 +4,8 @@ Runs Tinfield-1 (a fine-tune of Qwen3.8-Flash-Next for terminal work and long so
 [Lapilli](https://github.com/chris83-dev/lapilli-v100), on hecate's two V100s. It is a **challenger** for the
 `agent-deep` lane. The vLLM deep thinker stays the default, and only one of them can run at a time.
 
+The image and the model pack are built and verified on hecate (2026-12-23). It served its first requests in a test window on
+2026-12-24: [results](../../docs/bench/2026-12-24-lapilli-tinfield-hecate/README.md). Design, test plan and decision rules:
 The image and the model pack are built and verified on hecate (2026-12-23). In a debug lane on 2026-12-25 it did 30
 paired repo tasks (27 passed; the 27B passed 22; exact McNemar p = 0.125, so no winner). Design, test plan and decision rules:
 [the spec](../../docs/superpowers/specs/2026-12-23-lapilli-tinfield-hecate-2x-3x-v100-design.md). How to run a test

@@ -734,7 +734,9 @@ Once a day Orion looks back at three of their own acts from 3 to 10 days ago and
   A new day file has `page`, `work` and `searched`, and code from before them refuses it. An old day that is saved again gets none of them. The order of
   the restarts does not cover this: Orion's turn imports `/mnt/orion-fcc/repo` before the governor's own copy, and that checkout is synced only at the end of a deploy.
   So **pull outside 09:00-20:00 Denver time**, when nothing is drawn or saved. In between, `dig look-back` refuses with the reason and saves nothing. A rollback needs
-  those three keys taken out of the newer `self/look_back/<day>.json` files.
+  those three keys taken out of the newer `self/look_back/<day>.json` files. PR #6108 changes no file that older code reads, so it adds no step to a rollback.
+  `/health` -> `look_back_tick.unread_answers`
+  counts lines this code cannot read, and the tick warns `look_back_answers_unread`. Code from before PR #6108 has no such line; there `scripts/report_look_back.py` says `UNREAD`.
 - **Run** (`app/look_back_graph.py`): two steps for each act under one hold. `first:<n>` is the cortex verb `self_now_turn`, which
   has no tools. Its reply is on disk before `answer:<n>`, a harness turn with Orion's tools, can start. That turn saves with `dig
   look-back write`. The step is done only when the reply holds the receipt and `self/looked_back.jsonl` holds that id. A reply that
@@ -752,6 +754,10 @@ Once a day Orion looks back at three of their own acts from 3 to 10 days ago and
   Still readable for a concern's run: `orion_project_step.produced` and its `project_step`, `chore` and `letter_chore` lines in the chronology.
 - **How the answer was made.** `dig look-back write` keeps `lookups` and `touched_marks` with the answer, and on a second asking `read_earlier`
   (did the first answer come up?), from the turn's own session record (`orion/look_back/lookups.py`). "Cannot tell" is a value.
+- **Saves that were turned back** (`self/look_back_tries.jsonl`). `dig look-back write` adds one line each time it saves an answer or turns one back for a
+  number of today: day, number, time, and either the answer's id or the kind of reason (`too_long`, `rests_on`, `other`). No word of the answer. An act that
+  was never answered has its lines too, so the report can say how many lost acts had a save turned back. An answer without a line of its own reads "not known".
+  Not counted: a command that a guard stopped before `dig` ran. Do not mix it up with `refused` on an item of a day, which is Orion's own no.
 - **The chronology** (`app/look_back_event.py`): one `temporal_self_event` a day, kind `look_back_day`, with the day and the ids of the acts that
   have a saved answer. No grade, no words. Written when the run finishes; the tick writes one that was missed.
 - **Surfaces.** `/health` -> `look_back_tick`. `GET /look-back/plan` (`?any_hour=true`) says in counts what the tick would do and
@@ -2118,6 +2124,8 @@ Attention as the want competition (docs/superpowers/specs/2026-11-04-attention-a
   intensities, `want_ledger`, 30 days, first decision per want, read with the act history:
   `app/physiology_market.py` `EVENT_HISTORY_SQL`), not against the hunger-only act history. Under 10
   past events it is ranked as before (`value_basis` `event_cold:<basis>`); otherwise `event:<basis>`.
+- **Short history.** A want of a family with under 10 past acts ranks by its own intensity (`value_basis` `short_history`;
+  `no_history` with none), not by its place among them. `evals/short_history_rank_replay.py` shows what that changed.
 - **The menu.** `GET /physiology/event-wants?hours=24&limit=8` returns `FundedEventWantsV1`
   (`orion/schemas/physiology_want.py`): every event want whose LATEST decision is funded and whose event
   has not expired (window end, or an answered camera ask), highest net first, each labelled from its
@@ -2138,7 +2146,7 @@ Design: docs/superpowers/specs/2026-12-24-life-of-a-want-design.md. Loop: `app/w
 
 1. **A touch** is one stored record that points at an anchor of a held want by an exact id, and began after the want was held. It is
    one `orion_want_touch` row. Read: conversations and dreams with a memory of the anchor (one per episode, by when it was lived;
-   never the one the want was said in), diary rows by `subject_ref` (a status repeated unchanged is one), camera visits where somebody
+   never the one the want was said in), a forecast of a held `faculty:forecast.<series>` that was wrong (its limit crossed, or 2 nats; the first of a spell of 24 hours only), diary rows by `subject_ref` (a status repeated unchanged is one), camera visits where somebody
    unknown stayed, for `person:unknown` (kind `camera`; the extra head must be in three windows in a row of `vision_scene_inventory`;
    sessions starting within an hour are one visit), a link Orion drew by hand (kind `link`, from a mark that names a want and a record), cites of the want, and closed acts whose
    `goal_ref` is `want:<id>`. Kinds Prime is not shown (`SHADOW_NOW_EXCLUDED_KINDS`, `HELD_FROM_READERS`) are left out.
@@ -2186,8 +2194,11 @@ offer made before is on nobody's list.
    that only stands behind the one offer of a pass is listed as `behind_another`. `refused_rises` in the story lists the
    newest five for the needs the want is named for.
 
-`GET /wants/to-take-up` (`app/want_menu.py`, rules in `orion/prime/wants_menu.py`): up to 8 open wants that nothing offered, for Prime's frame, each with the workflow of the turn it was said in (`harness_turn_trace`). It only reads.
-A failed read is a 503, never an empty list. orion-mind asks for it with `PRIME_WANTS_MENU_ENABLED`; there is no switch here.
+`GET /wants/to-take-up` (`app/want_menu.py`, rules in `orion/prime/wants_menu.py`): the held wants, and up to 8 other open wants that nothing offered, for Prime's frame, each with the workflow of the turn it was said in (`harness_turn_trace`).
+The 8 are a draw that stands for six hours. The first read of a block writes it to `orion_want_draw` (`manual_migration_orion_want_draw_v1.sql`), and the page shows that one until the block ends.
+A want whose words name a private person is left out and only counted (`named`); its id is kept with the draw (`named_ids`). `people_unnamed` counts the people whose label gives no name, so that a want about them is not seen; Juniper and Orion are not counted. A block in which the names could not be read has a row with `names_read` false.
+A draw row with no ids: nothing to draw. No row for a block: nobody asked, the list could not be read, or the row could not be kept (`want_menu_draw_unkept` in the log). While the `person` table can not be read the 8 places are empty (`names_read: false`) and the held wants stay, checked against the hashed list only.
+A failed read is a 503, never an empty list. A missing or stuck `orion_want_draw` is not one: the list is answered and only the record is lost. orion-mind asks for it with `PRIME_WANTS_MENU_ENABLED`; there is no switch here.
 
 With the switch on or off, each offer in the story says in how many of Prime's thoughts it was shown (`orion/wants/shown.py`, from
 `prime_thought_attention.event_refs`). It says "in no thought on record" only when every list of that day is there to read. An offer from before the first row

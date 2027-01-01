@@ -129,7 +129,15 @@ def test_the_receipt_tells_off_missing_and_read_apart_and_counts_a_way_written_b
 
     assert receipt(tmp_path, {**ON, "ORION_WAYS_ENABLED": "0"}) == {"status": "off"}
     assert receipt(tmp_path / "nowhere") == {"status": "missing"}
-    assert receipt(tmp_path) == {"status": "read", "way_versions": 0, "unversioned": 0, "held": {}, "clears": "unconfigured"}
+    empty = {"status": "read", "way_versions": 0, "unversioned": 0, "held": {}}
+    assert receipt(tmp_path) == {**empty, "clears": "unconfigured", "clears_seen": {"file": False, "versions": 0}}
+    # An empty folder says ok, whether she cleared nothing or the mount is wrong. Only the count proves that a clear arrived.
+    clears = tmp_path.parent / f"{tmp_path.name}-clears" / "clears.jsonl"
+    clears.parent.mkdir()
+    env = {**ON, "ORION_WIKI_CLEARS_FILE": str(clears)}
+    assert receipt(tmp_path, env) == {**empty, "clears": "ok", "clears_seen": {"file": False, "versions": 0}}
+    clears.write_text('{"slug": "a-way", "version": 1}\n', encoding="utf-8")
+    assert receipt(tmp_path, env)["clears_seen"] == {"file": True, "versions": 1}
     _version(tmp_path, 1, "t1", "Saved with the command")
     _version(tmp_path, 1, "t1", "Written straight to disk", slug="by-hand", saved=False)
     got = receipt(tmp_path)

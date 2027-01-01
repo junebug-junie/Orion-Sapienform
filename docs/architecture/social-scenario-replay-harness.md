@@ -27,8 +27,8 @@ For each fixture, the harness runs these real seams in order:
 1. seed optional room / participant / stance / style / ritual state into an in-memory social-memory database
 2. replay any `social_turn` fixtures through `SocialMemoryService.process_social_turn(...)`
 3. fetch the real social-memory summary and inspection snapshot
-4. replay the live `bridge_message` through `SocialRoomBridgeService.process_callsyne_message(...)` with fake transport clients so the real policy output is still produced
-5. feed the captured Hub payload into `build_chat_request(...)`
+4. replay the live `bridge_message` through `SocialRoomBridgeService.accept(...)`, then answer it on the chat lane, with fake transport clients so the real policy output is still produced
+5. feed the published policy and the social-memory summary into `build_chat_request(...)`
 6. render `orion/cognition/prompts/chat_social_room.j2` with the real metadata
 
 This keeps the harness close to the production decision path while remaining fast enough for targeted regression checks.

@@ -228,3 +228,18 @@ async def r():
 def test_the_real_repo_is_clean(tmp_path):
     """The gate passes on the tree it ships with -- and can still fail."""
     assert gate.main() == 0
+
+
+def test_flags_a_graph_store_snapshot_on_the_loop(tmp_path):
+    """It may reload the whole graph: 2 min 40 s of no Hub at all on 2026-12-31."""
+    route = '''
+def _nodes(store):
+    return store.snapshot().nodes
+
+
+@router.get("/x")
+%s def r():
+    return _nodes(get_store())
+'''
+    assert _scan(tmp_path, HEADER + route % "async")
+    assert not _scan(tmp_path, HEADER + route.replace("%s ", ""))

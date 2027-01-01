@@ -28,6 +28,14 @@ STORY = SelfNowStory("⟦1⟧ Your letter.", (StoryRecord(1, "orion_day_letter:2
                      unreadable={"chats": "TimeoutError"}, charter_titles=("Article 1 — Voice",), charter_sha256="ab12")
 
 
+@pytest.mark.parametrize("switch,at,on", [
+    (True, datetime(2027, 1, 9, 6, 59, 59, tzinfo=timezone.utc), False),       # 23:59:59 on the 8th in Denver
+    (True, datetime(2027, 1, 9, 7, 0, tzinfo=timezone.utc), True),
+    (False, datetime(2027, 1, 9, 7, 0, tzinfo=timezone.utc), False), (False, datetime(2028, 1, 1, tzinfo=timezone.utc), False)])
+def test_the_look_back_lines_wait_for_their_day_in_denver(switch, at, on):
+    assert ci.look_back_story_on(switch, at) is on
+
+
 class _Conn(_GrantConn):
     """`_GrantConn` that keeps the sitting, skip and ask writes."""
 

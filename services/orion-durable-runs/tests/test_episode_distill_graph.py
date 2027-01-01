@@ -353,8 +353,8 @@ def test_stored_prompt_version_is_the_rendered_template_not_the_brief():
         result = await graph(world, saver, d).ainvoke(Command(resume={}), CFG)
         assert result["status"] == "completed"
         kw = d.persisted[0]
-        assert kw["prompt_version"] == "memory_episode_distill.v7"
-        assert result["rendered_prompt_version"] == "memory_episode_distill.v7"
+        assert kw["prompt_version"] == "memory_episode_distill.v9"
+        assert result["rendered_prompt_version"] == "memory_episode_distill.v9"
         # GOOD names no stakes category: under v3 that is escalated and labelled, not left NULL.
         assert [(m.stakes, m.stakes_reason) for m in kw["result"].memories] == [("high", "unjudged")]
 
@@ -390,7 +390,8 @@ def test_candidate_referents_reach_validation_so_an_imported_name_is_asked_about
     asyncio.run(run())
 
 
-def test_answer_cut_at_max_tokens_is_named_truncation_not_invalid_json():
+@pytest.mark.parametrize("brought", [False, True])
+def test_answer_cut_at_max_tokens_is_named_truncation_not_invalid_json(brought):
     """Live 2026-10-31: 12 of 12 calls on one episode stopped at 4096 tokens (finish_reason=length).
     Each failed as ``distill_json_invalid:Expecting ',' delimiter``, which reads as a model that writes
     broken JSON. The attempt must say what happened: the answer was cut at the budget."""
@@ -401,7 +402,8 @@ def test_answer_cut_at_max_tokens_is_named_truncation_not_invalid_json():
         d = Distiller(world, [(GOOD[: len(GOOD) // 2], "length"), GOOD])
 
         async def one_turn(brief):  # one turn can not be split, so the cut is still a failed attempt
-            return {"turns": turns_to_state(turns_from_rows(ROWS))[:1], "candidate_referents": []}
+            thread = {"carrier": "juniper", "parts": [{"n": 1, "speaker": "unknown", "speaker_basis": "none", "words": "own", "text": "Pears rot."}]}
+            return {"turns": turns_to_state(turns_from_rows([{**ROWS[0], "carried": thread if brought else None}])), "candidate_referents": []}
 
         async def no_command_turn(prompt, **kw):
             return await Distiller.call_llm(d, prompt + "COMMAND", **kw)
@@ -557,6 +559,28 @@ def test_parts_answered_under_another_template_are_asked_again():
             {"start": 0, "end": 4, "text": "{}", "usage": {}, "model": "m", "latency_ms": 1}, {"start": 4, "end": 8}]}}
         await graph(world, saver, d).ainvoke(state, CFG)
         assert d.asked == [list(range(1, 9))] and len(d.persisted[0]["result"].memories) == 8
+
+    asyncio.run(run())
+
+
+def test_a_message_and_what_it_brought_stay_in_one_piece_and_every_piece_has_the_rules(monkeypatch):
+    from orion.schemas.carried import carried_from_page
+
+    thread = carried_from_page({"parts": [{"platform": "reddit", "handle": f"a{i}", "words": "own", "text": "A long word. " * 60} for i in (1, 2)]},
+                               own_words="x").model_dump(mode="json")
+
+    class Brought(LimitedDistiller):
+        async def load(self, brief):
+            rows = [{**LONG_ROWS[0], "carried": thread}, *LONG_ROWS[1:4]]
+            return {"turns": turns_to_state(turns_from_rows(rows)), "candidate_referents": []}
+
+    async def run():
+        world, saver = World(), InMemorySaver()
+        world.grant()
+        d = Brought(world, fits=1)
+        await graph(world, saver, d).ainvoke(initial(), CFG)
+        assert d.asked == [[1, 2, 3, 4], [1], [2, 3, 4], [2], [3, 4], [3], [4]] and "[t1.2]" in d.prompts[1]
+        assert all("words of other people that Juniper brought" in x for x in d.prompts)
 
     asyncio.run(run())
 

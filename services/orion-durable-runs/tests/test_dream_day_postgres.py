@@ -38,7 +38,8 @@ CREATE TABLE dream_hypothesis (hypothesis_id text PRIMARY KEY, claim text, why t
 CREATE TABLE harness_turn_trace (correlation_id varchar PRIMARY KEY, workflow text, created_at timestamp,
     run_artifact jsonb);
 CREATE TABLE chat_history_log (id varchar PRIMARY KEY, correlation_id varchar, prompt text, response text,
-    speaker text, speaker_basis text, door text);
+    speaker text, speaker_basis text, door text, client_meta jsonb);
+CREATE TABLE external_room_messages (event_id varchar PRIMARY KEY, correlation_id varchar, delivery_ok boolean, skip_reason varchar);
 INSERT INTO temporal_self_event (event_id, source_kind, source_ref, label, verdict, payload_json) VALUES
     ('reverie_chain:r1', 'reverie_chain', 'r1', 'an open loop', NULL, '{"duration_sec": 3588.8}'),
     ('curiosity_run:run1', 'curiosity_run', 'run1', NULL, NULL, '{"arm": "self_inquiry", "n_moved": 0}'),
@@ -232,6 +233,72 @@ def test_the_judge_reads_each_cited_kinds_real_content_capped(tmp_path):
         assert full["dream_day_read:2026-11-16"].endswith("body: 226 experiences (gpu_wait 75)")
         assert short["dream_day_read:2026-11-16"] == ("dig dream-day 2026-11-16 (my read of that day, at "
                                                       "2026-11-17T08:40:00Z)")
+
+    with_db(body)
+
+
+def test_a_callsyne_turn_shows_what_was_let_out_and_calls_a_draft_a_draft():
+    """The trace keeps the draft from before the check; the chat row keeps what the check let out."""
+    from app.dream_day_store import resolve_refs
+
+    async def body(pool):
+        async with pool.connection() as conn:
+            for corr, label in (("cs-out", "callsyne"), ("cs-held", "callsyne"), ("cs-dry", "callsyne_dry_run")):
+                await conn.execute("INSERT INTO harness_turn_trace VALUES (%s, %s, '2026-12-31 10:00', %s::jsonb)",
+                                   (corr, label, '{"final_text": "She is out tonight, and a lamp is a promise."}'))
+            await conn.execute("INSERT INTO chat_history_log (id, correlation_id, prompt, response, speaker) "
+                               "VALUES ('cs-row', 'cs-out', 'hm', 'A lamp is a promise.', 'callsyne:u-7')")
+            await conn.execute("INSERT INTO external_room_messages VALUES ('e1', 'cs-out', true, NULL)")
+        full = await resolve_refs(pool, [f"harness_turn_trace:cs-{k}" for k in ("out", "held", "dry")], full=True)
+        assert full["harness_turn_trace:cs-out"].endswith("reply to a CallSyne room, as the check let it out: A lamp is a promise.")
+        assert "She is out" not in full["harness_turn_trace:cs-out"]
+        assert "held back and never said to anyone: She is out tonight" in full["harness_turn_trace:cs-held"]
+        assert "dry run: nobody in the room got it, by plan: She is out tonight" in full["harness_turn_trace:cs-dry"]
+
+    with_db(body)
+
+
+def test_a_reply_that_never_reached_the_room_says_so():
+    """Hub stores the reply before the bridge posts it (Orion's third review of PR #6102). What the bridge writes then:
+    services/orion-social-room-bridge/tests/test_answering.py."""
+    from app.dream_day_store import resolve_refs
+
+    from types import SimpleNamespace
+
+    from app.admission_runtime import AdmissionRuntime
+    from orion.memory.dream_day import EVIDENCE_CHARS
+
+    never, unknown = "nobody in the room got this reply)", "it is not known whether the room got this reply)"
+    asked, reply = "q" * 400, "A lamp. " + "r" * 400        # the note must stand before the cut of a stored quote
+    rows = {"arrived": [(True, None)], "refused": [(False, None), (None, "post_failed")],
+            "unsure": [(False, None), (None, "post_unconfirmed")], "norow": []}
+
+    async def body(pool):
+        async with pool.connection() as conn:
+            for name, said in rows.items():
+                await conn.execute("INSERT INTO harness_turn_trace VALUES (%s, 'callsyne', '2026-12-31 10:00', '{}'::jsonb)", (name,))
+                await conn.execute("INSERT INTO chat_history_log (id, correlation_id, prompt, response, speaker) "
+                                   "VALUES (%s, %s, %s, %s, 'callsyne:u-7')", (f"row-{name}", name, asked, reply))
+                await conn.execute("INSERT INTO temporal_self_event (event_id, source_kind, source_ref) VALUES (%s, 'chat_turn', %s)",
+                                   (f"chat_turn:{name}", f"row-{name}"))
+                for i, (ok, skip) in enumerate(said):
+                    await conn.execute("INSERT INTO external_room_messages VALUES (%s, %s, %s, %s)", (f"{name}-{i}", name, ok, skip))
+        for name, note in (("arrived", ""), ("refused", never), ("unsure", unknown), ("norow", unknown)):
+            refs = [f"harness_turn_trace:{name}", f"chat_turn:{name}", f"experience:chat_turn:{name}"]
+            full = await resolve_refs(pool, refs, full=True)
+            assert [f"{note}: A lamp." in full[ref] for ref in refs] == [True] * 3, (name, full)
+            kept = " ".join((await resolve_refs(pool, refs[1:2]))[refs[1]].split())[:EVIDENCE_CHARS]
+            assert f"{note}: A lamp." in kept and ("the room" in kept) == bool(note)
+        # The distiller reads the same rows, by the real loader.
+        async with pool.connection() as conn:
+            await conn.execute("ALTER TABLE chat_history_log ADD COLUMN created_at timestamp DEFAULT now()")
+        loaded = (await AdmissionRuntime._load_episode(SimpleNamespace(pool=pool), SimpleNamespace(turn_ids=[*rows, "corr-1"])))["turns"]
+        assert {t["response"] for t in loaded} == {reply, "hi"}      # never in the reply itself: the quote check would pass it
+        noted = {t["correlation_id"]: t.get("room_note") for t in loaded}
+        assert (noted["arrived"], noted["corr-1"]) == (None, None)
+        assert f'({noted["refused"]})'.endswith(never) and f'({noted["unsure"]})'.endswith(unknown)
+        # Juniper's own turn has no such row, and nothing is added to it.
+        assert "room" not in (await resolve_refs(pool, ["chat_turn:chat-1"], full=True))["chat_turn:chat-1"]
 
     with_db(body)
 

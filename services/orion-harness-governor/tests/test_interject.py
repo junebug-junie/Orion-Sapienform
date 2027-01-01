@@ -77,6 +77,7 @@ async def test_what_the_turn_read_is_judged_as_her_question_and_handed_back():
                               draft_molecule=_molecule())
     assert judged["first_reply"] == "on it\nmm, one sec", "the judge says of both quick acks if they are settled"
     assert judged["earlier_lines"] == [before] and run.earlier_lines_told == 1
+    assert run.heard_message_read is True    # what Hub looks for when she brought other people's words
     assert judged["user_message"] == judged["heard_message"] == "the first message\n\ninvented message 1\n\ninvented message 2"
     assert [(m.id, m.ack) for m in run.interjections] == [("m1", "mm, one sec"), ("m2", None)]
     assert _put(3).reason == "not_started"    # the mailbox is gone with the turn

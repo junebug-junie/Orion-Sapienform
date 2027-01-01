@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     # docs/superpowers/specs/2026-07-24-service-heartbeat-node-telemetry-design.md.
     heartbeat_interval_sec: float = Field(10.0, alias="HEARTBEAT_INTERVAL_SEC")
 
-    social_bridge_enabled: bool = Field(True, alias="SOCIAL_BRIDGE_ENABLED")
+    social_bridge_enabled: bool = Field(False, alias="SOCIAL_BRIDGE_ENABLED")
     social_bridge_dry_run: bool = Field(False, alias="SOCIAL_BRIDGE_DRY_RUN")
     social_bridge_platform: str = Field("callsyne", alias="SOCIAL_BRIDGE_PLATFORM")
     social_bridge_use_recall: bool = Field(True, alias="SOCIAL_BRIDGE_USE_RECALL")
@@ -41,14 +41,11 @@ class Settings(BaseSettings):
         0.45,
         alias="SOCIAL_BRIDGE_LIGHT_INITIATIVE_MIN_CONTINUITY",
     )
-    social_bridge_dedupe_ttl_sec: int = Field(3600, alias="SOCIAL_BRIDGE_DEDUPE_TTL_SEC")
+    # How many waiting threads the chat lane takes at a time; it answers them one after another.
+    social_bridge_chat_batch: int = Field(4, ge=1, alias="SOCIAL_BRIDGE_CHAT_BATCH")
+    # How far back the ledger is rebuilt after a restart, and how long a message id counts as seen.
+    social_bridge_ledger_hours: float = Field(48.0, gt=0, alias="SOCIAL_BRIDGE_LEDGER_HOURS")
     social_bridge_session_namespace: str = Field("callsyne-room", alias="SOCIAL_BRIDGE_SESSION_NAMESPACE")
-    social_bridge_hub_mode: str = Field("brain", alias="SOCIAL_BRIDGE_HUB_MODE")
-    social_bridge_hub_verb: str = Field("", alias="SOCIAL_BRIDGE_HUB_VERB")
-    social_bridge_return_2xx_on_delivery_failure: bool = Field(
-        True,
-        alias="SOCIAL_BRIDGE_RETURN_2XX_ON_DELIVERY_FAILURE",
-    )
     social_bridge_callsyne_poll_enabled: bool = Field(False, alias="SOCIAL_BRIDGE_CALLSYNE_POLL_ENABLED")
     social_bridge_callsyne_poll_room_id: str = Field("world", alias="SOCIAL_BRIDGE_CALLSYNE_POLL_ROOM_ID")
     social_bridge_callsyne_poll_interval_sec: float = Field(2.0, alias="SOCIAL_BRIDGE_CALLSYNE_POLL_INTERVAL_SEC")
@@ -63,7 +60,7 @@ class Settings(BaseSettings):
     # Docker bridge gateway IP; see .env_example's comment).
     hub_base_url: str = Field("http://orion-hub:8080", alias="HUB_BASE_URL")
     hub_chat_path: str = Field("/api/chat", alias="HUB_CHAT_PATH")
-    hub_timeout_sec: float = Field(120.0, alias="HUB_TIMEOUT_SEC")
+    hub_timeout_sec: float = Field(3600.0, alias="HUB_TIMEOUT_SEC")
 
     callsyne_base_url: str = Field("https://api.callsyne.com", alias="CALLSYNE_BASE_URL")
     callsyne_api_token: str = Field("", alias="CALLSYNE_API_TOKEN")

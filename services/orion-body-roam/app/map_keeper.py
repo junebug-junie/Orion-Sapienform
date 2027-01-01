@@ -32,9 +32,11 @@ from orion.embodiment.roam.house_map import (
     LookAt,
     Routes,
     Whereabouts,
+    met_trouble,
     rebuild,
     step_between,
     way_driven,
+    way_into_blur,
 )
 from orion.embodiment.roam.places import Place, PlaceMemory, PlaceObservation, as_vector, cosine_distance
 from orion.schemas.physical_body_roam import BodyRoamDecisionV1
@@ -338,8 +340,10 @@ class MapKeeper:
                                      place_id=where.seen.place.place_id, sure=where.sure))
         return where.seen, where
 
-    def no_place(self, decision_id: str, taken_at: Optional[datetime]) -> None:
-        """A look that names no place: vision failed, or Orion refused it. It stands between its neighbours."""
+    def no_place(self, decision_id: str, taken_at: Optional[datetime], *, blurred: bool = False) -> None:
+        """A look that names no place: vision failed, Orion refused it, or it was one blurred surface at the nose. It
+        stands between its neighbours, so no route is learned into it or out of it. The way into a blur still counts as a
+        try of that way (Routes.into_blur)."""
         trip, at = self.trip, _seconds(taken_at)
         if trip is None or trip.state != "writing":
             return
@@ -347,7 +351,8 @@ class MapKeeper:
         if not self.writing:
             self.finder.start()  # the looks in between are not followed, so the belief is worth nothing after them
         if at is not None:
-            trip.looks.append(LookAt(decision_id=decision_id, roam_id=trip.roam_id, at=at, place_id=None, sure=False))
+            trip.looks.append(LookAt(decision_id=decision_id, roam_id=trip.roam_id, at=at, place_id=None, sure=False,
+                                     blurred=blurred))
 
     # ------------------------------------------------------------ the motors
     def status(self, roam_id: str, at: datetime, left: int, right: int) -> None:
@@ -395,12 +400,15 @@ class MapKeeper:
                 key = self.routes.add(step, at=datetime.fromtimestamp(a.at, tz=timezone.utc))
                 if key is not None:
                     keys.append(key)
+            self.routes.add_into_blur(a, b, trip.drive)
             way = trip.bets.pop(a.decision_id, None)
             if way is None:
                 continue
-            did = step.did if step is not None else None
+            # The bet is on the way and its trouble, not on where it led. So a step that ended at a blurred surface
+            # settles too: left out, the steps into walls would be missing from the forecast.
+            did = step.did if step is not None else way_into_blur(a, b, trip.drive)
             result, outcome = ("void", "not_measured") if did is None else ("void", "other_way") if did != way else (
-                ("failure", "trouble") if step.trouble else ("success", "no_trouble"))
+                ("failure", "trouble") if met_trouble(a, b, trip.drive) else ("success", "no_trouble"))
             bets.append((a.decision_id, result, outcome, {"did": did}))
         if seg.get("roam_ended_reason") is not None:
             trip.over = True

@@ -105,3 +105,64 @@ def test_a_blind_experiment_cannot_name_an_open_path():
             for path in paths:
                 assert len(path) >= 2, f"{table}.{column}: name the object the arm sits in, not a bare key"
                 assert _gate()._shape_arm(path[-1]) and ".".join((column, *path)) not in hidden.get(table, ())
+
+
+def test_a_table_whose_time_column_has_an_unknown_name_is_still_read_by_its_newest_rows(server):  # noqa: F811
+    """orion_turn_step keeps its time in recorded_at. The check did not know that name, so the last day was never read on purpose."""
+    admin = {**server, "dbname": f"time_col_{uuid.uuid4().hex[:10]}"}
+    _exec(server, f"CREATE DATABASE {admin['dbname']}")
+    try:
+        _exec(admin, "DO $$ BEGIN CREATE ROLE orion_readonly; EXCEPTION WHEN duplicate_object THEN NULL; END $$")
+        _exec(admin, "CREATE TABLE public.steps (step jsonb, seen_at timestamptz, recorded_at timestamptz DEFAULT now());"
+                     "CREATE INDEX ON public.steps (recorded_at);"
+                     "CREATE TABLE public.known (j jsonb, recorded_at timestamptz, created_at timestamptz);"
+                     "CREATE INDEX ON public.known (recorded_at);"
+                     "CREATE TABLE public.partial (j jsonb, recorded_at timestamptz);"
+                     "CREATE INDEX ON public.partial (recorded_at) WHERE recorded_at IS NOT NULL;"
+                     "CREATE TABLE public.no_index (j jsonb, recorded_at timestamptz);"
+                     "GRANT SELECT ON ALL TABLES IN SCHEMA public TO orion_readonly;"
+                     "INSERT INTO public.steps (step, recorded_at) SELECT '{}', now() - interval '1 hour' - n * interval '1 s' "
+                     "FROM generate_series(1, 20000) n;"
+                     """INSERT INTO public.steps (step) VALUES ('{"arm": "treated"}')""")
+        g = _gate()
+        cols = {r[0]: r for r in _exec(admin, g.JSON_COLS_SQL)}
+        assert {t: r[2] for t, r in cols.items()} == {"public.steps": "recorded_at", "public.known": "created_at",
+                                                      "public.partial": "", "public.no_index": ""}
+        # The newest of 20,001 rows of one day: past the limit when the oldest are read first, and a 1% page sample mostly misses it.
+        for _ in range(3):
+            assert dict(_exec(admin, g.section_sql(cols["public.steps"]))).get("arm", 0) >= 1
+    finally:
+        _exec(server, f"DROP DATABASE {admin['dbname']} WITH (FORCE)")
+
+
+def test_a_large_table_with_light_rows_is_read_past_its_newest_300(server):  # noqa: F811
+    """orion_turn_step nears 1 GB with rows of 2 KB and gets about 2,000 between two runs. 300 rows would leave out most of them."""
+    admin = {**server, "dbname": f"light_rows_{uuid.uuid4().hex[:10]}"}
+    _exec(server, f"CREATE DATABASE {admin['dbname']}")
+    try:
+        _exec(admin, "DO $$ BEGIN CREATE ROLE orion_readonly; EXCEPTION WHEN duplicate_object THEN NULL; END $$")
+        _exec(admin, "CREATE TABLE public.light (j jsonb, created_at timestamptz);"
+                     "CREATE INDEX ON public.light (created_at);"
+                     "INSERT INTO public.light SELECT CASE WHEN n = 2000 THEN '{\"arm\": \"treated\"}' ELSE '{}' END::jsonb, "
+                     "now() - n * interval '1 s' FROM generate_series(1, 20000) n;"
+                     "CREATE TABLE public.never_counted (j jsonb, created_at timestamptz);"
+                     "INSERT INTO public.never_counted SELECT '{}', now() FROM generate_series(1, 20000);"
+                     # 80 KB a row, as in the turn records. Random text, so that it does not compress.
+                     "CREATE TABLE public.weighty (j jsonb, created_at timestamptz);"
+                     "INSERT INTO public.weighty SELECT to_jsonb((SELECT string_agg(md5(random()::text || m), '') "
+                     "FROM generate_series(1, 2500) m)), now() FROM generate_series(1, 40) n;"
+                     "CREATE VIEW public.weighty_view AS SELECT j, created_at FROM public.weighty;"
+                     "CREATE TABLE public.small (j jsonb, created_at timestamptz);"
+                     "ANALYZE public.light; ANALYZE public.weighty;"
+                     "GRANT SELECT ON ALL TABLES IN SCHEMA public TO orion_readonly")
+        g = _gate()
+        assert str(g.HEAVY_BYTES) in g.JSON_COLS_SQL
+        cols = {r[0]: r for r in _exec(admin, g.JSON_COLS_SQL.replace(str(g.HEAVY_BYTES), "500000"))}
+        assert {t: tuple(r[4:]) for t, r in cols.items()} == {
+            "public.light": ("heavy", "5000"), "public.never_counted": ("heavy", "300"), "public.small": ("", ""),
+            "public.weighty": ("heavy", "300"), "public.weighty_view": ("heavy", "300")}
+        for _ in range(3):
+            assert dict(_exec(admin, g.section_sql(cols["public.light"]))).get("arm", 0) >= 1
+        assert all(r[4:] == ("", "") for r in _exec(admin, g.JSON_COLS_SQL))           # at the real limit none of these is large
+    finally:
+        _exec(server, f"DROP DATABASE {admin['dbname']} WITH (FORCE)")

@@ -17,7 +17,8 @@ Two ways in, both for coding sessions only:
 - as a Claude Code hook on Bash, for gh posts;
 - as "--pre-push <remote> <url>" from git's own pre-push hook (scripts/git_hooks/pre-push), which knows exactly what is sent,
   whatever command started the push. It reads commit messages, authors, branch, tag and file names, and Markdown and text files
-  for names, commit messages for words from chat and memory, and the documents for words from chat. CI reads the other files (scripts/check_personal_terms.py).
+  for names, commit messages for words from chat and memory, and the documents for words from chat. Documents and
+  test files are read for words of Orion's letters, dreams, wants and wonder pages. CI reads the other files (scripts/check_personal_terms.py).
 
 Held as well: text this hook cannot read before the command runs, and any post or push while the database does not answer. A
 command that is no GitHub write is never held. A check that takes longer than DEADLINE refuses: Claude Code lets a command through when its
@@ -312,10 +313,14 @@ def _known_here(sha: str) -> List[str]:
     return [sha] if sha.strip("0") and git(None, "cat-file", "-e", sha + "^{commit}").returncode == 0 else []
 
 
+def _is_test(path: str) -> bool:
+    return any(part in ("tests", "test", "evals", "fixtures") for part in path.lower().split("/")[:-1]) or path.rsplit("/", 1)[-1].startswith("test_")
+
+
 def decide_push(remote: str, url: str, refs: Sequence[Sequence[str]], *, guard_loader: Optional[Callable[[], Any]] = None,
-                public: Callable[[Sequence[str]], set[str]] = already_public) -> Optional[str]:
+                own_loader: Optional[Callable[[], Any]] = None, public: Callable[[Sequence[str]], set[str]] = already_public) -> Optional[str]:
     """The refusal for what git is about to send, or None. Runs in the repo that pushes."""
-    from orion.memory.mesh_edge import MeshEdgeUnavailable
+    from orion.memory.mesh_edge import MeshEdgeUnavailable, own_writing_guard
     from orion.privacy import pre_push
 
     refs = [r for r in refs if len(r) == 4 and r[1].strip("0")]     # a delete publishes nothing
@@ -329,18 +334,24 @@ def decide_push(remote: str, url: str, refs: Sequence[Sequence[str]], *, guard_l
             return (f"holds a private name or contact detail in {'; '.join(found[:8])}. {RULE}Say who it is without the name, and "
                     "change the commit that holds it: a later commit still publishes the old one")
         have = pre_push._public_refs(remote, url)
-        messages, documents = [], {}
+        messages, documents, tests = [], {}, {}
         for r in refs:
             for short, _, message, added in pre_push._commits(r[1], [*have, *_known_here(r[3])]):
                 messages.append(message)
                 for path, line in added:
                     if line is not None and path.lower().endswith(pre_push.PROSE):
                         documents.setdefault((path, short), []).append(line)
+                    elif line is not None and _is_test(path):
+                        tests.setdefault((path, short), []).append(line)
+        own = (own_loader or own_writing_guard)() if documents or tests else None
     except (MeshEdgeUnavailable, pre_push.Unreadable) as exc:
         return f"could not be checked for private words ({exc}). {RULE}Try again when the database answers"
     why = judge({"a commit message": "\n".join(messages)}, guard, hashes, public)
     for (path, short), lines in documents.items():
         why = why or repeats("Juniper's chat", guard.chat, "\n".join(lines), public, f" in {path}, commit {short}")
+    for (path, short), lines in [*documents.items(), *tests.items()]:
+        why = why or repeats("a letter, dream, want or page of Orion's", own, "\n".join(lines), public,
+                             f" in {path}, commit {short} (a test needs made-up words)")
     return why
 
 

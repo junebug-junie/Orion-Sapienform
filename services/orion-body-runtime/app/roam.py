@@ -90,6 +90,8 @@ EYES_CLEAR_CM = 40          # ... and the turn in place goes on until this much 
 EYES_FULL_CM = 80           # open at least this far: the eyes do not slow the car (FULL_LINE)
 EYES_FRESH_S = 0.5          # the nearest reading of this long counts, so one missed ping does not open the way.
                             # No reading in it: the eyes are lost, and the car goes at its slow pace on the camera alone
+EYES_END_S = 2.0            # ... and after this long lost the roam ends eyes_lost, when they answered earlier in it.
+                            # Chosen, not measured. Eyes that never answered in the roam leave it at the slow pace
 # --- the reflex -----------------------------------------------------------
 STOP_LINE = 0.25            # free floor ahead below this: no forward motion
 CLEAR_LINE = 0.40           # ... and the turn in place goes on until the floor ahead is above this
@@ -591,6 +593,8 @@ class Run:
     unmeasured_since: Optional[float] = None
     close_up: bool = False                     # the last tick's frame was one blurred surface at the nose
     eyes_lost: Optional[bool] = None           # as of the last tick; None before the first one
+    eyes_answered: bool = False                # the eyes gave a reading in this roam
+    eyes_lost_since: Optional[float] = None
 
 
 @dataclass
@@ -1145,6 +1149,13 @@ class RoamDriver:
         if eyes_lost != bool(r.eyes_lost):
             r.seg.events.append([self._t_ms(r, now), "eyes", "lost" if eyes_lost else "back"])
         r.eyes_lost = eyes_lost
+        if not eyes_lost:
+            r.eyes_answered, r.eyes_lost_since = True, None
+        elif r.eyes_lost_since is None:
+            r.eyes_lost_since = now
+        elif r.eyes_answered and now - r.eyes_lost_since >= EYES_END_S:
+            self.end("eyes_lost")
+            return
         peak, total = rt.retina.take_shift() if rt.retina is not None else (None, 0.0)
         seen = Seen(now=now, free=None if nav is None else tuple(nav["free"]), shift_px=peak,
                     bias=r.steer.bias if r.steer else 0.0, pace=r.steer.pace if r.steer else "cruise",

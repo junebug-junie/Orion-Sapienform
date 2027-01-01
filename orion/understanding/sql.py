@@ -50,7 +50,7 @@ ARC_SUBJECTS_SQL = "SELECT arc_id, subject_ref FROM temporal_self_arc WHERE arc_
 # that orion/understanding/evidence.py reads.
 BODY_SQL: dict[str, tuple[str, str]] = {
     "chat_turn": ("source_ref", """
-SELECT id AS ref, prompt, response FROM chat_history_log WHERE id = ANY(%(refs)s)
+SELECT id AS ref, prompt, response, client_meta->'carried' AS carried FROM chat_history_log WHERE id = ANY(%(refs)s)
 """),
     "memory_episode": ("source_ref", """
 SELECT memory_id::text AS ref, statement, invalid_at FROM episode_memory WHERE memory_id = ANY(%(uuids)s::uuid[])

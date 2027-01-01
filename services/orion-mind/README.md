@@ -463,8 +463,8 @@ Rules: `orion/prime/pursuits.py`. Loop side: `app/prime_pursuit_side.py`. Design
 `PRIME_WANTS_MENU_ENABLED` (default `false`, `true` in `.env_example`). Rules: `orion/prime/wants_menu.py`. Loop side: `app/prime_wants_side.py`. Design: the
 amendment of 2026-12-30 in `docs/superpowers/specs/2026-12-25-orion-pursuit-design.md`. It needs `PRIME_INTENTION_TAKE_ON_ENABLED` and `PRIME_CONCERNS_FROM_EVENT_WANTS`.
 
-- **What Prime reads.** Once a thought, `GET /wants/to-take-up` on orion-durable-runs: at most 8 open wants, held ones first, the rest in the order they
-  were said from another start each day. It is not a ranking. A want with a live pursuit, one offered in the last day, one that waits for a plan, one Prime already
+- **What Prime reads.** Once a thought, `GET /wants/to-take-up` on orion-durable-runs: the held wants first (at most 5), then at most 8 other
+  open ones, drawn anew every six hours. It is not a ranking. The frame says when the 8 changed. A want whose words name a private person is never listed, only counted. A want with a live pursuit, one offered in the last day, one that waits for a plan, one Prime already
   holds and one whose take-on just ended (`cooling_goals`) are left out. A want said only into a graded prompt is listed only while it is held (Orion's rule).
 - **The one move**, `take_up_want` `{want_id, why}`, becomes a concern and a take-on of it in the same thought. The act gate, the one-at-a-time rule and the email
   are the take-on's. With every slot full, or a promise waiting for the free one, it is refused, and Prime is told. When the gate or the
@@ -472,6 +472,7 @@ amendment of 2026-12-30 in `docs/superpowers/specs/2026-12-25-orion-pursuit-desi
 - **What was shown.** The thought's row in `prime_thought_attention` keeps the ids in `wants_listed`, so `dig want <id>` can tell shown and left alone from never shown.
 - **Prime opens no pursuit and writes no want.** The turn does, or says no. The thought's note says `took up <want_id>`.
 - **Off:** the frame has no such section, the prompt no such move, and nothing is read. Deploy orion-durable-runs before orion-mind: without its page the section says it could not be read.
+  An orion-mind from before 2026-12-31 can not read the page of a newer orion-durable-runs, and says the same until it is rebuilt too. A newer orion-mind refuses the page of an older orion-durable-runs, which checks no names.
 
 ### After a choice, Prime names a value, or none (2026-12-30)
 

@@ -1265,8 +1265,8 @@ def feeling_transition(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEvent
     )
     val = _num(payload.get("valence"))
     act = _num(payload.get("activation"))
-    val_str = "unknown" if val is None else f"{val:+.2f}"
-    act_str = "unknown" if act is None else f"{act:.2f}"
+    val_str = "no reading" if val is None else f"{val:+.2f}"
+    act_str = "no reading" if act is None else f"{act:.2f}"
     cause_text = ", ".join(causes[:3]) if causes else "steady baseline"
     label = clip(f"feeling {kind}: valence={val_str}, activation={act_str} ({cause_text})")
     raw_failures = payload.get("arousal_read_failures_today")
@@ -1307,6 +1307,7 @@ def feeling_transition(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEvent
     )
 
 
+FEELING_ROLLUP_LANE_FAILED_PREFIX = "feeling_rollup_lane_failed:"
 FEELING_NOTICED_PREFIX = "feeling_noticed:"
 _FEELING_WAYS = {"up": ", going up", "down": ", going down"}
 
@@ -1315,6 +1316,24 @@ def _feeling_run(kind: str) -> str:
     """The run, by the name Orion was told it by when they met the feeling."""
     name = (run_label(kind) or "this run").removeprefix("this ")
     return f"in {'an' if name[0] in 'aeiou' else 'a'} {name}"
+
+
+def feeling_rollup_lane_failed(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One marker a local day that the feeling daily rollup write failed (issue #5646). Diagnostic, not a feeling."""
+    event_id = str(row.get("event_id") or "")
+    p = _json(row.get("payload_json")) or {}
+    if not event_id.startswith(FEELING_ROLLUP_LANE_FAILED_PREFIX) or not isinstance(p, dict):
+        return None
+    day_id = event_id[len(FEELING_ROLLUP_LANE_FAILED_PREFIX):]
+    if not day_id or str(p.get("day_id") or "") != day_id:
+        return None
+    error_class = str(p.get("error_class") or "rollup_write_failed")
+    return _event(
+        kind="feeling_rollup_lane_failed", table="feeling", ref=day_id, at=row.get("occurred_at"), tz_name=tz_name,
+        subject_ref="orion:feeling", verdict="failed",
+        label=f"feeling rollup lane failed on {day_id}",
+        payload={"day_id": day_id, "error_class": error_class, "first_failed_at": _iso(p.get("first_failed_at"))},
+    )
 
 
 def feeling_noticed(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
@@ -3061,6 +3080,7 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "camera_switch": camera_switch,
     "feeling_transition": feeling_transition,
     "feeling_noticed": feeling_noticed,
+    "feeling_rollup_lane_failed": feeling_rollup_lane_failed,
     "integration_measure": integration_measure,
     "choice_sitting": choice_sitting,
     "camera_answer": camera_answer,
@@ -3090,7 +3110,7 @@ EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime
                                    "camera_switch", "integration_measure", "choice_sitting",
                                    "name_told", "name_correction", "who_told",
                                    "camera_answer", "understanding_version", "way_moment", "wonder_sitting", "look_back_day",
-                                   "autopilot_turn", "feeling_noticed", "someone_moment"})
+                                   "autopilot_turn", "feeling_noticed", "someone_moment", "feeling_rollup_lane_failed"})
 EXPERIENCE_ONLY_TABLES = frozenset({"prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
                                     "field_goal_episode", "rhythm_clock_measure",

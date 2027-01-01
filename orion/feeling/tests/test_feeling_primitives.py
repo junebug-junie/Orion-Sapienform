@@ -876,6 +876,41 @@ def test_steady_heat_carried_by_embodied_is_not_called_at_rest():
     assert labels == ["homeostatic_rest_except_heat"]
 
 
+def test_domain_weight_sensitivity_moves_valence_and_restores_the_live_weights():
+    """Issue #5625: domain weights have no sweep yet. The sweep must not leave live math changed."""
+    from orion.feeling import reducer as feeling_reducer_mod
+
+    data = {"snapshots": [
+        NeedSnapshot("p:0", T0 - timedelta(minutes=60), {"horizon": 0.1}), NeedSnapshot("p:1", T0, {"horizon": 0.7}),
+    ], "arousals": [_idle_arousal(T0)]}
+    live_v = dict(feeling_reducer_mod.VALENCE_WEIGHTS)
+    live_a = dict(feeling_reducer_mod.ACTIVATION_WEIGHTS)
+    rows = replay_feeling.run_domain_weight_sensitivity(data, days=1, tz=TZ)
+    authored = next(r for r in rows if r["family"] is None)
+    zero_homeo = next(r for r in rows if r["family"] == "homeostatic_velocity" and r["valence_weight"] == 0.0)
+    doubled_homeo = next(
+        r for r in rows
+        if r["family"] == "homeostatic_velocity" and r["valence_weight"] == live_v["homeostatic_velocity"] * 2.0
+    )
+    zero_act = next(
+        r for r in rows
+        if r["family"] == "homeostatic_velocity" and r["activation_weight"] == 0.0
+        and r["valence_weight"] == live_v["homeostatic_velocity"]
+    )
+    doubled_act = next(
+        r for r in rows
+        if r["family"] == "homeostatic_velocity"
+        and r["activation_weight"] == live_a["homeostatic_velocity"] * 2.0
+    )
+    assert authored["valence"] != zero_homeo["valence"]
+    assert doubled_homeo["valence"] != authored["valence"]
+    assert zero_act["activation"] != authored["activation"]
+    assert doubled_act["activation"] != authored["activation"]
+    assert feeling_reducer_mod.VALENCE_WEIGHTS == live_v
+    assert feeling_reducer_mod.ACTIVATION_WEIGHTS == live_a
+    assert {r["family"] for r in rows if r["family"] is not None} == set(live_v)
+
+
 def test_region_sensitivity_moves_only_the_labels():
     frames = [_step_frame(T0, horizon_prev=0.1, horizon_now=0.7), _step_frame(T0, horizon_prev=0.0, horizon_now=0.0)]
     rows = replay_feeling.run_region_sensitivity(frames)

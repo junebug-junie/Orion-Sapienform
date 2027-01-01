@@ -53,7 +53,7 @@ def test_a_cameras_answer_is_held_from_the_trial_too_and_from_nobody_else():
 
 def test_a_feeling_transition_is_held_from_the_trial_too_and_from_nobody_else():
     """Feeling Patch 2 let it into the now during the trial, so the rule in now.py applies to it."""
-    for kind in ("feeling_transition", "feeling_noticed"):
+    for kind in ("feeling_transition", "feeling_noticed", "feeling_rollup_lane_failed"):
         assert {o for o, kinds in HELD_FROM_READERS.items() if kind in kinds} == {"curiosity"}
 
 

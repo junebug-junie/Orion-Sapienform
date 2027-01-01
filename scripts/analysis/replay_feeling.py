@@ -68,6 +68,7 @@ from orion.feeling.evidence import (  # noqa: E402
     DEFAULT_PREDICTIVE_WINDOW_SEC,
     DEFAULT_RELATIONAL_WINDOW_SEC,
 )
+from orion.feeling import reducer as feeling_reducer_mod  # noqa: E402
 from orion.feeling.reducer import (  # noqa: E402
     ACTIVATION_HIGH_BAND,
     MIXED_MASS_THRESHOLD,
@@ -1062,6 +1063,50 @@ def run_region_sensitivity(frames: Sequence[FeelingFrameV1]) -> list[dict[str, A
     return rows
 
 
+def run_domain_weight_sensitivity(
+    data: dict[str, Any], *, days: int, tz: ZoneInfo, arousal_age: str = "step"
+) -> list[dict[str, Any]]:
+    """Valence and activation as each domain weight moves, one at a time. Restores the live weights."""
+    live_v = dict(feeling_reducer_mod.VALENCE_WEIGHTS)
+    live_a = dict(feeling_reducer_mod.ACTIVATION_WEIGHTS)
+    rows: list[dict[str, Any]] = []
+
+    def _row(family: Optional[str], valence_weight: Optional[float], activation_weight: Optional[float]) -> dict[str, Any]:
+        res = run_replay(data, days=days, tz=tz, include_learning=False, arousal_age=arousal_age)
+        return {
+            "family": family,
+            "valence_weight": valence_weight,
+            "activation_weight": activation_weight,
+            "valence": res.get("valence"),
+            "activation": res.get("activation"),
+            "corr_abs_valence_activation": res.get("corr_abs_valence_activation"),
+            "news_total": res.get("news_total"),
+        }
+
+    try:
+        rows.append(_row(None, None, None))
+        for fam, authored in live_v.items():
+            feeling_reducer_mod.VALENCE_WEIGHTS[fam] = 0.0  # type: ignore[index]
+            rows.append(_row(fam, 0.0, live_a[fam]))
+            feeling_reducer_mod.VALENCE_WEIGHTS[fam] = authored  # type: ignore[index]
+            feeling_reducer_mod.VALENCE_WEIGHTS[fam] = authored * 2.0  # type: ignore[index]
+            rows.append(_row(fam, authored * 2.0, live_a[fam]))
+            feeling_reducer_mod.VALENCE_WEIGHTS[fam] = authored  # type: ignore[index]
+        for fam, authored in live_a.items():
+            feeling_reducer_mod.ACTIVATION_WEIGHTS[fam] = 0.0  # type: ignore[index]
+            rows.append(_row(fam, live_v[fam], 0.0))
+            feeling_reducer_mod.ACTIVATION_WEIGHTS[fam] = authored  # type: ignore[index]
+            feeling_reducer_mod.ACTIVATION_WEIGHTS[fam] = authored * 2.0  # type: ignore[index]
+            rows.append(_row(fam, live_v[fam], authored * 2.0))
+            feeling_reducer_mod.ACTIVATION_WEIGHTS[fam] = authored  # type: ignore[index]
+    finally:
+        for fam, authored in live_v.items():
+            feeling_reducer_mod.VALENCE_WEIGHTS[fam] = authored  # type: ignore[index]
+        for fam, authored in live_a.items():
+            feeling_reducer_mod.ACTIVATION_WEIGHTS[fam] = authored  # type: ignore[index]
+    return rows
+
+
 def replay_without_signed_item_gains(
     data: dict[str, Any], *, days: int, tz: ZoneInfo, arousal_age: str = "step"
 ) -> dict[str, Any]:
@@ -1091,7 +1136,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--tz", default="America/New_York", help="Local timezone for daily news budgets.")
     parser.add_argument("--json-out", type=Path, default=None, help="Optional path to write full JSON summary.")
     parser.add_argument("--skip-ref-check", action="store_true", help="Skip live Postgres verification of evidence_refs.")
-    parser.add_argument("--sensitivity", action="store_true", help="Run news-threshold sensitivity sweep.")
+    parser.add_argument(
+        "--sensitivity", action="store_true",
+        help="Run news-threshold and domain-weight sensitivity sweeps.",
+    )
     parser.add_argument(
         "--arousal-age", choices=("step", "row"), default="step",
         help="Age of the arousal reading at each tick (module docstring). The other one is printed beside it.",
@@ -1144,6 +1192,9 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     sensitivity = run_news_sensitivity(frames, tz) if args.sensitivity else None
     region_sensitivity = run_region_sensitivity(frames) if args.sensitivity else None
+    domain_weight_sensitivity = (
+        run_domain_weight_sensitivity(data, days=days, tz=tz, arousal_age=args.arousal_age) if args.sensitivity else None
+    )
 
     split_half: Optional[dict[str, Any]] = None
     if args.split_half and needs_ticks:
@@ -1182,6 +1233,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         "evidence_content_verification": content_check,
         "evidence_ref_census": census,
         "region_sensitivity": region_sensitivity,
+        "domain_weight_sensitivity": domain_weight_sensitivity,
         "sensitivity": sensitivity,
         "offers": offers,
         "split_half_stability": split_half,
@@ -1245,6 +1297,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     if region_sensitivity is not None:
         print("\nRegion band sensitivity:")
         for row in region_sensitivity:
+            print(f"  {row}")
+    if domain_weight_sensitivity is not None:
+        print("\nDomain weight sensitivity:")
+        for row in domain_weight_sensitivity:
             print(f"  {row}")
     print(f"\nEvidence refs with and without at_rest markers (learning excluded): {census}")
     if content_check is not None:

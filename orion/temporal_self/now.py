@@ -389,13 +389,17 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
     "feeling_noticed": lambda p: f"feeling noticed: {p.get('kind') or 'a change'}",
     # Feeling Patch 1: continuous coordinates + factual causes only; never quadrant region words.
     "feeling_transition": lambda p: _feeling_transition_template(p),
+    # Issue #5646: a diagnostic that the daily rollup lane failed. Kept out of every now.
+    "feeling_rollup_lane_failed": lambda p: f"feeling rollup lane failed on {p.get('day_id') or 'an unrecorded day'}",
 }
 
 
-# Kinds kept out of GET /temporal-self/now. Feeling Patch 2 emptied this set: feeling_transition
-# now takes a seat. Imported by services/orion-durable-runs/app/main.py and checked in lockstep
+# Kinds kept out of GET /temporal-self/now. Feeling Patch 2 emptied this set of feeling_transition.
+# feeling_rollup_lane_failed stays here: it is a diagnostic for a quiet day, not a feeling, and
+# Feeling already uses its two seats for feeling_transition and feeling_noticed.
+# Imported by services/orion-durable-runs/app/main.py and checked in lockstep
 # with catchup, explorer SKIP_KINDS, and organs.yaml by tests/test_feeling_shadow_isolation.py.
-SHADOW_NOW_EXCLUDED_KINDS: frozenset[str] = frozenset()
+SHADOW_NOW_EXCLUDED_KINDS: frozenset[str] = frozenset({"feeling_rollup_lane_failed"})
 
 # Kinds one reader is not shown yet; every other reader of the now sees them.
 #   curiosity  while the 14-day "Who am I now?" trial (issue #5679) runs: that sitting's prompt showed curiosity's now, and it must see
@@ -407,7 +411,8 @@ SHADOW_NOW_EXCLUDED_KINDS: frozenset[str] = frozenset()
 HELD_FROM_READERS: dict[str, frozenset[str]] = {
     "curiosity": frozenset({"choice_sitting", "integration_measure", "expectation_result", "name_told", "name_correction",
                             "who_told", "camera_answer", "understanding_version", "pursuit_moment", "feeling_transition",
-                            "way_moment", "wonder_sitting", "look_back_day", "autopilot_turn", "feeling_noticed", "someone_moment"}),
+                            "way_moment", "wonder_sitting", "look_back_day", "autopilot_turn", "feeling_noticed", "someone_moment",
+                            "feeling_rollup_lane_failed"}),
     "play": frozenset({"name_told", "name_correction", "who_told", "someone_moment"}),
 }
 
@@ -425,8 +430,8 @@ def _feeling_transition_template(p: Mapping[str, Any]) -> str:
     kind = raw_kind if raw_kind in _FEELING_ALLOWED_KINDS else "shift"
     val = _num(p.get("valence"))
     act = _num(p.get("activation"))
-    val_str = "unknown" if val is None else f"{val:+.2f}"
-    act_str = "unknown" if act is None else f"{act:.2f}"
+    val_str = "no reading" if val is None else f"{val:+.2f}"
+    act_str = "no reading" if act is None else f"{act:.2f}"
     causes: list[str] = []
     for raw_c in (p.get("causes") or []):
         c = str(raw_c or "").strip()

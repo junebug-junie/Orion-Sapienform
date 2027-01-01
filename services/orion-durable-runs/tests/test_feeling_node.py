@@ -529,6 +529,35 @@ def test_timeout_during_slow_rollup_write_still_reports_the_store_failure():
     assert "feeling_rollup_write_failed" in out["warnings"]
     assert out["regulation"]["arousal"]["arousal_level"] == "idle"
 
+    # Issue #5646: a timeout that cancels the rollup write must still leave the day's marker.
+    marked: list[tuple[str, str]] = []
+
+    async def mark(day_id: str, error_class: str) -> bool:
+        marked.append((day_id, error_class))
+        return True
+
+    w3 = _FeelingWorld()
+    out_mark = _tick(_driver(
+        w3, InMemorySaver(),
+        record_feeling_rollup=slow_record,
+        record_feeling_rollup_lane_failed=mark,
+        feeling_timeout_sec=0.05,
+    ))
+    assert out_mark["feeling"]["error"].startswith("timeout")
+    assert marked == [("2026-12-21", "rollup_write_failed")]
+
+    # A timeout before the rollup write starts must not write the marker.
+    marked.clear()
+    w4 = _FeelingWorld()
+    w4.read_delay_sec = 0.5
+    out_early = _tick(_driver(
+        w4, InMemorySaver(),
+        record_feeling_rollup_lane_failed=mark,
+        feeling_timeout_sec=0.05,
+    ))
+    assert out_early["feeling"]["error"].startswith("timeout")
+    assert marked == []
+
     # A committed rollup write reports rollup_written True and no write warning.
     w2 = _FeelingWorld()
 
@@ -1275,16 +1304,70 @@ def test_daily_rollup_tracks_suppressions_and_isolates_read_write_exceptions():
         raise RuntimeError("boom on write")
 
     w2 = _FeelingWorld()
-    out_err = _tick(_driver(w2, InMemorySaver(), load_feeling_rollup=raising_load, record_feeling_rollup=raising_record))
+    marked: list[tuple[str, str]] = []
+
+    async def mark(day_id: str, error_class: str) -> bool:
+        marked.append((day_id, error_class))
+        return True
+
+    out_err = _tick(_driver(
+        w2, InMemorySaver(),
+        load_feeling_rollup=raising_load,
+        record_feeling_rollup=raising_record,
+        record_feeling_rollup_lane_failed=mark,
+    ))
     assert "feeling_rollup_read_failed" in out_err["warnings"]
     assert "feeling_rollup_write_failed" in out_err["warnings"]
     assert out_err["feeling"]["error"] is None
+    assert marked == [("2026-12-21", "rollup_write_failed")]
     # Orion PR #5639 r2 Q4: store outages reach /health's feeling summary, apart from the
     # appraisal's own frame warnings, and ticks_today is null (not 0) when the write failed.
     assert out_err["feeling"]["store_warnings"] == ["feeling_rollup_read_failed", "feeling_rollup_write_failed"]
     assert out_err["feeling"]["ticks_today"] is None
     assert not any(wn.startswith("feeling_rollup") for wn in w2.projected_frames[-1].warnings)
     assert out_err["regulation"]["arousal"]["arousal_level"] == "idle"
+
+
+def test_rollup_write_failure_writes_one_marker_for_the_local_day():
+    """Issue #5646: a quiet day whose rollup lane failed must leave a Postgres marker."""
+    marked: list[tuple[str, str]] = []
+
+    async def fail_record(_delta: feeling_store.FeelingDailyRollup):
+        return None
+
+    async def mark(day_id: str, error_class: str) -> bool:
+        marked.append((day_id, error_class))
+        return True
+
+    w = _FeelingWorld()
+    out = _tick(_driver(
+        w, InMemorySaver(),
+        record_feeling_rollup=fail_record,
+        record_feeling_rollup_lane_failed=mark,
+    ))
+    assert "feeling_rollup_write_failed" in out["feeling"]["store_warnings"]
+    assert marked == [("2026-12-21", "rollup_write_failed")]
+
+    marked.clear()
+    w.now += timedelta(seconds=120)
+    _tick(_driver(
+        w, InMemorySaver(),
+        record_feeling_rollup=fail_record,
+        record_feeling_rollup_lane_failed=mark,
+    ))
+    assert marked == [("2026-12-21", "rollup_write_failed")]
+
+    marked.clear()
+
+    async def ok_record(_delta: feeling_store.FeelingDailyRollup) -> int:
+        return 1
+
+    _tick(_driver(
+        _FeelingWorld(), InMemorySaver(),
+        record_feeling_rollup=ok_record,
+        record_feeling_rollup_lane_failed=mark,
+    ))
+    assert marked == []
 
 
 def test_with_no_daily_limit_the_ninth_change_of_a_day_is_stored_and_the_rollup_counts_nothing():
@@ -1447,3 +1530,103 @@ def test_feeling_state_serves_todays_daily_rollup_and_fails_open(monkeypatch):
     monkeypatch.setattr(feeling_store, "load_daily_rollup", raising_load)
     body = asyncio.run(main_mod.feeling_state())
     assert body["daily_rollup"] is None and body["frame"] is not None
+
+
+def test_feeling_state_reports_todays_rollup_lane_marker(monkeypatch):
+    """Issue #5646: GET /feeling/state is a reader of the quiet-day marker."""
+    monkeypatch.setenv("POSTGRES_URI", "postgresql://test:test@localhost:5432/test")
+    import app.main as main_mod
+
+    fake_redis = _FakeRedis()
+    monkeypatch.setattr(main_mod, "rpc_bus", _FakeBus(fake_redis))
+    monkeypatch.setattr(main_mod._settings, "feeling_shadow_enabled", True)
+    w = _FeelingWorld()
+    _tick(_driver(w))
+    fake_redis.store[FEELING_STATE_REDIS_KEY] = w.redis.store[FEELING_STATE_REDIS_KEY]
+    monkeypatch.setattr(main_mod, "_checkpointer_cm", object())
+
+    async def no_rollup(_pool, _day_id: str):
+        return None
+
+    seen_days: list[str] = []
+
+    async def marker_present(_pool, day_id: str):
+        seen_days.append(day_id)
+        return {"day_id": day_id, "error_class": "UndefinedTable", "first_failed_at": T0.isoformat()}
+
+    monkeypatch.setattr(feeling_store, "load_daily_rollup", no_rollup)
+    monkeypatch.setattr(feeling_store, "load_rollup_lane_failed", marker_present)
+    body = asyncio.run(main_mod.feeling_state())
+    today = datetime.now(ZoneInfo(main_mod._settings.orion_situation_timezone)).date().isoformat()
+    assert seen_days == [today]
+    assert body["daily_rollup"] is None
+    assert body["rollup_lane_failed"]["day_id"] == today
+    assert body["rollup_lane_failed"]["error_class"] == "UndefinedTable"
+
+    async def marker_absent(_pool, _day_id: str):
+        return None
+
+    monkeypatch.setattr(feeling_store, "load_rollup_lane_failed", marker_absent)
+    body = asyncio.run(main_mod.feeling_state())
+    assert body["rollup_lane_failed"] is None
+
+
+def test_load_rollup_lane_failed_reads_inside_a_read_only_timeout():
+    """The marker read must use the same read-only, bounded helper as the other Feeling reads."""
+
+    class _Tx:
+        def __init__(self, conn: "_Conn") -> None:
+            self.conn = conn
+
+        async def __aenter__(self) -> "_Conn":
+            self.conn.in_tx = True
+            return self.conn
+
+        async def __aexit__(self, *_exc: object) -> None:
+            self.conn.in_tx = False
+
+    class _Conn:
+        def __init__(self) -> None:
+            self.in_tx = False
+            self.saw_readonly = False
+            self.timeout_in_tx = False
+
+        def transaction(self) -> _Tx:
+            return _Tx(self)
+
+        async def execute(self, sql: str, _params: object = None) -> "_Conn":
+            if "SET TRANSACTION READ ONLY" in sql:
+                self.saw_readonly = True
+            if "statement_timeout" in sql:
+                self.timeout_in_tx = self.in_tx
+            return self
+
+        async def fetchall(self) -> list[dict[str, Any]]:
+            return [{"payload_json": {
+                "day_id": "2026-12-21",
+                "error_class": "rollup_write_failed",
+                "first_failed_at": T0.isoformat(),
+            }}]
+
+    class _Pool:
+        def __init__(self, conn: _Conn) -> None:
+            self.conn = conn
+
+        def connection(self) -> "_Pool":
+            return self
+
+        async def __aenter__(self) -> _Conn:
+            return self.conn
+
+        async def __aexit__(self, *_exc: object) -> None:
+            return None
+
+    conn = _Conn()
+    loaded = asyncio.run(feeling_store.load_rollup_lane_failed(_Pool(conn), "2026-12-21"))
+    assert loaded == {
+        "day_id": "2026-12-21",
+        "error_class": "rollup_write_failed",
+        "first_failed_at": T0.isoformat(),
+    }
+    assert conn.saw_readonly
+    assert conn.timeout_in_tx

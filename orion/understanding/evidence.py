@@ -124,6 +124,7 @@ EXCLUDED_KINDS: frozenset[str] = frozenset({
     "look_back_day",  # what Orion said of an act is read by nothing (spec 2026-12-24), and the row holds only that they looked
     "feeling_noticed",  # the change behind it is the evidence, and Orion's words about it are not for judging
     "someone_moment",  # had no live row when it was added: allow it as _LABEL once one was read
+    "feeling_rollup_lane_failed",  # a diagnostic that the daily rollup write failed; not a feeling
     "reverie_chain", "expectation_verdict",  # retired
 })
 

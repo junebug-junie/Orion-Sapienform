@@ -79,9 +79,12 @@ No Docker rebuild. Live hop UNVERIFIED until merge and the normal rebuild.
 
 ## Review findings fixed
 
-- Finding: pending
-  - Fix: pending
-  - Evidence: pending
+- Finding: stacked merge from the background-migration branch reintroduced the two durable-runs unreviewed rows
+  - Fix: kept those rows deleted so the unreviewed count stays 0
+  - Evidence: `config/integration/cortex_routing.yaml` has no `status: unreviewed`
+- Finding: CI definition drift after durable-runs left gateway intake
+  - Fix: re-locked `config/metrics/metric_definitions.lock.json`
+  - Evidence: `python3 scripts/check_definition_drift.py --gate` PASS
 
 ## Restart required
 
@@ -97,4 +100,4 @@ No restart required until merge.
 
 ## PR link
 
-pending
+https://github.com/junebug-junie/Orion-Sapienform/pull/6132

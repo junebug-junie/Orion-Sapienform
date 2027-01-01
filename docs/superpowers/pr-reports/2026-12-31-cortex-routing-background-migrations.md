@@ -81,9 +81,12 @@ No Docker rebuild. Live hop UNVERIFIED until merge and the normal rebuild.
 
 ## Review findings fixed
 
-- Finding: pending
-  - Fix: pending
-  - Evidence: pending
+- Finding: merge of stay-off review fixes left conflict markers in `config/integration/cortex_routing.yaml`
+  - Fix: removed the markers and kept the decided agent-council row; dropped the four migrated unreviewed rows
+  - Evidence: worktree YAML parses; `python3 scripts/check_cortex_routing.py --require-base` exits 0
+- Finding: CI static gates failed metric definition drift after channel catalog edits
+  - Fix: re-locked `config/metrics/metric_definitions.lock.json` for dream leaving gateway intake and memory-consolidation consuming cortex results
+  - Evidence: `python3 scripts/check_definition_drift.py --gate` PASS
 
 ## Restart required
 
@@ -99,4 +102,4 @@ No restart required until merge.
 
 ## PR link
 
-pending
+https://github.com/junebug-junie/Orion-Sapienform/pull/6131

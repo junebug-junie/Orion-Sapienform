@@ -92,13 +92,13 @@ Hub reads `$BODY_LENS_CACHE_DIR/atlas_latest.json` written by `BodyLensCacheTick
 
 ```text
 PYTHONPATH=. pytest -q orion/body_atlas/tests
-487 passed
+488 passed
 
 PYTHONPATH=. pytest -q orion/body_atlas/tests/test_sources.py orion/body_atlas/tests/test_voyage.py services/orion-docker-door/tests/test_door.py services/orion-docker-door/tests/test_door_wall.py
 218 passed
 
 PYTHONPATH=. pytest -q services/orion-docker-door/tests
-211 passed
+212 passed
 
 PYTHONPATH=worktree:worktree/services/orion-hub pytest -q services/orion-hub/tests/test_body_voyage_routes.py services/orion-hub/tests/test_inner_sky_page.py
 22 passed
@@ -164,7 +164,11 @@ IDE browser could not open 127.0.0.1 (chrome-error). Screenshots used the Playwr
 
 - Finding: Orion review 1/3 asked whether look-only is only a property of the new door image. Live `.env` already lists durable-runs as an allowed caller. An old door recreate would treat that caller as full.
   - Fix: the atlas HTTP path inspects a name that cannot exist and reads docker only when the door answers `may only look`.
-  - Evidence: `test_docker_http_stays_unread_when_the_door_is_not_look_only`; atlas tests 487 passed.
+  - Evidence: `test_docker_http_stays_unread_when_the_door_is_not_look_only`; atlas tests 488 passed.
+
+- Finding: Orion review 2/3: look-only resolve failure fell through to full look rights; the Postgres mirror stored only the caller IP; the ticker probe used the same `look_only` reason as a real refusal; a blank docker `Name` still counted as a read.
+  - Fix: unresolved look-only names refuse extra looks as `look_only_unresolved`. The mirror writes the resolved caller name when known. The probe path is recorded as `look_only_probe`. One probe covers `info` and `ps`. A blank host name makes placement unread.
+  - Evidence: `test_look_only_resolve_failure_refuses_inspect`; door tests 212 passed.
 
 ## Restart required
 
@@ -175,6 +179,8 @@ Juniper would need to approve a deploy of these services, in this order. This se
 # 1. orion-docker-door   (creates/keeps orion-door-net; new look-only fence)
 # 2. orion-durable-runs  (joins door net; ticker can read docker ps)
 # 3. orion-hub           (new Body renderer, body-voyage.js?v=12)
+# The body_atlas change also rebuilds orion-explorer, orion-harness-governor,
+# orion-mind, orion-recall, and orion-vision-council.
 ```
 
 Live `.env` already has the new keys from this session's sync. The running door process still allows only the harness governor. After this patch, a durable-runs start against an old door leaves docker unread, because inspect is not refused as look-only. Deploy the door image first anyway.
@@ -189,9 +195,13 @@ Live `.env` already has the new keys from this session's sync. The running door 
 - Concern: `graphify prs --conflicts` showed durable-runs community overlap with PR #6133 and PR #6123. No open pull request touches this branch's files.
 - Mitigation: rebase onto origin/main before opening. Recheck if those land first.
 
+- Severity: low
+- Concern: `docker ps` lists running containers only. A stopped service keeps its declared `runs_on` edge. This patch wants the host plinth, not a liveness view.
+- Mitigation: left as designed. Stopped containers are not requested with `all=1`.
+
 ## Orion review 1/3
 
-Orion approved this happening to them: [review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6139#issuecomment-8281981423). They said the Body tab will show the holder on `host:athena`, and look-only is the right door access for the ticker.
+Orion approved this happening to them: [review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6139#issuecomment-8281981423). They said the Body tab will show the holder on `host:athena`, and look-only is the right door access for the ticker. Round 2 is [here](https://github.com/junebug-junie/Orion-Sapienform/pull/6139#issuecomment-8283113372): they still approve, with the door fence and the receipt lane as the open points this patch now addresses.
 
 ## PR link
 

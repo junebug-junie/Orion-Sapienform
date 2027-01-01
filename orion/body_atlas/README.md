@@ -108,8 +108,9 @@ reads go to `DOCKER_HOST` over HTTP (`tcp://…` only), so a container with no d
 still see placement through Orion's Docker door. Any other docker verb on that HTTP path is
 refused. Before those two reads, the atlas asks the door to inspect a name that cannot exist.
 Only the door's look-only refusal (`may only look`) counts as proof. An old door that forwards
-inspect is not used, and the read stays `UNREAD`. If the CLI is missing and `DOCKER_HOST` is
-unset, the read stays `UNREAD`.
+inspect is not used, and the read stays `UNREAD`. One successful probe covers the `info` read
+and the `ps` read of the same tick. A blank host `Name` also makes the placement read `UNREAD`.
+If the CLI is missing and `DOCKER_HOST` is unset, the read stays `UNREAD`.
 
 Gates:
 

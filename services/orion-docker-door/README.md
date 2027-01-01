@@ -26,7 +26,8 @@ Design: `docs/superpowers/specs/2026-11-24-orion-safe-autonomy-in-place-design.m
   restart, rm, build, pull, compose up, prune, ...) and every attach. The CLI prints
   "Orion's Docker door: changing containers is off".
 - **Refuses callers** other than `DOCKER_DOOR_ALLOWED_CALLERS` (default: the harness governor and durable-runs).
-- **Look-only callers** (`DOCKER_DOOR_LOOK_ONLY_CALLERS`, default: durable-runs) may `GET`/`HEAD` `/info` and `/containers/json` and nothing else, so the body-lens ticker can see `docker ps` without inspect, logs, or exec. The ticker also refuses to read docker unless the running door answers inspect with that look-only refusal, so an old door image is not used even if durable-runs is already on the allow list.
+- **Look-only callers** (`DOCKER_DOOR_LOOK_ONLY_CALLERS`, default: durable-runs) may `GET`/`HEAD` `/info` and `/containers/json` and nothing else, so the body-lens ticker can see `docker ps` without inspect, logs, or exec. If a look-only name cannot be resolved, other looks are refused with reason `look_only_unresolved`. The ticker also refuses to read docker unless the running door answers inspect with that look-only refusal, so an old door image is not used even if durable-runs is already on the allow list. That proof inspects `/containers/orion-body-lens-look-only-probe/json`; the door records the refusal as `look_only_probe`, not as a stranger probing inspect.
+- **Caller name.** The host JSONL keeps `caller_ip` and, when the door resolved the address, `caller_name`. The Postgres mirror `orion_docker_call.caller` stores that name when known, otherwise the IP.
 - **Refuses exec into named containers** (`DOCKER_DOOR_NO_EXEC`, default `orion-athena-sql-db`), whatever else they look like.
 - **Records every request** to `/mnt/storage-warm/orion-record/docker-YYYY-MM-DD.jsonl` on the
   host (time, caller, method, path, container, exec command and user, decision, reason). Orion's

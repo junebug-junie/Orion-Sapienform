@@ -50,6 +50,7 @@ import json
 import os
 import re
 import subprocess
+import time
 import urllib.error
 import urllib.request
 from collections import Counter, defaultdict
@@ -655,10 +656,16 @@ def _docker_http_base() -> str:
 # Docker answers 404. Only the look-only refusal is proof the fence is in the running image.
 _LOOK_ONLY_PROBE = "/containers/orion-body-lens-look-only-probe/json"
 _LOOK_ONLY_REFUSAL = "may only look"
+# One successful probe covers the info read and the ps read of the same cache tick.
+_LOOK_ONLY_OK_SEC = 30.0
+_look_only_ok_until = 0.0
 
 
 def _require_door_look_only(base: str) -> None:
     """Refuse to read docker through the door unless this caller is look-only."""
+    global _look_only_ok_until
+    if time.monotonic() < _look_only_ok_until:
+        return
     url = base + _LOOK_ONLY_PROBE
     try:
         with urllib.request.urlopen(url, timeout=10) as resp:  # noqa: S310 - door is a fixed internal GET
@@ -666,6 +673,7 @@ def _require_door_look_only(base: str) -> None:
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", "replace")
         if exc.code == 403 and _LOOK_ONLY_REFUSAL in body:
+            _look_only_ok_until = time.monotonic() + _LOOK_ONLY_OK_SEC
             return
         raise RuntimeError(
             "atlas Docker HTTP path needs a look-only Docker door "
@@ -693,7 +701,10 @@ def _docker_http(argv: list[str]) -> str:
         _require_door_look_only(base)
     if argv and argv[0] == "info":
         info = get("/info")
-        return str((info or {}).get("Name") or "") + "\n"
+        name = str((info or {}).get("Name") or "").strip()
+        if not name:
+            raise RuntimeError("docker info returned no host Name")
+        return name + "\n"
     if argv and argv[0] == "ps":
         rows = get("/containers/json") or []
         names: list[str] = []
@@ -921,6 +932,8 @@ def gather_body(root: Path, catalog: list[dict], *, live: LiveReaders | None) ->
         def _ps() -> list[PlacementIn]:
             run = _require(live.docker, "docker")
             host = run(["info", "--format", "{{.Name}}"]).strip().lower()
+            if not host:
+                raise RuntimeError("docker info returned no host Name")
             names = [n.strip() for n in run(["ps", "--format", "{{.Names}}"]).splitlines() if n.strip()]
             return [PlacementIn(service=n, host=host, evidence="observed_placement") for n in names]
 

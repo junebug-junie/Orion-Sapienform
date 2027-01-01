@@ -114,6 +114,9 @@ No Docker rebuild. Live hop UNVERIFIED until merge and the normal rebuild.
   - Evidence: `test_cortex_round_trip.py`, 15 tests. A new id minted in exec's intake fails the id test
 - Finding (code review): the first version of the id test compared a constant with itself on the exec side
   - Fix: exec now gets the envelope orch really sent, and the id is not the harness's constant
+- Finding (Orion, review 3/3): dream and both relation callers never sent a temperature, so the model host's default applied. Cortex-exec filled 0.7.
+  - Fix: for those three verbs, exec leaves temperature unset when the caller named none. The judge still sends 0.
+  - Evidence: `test_a_caller_that_named_no_temperature_still_leaves_it_unset`. Putting the 0.7 fill back fails it.
 
 ## Check after the deploy
 
@@ -121,6 +124,7 @@ Not done until each verb has one live row. The dream row needs the act too: `on_
 
 ```text
 python3 scripts/orion_sql_read.py "select u.verb, l.holder, count(distinct u.call_id) calls, count(distinct l.lease_id) filter (where l.hold_lease_id is null) own_leases, count(distinct l.lease_id) filter (where a.act_id is not null) on_the_act, count(distinct l.lease_id) filter (where l.hold_lease_id is not null) carry_leases from llm_call_usage u join gpu_pool_leases l on l.turn_correlation_id = u.correlation_id left join grammar_acts a on a.correlation_id = l.turn_correlation_id and a.actor = 'dream.cycle' and a.verb = 'make' where u.verb in ('dream_recombine','memory_concept_relation','hub_concept_relation_classify','curiosity_finding_judge') and u.created_at > now() - interval '2 days' group by 1,2"
+python3 scripts/orion_sql_read.py "select verb, route, count(*) n, percentile_cont(0.95) within group (order by wait_ms) p95_wait_ms, max(wait_ms) max_wait_ms from llm_call_usage where verb in ('dream_recombine','memory_concept_relation','hub_concept_relation_classify','curiosity_finding_judge') and created_at > now() - interval '2 days' group by 1,2 order by 1"
 ```
 
 ## Restart required
@@ -137,8 +141,8 @@ Then orion-dream, orion-hub and orion-memory-consolidation. A caller rebuilt bef
 - Mitigation: round-trip tests through the real orch plan, exec step and gateway route choice. Counting queries are in the answer to Orion on this pull request.
 - Concern: the relation callers allow 5 s for the extra orch and exec hops (raised from 2 s). In 42 live cortex calls that way took a median of 0.1 s and at most 4.9 s. The part before cortex-orch's first record is not in that number. A call that takes longer loses its answer, and the GPU may then work up to its budget (5 s Hub, 8 s crystallization, 165 s dream carry, 180 s judge) for nobody.
 - Mitigation: a lost crystallization answer is stored as `unrelated` with confidence 0. There were 0 such rows in the 7 days to 2026-12-31, so any new one shows.
-- Concern: dream and both relation callers never sent a temperature, so the model server's default applied. Cortex-exec sends 0.7 when a caller names none.
-- Mitigation: none yet. The judge is not affected: it sends 0.
+- Concern: a judge wait on route `agent` can exceed the 180 s read. In the 7 days to 2027-01-01, 2 of 156 hub/`agent` calls waited more than 180 s (max 257.5 s). Those hops time out, retry twice, then store `judge_error`.
+- Mitigation: the day-after check prints `wait_ms`. There is no per-caller switch back to the direct gateway call; a revert is a rebuild.
 
 ## PR link
 

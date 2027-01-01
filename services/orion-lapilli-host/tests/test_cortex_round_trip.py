@@ -92,6 +92,19 @@ def test_the_caller_reads_a_real_exec_reply(verb):
         assert got == {"dream_recombine": "one line", "hub_concept_relation_classify": "supports"}[verb]
 
 
+@pytest.mark.parametrize("verb", ["dream_recombine", "memory_concept_relation", "hub_concept_relation_classify"])
+def test_a_caller_that_named_no_temperature_still_leaves_it_unset(verb):
+    """These three omitted temperature on the direct gateway call, so the model host's own default applied.
+    Cortex-exec must not fill 0.7 for them: that would change sampling at deploy, and llm_call_usage cannot show it."""
+    sent, _read = _ask(CALLERS[verb][0], "x")
+    assert "temperature" not in (sent["req"].options or {})
+
+
+def test_the_judge_still_sends_temperature_zero():
+    sent, _read = _ask(CALLERS["curiosity_finding_judge"][0], "x")
+    assert sent["req"].options["temperature"] == 0
+
+
 @pytest.mark.parametrize("verb, route", [
     ("dream_recombine", "metacog_background"), ("memory_concept_relation", "metacog_background"),
     ("hub_concept_relation_classify", "quick"), ("curiosity_finding_judge", "agent")])

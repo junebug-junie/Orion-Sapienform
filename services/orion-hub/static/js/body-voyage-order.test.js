@@ -38,3 +38,21 @@ test('no function of body-voyage.js uses a const before it is declared', () => {
   assert.ok((source.match(/^ {2}(async )?function \w+\(/gm) || []).length > 20); // it really read functions
   assert.deepEqual(usedBeforeDeclared(source), []);
 });
+
+test('renderer keeps labels inside the pane and insets Time cards below their titles', () => {
+  const source = fs.readFileSync(path.join(__dirname, 'body-voyage.js'), 'utf8');
+  const page = fs.readFileSync(path.join(__dirname, '..', 'inner-sky.html'), 'utf8');
+  assert.match(source, /function paneSize\(/);
+  assert.match(source, /function clampLabel\(/);
+  assert.match(source, /clampLabel\(/);
+  assert.match(source, /is-right/);
+  assert.match(source, /is-left/);
+  assert.match(source, /is-below/);
+  assert.match(source, /bav-time-head/);
+  assert.match(source, /padTop/);
+  assert.match(page, /#bavTimeView/);
+  assert.match(source, /renderFrame3\(/);
+  assert.match(source, /hostNode/);
+  assert.match(source, /SNAPSHOT/);
+  assert.match(source, /NOW \$\{compactIso/);
+});

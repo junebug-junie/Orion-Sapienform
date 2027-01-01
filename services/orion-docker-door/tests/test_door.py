@@ -633,6 +633,90 @@ def test_exec_start_checks_the_exec_target(tmp_path: Path) -> None:
     assert [r["reason"] for r in records(tmp_path)] == ["exec", "socket:/var/run/docker.sock", "exec_privileged"]
 
 
+def test_look_only_caller_may_list_containers_but_not_exec(tmp_path: Path) -> None:
+    async def script(port, fake, door, _sock):
+        door.look_only_callers = ("127.0.0.1",)
+        look = await call(port, b"GET /containers/json HTTP/1.1\r\nHost: d\r\n\r\n")
+        info = await call(port, b"GET /v1.41/info HTTP/1.1\r\nHost: d\r\n\r\n")
+        inspect = await call(port, b"GET /containers/orion-athena-hub/json HTTP/1.1\r\nHost: d\r\n\r\n")
+        probe = await call(port, b"GET /containers/orion-body-lens-look-only-probe/json HTTP/1.1\r\nHost: d\r\n\r\n")
+        logs = await call(port, b"GET /containers/orion-athena-hub/logs HTTP/1.1\r\nHost: d\r\n\r\n")
+        exe = await call(port, b"POST /containers/orion-athena-thought/exec HTTP/1.1\r\nHost: d\r\n"
+                               b"Content-Length: 2\r\n\r\n{}", eof=True)
+        change = await call(port, b"POST /containers/x/restart HTTP/1.1\r\nHost: d\r\n\r\n")
+        return look, info, inspect, probe, logs, exe, change, fake
+    look, info, inspect, probe, logs, exe, change, fake = run_door(tmp_path, script)
+    assert look.startswith(b"HTTP/1.1 200") and info.startswith(b"HTTP/1.1 200")
+    assert inspect.startswith(b"HTTP/1.1 403") and logs.startswith(b"HTTP/1.1 403")
+    assert probe.startswith(b"HTTP/1.1 403")
+    assert exe.startswith(b"HTTP/1.1 403") and change.startswith(b"HTTP/1.1 403")
+    assert b"may only look" in inspect and b"may only look" in logs
+    assert b"may only look" in exe and b"may only look" in change
+    assert fake.lines() == ["GET /containers/json HTTP/1.1", "GET /v1.41/info HTTP/1.1"]
+    reasons = [r["reason"] for r in records(tmp_path)]
+    assert reasons.count("look_only") == 4
+    assert reasons.count("look_only_probe") == 1
+    assert all(r.get("caller_name") == "127.0.0.1" for r in records(tmp_path))
+
+
+def test_look_only_resolve_failure_refuses_inspect(tmp_path: Path) -> None:
+    # A failed look-only resolve must not fall through to full look rights.
+    async def script(port, fake, door, _sock):
+        door.look_only_callers = ("name-that-does-not-resolve.invalid",)
+        inspect = await call(port, b"GET /containers/orion-athena-hub/json HTTP/1.1\r\nHost: d\r\n\r\n")
+        listing = await call(port, b"GET /containers/json HTTP/1.1\r\nHost: d\r\n\r\n")
+        return inspect, listing, fake
+    inspect, listing, fake = run_door(tmp_path, script)
+    assert inspect.startswith(b"HTTP/1.1 403")
+    assert b"could not be resolved" in inspect
+    assert listing.startswith(b"HTTP/1.1 200")
+    assert [r["reason"] for r in records(tmp_path)] == ["look_only_unresolved", "look"]
+    assert fake.lines() == ["GET /containers/json HTTP/1.1"]
+
+
+def test_look_only_resolve_failure_leaves_known_full_caller(tmp_path: Path) -> None:
+    # A durable-runs DNS miss must not take inspect away from the governor.
+    async def script(port, fake, door, _sock):
+        door.allowed_callers = ("127.0.0.1",)
+        door.look_only_callers = ("name-that-does-not-resolve.invalid",)
+        inspect = await call(port, b"GET /containers/orion-athena-hub/json HTTP/1.1\r\nHost: d\r\n\r\n")
+        logs = await call(port, b"GET /containers/orion-athena-hub/logs HTTP/1.1\r\nHost: d\r\n\r\n")
+        return inspect, logs, fake
+    inspect, logs, fake = run_door(tmp_path, script)
+    assert inspect.startswith(b"HTTP/1.1 200") and logs.startswith(b"HTTP/1.1 200")
+    assert [r["reason"] for r in records(tmp_path)] == ["look", "look"]
+    assert fake.lines() == [
+        "GET /containers/orion-athena-hub/json HTTP/1.1",
+        "GET /containers/orion-athena-hub/logs HTTP/1.1",
+    ]
+
+
+def test_look_only_resolve_failure_still_refuses_look_only_name(tmp_path: Path) -> None:
+    # If the look-only name itself is the one that failed, that caller stays unresolved.
+    async def script(port, fake, door, _sock):
+        # Distinct tuple objects: CPython can intern two identical literals as one object.
+        door.allowed_callers = tuple(["127.0.0.1"])
+        door.look_only_callers = tuple(["127.0.0.1"])
+        orig = door._resolve_names
+
+        async def resolve(names):
+            # Fail only the look-only refresh, not the allow-list refresh.
+            if names is door.look_only_callers:
+                return {}, False
+            return await orig(names)
+
+        door._resolve_names = resolve
+        inspect = await call(port, b"GET /containers/orion-athena-hub/json HTTP/1.1\r\nHost: d\r\n\r\n")
+        listing = await call(port, b"GET /containers/json HTTP/1.1\r\nHost: d\r\n\r\n")
+        return inspect, listing, fake
+    inspect, listing, fake = run_door(tmp_path, script)
+    assert inspect.startswith(b"HTTP/1.1 403")
+    assert b"could not be resolved" in inspect
+    assert listing.startswith(b"HTTP/1.1 200")
+    assert [r["reason"] for r in records(tmp_path)] == ["look_only_unresolved", "look"]
+    assert fake.lines() == ["GET /containers/json HTTP/1.1"]
+
+
 def test_unknown_caller_is_refused_and_nothing_is_forwarded(tmp_path: Path) -> None:
     # The head is read first, so the health path can answer loopback. After that the caller
     # check comes before anything else, and a name that does not resolve allows nobody.

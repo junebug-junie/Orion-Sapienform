@@ -1,6 +1,6 @@
 # Reveries that ask: daydreams start from real material and leave a question to dig
 
-Status: Patch 0–3 shipped. Patch 2 (rehearse / body_change / contradiction) + waiting-backlog pause shipped in PR #4558. Rehearse narrowed to Juniper's last turn only (issue #4598, Juniper 2026-12-25). Body-change stays off until git is mounted in thought.
+Status: Patch 0–3 shipped. Patch 2 (rehearse / body_change / contradiction) + waiting-backlog pause shipped in PR #4558. Rehearse narrowed to Juniper's last turn only (issue #4598, Juniper 2026-12-25). Body-change stays off until git is mounted in thought. Cap hits now wait and share the pause of 3 (`docs/superpowers/specs/2026-12-25-reverie-focus-cap-wait-design.md`).
 Date: 2026-11-18 (updated 2026-12-25). Refs: #3434 (integration epic), #3442 (inquiry manager), #3183 (three-arm curiosity test), #3984 (acceptance read), #4598 (rehearse narrow).
 
 ## Juniper's words (2026-11-18)

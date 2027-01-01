@@ -354,9 +354,13 @@ def test_prompt_renders_the_seed_and_warns_on_unrecognised():
 
 
 class Fake:
-    def __init__(self, *, level="idle", ask_raises=None, answer=None, routes=0, now_seed=None):
+    def __init__(self, *, level="idle", ask_raises=None, answer=None, routes=0, now_seed=None,
+                 threads_enabled=False, route_result=None, routes_raise=None):
         self.level, self.ask_raises, self.routes = level, ask_raises, routes
         self.now_seed, self.now_refs = dict(now_seed or {}), None
+        self.threads_enabled = threads_enabled
+        self.route_result = route_result
+        self.routes_raise = routes_raise
         self.answer = answer if answer is not None else {
             "question": "Which kinds of turns do I call short that run long?", "why": "bets miss",
             "refs": [REF], "cites": ["experience:e1"], "none_reason": None}
@@ -401,14 +405,18 @@ class Fake:
             return True
 
         async def routes():
+            if self.routes_raise:
+                raise self.routes_raise
             return self.routes
 
         async def route(q):
             self.routed.append(q)
+            if self.route_result is not None:
+                return self.route_result
             return "focus:f1", "queued"
 
         async def update(qid, to, note, offer_status=None):
-            self.updates.append((qid, to, note))
+            self.updates.append((qid, to, note, offer_status))
             return True
 
         async def use(cue, q):
@@ -418,7 +426,7 @@ class Fake:
                              seed_readers={"absence": empty, "lost_bet": bets, "far_memory": empty},
                              open_texts=open_texts, now_cue=now_cue, ask=ask, persist=persist,
                              focus_routes_24h=routes, route=route, update_route=update, record_use=use,
-                             now=lambda: NOW)
+                             now=lambda: NOW, threads_enabled=self.threads_enabled)
 
 
 @pytest.fixture
@@ -433,7 +441,7 @@ def test_a_quiet_poll_writes_one_question_routes_it_and_records_the_cites(clean_
     f = Fake()
     q = asyncio.run(clean_state.run_reverie_once(f.deps()))
     assert q.accepted and q.seed_kind == "lost_bet" and q.routed_to == "focus:f1" and q.cites == ["e1"]
-    assert len(f.persisted) == 1 and f.updates == [(q.question_id, "focus:f1", "queued")]
+    assert len(f.persisted) == 1 and f.updates == [(q.question_id, "focus:f1", "queued", "sent")]
     assert f.uses == [("s1", ["e1"])]
     # The stretch is spent: the next poll writes nothing.
     assert asyncio.run(clean_state.run_reverie_once(f.deps())) is None and len(f.persisted) == 1
@@ -474,7 +482,7 @@ def test_engaged_arousal_writes_nothing(clean_state):
 def test_waiting_backlog_pauses_focus_mint_with_no_model_call(clean_state, monkeypatch):
     """Poll choke: focus waiting ≥ max pauses focus seeds (Fake has only lost_bet) -> asked stays 0."""
     monkeypatch.setattr(clean_state.settings, "reverie_waiting_backlog_max", 3)
-    f = Fake()
+    f = Fake(threads_enabled=True)
     f.waiting_count = 3
     assert asyncio.run(clean_state.run_reverie_once(f.deps())) is None and f.asked == 0
     assert clean_state.REVERIE_SKIP_COUNTS.get("backlog_waiting", 0) >= 1
@@ -489,7 +497,7 @@ def test_waiting_backlog_still_mints_pool_kinds(clean_state, monkeypatch):
     body_ref = "commit:abcdef1234567890abcdef1234567890abcdef12"
     answer = {"question": "Did this change what I attend to?", "why": "code moved",
               "refs": [body_ref], "cites": ["experience:e1"], "none_reason": None}
-    f = Fake(answer=answer)
+    f = Fake(answer=answer, threads_enabled=True)
     f.waiting_count = 3
     deps = f.deps()
     s = seeds()
@@ -526,7 +534,7 @@ def test_waiting_backlog_still_continues_pool_kind_thread(clean_state, monkeypat
     body_ref = "commit:abcdef1234567890abcdef1234567890abcdef12"
     answer = {"question": "Did the next dig change what I attend to?", "why": "follow the dig",
               "refs": [body_ref], "cites": ["experience:e1"], "none_reason": None}
-    f = Fake(answer=answer)
+    f = Fake(answer=answer, threads_enabled=True)
     f.waiting_count = 3
     cont = ThreadContinuation(
         thread_id="pool-T", thread_key=f"body_change:{body_ref}", seed_kind="body_change",
@@ -689,6 +697,44 @@ def test_the_focus_cap_keeps_the_question_but_does_not_route_it(clean_state, mon
     f = Fake(routes=3)
     q = asyncio.run(clean_state.run_reverie_once(f.deps()))
     assert q.accepted and q.routed_to == "none" and "cap reached (3 of 3" in q.route_note and f.routed == []
+    assert f.updates[-1][3] is None
+
+
+def test_with_threads_on_a_cap_hit_waits(clean_state, monkeypatch):
+    monkeypatch.setattr(clean_state.settings, "reverie_focus_max_per_day", 3)
+    f = Fake(routes=3, threads_enabled=True)
+    q = asyncio.run(clean_state.run_reverie_once(f.deps()))
+    assert q.accepted and q.routed_to == "none" and f.routed == []
+    assert f.updates[-1][3] == "waiting"
+    assert q.route_note == "waiting to be offered again: the daily cap is reached"
+
+
+def test_an_unreadable_focus_count_does_not_route_or_wait(clean_state, monkeypatch):
+    monkeypatch.setattr(clean_state.settings, "reverie_focus_max_per_day", 3)
+    for threads in (False, True):
+        f = Fake(threads_enabled=threads, routes_raise=RuntimeError("count failed"))
+        q = asyncio.run(clean_state.run_reverie_once(f.deps()))
+        assert q.accepted and q.routed_to == "none" and f.routed == []
+        assert q.route_note == "focus count unreadable, not routed"
+        assert f.updates[-1][3] is None
+        clean_state._STRETCH_REFUSALS.clear()
+        clean_state._STRETCH_NO_MATERIAL.clear()
+
+
+def test_routing_off_does_not_wait(clean_state, monkeypatch):
+    monkeypatch.setattr(clean_state.settings, "reverie_focus_max_per_day", 0)
+    f = Fake(threads_enabled=True)
+    q = asyncio.run(clean_state.run_reverie_once(f.deps()))
+    assert q.accepted and q.routed_to == "none" and f.routed == []
+    assert "routing off" in q.route_note and f.updates[-1][3] is None
+
+
+def test_threads_off_and_three_waiting_still_mints_a_focus_question(clean_state, monkeypatch):
+    monkeypatch.setattr(clean_state.settings, "reverie_waiting_backlog_max", 3)
+    f = Fake()
+    f.waiting_count = 3
+    q = asyncio.run(clean_state.run_reverie_once(f.deps()))
+    assert q is not None and f.asked == 1
 
 
 def test_a_refused_question_is_stored_and_never_routed(clean_state):
@@ -701,9 +747,17 @@ def test_focus_why_names_the_seed_and_refs():
     r = rev()
     from orion.schemas.reverie import ReverieQuestionV1
 
+    asked = datetime(2026, 11, 24, 15, 0, tzinfo=timezone.utc)
     q = ReverieQuestionV1(question_id="q1", thread_id="t", thread_key="k", seed_kind="lost_bet", question="Q?",
-                          why="bets miss", refs=[REF])
-    assert r.focus_why(q) == f"bets miss (reverie lost_bet; reverie_question:q1; refs: {REF})"
+                          why="bets miss", refs=[REF], created_at=asked)
+    words = f"bets miss (reverie lost_bet; asked 2026-11-24 15:00 UTC; reverie_question:q1; refs: {REF})"
+    assert r.focus_why(q) == words
+    rebuilt = r._question_from_row({
+        "question_id": "q1", "thread_id": "t", "thread_key": "k", "seed_kind": "lost_bet",
+        "seed_refs": [REF], "seed_material": "m", "question": "Q?", "why": "bets miss",
+        "refs": [REF], "cites": [], "correlation_id": "c", "model_id": "m", "created_at": asked,
+    })
+    assert r.focus_why(rebuilt) == words
 
 
 # --- 8. the retired producers are gone ---------------------------------------------------------------

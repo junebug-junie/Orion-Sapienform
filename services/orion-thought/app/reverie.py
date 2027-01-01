@@ -8,9 +8,10 @@ One poll (every ORION_REVERIE_INTERVAL_SEC):
 
 1. **Quiet gate** (``reverie_seeds.quiet_gate``, pure): arousal ``idle`` AND no attention winner for
    ORION_REVERIE_QUIET_MIN_CALM_SEC, one reverie per quiet stretch, ORION_REVERIE_MAX_PER_DAY a day.
-   When focus-kind ``offer_status=waiting`` count is at or above ORION_REVERIE_WAITING_BACKLOG_MAX,
-   only focus-bound seeds pause (``backlog_waiting``; no model call). Pool-bound kinds still mint.
-   Waiting re-offers still run first.
+   When threads are on and the focus-kind ``offer_status=waiting`` count is at or above
+   ORION_REVERIE_WAITING_BACKLOG_MAX, only focus-bound seeds pause (``backlog_waiting``; no model
+   call). Pool-bound kinds still mint. Waiting re-offers still run first. With threads off the pause
+   does not apply: leftover waiting rows would otherwise block focus-bound questions for good.
 2. **Seed** (pure builders over read rows): least recently used kind with material among absence,
    lost bet, far memory, rehearse, body change, contradiction. No material -> no reverie.
 3. **Question**: one ``reverie_question`` call on the agent lane (curiosity's lane). The model sees the
@@ -32,9 +33,10 @@ Patch 3 (app/reverie_threads.py), before the quiet gate on every poll, off with
 ORION_REVERIE_THREADS_ENABLED=false:
 
 0a. **Read-back**: fill ``outcome`` for sent questions whose curiosity run ended; record thread statuses.
-0b. **Waiting**: a question Hub turned away only because the focus slot was full waits; when the slot is
-    free (and the 24 h cap has room) the oldest waiting question is offered again. No model call, and the
-    quiet stretch is not spent. A waiting question older than the lapse window lapses.
+0b. **Waiting**: a question turned away because the focus slot was full, or because the 24 h focus cap
+    was reached, waits; when the slot is free and the cap has room the oldest waiting question is
+    offered again. No model call, and the quiet stretch is not spent. A waiting question older than
+    the lapse window lapses. An unreadable 24 h count does not route and does not wait.
 2'. **Thread first**: when a dig said continue, that thread is the seed (its earlier question, what the dig
     found, what is still open), before the picker rotates kinds.
 """
@@ -100,6 +102,8 @@ from .reverie_threads import (
     ThreadContinuation,
     _aware,
     build_outcome,
+    cap_waiting_note,
+    is_cap_refusal,
     is_queued_earlier_refusal,
     is_slot_full_refusal,
     pick_reoffer,
@@ -483,12 +487,18 @@ async def ask_model(
 
 
 def focus_why(question: ReverieQuestionV1) -> str:
-    """The focus row's why: the reverie's own why plus where the question came from (seed and refs), so
-    the run can open the material. Bounded by the focus tool's text cap."""
+    """The focus row's why: the reverie's own why plus when and where the question came from (seed and refs),
+    so the run can see its age and open the material. Depends only on stored fields (including created_at), so
+    a fresh offer and every re-offer send identical words. Bounded by the focus tool's text cap."""
     from orion.schemas.introspect import FOCUS_TEXT_CAP
 
     base = question.why or "a question from a quiet reverie"
-    tail = f" (reverie {question.seed_kind}; reverie_question:{question.question_id}; refs: {', '.join(question.refs)})"
+    asked = _aware(question.created_at)
+    asked_part = f"asked {asked.astimezone(timezone.utc):%Y-%m-%d %H:%M} UTC; " if asked is not None else ""
+    tail = (
+        f" (reverie {question.seed_kind}; {asked_part}"
+        f"reverie_question:{question.question_id}; refs: {', '.join(question.refs)})"
+    )
     return (base + tail)[:FOCUS_TEXT_CAP]
 
 
@@ -732,7 +742,7 @@ async def reoffer_waiting(deps: ReverieDeps) -> ReverieQuestionV1 | None:
     for w in waiting:
         created = _aware(w.get("created_at"))
         if created is not None and now - created > timedelta(days=lapse_days):
-            note = f"lapsed: waited {lapse_days:g} days for the focus slot"
+            note = f"lapsed: waited {lapse_days:g} days to be offered again"
             await deps.update_route(str(w["question_id"]), "none", note, OFFER_LAPSED)
             logger.info("reverie_waiting_lapsed q=%s", w["question_id"])
         else:
@@ -865,11 +875,12 @@ async def _run(deps: ReverieDeps) -> ReverieQuestionV1 | None:
         _count_skip(decision.reason, calm_sec=int(decision.calm_sec), arousal=level or "unknown")
         return None
 
-    # Focus backlog pause: waiting rows are focus-bound only. When the slot is jammed, skip focus
-    # seeds/threads but still let pool kinds (body_change, contradiction) mint and continue.
+    # Focus backlog pause: waiting rows are focus-bound only, and only active while threads are on
+    # (with threads off nothing re-offers or lapses them). When the list is full, skip focus seeds/threads
+    # but still let pool kinds (body_change, contradiction) mint and continue.
     max_waiting = int(settings.reverie_waiting_backlog_max)
     waiting_count = int(rows.get("waiting_count") or 0)
-    focus_paused = max_waiting > 0 and waiting_count >= max_waiting
+    focus_paused = deps.threads_enabled and max_waiting > 0 and waiting_count >= max_waiting
     pick_deps = deps
     if focus_paused:
         pool_readers = {k: r for k, r in deps.seed_readers.items() if k in SELF_QUESTION_SEED_KINDS}
@@ -967,21 +978,30 @@ async def _run(deps: ReverieDeps) -> ReverieQuestionV1 | None:
                 offer_status = OFFER_SENT
         elif question.seed_kind in FOCUS_SEED_KINDS:
             cap = int(settings.reverie_focus_max_per_day)
-            try:
-                routed = await deps.focus_routes_24h()
-            except Exception:  # noqa: BLE001 -- an unknown count does not route: the cap must hold
-                routed = cap
             if cap <= 0:
                 routed_to, note = "none", "focus routing off (ORION_REVERIE_FOCUS_MAX_PER_DAY=0)"
-            elif routed >= cap:
-                routed_to, note = "none", f"focus cap reached ({routed} of {cap} in 24 h)"
             else:
-                routed_to, note = await deps.route(question)
-                if routed_to.startswith("focus:"):
-                    offer_status = OFFER_SENT
-                elif deps.threads_enabled and is_slot_full_refusal(note):
-                    # Turned away only because the slot is full: it waits and is offered again (Patch 3).
-                    offer_status, note = OFFER_WAITING, waiting_note(gate_now)
+                try:
+                    routed: int | None = await deps.focus_routes_24h()
+                except Exception:  # noqa: BLE001 -- an unknown count does not route and does not wait
+                    routed = None
+                if routed is None:
+                    routed_to, note = "none", "focus count unreadable, not routed"
+                elif routed >= cap:
+                    if deps.threads_enabled:
+                        routed_to, note, offer_status = "none", cap_waiting_note(), OFFER_WAITING
+                    else:
+                        routed_to, note = "none", f"focus cap reached ({routed} of {cap} in 24 h)"
+                else:
+                    routed_to, note = await deps.route(question)
+                    if routed_to.startswith("focus:"):
+                        offer_status = OFFER_SENT
+                    elif deps.threads_enabled and is_slot_full_refusal(note):
+                        # Turned away because the slot is full: it waits and is offered again (Patch 3).
+                        offer_status, note = OFFER_WAITING, waiting_note(gate_now)
+                    elif deps.threads_enabled and is_cap_refusal(note):
+                        # Turned away by Hub for the daily cap: it waits and is offered again.
+                        offer_status, note = OFFER_WAITING, cap_waiting_note()
         else:
             routed_to, note = "none", f"unknown seed_kind={question.seed_kind!r} (not in FOCUS/SELF sets)"
         await deps.update_route(question_id, routed_to, note, offer_status)

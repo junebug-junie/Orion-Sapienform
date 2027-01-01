@@ -49,7 +49,7 @@ body.voyage-on .hud, body.voyage-on .label, body.voyage-on #card, body.voyage-on
 #voyagePane #bavCanvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 #voyagePane #bavOverlay { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
 #voyagePane #bavSchematic { position: absolute; inset: 0; overflow: hidden; display: none; }
-#voyagePane #bavTimeView { position: absolute; inset: 0; display: none; flex-direction: column; justify-content: space-between; padding: 58px 28px 64px; box-sizing: border-box; gap: 14px; pointer-events: none; }
+#voyagePane #bavTimeView { position: absolute; inset: 0; display: none; flex-direction: column; justify-content: space-between; padding: 72px 28px 88px; box-sizing: border-box; gap: 14px; pointer-events: none; overflow: hidden; }
 #voyagePane .bav-top-bar { position: fixed; z-index: 14; top: calc(env(safe-area-inset-top, 0px) + 14px); left: 18px; right: 18px; display: flex; justify-content: space-between; align-items: center; pointer-events: none; }
 #voyagePane .bav-top-left { pointer-events: auto; display: flex; align-items: center; gap: 8px; min-width: 0; }
 #voyagePane .bav-back-btn { background: rgba(14, 18, 28, 0.86); color: #dce6f8; border: 1px solid rgba(156, 200, 255, 0.35); border-radius: 999px; padding: 5px 12px; font: 500 11px var(--f-mono); cursor: pointer; backdrop-filter: blur(8px); }
@@ -138,10 +138,10 @@ body.voyage-on .hud, body.voyage-on .label, body.voyage-on #card, body.voyage-on
 #voyagePane .bav-dot.muted { background: #6b707a; }
 #voyagePane .bav-unread-amber { position: absolute; bottom: 96px; left: 50%; transform: translateX(-50%); max-width: calc(100vw - 48px); padding: 10px 32px; border-radius: 7px; border: 1.5px solid #e09624; background: rgba(28, 19, 6, 0.88); color: #f5aa34; font: 500 15px var(--f-mono); letter-spacing: 0.04em; text-align: center; pointer-events: none; z-index: 5; box-shadow: 0 0 28px rgba(224, 150, 36, 0.16); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #voyagePane .bav-time-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; flex: 1; min-height: 0; pointer-events: none; }
-#voyagePane .bav-time-card { position: relative; border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 10px; background: rgba(6, 7, 10, 0.25); padding: 18px 22px; display: flex; flex-direction: column; justify-content: flex-start; pointer-events: auto; cursor: grab; min-height: 220px; }
+#voyagePane .bav-time-card { position: relative; border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 10px; background: rgba(6, 7, 10, 0.25); padding: 18px 22px 16px; display: flex; flex-direction: column; justify-content: flex-start; pointer-events: auto; cursor: grab; min-height: 220px; overflow: hidden; }
 #voyagePane .bav-time-card:active { cursor: grabbing; }
-#voyagePane .bav-time-head { font: 600 18px var(--f-mono); color: #f4f7fc; letter-spacing: 0.03em; text-shadow: 0 2px 10px rgba(0, 0, 0, 0.9); }
-#voyagePane .bav-time-sub { margin-top: 6px; font: 400 13.5px var(--f-mono); color: #b9c1cf; text-shadow: 0 2px 8px rgba(0, 0, 0, 0.9); }
+#voyagePane .bav-time-head { position: relative; z-index: 2; font: 600 18px var(--f-mono); color: #f4f7fc; letter-spacing: 0.03em; text-shadow: 0 2px 10px rgba(0, 0, 0, 0.9); }
+#voyagePane .bav-time-sub { position: relative; z-index: 2; margin-top: 6px; font: 400 13.5px var(--f-mono); color: #b9c1cf; text-shadow: 0 2px 8px rgba(0, 0, 0, 0.9); }
 #voyagePane .bav-time-sub .is-green { color: #4ce878; }
 #voyagePane .bav-time-sub .is-red { color: #ff6b6b; }
 #voyagePane .bav-time-banner { pointer-events: auto; display: flex; align-items: center; gap: 14px; padding: 12px 18px; border-radius: 8px; border: 1px solid rgba(212, 62, 62, 0.52); background: rgba(110, 18, 22, 0.30); color: #f0655d; font: 500 14.5px var(--f-mono); letter-spacing: 0.02em; }
@@ -382,7 +382,8 @@ body.embed .label { font-size: 10px; }
 </script>
 <script src="/static/js/inner-sky-core.js?v=8"></script>
 <script src="/static/js/body-voyage-core.js?v=2"></script>
-<script type="module" src="/static/js/body-voyage.js?v=10"></script>
+<script type="module" src="/static/js/body-voyage.js?v=12"></script>
 <script type="module" src="/static/js/inner-sky.js?v=10"></script>
+
 </body>
 </html>

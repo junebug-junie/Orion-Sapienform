@@ -6,10 +6,13 @@ Migration: services/orion-sql-db/manual_migration_reverie_question_threads.sql.
 Everything here is pure (rows in, decisions out); app/store.py reads and writes, app/reverie.py runs it
 once per poll. No model call, no scheduler: the reverie worker's own poll does the work.
 
-1. **Waiting.** The curiosity focus slot holds one pending question. Hub turns a reverie question away
-   while any focus is pending (orion/curiosity/focus.py PENDING_KEPT, or JUNIPER_PROTECTED). Such a
-   question is not wrong, only early: it is stored ``offer_status = waiting`` and offered again, oldest
-   first, on a later poll when the slot is free. A waiting question older than the lapse window lapses.
+1. **Waiting.** The curiosity focus slot holds one pending question and accepts at most
+   ORION_REVERIE_FOCUS_MAX_PER_DAY reverie questions in 24 h. Hub turns a reverie question away while any
+   focus is pending (orion/curiosity/focus.py PENDING_KEPT, or JUNIPER_PROTECTED), and either thought's
+   own count or Hub turns it away when the daily cap is reached (REVERIE_CAP_REFUSED). Such a question is
+   not wrong, only early: it is stored ``offer_status = waiting`` and offered again, oldest first, on a
+   later poll when the slot is free and the cap has room. A waiting question older than the lapse window
+   lapses.
 2. **Read-back.** When the curiosity run that took a reverie focus ends, ``reverie_question.outcome`` is
    filled from the focus row (status, disposition, run id), the finding register (register, reason,
    novelty), the run's finish state (``continue_line``, the finding text) and the run's attention-schema
@@ -77,8 +80,7 @@ def is_queued_earlier_refusal(route_note: str | None) -> bool:
 def is_slot_full_refusal(route_note: str | None) -> bool:
     """True when Hub refused the focus only because the one slot is held by another pending focus.
 
-    Every other refusal (the cap, routing off, a bad trace id, an unknown answer) is not "early", so the
-    question does not wait."""
+    Stays slot-only: the start-up sweep and slot-full waiting note key on this."""
     note = str(route_note or "")
     if not note.startswith(FOCUS_REFUSED_PREFIX):
         return False
@@ -86,9 +88,21 @@ def is_slot_full_refusal(route_note: str | None) -> bool:
     return any(reason.startswith(msg) for msg in _slot_full_messages())
 
 
+def is_cap_refusal(route_note: str | None) -> bool:
+    """True when Hub refused the focus because the 24 h reverie focus cap is reached."""
+    from orion.curiosity.focus import REVERIE_CAP_REFUSED
+
+    note = str(route_note or "")
+    return note.startswith(FOCUS_REFUSED_PREFIX) and note[len(FOCUS_REFUSED_PREFIX):].startswith(REVERIE_CAP_REFUSED)
+
+
 def waiting_note(since: datetime | None = None) -> str:
     tail = f" since {since.astimezone(timezone.utc):%Y-%m-%d %H:%M}Z" if since else ""
     return f"waiting for the focus slot{tail}: another focus was pending; offered again when it is free"
+
+
+def cap_waiting_note() -> str:
+    return "waiting to be offered again: the daily cap is reached"
 
 
 def _aware(value: Any) -> datetime | None:
@@ -356,6 +370,8 @@ __all__ = [
     "ThreadStatus",
     "THREAD_MAX_DIGS",
     "build_outcome",
+    "cap_waiting_note",
+    "is_cap_refusal",
     "is_queued_earlier_refusal",
     "is_slot_full_refusal",
     "pick_reoffer",

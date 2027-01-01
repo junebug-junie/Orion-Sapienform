@@ -238,7 +238,16 @@ def _keep_session(session: dict[str, Any], cutoff: datetime) -> bool:
     return last_at is not None and last_at >= cutoff
 
 
-async def list_sessions(*, universe_url: str, now: datetime | None = None) -> tuple[list[dict[str, Any]], dict[str, str]]:
+def _snapshot_age(built_at: Any, now: datetime) -> tuple[str | None, int | None]:
+    parsed = _parse_time(built_at)
+    if parsed is None:
+        return (str(built_at) if built_at else None), None
+    iso = parsed.astimezone(timezone.utc).isoformat()
+    age = max(0, int((now - parsed).total_seconds()))
+    return iso, age
+
+
+async def list_sessions(*, universe_url: str, now: datetime | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Read /snapshot.json and /sessions.json, join, keep running or last-7-day sessions."""
     import httpx
 
@@ -258,7 +267,13 @@ async def list_sessions(*, universe_url: str, now: datetime | None = None) -> tu
             table = table_resp.json() or {}
         joined = join_sessions(snapshot, table)
         kept = [s for s in joined if _keep_session(s, cutoff)]
-        return kept, {"status": "ok"}
+        built_at, age = _snapshot_age(snapshot.get("built_at") or table.get("snapshot_built_at"), now)
+        status: dict[str, Any] = {"status": "ok"}
+        if built_at:
+            status["snapshot_built_at"] = built_at
+        if age is not None:
+            status["snapshot_age_seconds"] = age
+        return kept, status
     except Exception as exc:  # noqa: BLE001 -- failed read is UNREAD, not zero sessions
         return [], {"status": "UNREAD", "reason": str(exc)}
 

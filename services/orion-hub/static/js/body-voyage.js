@@ -303,10 +303,48 @@ if (pane) {
     return studioEnvMap;
   }
 
+  function paneSize() {
+    const w = Math.max(1, pane.clientWidth || window.innerWidth);
+    const h = Math.max(1, pane.clientHeight || window.innerHeight);
+    return { w, h };
+  }
+
+  function clampLabel(el, x, y, left, top, right, bottom) {
+    // CSS moves the box off the anchor: is-right hangs to the right, is-left to the left,
+    // is-below sits under the point. Clamp the painted box, not a centered guess.
+    const pad = 6;
+    const w = Math.min(el.offsetWidth || 0, Math.max(0, right - left - pad * 2));
+    const h = Math.min(el.offsetHeight || 0, Math.max(0, bottom - top - pad * 2));
+    let minX = left + w / 2 + pad;
+    let maxX = right - w / 2 - pad;
+    let minY = top + h / 2 + 4;
+    let maxY = bottom - h / 2 - 4;
+    if (el.classList.contains('is-right')) {
+      minX = left + pad - 12;
+      maxX = right - pad - 12 - w;
+    } else if (el.classList.contains('is-left')) {
+      minX = left + pad + 12 + w;
+      maxX = right - pad + 12;
+    }
+    if (el.classList.contains('is-below')) {
+      minY = top + pad;
+      maxY = bottom - pad - h - 8;
+    }
+    if (minX > maxX) {
+      minX = maxX = (left + right) / 2;
+    }
+    if (minY > maxY) {
+      minY = maxY = (top + bottom) / 2;
+    }
+    return {
+      x: Math.min(Math.max(x, minX), maxX),
+      y: Math.min(Math.max(y, minY), maxY),
+    };
+  }
+
   function syncSize() {
     if (!renderer) return;
-    const w = window.innerWidth;
-    const h = window.innerHeight;
+    const { w, h } = paneSize();
     if (w < 1 || h < 1) return;
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
@@ -322,8 +360,7 @@ if (pane) {
     } catch (_err) {
       return false;
     }
-    const w = Math.max(1, window.innerWidth);
-    const h = Math.max(1, window.innerHeight);
+    const { w, h } = paneSize();
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(w, h);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -448,8 +485,8 @@ if (pane) {
   function updateProjectedLabels() {
     if (!activeLabels.length) return;
     const v = new THREE.Vector3();
-    const wFull = window.innerWidth;
-    const hFull = window.innerHeight;
+    const { w: wFull, h: hFull } = paneSize();
+    const paneBox = pane.getBoundingClientRect();
     for (const item of activeLabels) {
       const cam = item.camera || camera;
       if (!cam) continue;
@@ -465,18 +502,18 @@ if (pane) {
       }
       if (item.viewportEl) {
         const r = item.viewportEl.getBoundingClientRect();
-        // Labels are centred on x. Keep a long one inside its own card.
-        const half = Math.min(item.el.offsetWidth, r.width - 12) / 2 + 6;
-        const x = Math.min(Math.max(r.left + (v.x * 0.5 + 0.5) * r.width, r.left + half), r.right - half);
-        const y = r.top + (-v.y * 0.5 + 0.5) * r.height;
-        item.el.style.left = `${x.toFixed(1)}px`;
-        item.el.style.top = `${y.toFixed(1)}px`;
+        const rawX = r.left + (v.x * 0.5 + 0.5) * r.width;
+        const rawY = r.top + (-v.y * 0.5 + 0.5) * r.height;
+        const clamped = clampLabel(item.el, rawX, rawY, r.left, r.top, r.right, r.bottom);
+        item.el.style.left = `${clamped.x.toFixed(1)}px`;
+        item.el.style.top = `${clamped.y.toFixed(1)}px`;
         item.el.style.opacity = '1';
       } else {
-        const x = (v.x * 0.5 + 0.5) * wFull;
-        const y = (-v.y * 0.5 + 0.5) * hFull;
-        item.el.style.left = `${x.toFixed(1)}px`;
-        item.el.style.top = `${y.toFixed(1)}px`;
+        const rawX = paneBox.left + (v.x * 0.5 + 0.5) * wFull;
+        const rawY = paneBox.top + (-v.y * 0.5 + 0.5) * hFull;
+        const clamped = clampLabel(item.el, rawX, rawY, paneBox.left, paneBox.top, paneBox.right, paneBox.bottom);
+        item.el.style.left = `${clamped.x.toFixed(1)}px`;
+        item.el.style.top = `${clamped.y.toFixed(1)}px`;
         item.el.style.opacity = '1';
       }
     }
@@ -1530,10 +1567,10 @@ if (pane) {
 
     // Separate external architectural glass host rooms OUTSIDE the membrane
     const hostSlots = [
-      { pos: [-6.15, -0.85, 0.1], rotY: 0.36, note: true },
-      { pos: [6.15, -0.75, 0.1], rotY: -0.36, note: false },
-      { pos: [-6.25, 2.05, -0.4], rotY: 0.32, note: false },
-      { pos: [6.25, 2.05, -0.4], rotY: -0.32, note: false },
+      { pos: [-5.15, -0.85, 0.1], rotY: 0.36, note: true },
+      { pos: [5.15, -0.75, 0.1], rotY: -0.36, note: false },
+      { pos: [-5.25, 2.05, -0.4], rotY: 0.32, note: false },
+      { pos: [5.25, 2.05, -0.4], rotY: -0.32, note: false },
     ];
     noteDrawn('hosts', Math.min(hostNodes.length, 4), hostNodes.length > 4 ? { picked_by: 'first by id' } : {});
     hostNodes.slice(0, 4).forEach((h, i) => {
@@ -3019,8 +3056,7 @@ if (pane) {
     if (frameTick) frameTick(dt);
 
     if (timeSplit) {
-      const w = window.innerWidth;
-      const h = window.innerHeight;
+      const { w, h } = paneSize();
       renderer.setScissorTest(false);
       renderer.setViewport(0, 0, w, h);
       renderer.setClearColor(0x050608, 1);
@@ -3029,10 +3065,13 @@ if (pane) {
       const drawCard = (cardEl, sc, cam) => {
         const rect = cardEl.getBoundingClientRect();
         if (rect.width < 10 || rect.height < 10) return;
+        const head = cardEl.querySelector('.bav-time-sub') || cardEl.querySelector('.bav-time-head');
+        const padTop = head ? Math.max(8, Math.ceil(head.getBoundingClientRect().bottom - rect.top + 10)) : 8;
         const left = Math.max(0, Math.floor(rect.left + 2));
+        const top = Math.floor(rect.top + padTop);
         const bottom = Math.max(0, Math.floor(h - rect.bottom + 2));
         const cw = Math.max(1, Math.floor(rect.width - 4));
-        const ch = Math.max(1, Math.floor(rect.height - 4));
+        const ch = Math.max(1, Math.floor(rect.bottom - top - 4));
         cam.aspect = cw / ch;
         cam.updateProjectionMatrix();
         renderer.setScissorTest(true);
@@ -3047,7 +3086,8 @@ if (pane) {
     } else {
       // The Time frame leaves the viewport on its right-hand card. Without this the next frame is drawn inside it.
       renderer.setScissorTest(false);
-      renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
+      const sized = paneSize();
+      renderer.setViewport(0, 0, sized.w, sized.h);
       controls.update();
       composer.render();
       updateProjectedLabels();

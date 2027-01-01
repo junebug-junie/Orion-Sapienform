@@ -12,6 +12,8 @@ services:
     restart: unless-stopped
     networks:
       - app-net
+      # Look-only Docker API through Orion's Docker door. No docker.sock in this container.
+      - orion-door-net
     ports:
       - "${DURABLE_RUNS_PORT:-8124}:8121"
     volumes:
@@ -49,6 +51,9 @@ services:
       - SERVICE_NAME=${SERVICE_NAME:-orion-durable-runs}
       - SERVICE_VERSION=${SERVICE_VERSION:-0.1.0}
       - NODE_NAME=${NODE_NAME:-athena}
+      # Atlas placement (docker info / docker ps) via the door. The image has no docker CLI; sources.py
+      # falls back to the Engine HTTP API on this host. The door allows this caller to look only.
+      - DOCKER_HOST=${DOCKER_HOST:-tcp://orion-athena-docker-door:2375}
       - ORION_BUS_URL=${ORION_BUS_URL}
       - ORION_BUS_ENABLED=${ORION_BUS_ENABLED:-true}
       - HEARTBEAT_INTERVAL_SEC=${HEARTBEAT_INTERVAL_SEC:-10}
@@ -336,4 +341,7 @@ services:
 
 networks:
   app-net:
+    external: true
+  orion-door-net:
+    name: orion-door-net
     external: true

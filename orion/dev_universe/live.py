@@ -78,15 +78,19 @@ def tmux_resumed(run: Runner = _run, socket_dir: Path | None = None) -> dict[str
     d = socket_dir or tmux_socket_dir()
     if not d.is_dir():
         return out
-    for sock in sorted(d.glob("cc-*")):
-        name = sock.name
-        if not TMUX_NAME_RE.match(name):
-            continue
+    names = [s.name for s in sorted(d.glob("cc-*")) if TMUX_NAME_RE.match(s.name)]
+
+    def read(name: str) -> str:
         try:
-            text = run(["tmux", "-L", name, "list-panes", "-a", "-F",
+            return run(["tmux", "-L", name, "list-panes", "-a", "-F",
                         "#{pane_dead}\t#{session_attached}\t#{pane_start_command}"])
         except (OSError, RuntimeError, subprocess.TimeoutExpired):
-            continue
+            return ""
+
+    # Same shape as tmux_panes: one tmux process per server, and there can be hundreds.
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        texts = list(pool.map(read, names))
+    for name, text in zip(names, texts):
         for line in text.splitlines():
             parts = line.split("\t", 2)
             if len(parts) != 3:

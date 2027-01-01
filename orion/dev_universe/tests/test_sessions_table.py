@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 
 from orion.dev_universe import live as live_mod
 from orion.dev_universe import sessions_table as st
@@ -104,6 +105,9 @@ def test_filters_by_words_source_and_running():
     assert [r["id"] for r in st.filter_rows(rs, live="running")] == [CUR]
     assert len(st.filter_rows(rs, live="ended")) == 2
     assert len(st.filter_rows(rs, limit=1)) == 1
+    assert [r["id"] for r in st.filter_rows(rs, live="on-screen", on_screen_names={"cc-main-9f40"})] == [CUR]
+    ended = rows()
+    assert st.filter_rows(ended, live="on-screen", on_screen_names={"cc-main-9f40"}) == []
 
 
 def test_payload_shape_counts_and_never_a_cost_total():
@@ -112,9 +116,113 @@ def test_payload_shape_counts_and_never_a_cost_total():
     assert p["counts"] == {"total": 3, "shown": 3, "claude": 2, "cursor": 1, "running": 0, "headless": 0}
     assert "Not a bill" in p["cost_note"]
     assert "total_cost" not in json.dumps(p) and "cost_total" not in json.dumps(p)
-    for key in ("id", "source", "title", "live", "last_at", "first_at", "workstream", "branch", "model", "prompts",
+    for key in ("id", "source", "title", "live", "last_at", "last_typed_at", "first_at", "workstream", "branch", "model", "prompts",
                 "prs", "issues", "cost_estimate_usd", "last_prompt", "resume", "folder"):
         assert key in p["sessions"][0], key
+
+
+def test_last_typed_comes_from_the_prompt_ledger_not_transcript_activity(tmp_path):
+    hist = tmp_path / "history.jsonl"
+    hist.write_text(json.dumps({"display": "typed this", "timestamp": 1_700_000_000_000, "sessionId": SID}) + "\n")
+    built = st.build_rows(snapshot(), {"status": "ok", "sessions": []}, {},
+                          folder_exists=lambda p: p in EXISTS, history=hist)
+    by = {r["id"]: r for r in built}
+    assert by[SID]["last_typed_at"].startswith("2023-11-14")
+    assert by[SID]["last_at"] == "2026-12-08T02:00:00Z"
+    assert by[SID2]["last_typed_at"] is None
+    # A session with no typed prompt sorts on last activity, so a running headless
+    # run is not buried under every typed row (Orion review 1/3, PR #6136).
+    assert [r["id"] for r in built][0] == CUR
+
+
+def test_cursor_last_typed_uses_the_later_typed_prompt(tmp_path):
+    path = tmp_path / "chat.jsonl"
+    path.write_text(
+        json.dumps({"role": "user", "message": {"content": [{"type": "text", "text":
+            "<timestamp>Monday, Dec 7, 2026, 6:59 PM (UTC-7)</timestamp>\n<user_query>\nfirst\n</user_query>"}]}}) + "\n"
+        + json.dumps({"role": "user", "message": {"content": [{"type": "text", "text":
+            "<timestamp>Monday, Dec 7, 2026, 8:15 PM (UTC-7)</timestamp>\n<user_query>\nsecond\n</user_query>"}]}}) + "\n"
+    )
+    snap = snapshot()
+    snap["sessions"][2]["transcript_path"] = str(path)
+    built = st.build_rows(snap, {"status": "ok", "sessions": []}, {}, folder_exists=lambda p: True)
+    by = {r["id"]: r for r in built}
+    assert by[CUR]["last_typed_at"] == "2026-12-08T03:15:00+00:00"
+
+
+def test_an_unreadable_prompt_ledger_is_unread_not_never_typed(tmp_path):
+    missing = tmp_path / "no-history.jsonl"
+    unread = st.sessions_payload(snapshot(), {"status": "ok", "sessions": []}, {},
+                                 folder_exists=lambda p: True, history=missing)
+    assert unread["typed_ledger"] == "UNREAD"
+    assert all(r["last_typed_at"] is None for r in unread["sessions"] if r["source"] == "claude")
+    # Failed read must not silently switch the sort to last-typed-or-blank.
+    assert [r["id"] for r in unread["sessions"]][0] == SID
+
+    bad = tmp_path / "bad-history.jsonl"
+    bad.write_text("not a prompt line\n")
+    broken = st.sessions_payload(snapshot(), {"status": "ok", "sessions": []}, {},
+                                 folder_exists=lambda p: True, history=bad)
+    assert broken["typed_ledger"] == "UNREAD"
+
+    good = tmp_path / "history.jsonl"
+    good.write_text(json.dumps({"display": "typed this", "timestamp": 1_700_000_000_000, "sessionId": SID}) + "\n")
+    ok = st.sessions_payload(snapshot(), {"status": "ok", "sessions": []}, {},
+                             folder_exists=lambda p: True, history=good)
+    assert ok["typed_ledger"] == "ok"
+    assert next(r["last_typed_at"] for r in ok["sessions"] if r["id"] == SID).startswith("2023-11-14")
+
+
+def test_payload_ledger_flag_comes_from_the_same_read_as_the_rows(tmp_path, monkeypatch):
+    hist = tmp_path / "history.jsonl"
+    hist.write_text(json.dumps({"display": "typed this", "timestamp": 1_700_000_000_000, "sessionId": SID}) + "\n")
+    calls = {"n": 0}
+    real = st.claude_last_typed
+
+    def flaky(history, launched=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return {}, "UNREAD"
+        return real(history, launched)
+
+    monkeypatch.setattr(st, "claude_last_typed", flaky)
+    payload = st.sessions_payload(snapshot(), {"status": "ok", "sessions": []}, {},
+                                  folder_exists=lambda p: True, history=hist)
+    assert calls["n"] == 1
+    assert payload["typed_ledger"] == "UNREAD"
+    assert next(r["last_typed_at"] for r in payload["sessions"] if r["id"] == SID) is None
+
+
+def test_a_cached_ok_does_not_hide_a_later_unreadable_ledger(tmp_path):
+    hist = tmp_path / "history.jsonl"
+    hist.write_text(json.dumps({"display": "typed this", "timestamp": 1_700_000_000_000, "sessionId": SID}) + "\n")
+    first = st.sessions_payload(snapshot(), {"status": "ok", "sessions": []}, {},
+                                folder_exists=lambda p: True, history=hist)
+    assert first["typed_ledger"] == "ok"
+    stamp = hist.stat().st_mtime
+    hist.write_text("not a prompt line\n")
+    os.utime(hist, (stamp, stamp))
+    later = st.sessions_payload(snapshot(), {"status": "ok", "sessions": []}, {},
+                                folder_exists=lambda p: True, history=hist)
+    assert later["typed_ledger"] == "UNREAD"
+
+
+def test_no_on_screen_save_is_marked_missing(tmp_path):
+    p = st.sessions_payload(snapshot(), {"status": "ok", "sessions": []}, {},
+                            folder_exists=lambda p: True, state_dir=tmp_path, live_filter="on-screen")
+    assert p["on_screen"] == []
+    assert p["on_screen_saved"] is False
+    assert p["sessions"] == []
+
+
+def test_last_typed_skips_a_command_line_launch_prompt(tmp_path, monkeypatch):
+    hist = tmp_path / "history.jsonl"
+    hist.write_text(json.dumps({"display": "the brief", "timestamp": 1_700_000_000_000, "sessionId": SID}) + "\n")
+    monkeypatch.setattr(st.touched_mod, "launch_args", lambda pid: ("claude", "the brief"))
+    built = st.build_rows(snapshot(), {"status": "ok", "sessions": [{"session_id": SID, "pid": 9}]}, {},
+                          folder_exists=lambda p: p in EXISTS, history=hist)
+    by = {r["id"]: r for r in built}
+    assert by[SID]["last_typed_at"] is None
 
 
 def test_tmux_resumed_reads_resume_ids_from_pane_start_commands(tmp_path):

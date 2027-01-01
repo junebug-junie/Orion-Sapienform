@@ -82,6 +82,7 @@ JUNIPER_PROTECTED = (
     "Juniper asked for this focus; it stays until a run takes it or it expires"
 )
 PENDING_KEPT = "a focus is already waiting for the next run; it is not replaced by a question chosen alone"
+REVERIE_CAP_REFUSED = "the reverie focus cap is reached"
 # The same words queued again after that focus left the slot (replaced, expired, cleared, refused). Its id is
 # derived from the words, so queueing them again can never succeed (reverie Patch 3 reads this prefix).
 QUEUED_EARLIER = "this exact focus was queued earlier in this conversation and is now"

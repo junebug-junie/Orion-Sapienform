@@ -116,6 +116,22 @@ def test_help_lists_arcs():
     assert "arcs [<day>]" in HELP
 
 
+def test_prints_universe_snapshot_age_when_the_read_succeeded():
+    row = json.loads(json.dumps(PAGE))
+    universe = {
+        "status": "ok",
+        "snapshot_built_at": "2026-12-25T14:50:00+00:00",
+        "snapshot_age_seconds": 600,
+    }
+    row["payload"]["sources"] = {"github": {"status": "ok"}, "universe": universe}
+    row["sources"] = row["payload"]["sources"]
+    lines, _full = cmd_arcs([], Fake(row))
+    text = "\n".join(lines)
+    assert "universe snapshot 2026-12-25T14:50:00+00:00" in text
+    assert " s old" in text
+    assert "600 s old" not in text
+
+
 def test_unread_github_hides_pr_status():
     row = json.loads(json.dumps(PAGE))
     unread = {"github": {"status": "UNREAD", "reason": "github down"},

@@ -80,7 +80,7 @@ class QuietGateInputs:
     # starts here: a STABLE key (review of #3814: "now - 24 h" moved every poll, so the 3-refusal limit and
     # the no-material memo never matched). Moves only when the log's retention prunes its tail.
     oldest_tick_at: datetime | None = None
-    # Accepted questions still waiting for the focus slot (offer_status=waiting). Minting pauses when
+    # Accepted questions still waiting to be offered again (offer_status=waiting). Minting pauses when
     # this is at or above max_waiting so curiosity can catch up (no model call).
     waiting_count: int = 0
 

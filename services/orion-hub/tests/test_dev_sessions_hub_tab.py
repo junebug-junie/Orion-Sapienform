@@ -56,6 +56,8 @@ def test_index_has_button_section_table_and_script() -> None:
     assert "Last typed" in INDEX
     assert 'value="on-screen"' in INDEX
     assert "last_typed_at" in TAB_JS
+    assert "typed_ledger" in TAB_JS
+    assert "on_screen_saved" in TAB_JS
 
 
 def test_app_js_routes_hash_click_and_visibility() -> None:

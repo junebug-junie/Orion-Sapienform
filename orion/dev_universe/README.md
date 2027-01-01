@@ -25,7 +25,7 @@ It must run on the host. It reads `~/.claude/projects/*Orion-Sapienform*/*.jsonl
 
 ## Sessions table
 
-`/sessions` lists the newest 100 sessions (filter by words, by Claude or Cursor, by running, by the saved on-screen set, or by ended; up to 1000). Each row has the title, source, state, last typed (the last prompt she submitted, relative and in Mountain time), start time, worktree and branch, model, prompt count, PRs (with state) and issues, Claude Code's cost estimate (not a bill, never summed), and the last prompt. Last typed is not last active: a session file can keep changing while she has not typed. The data is `/sessions.json`, open like `/snapshot.json`.
+`/sessions` lists the newest 100 sessions (filter by words, by Claude or Cursor, by running, by the saved on-screen set, or by ended; up to 1000). Each row has the title, source, state, last typed (the last prompt she submitted, relative and in Mountain time), start time, worktree and branch, model, prompt count, PRs (with state) and issues, Claude Code's cost estimate (not a bill, never summed), and the last prompt. Last typed is not last active: a session file can keep changing while she has not typed. A session with no typed prompt sorts on last activity. If the prompt ledger cannot be read, the table says unread, not never typed. If no on-screen set is saved, the was-on-screen filter says so. The data is `/sessions.json`, open like `/snapshot.json`.
 
 The last column gets you back in:
 

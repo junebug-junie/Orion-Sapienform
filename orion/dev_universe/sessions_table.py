@@ -140,7 +140,7 @@ def _is_headless(s: dict[str, Any]) -> bool:
             or (s.get("title_source") or "").startswith("headless"))
 
 
-_TYPED_CACHE: dict[tuple, tuple[float, dict[str, float]]] = {}
+_TYPED_CACHE: dict[tuple, tuple[float, tuple[dict[str, float], str]]] = {}
 _CURSOR_TYPED_CACHE: dict[str, tuple[float, str | None]] = {}
 
 
@@ -150,14 +150,18 @@ def _iso_from_epoch(at: float | None) -> str | None:
     return datetime.fromtimestamp(at, tz=timezone.utc).isoformat()
 
 
-def claude_last_typed(history: Path | None, launched: dict[str, tuple[str, ...]] | None = None) -> dict[str, float]:
-    """session id -> epoch seconds of the last prompt a person submitted. Empty when the ledger cannot be read."""
+def claude_last_typed(history: Path | None, launched: dict[str, tuple[str, ...]] | None = None) -> tuple[dict[str, float], str]:
+    """session id -> epoch seconds of the last prompt a person submitted.
+
+    The second value is "ok" or "UNREAD". A failed read is never an empty ledger:
+    that would print "never typed" on every row and silently change the sort.
+    """
     if history is None:
-        return {}
+        return {}, "UNREAD"
     try:
         stamp = history.stat().st_mtime
     except OSError:
-        return {}
+        return {}, "UNREAD"
     launched = launched or {}
     cache_key = (str(history), tuple(sorted((sid, args) for sid, args in launched.items())))
     hit = _TYPED_CACHE.get(cache_key)
@@ -167,9 +171,9 @@ def claude_last_typed(history: Path | None, launched: dict[str, tuple[str, ...]]
         rows, counts = touched_mod.read_ledger(history)
         typed = {sid: item["at"] for sid, item in touched_mod.last_touches(rows, launched, counts).items()}
     except (OSError, ValueError):
-        typed = {}
-    _TYPED_CACHE[cache_key] = (stamp, typed)
-    return typed
+        return {}, "UNREAD"
+    _TYPED_CACHE[cache_key] = (stamp, (typed, "ok"))
+    return typed, "ok"
 
 
 def cursor_last_typed(path: str | None) -> str | None:
@@ -219,7 +223,7 @@ def build_rows(snapshot: dict[str, Any], live: dict[str, Any], resumed: dict[str
         sid, pid = s.get("session_id"), s.get("pid")
         if isinstance(sid, str) and isinstance(pid, int):
             launched[sid] = touched_mod.launch_args(pid)
-    typed = claude_last_typed(history, launched)
+    typed, ledger = claude_last_typed(history, launched)
     rows = []
     for s in snapshot.get("sessions") or []:
         source = s.get("source") or "claude"
@@ -259,7 +263,12 @@ def build_rows(snapshot: dict[str, Any], live: dict[str, Any], resumed: dict[str
         }
         row["resume"] = resume_plan(row, folder_exists=folder_exists)
         rows.append(row)
-    rows.sort(key=lambda r: (r["last_typed_at"] or "", r["last_at"] or ""), reverse=True)
+    if ledger == "UNREAD":
+        rows.sort(key=lambda r: r["last_at"] or "", reverse=True)
+    else:
+        # A session with no typed prompt sorts on last activity, so a running
+        # headless run is not buried under every typed row.
+        rows.sort(key=lambda r: (r["last_typed_at"] or r["last_at"] or "", r["last_at"] or ""), reverse=True)
     return rows
 
 
@@ -301,7 +310,14 @@ def sessions_payload(snapshot: dict[str, Any], live: dict[str, Any], resumed: di
                      headless: str = "", linger: bool | None = None,
                      history: Path | None = None, state_dir: Path | None = None) -> dict[str, Any]:
     rows = build_rows(snapshot, live, resumed, folder_exists=folder_exists, history=history)
-    saved = set(on_screen.saved_names(state_dir)) if state_dir is not None else set()
+    launched = {}
+    for s in (live or {}).get("sessions") or []:
+        sid, pid = s.get("session_id"), s.get("pid")
+        if isinstance(sid, str) and isinstance(pid, int):
+            launched[sid] = touched_mod.launch_args(pid)
+    _, ledger = claude_last_typed(history, launched)
+    saved_data = on_screen.load(state_dir) if state_dir is not None else None
+    saved = {s["tmux"] for s in saved_data["sessions"]} if saved_data else set()
     shown = filter_rows(rows, q=q, source=source, live=live_filter, limit=limit, headless=headless,
                         on_screen_names=saved)
     for r in shown:
@@ -331,6 +347,8 @@ def sessions_payload(snapshot: dict[str, Any], live: dict[str, Any], resumed: di
         "linger": linger,
         "cost_note": COST_NOTE,
         "counts": counts,
+        "typed_ledger": ledger,
         "on_screen": sorted(saved),
+        "on_screen_saved": saved_data is not None,
         "sessions": shown,
     }

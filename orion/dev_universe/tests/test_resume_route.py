@@ -78,11 +78,21 @@ def test_sessions_json_filters_to_the_saved_on_screen_set(tmp_path):
         body = await (await c.get("/sessions.json?live=on-screen")).json()
         assert [s["id"] for s in body["sessions"]] == [SID]
         assert body["on_screen"] == ["cc-sky-1a2b"]
+        assert body["on_screen_saved"] is True
         assert "last_typed_at" in body["sessions"][0]
     _run(_app(tmp_path, live_sessions=[{
         "session_id": SID, "kind": "interactive", "status": "idle",
         "open": {"tmux": "cc-sky-1a2b", "attached": 0},
     }]), fn)
+
+
+def test_sessions_json_says_when_no_on_screen_set_is_saved(tmp_path):
+    async def fn(c):
+        body = await (await c.get("/sessions.json?live=on-screen")).json()
+        assert body["sessions"] == []
+        assert body["on_screen"] == []
+        assert body["on_screen_saved"] is False
+    _run(_app(tmp_path), fn)
 
 
 def test_sessions_json_and_page(tmp_path):

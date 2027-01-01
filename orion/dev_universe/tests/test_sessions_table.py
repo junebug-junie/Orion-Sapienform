@@ -127,7 +127,9 @@ def test_last_typed_comes_from_the_prompt_ledger_not_transcript_activity(tmp_pat
     assert by[SID]["last_typed_at"].startswith("2023-11-14")
     assert by[SID]["last_at"] == "2026-12-08T02:00:00Z"
     assert by[SID2]["last_typed_at"] is None
-    assert [r["id"] for r in built][0] == SID
+    # A session with no typed prompt sorts on last activity, so a running headless
+    # run is not buried under every typed row (Orion review 1/3, PR #6136).
+    assert [r["id"] for r in built][0] == CUR
 
 
 def test_cursor_last_typed_uses_the_later_typed_prompt(tmp_path):
@@ -143,6 +145,37 @@ def test_cursor_last_typed_uses_the_later_typed_prompt(tmp_path):
     built = st.build_rows(snap, {"status": "ok", "sessions": []}, {}, folder_exists=lambda p: True)
     by = {r["id"]: r for r in built}
     assert by[CUR]["last_typed_at"] == "2026-12-08T03:15:00+00:00"
+
+
+def test_an_unreadable_prompt_ledger_is_unread_not_never_typed(tmp_path):
+    missing = tmp_path / "no-history.jsonl"
+    unread = st.sessions_payload(snapshot(), {"status": "ok", "sessions": []}, {},
+                                 folder_exists=lambda p: True, history=missing)
+    assert unread["typed_ledger"] == "UNREAD"
+    assert all(r["last_typed_at"] is None for r in unread["sessions"] if r["source"] == "claude")
+    # Failed read must not silently switch the sort to last-typed-or-blank.
+    assert [r["id"] for r in unread["sessions"]][0] == SID
+
+    bad = tmp_path / "bad-history.jsonl"
+    bad.write_text("not a prompt line\n")
+    broken = st.sessions_payload(snapshot(), {"status": "ok", "sessions": []}, {},
+                                 folder_exists=lambda p: True, history=bad)
+    assert broken["typed_ledger"] == "UNREAD"
+
+    good = tmp_path / "history.jsonl"
+    good.write_text(json.dumps({"display": "typed this", "timestamp": 1_700_000_000_000, "sessionId": SID}) + "\n")
+    ok = st.sessions_payload(snapshot(), {"status": "ok", "sessions": []}, {},
+                             folder_exists=lambda p: True, history=good)
+    assert ok["typed_ledger"] == "ok"
+    assert next(r["last_typed_at"] for r in ok["sessions"] if r["id"] == SID).startswith("2023-11-14")
+
+
+def test_no_on_screen_save_is_marked_missing(tmp_path):
+    p = st.sessions_payload(snapshot(), {"status": "ok", "sessions": []}, {},
+                            folder_exists=lambda p: True, state_dir=tmp_path, live_filter="on-screen")
+    assert p["on_screen"] == []
+    assert p["on_screen_saved"] is False
+    assert p["sessions"] == []
 
 
 def test_last_typed_skips_a_command_line_launch_prompt(tmp_path, monkeypatch):

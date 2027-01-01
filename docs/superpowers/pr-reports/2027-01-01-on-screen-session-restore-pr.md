@@ -35,7 +35,7 @@ None of this is live yet. The running map server still has no `last_typed_at`. H
 - Closing every window on purpose leaves the last saved set. Restore can ignore that list.
 - An ended session on the table can still count a command-line launch prompt as last typed, because the process is gone and its start words cannot be read.
 - It does not restart the map server or Hub. It does not fix Hub's live 502 on the Sessions tab.
-- Orion has not reviewed this pull request yet.
+- Orion reviewed this as review 1/3 and approved it, with the condition that a ledger that could not be read must never look like a session where nobody typed. That condition is now in the table.
 
 ## Summary
 
@@ -184,6 +184,22 @@ A third review of that rebase found two save bugs. Both are fixed.
   - Fix: a missing save prints the keep-old line. Save errors are named as on-screen save failures.
   - Evidence: `test_cli_save_survives_every_window_detaching_between_the_two_scans`
 
+Orion review 1/3 asked five questions. The public comment is https://github.com/junebug-junie/Orion-Sapienform/pull/6136#issuecomment-8277645130
+
+- Finding: a failed read of the prompt ledger looked like every session had never been typed in.
+  - Fix: the payload carries `typed_ledger: UNREAD`. The table says unread. The sort falls back to last activity.
+  - Evidence: `test_an_unreadable_prompt_ledger_is_unread_not_never_typed`. Breaking the UNREAD return made that test fail.
+- Finding: `live=on-screen` with no save file returned an empty table and did not say that no save exists.
+  - Fix: the payload carries `on_screen_saved`. The table and Hub say "No on-screen set is saved."
+  - Evidence: `test_no_on_screen_save_is_marked_missing`, `test_sessions_json_says_when_no_on_screen_set_is_saved`
+- Finding: last typed had not been timed on the same 1000-row call Orion measured.
+  - Fix: timed on this host against the live snapshot. Live map, old code, `limit=1000&headless=show`: 16.51 s. Branch payload cold: 0.841 s. Last typed added 0.274 s over the same payload with no ledger. The full branch call is still about 11 s because `tmux_resumed` took 8.6 s. That is the existing Hub 8 s timeout, not the new column. The deployed map still runs old code, so a live HTTP time of this branch is UNVERIFIED.
+- Finding: sorting only by last typed put every never-typed row below every typed row, so the 1000-row cut dropped headless runs.
+  - Fix: a session with no typed prompt sorts on last activity.
+  - Evidence: `test_last_typed_comes_from_the_prompt_ledger_not_transcript_activity`. After the fix, the live 1000-row cut dropped 79 running rows and 0 headless rows, the same shape as the old last-activity cut.
+- Finding: `on_screen` names travel on the unpaired `/sessions.json` path.
+  - Fix: none. `/sessions.json` is already open like `/snapshot.json`, and running rows already carry `live.tmux`. Hub is always unpaired and reads this same payload.
+
 ## Restart required
 
 After merge, with Juniper's yes. The pull rebuilds Hub. The map server is a user unit and is restarted from the primary checkout:
@@ -199,7 +215,7 @@ Do not run that restart, and do not pull the primary checkout, without her yes.
 ## Risks / concerns
 
 - Severity: medium
-- Concern: Hub Sessions already returns 502 live, because `/sessions.json` took 14 seconds and Hub waits 8. This pull request does not change that timeout.
+- Concern: Hub Sessions already returns 502 live, because `/sessions.json` took 16.51 seconds on this pass and Hub waits 8. This pull request does not change that timeout. Last typed added 0.274 seconds in process.
 - Mitigation: the restore list is a local command and does not need Hub. After deploy, prove Hub separately.
 
 - Severity: medium

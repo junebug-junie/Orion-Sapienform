@@ -31,9 +31,14 @@
       if (state.paired && !state.token) await loadToken();
       const c = data.counts || {};
       $('status').textContent = c.shown + ' shown of ' + c.total + ' (' + c.claude + ' Claude, ' + c.cursor + ' Cursor, ' + c.running + ' running; ' + (c.headless || 0) + ' headless runs, ' + (data.headless_filter === 'hide' ? 'hidden' : 'shown') + ') · snapshot ' + S.ago(data.snapshot_built_at, Date.now()) + ' · last ' + data.window_days + ' d';
+      const typedUnread = data.typed_ledger === 'UNREAD';
+      const noSave = $('live').value === 'on-screen' && data.on_screen_saved === false;
       $('note').innerHTML = (data.paired ? '' : 'This browser is not paired, so Open and Resume are off. Pair once with <code>/pair?key=…</code> (the key is in <code>~/.orion/dev-universe/key</code>). Copy still works. ') +
         (data.live_status !== 'ok' ? '<span class="err">Live state unavailable: ' + esc(data.live_error) + '</span> ' : '') +
+        (typedUnread ? '<span class="err">The prompt ledger could not be read, so last typed is unread, not never typed.</span> ' : '') +
+        (noSave ? '<span class="err">No on-screen set is saved.</span> ' : '') +
         'Times are in ' + esc(S.ZONE) + '. ' + esc(data.cost_note);
+      state.typedUnread = typedUnread;
       render();
     } catch (err) { $('status').innerHTML = '<span class="err">' + esc(err.message) + '</span>'; }
   }
@@ -52,7 +57,7 @@
         '<td class="title"><b>' + esc(r.title) + '</b><span class="k">' + esc(r.id.slice(0, 8)) + ' · title from ' + esc(String(r.title_source).replace('_', ' ')) + '</span></td>' +
         '<td><span class="badge ' + esc(r.source) + '">' + esc(S.sourceName(r.source)) + '</span>' + (r.headless ? '<br><span class="badge headless" title="' + esc(r.kind_label || '') + '">headless · Orion run?</span>' : '') + '</td>' +
         '<td class="' + lv.cls + '">' + esc(lv.text) + (r.live.tmux ? '<br><code>' + esc(r.live.tmux) + '</code>' : '') + '</td>' +
-        '<td>' + esc(r.last_typed_at ? S.ago(r.last_typed_at, now) : 'never typed') + '<br><span class="k">' + esc(r.last_typed_at ? S.local(r.last_typed_at) : '') + '</span></td>' +
+        '<td>' + esc(r.last_typed_at ? S.ago(r.last_typed_at, now) : (state.typedUnread && r.source !== 'cursor' ? 'unread' : 'never typed')) + '<br><span class="k">' + esc(r.last_typed_at ? S.local(r.last_typed_at) : '') + '</span></td>' +
         '<td><span class="k">' + esc(S.local(r.first_at)) + '</span></td>' +
         '<td>' + esc(r.workstream || '') + (r.branch ? '<br><span class="k">' + esc(r.branch) + '</span>' : '') + '</td>' +
         '<td class="k">' + esc(r.model || 'unknown') + '</td>' +

@@ -1,0 +1,189 @@
+"""Swing 6 graduation dry-run: scratch pages that may become guarded concept pages.
+
+Writes ``wiki/pending/<slug>.md`` review files. Never writes ``self_concept_history``.
+``ORION_WIKI_GRADUATE_APPLY`` ships false; even if flipped, this patch refuses apply.
+"""
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from orion.dig.wiki import (
+    LINK_RE,
+    WikiError,
+    _current_pages,
+    _parse_page_full,
+    _slug_from_path,
+    _statuses,
+)
+
+APPLY_ENV = "ORION_WIKI_GRADUATE_APPLY"
+WINDOW_DAYS = 14
+MIN_SPOKE_OPENS = 3
+
+
+@dataclass
+class GraduationCandidate:
+    slug: str
+    status: str
+    spoke_opens: int
+    turn_ids: list[str]
+    lint_ok: bool
+    missing_links: list[str]
+    eligible: bool
+    title: str
+    body: str
+
+
+@dataclass
+class GraduationDryRunReport:
+    candidates: list[GraduationCandidate] = field(default_factory=list)
+    candidate_count: int = 0
+    spoke_turns: int = 0
+    joined: int = 0
+    hub_orion_with_prompt: int = 0
+    apply: bool = False
+    apply_refused: bool = False
+
+    def summary_line(self) -> str:
+        return (
+            f"wiki_graduate_dry_run candidates={self.candidate_count} "
+            f"spoke_turns={self.spoke_turns} joined={self.joined}/{self.hub_orion_with_prompt} "
+            f"apply={str(self.apply).lower()}"
+        )
+
+
+def _apply_requested(environ: dict | None = None) -> bool:
+    env = os.environ if environ is None else environ
+    return str(env.get(APPLY_ENV, "false")).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _opens_in_window(root: Path, *, now: datetime, days: int) -> dict[str, list[tuple[str, datetime]]]:
+    path = root / ".opens.jsonl"
+    out: dict[str, list[tuple[str, datetime]]] = {}
+    if not path.is_file() or path.is_symlink():
+        return out
+    cutoff = now - timedelta(days=days)
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        slug = str(row.get("slug") or "").strip()
+        tid = row.get("turn_id")
+        opened = str(row.get("opened_at") or "").strip()
+        if not slug or not tid or not opened:
+            continue
+        if opened.endswith("Z"):
+            opened = opened[:-1] + "+00:00"
+        try:
+            when = datetime.fromisoformat(opened)
+        except ValueError:
+            continue
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        if when < cutoff:
+            continue
+        out.setdefault(slug, []).append((str(tid), when))
+    return out
+
+
+def evaluate_graduation_candidates(
+    wiki_root: Path,
+    *,
+    spoke_turn_ids: set[str],
+    now: datetime | None = None,
+    joined: int = 0,
+    hub_orion_with_prompt: int = 0,
+    personal_hit_slugs: set[str] | None = None,
+    environ: dict | None = None,
+) -> GraduationDryRunReport:
+    at = now or datetime.now(timezone.utc)
+    apply_refused = _apply_requested(environ)
+    hits = personal_hit_slugs or set()
+    report = GraduationDryRunReport(
+        spoke_turns=len(spoke_turn_ids),
+        joined=joined,
+        hub_orion_with_prompt=hub_orion_with_prompt,
+        apply=False,
+        apply_refused=apply_refused,
+    )
+    if not wiki_root.is_dir() or wiki_root.is_symlink():
+        return report
+
+    pages = _current_pages(wiki_root)
+    statuses = _statuses(wiki_root, pages)
+    opens = _opens_in_window(wiki_root, now=at, days=WINDOW_DAYS)
+    present = {_slug_from_path(wiki_root, path) for path in pages}
+    present.discard(None)
+
+    for path in pages:
+        slug = _slug_from_path(wiki_root, path)
+        if not slug:
+            continue
+        status = str((statuses.get(slug) or {}).get("status") or "draft")
+        try:
+            _s, _v, _t, _w, title, body = _parse_page_full(path.read_text(encoding="utf-8"))
+        except (OSError, WikiError):
+            title, body = "", ""
+        spoke_ids: list[str] = []
+        seen: set[str] = set()
+        for tid, _when in opens.get(slug, []):
+            if tid in spoke_turn_ids and tid not in seen:
+                seen.add(tid)
+                spoke_ids.append(tid)
+        missing = sorted({
+            link for link in LINK_RE.findall(f"{title}\n{body}")
+            if link not in present
+        })
+        lint_ok = bool(title.strip()) and bool(body.strip()) and slug not in hits
+        eligible = (
+            status == "draft"
+            and len(spoke_ids) >= MIN_SPOKE_OPENS
+            and lint_ok
+        )
+        report.candidates.append(GraduationCandidate(
+            slug=slug,
+            status=status,
+            spoke_opens=len(spoke_ids),
+            turn_ids=spoke_ids,
+            lint_ok=lint_ok,
+            missing_links=missing,
+            eligible=eligible,
+            title=title,
+            body=body,
+        ))
+    report.candidate_count = sum(1 for c in report.candidates if c.eligible)
+    return report
+
+
+def write_pending_reviews(wiki_root: Path, report: GraduationDryRunReport) -> list[str]:
+    """Write pending review files for eligible candidates. Never writes a concept page."""
+    pending = wiki_root / "pending"
+    pending.mkdir(parents=True, exist_ok=True)
+    written: list[str] = []
+    for cand in report.candidates:
+        if not cand.eligible:
+            continue
+        dest = pending / f"{cand.slug.replace('/', '--')}.md"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        lines = [
+            f"target: {cand.slug}",
+            f"opens: {cand.spoke_opens}",
+            "turns: " + ", ".join(cand.turn_ids),
+            "missing_links: " + (", ".join(cand.missing_links) if cand.missing_links else "(none)"),
+            "",
+            cand.title,
+            cand.body,
+            "",
+        ]
+        dest.write_text("\n".join(lines), encoding="utf-8")
+        written.append(cand.slug)
+    return written

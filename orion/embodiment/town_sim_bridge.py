@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from typing import Any
 from uuid import uuid4
 
@@ -55,6 +56,17 @@ class TownSimBridge:
         self.settings = worker._settings
         self.tasks: list[asyncio.Task] = []
         self._day_counts: dict[str, dict[str, int]] = {}
+        # Witnesses for the open-quest gate (PR #6127). This bridge has no store of
+        # its own and the refusal's result envelope is not persisted anywhere in this
+        # repo, so the counts live here in-process and are served by GET /health
+        # (worker.town_open_quest_snapshot); they reset on restart, like the town
+        # session timer's own block. See open_quest_gate_status().
+        self._gate_checks = 0
+        self._gate_refusals = 0
+        self._gate_unreadable = 0
+        self._gate_last_open: int | None = None
+        self._gate_last_check_ts: float | None = None
+        self._gate_last_refusal_ts: float | None = None
         self._logged_weather_off = False
         self._logged_weather_url_half = False
 
@@ -116,20 +128,58 @@ class TownSimBridge:
 
     async def _open_quest_count(self) -> int:
         # Town truth, not a local tally: every open quest on the board, not just
-        # Orion's. A Quest record (core.ts) carries no source, so the snapshot
-        # cannot say who opened a quest; the town's own MAX_OPEN_QUESTS check
-        # counts this same set, so this gate stays consistent with it. Resolved
-        # quests (succeeded/failed/abandoned) stay in the state and must not
-        # count. A failed read raises and the quest is refused (fail closed) --
-        # refusing without proof is safe, posting without it is not.
+        # Orion's. A Quest record (core.ts:56-68) carries no source, so the
+        # snapshot cannot say who opened one; core.ts:654 counts this same set
+        # against its own MAX_OPEN_QUESTS, so this gate stays consistent with it.
+        # Resolved quests (succeeded/failed/abandoned) stay in the state and must
+        # not count. An empty board and an unreadable board are different answers,
+        # so the three outcomes are named apart rather than collapsed by `or {}`:
+        #   snapshot is null -> no default world (state.ts:32). sim/events:inject
+        #                       throws 'no default world' on that same condition
+        #                       (events.ts:27), so refusing here refuses exactly
+        #                       what the write would have refused, and says which.
+        #   state is absent  -> the world exists but has no state document yet;
+        #                       sim/events:inject calls ensureState (events.ts:28)
+        #                       and creates one with quests = {} (core.ts:231), so
+        #                       zero open quests is the true count, not a failure.
+        #   the read raises  -> refused (fail closed): refusing without proof is
+        #                       safe, posting into a world you cannot see is not.
         snap = await asyncio.to_thread(
             aitown_client.convex_query, "sim/state:snapshot", {"events": 0},
-        ) or {}
-        quests = (snap.get("state") or {}).get("quests") or {}
+        )
+        self._gate_checks += 1
+        self._gate_last_check_ts = time.time()
+        if not isinstance(snap, dict):
+            self._gate_unreadable += 1
+            raise ValueError("town state unreadable: snapshot returned no default world")
+        state = snap.get("state")
+        if not isinstance(state, dict):
+            log.info("orion quest gate: world has no state document yet, counting 0 open quests")
+            return 0
+        quests = state.get("quests") or {}
         return sum(
             1 for q in quests.values()
             if isinstance(q, dict) and q.get("status") == "open"
         )
+
+    def open_quest_gate_status(self) -> dict[str, Any]:
+        """What the open-quest gate costs and when it bit, for GET /health.
+
+        In-process counters only: this bridge writes no row of its own, and the
+        refusal's TownSimEventResultV1 on orion:town:sim:event:result is published
+        and dropped -- nothing in this repo subscribes to persist it. So a shut
+        quest lane was previously countable only from a container log that rolls in
+        roughly 14 h. These counters reset when the bridge restarts.
+        """
+        return {
+            "max": int(getattr(self.settings, "town_orion_open_quests_max", 2)),
+            "checks": self._gate_checks,
+            "refusals_at_cap": self._gate_refusals,
+            "refusals_unreadable_board": self._gate_unreadable,
+            "last_open_count": self._gate_last_open,
+            "last_check_ts": self._gate_last_check_ts,
+            "last_refusal_ts": self._gate_last_refusal_ts,
+        }
 
     async def inject(self, request: TownSimEventRequestV1, producer: str) -> dict:
         if SOURCES.get(producer) != request.source:
@@ -151,11 +201,19 @@ class TownSimBridge:
                 # own MAX_OPEN_QUESTS (core.ts) still bounds everyone at 10; this
                 # check-then-write can only be pushed past up to that town cap.
                 max_open = int(getattr(self.settings, "town_orion_open_quests_max", 2))
+                # One bounded query per attempt (events: 0, census opt-in), and only
+                # on a quest request. It is not self-limiting: a refusal returns
+                # before _bump(), so it spends no daily event slot, which means a
+                # shut lane can pay this read again on every attempt. The counts
+                # below are what make that cost visible instead of guessed.
                 open_now = await self._open_quest_count()
+                self._gate_last_open = open_now
                 if open_now >= max_open:
                     # The snapshot read above succeeded, so this is a full board, not
                     # a missing AITOWN_CONVEX_URL: name it so the two are not
                     # confused in the logs, and so the cost is countable.
+                    self._gate_refusals += 1
+                    self._gate_last_refusal_ts = time.time()
                     log.warning(
                         "orion quest refused at open-quest cap: %d open on the board, limit %d",
                         open_now, max_open,

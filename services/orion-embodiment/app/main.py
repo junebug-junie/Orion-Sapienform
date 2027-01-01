@@ -85,4 +85,11 @@ async def health() -> dict[str, Any]:
         out["town_self_start"] = worker.town_self_start_snapshot()
     except Exception as exc:  # noqa: BLE001 -- /health never fails on a debug block
         out["town_self_start"] = {"error": type(exc).__name__}
+    # The open-quest cap (EMBODIMENT_TOWN_ORION_OPEN_QUESTS_MAX): the refusal is also
+    # published on orion:town:sim:event:result, but nothing persists that envelope, so
+    # a shut quest lane is countable here rather than only in a log that rolls.
+    try:
+        out["town_open_quests"] = worker.town_open_quest_snapshot()
+    except Exception as exc:  # noqa: BLE001 -- /health never fails on a debug block
+        out["town_open_quests"] = {"error": type(exc).__name__}
     return out

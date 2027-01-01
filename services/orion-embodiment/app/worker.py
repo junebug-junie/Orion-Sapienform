@@ -430,6 +430,18 @@ class EmbodimentWorker:
         """GET /health -> ``town_self_start``: each tick's result and the refusal counts."""
         return self._town_self_start.snapshot()
 
+    def town_open_quest_snapshot(self) -> dict:
+        """GET /health -> ``town_open_quests``: the EMBODIMENT_TOWN_ORION_OPEN_QUESTS_MAX
+        gate -- how many board reads it has paid and how many quests it refused. The
+        bridge only exists once town_sim is started, so say so instead of lying with 0s."""
+        bridge = self._town_sim_bridge
+        if bridge is None:
+            return {
+                "started": False,
+                "max": int(getattr(self._settings, "town_orion_open_quests_max", 2)),
+            }
+        return {"started": True, **bridge.open_quest_gate_status()}
+
     async def _handle_logged(self, raw_msg: dict) -> None:
         try:
             await self._handle(raw_msg)

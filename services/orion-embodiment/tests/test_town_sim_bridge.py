@@ -499,6 +499,71 @@ async def test_refused_open_quest_does_not_spend_daily_slot(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_orion_quest_refused_when_snapshot_has_no_world(monkeypatch):
+    # sim/state:snapshot returns null outright with no default world (state.ts:32).
+    # `or {}` read that as an empty board and posted the quest anyway; the write
+    # would have thrown 'no default world' on the same condition (events.ts:27), so
+    # the gate refuses instead, and names which failure it was.
+    from orion.embodiment import aitown_client
+
+    calls, mutation = _accept_mutation()
+    monkeypatch.setattr(aitown_client, "convex_mutation", mutation)
+    monkeypatch.setattr(aitown_client, "convex_query", lambda path, args=None: None)
+    b = _bridge()
+    with pytest.raises(ValueError, match="town state unreadable"):
+        await b.inject(
+            _request(source="orion", kind="quest", title="Parts run", quest=_quest_spec()),
+            "orion-cortex-exec",
+        )
+    assert calls == []  # refused before any write
+    status = b.open_quest_gate_status()
+    assert status["checks"] == 1 and status["refusals_unreadable_board"] == 1
+    assert status["refusals_at_cap"] == 0
+
+
+@pytest.mark.asyncio
+async def test_orion_quest_accepted_when_world_has_no_state_document(monkeypatch):
+    # A world with no state document is not an unreadable board: sim/events:inject
+    # calls ensureState (events.ts:28) and creates one with quests = {} (core.ts:231),
+    # so zero open quests is the true count there and the quest goes through.
+    from orion.embodiment import aitown_client
+
+    calls, mutation = _accept_mutation()
+    monkeypatch.setattr(aitown_client, "convex_mutation", mutation)
+    monkeypatch.setattr(aitown_client, "convex_query", lambda path, args=None: {"state": None})
+    result = await _bridge().inject(
+        _request(source="orion", kind="quest", title="First quest in a fresh world",
+                 quest=_quest_spec()),
+        "orion-cortex-exec",
+    )
+    assert result["accepted"] is True
+    assert calls == ["sim/events:inject", "sim/predict:open"]
+
+
+@pytest.mark.asyncio
+async def test_open_quest_gate_counts_are_visible(monkeypatch):
+    # The refusal envelope is published to orion:town:sim:event:result and dropped --
+    # nothing persists it -- so these counters are the witness that the gate costs
+    # anything, served by GET /health (worker.town_open_quest_snapshot).
+    from orion.embodiment import aitown_client
+
+    calls, mutation = _accept_mutation()
+    monkeypatch.setattr(aitown_client, "convex_mutation", mutation)
+    monkeypatch.setattr(aitown_client, "convex_query", _snapshot_with(q1="open", q2="open"))
+    b = _bridge()
+    with pytest.raises(ValueError, match="orion open quest limit"):
+        await b.inject(
+            _request(source="orion", kind="quest", title="Full board", quest=_quest_spec()),
+            "orion-cortex-exec",
+        )
+    status = b.open_quest_gate_status()
+    assert status["max"] == 2
+    assert status["checks"] == 1 and status["refusals_at_cap"] == 1
+    assert status["last_open_count"] == 2
+    assert status["last_check_ts"] is not None and status["last_refusal_ts"] is not None
+
+
+@pytest.mark.asyncio
 async def test_failed_snapshot_read_refuses_orion_quest(monkeypatch):
     from orion.embodiment import aitown_client
 

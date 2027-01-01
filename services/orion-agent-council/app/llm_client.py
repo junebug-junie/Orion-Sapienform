@@ -58,6 +58,7 @@ class LLMClient:
             "messages": messages,
             "options": {
                 "temperature": agent.temperature,
+                "verb": "agent_council_generate",
             },
             "model": None,
             "profile": None,

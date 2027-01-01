@@ -650,7 +650,7 @@ families:
     tier: 1
     priority: system
     deferrable_window_s: 3600
-    # verbs: memory_graph_suggest, memory_turn_classify
+    # verbs: memory_graph_suggest, memory_turn_classify, memory_concept_relation, hub_concept_relation_classify
     lanes: [fast]
     placement: one_of
   metacog.log:

@@ -34,7 +34,10 @@ def test_memory_consolidation_cortex_and_llm_channels_cataloged():
     ch = _channels()
     cortex = ch["orion:cortex:request"]
     assert "orion-memory-consolidation" in cortex["producer_services"]
+    cortex_res = ch["orion:cortex:result*"]
+    assert "orion-memory-consolidation" in cortex_res["consumer_services"]
     llm_req = ch["orion:exec:request:LLMGatewayService"]
-    assert "orion-memory-consolidation" in llm_req["producer_services"]
+    assert "orion-memory-consolidation" not in llm_req["producer_services"]
     llm_res = ch["orion:exec:result:LLMGatewayService:*"]
-    assert "orion-memory-consolidation" in llm_res["consumer_services"]
+    assert "orion-memory-consolidation" not in llm_res["consumer_services"]
+    assert "orion-dream" not in llm_res["consumer_services"]

@@ -65,6 +65,30 @@ def test_closing_one_window_on_purpose_drops_that_name(tmp_path):
     assert kept.get("frozen") is False
 
 
+def test_a_second_empty_tick_leaves_saved_at_unchanged(tmp_path):
+    run, socks = _world(tmp_path, {"cc-a": (1, 1)})
+    on_screen.tick(tmp_path, run=run, socket_dir=socks, now=NOW)
+    run2, socks2 = _world(tmp_path / "drop", {"cc-a": (1, 0)})
+    first = on_screen.tick(tmp_path, run=run2, socket_dir=socks2, now=NOW + 10)
+    second = on_screen.tick(tmp_path, run=run2, socket_dir=socks2, now=NOW + 25)
+    assert first["saved_at"] == second["saved_at"]
+    assert second["sessions"] == [{"tmux": "cc-a", "attached": 0}]
+    assert on_screen.load(tmp_path)["sessions"][0]["attached"] == 0
+
+
+def test_closing_one_window_after_a_partial_restore_drops_that_name(tmp_path):
+    run, socks = _world(tmp_path, {"cc-a": (1, 1), "cc-b": (2, 1), "cc-c": (3, 1)})
+    on_screen.tick(tmp_path, run=run, socket_dir=socks, now=NOW)
+    run2, socks2 = _world(tmp_path / "drop", {"cc-a": (1, 0), "cc-b": (2, 0), "cc-c": (3, 0)})
+    on_screen.tick(tmp_path, run=run2, socket_dir=socks2, now=NOW + 10)
+    run3, socks3 = _world(tmp_path / "two-back", {"cc-a": (1, 1), "cc-b": (2, 1), "cc-c": (3, 0)})
+    on_screen.tick(tmp_path, run=run3, socket_dir=socks3, now=NOW + 20)
+    run4, socks4 = _world(tmp_path / "close-a", {"cc-a": (1, 0), "cc-b": (2, 1), "cc-c": (3, 0)})
+    kept = on_screen.tick(tmp_path, run=run4, socket_dir=socks4, now=NOW + 30)
+    assert [s["tmux"] for s in kept["sessions"]] == ["cc-b", "cc-c"]
+    assert kept.get("frozen") is True
+
+
 def test_restore_list_uses_last_typed_not_window_activity(tmp_path):
     run, socks = _world(tmp_path, {"cc-old": (1, 1), "cc-new": (2, 1)})
     on_screen.tick(tmp_path, run=run, socket_dir=socks, now=NOW)
@@ -103,7 +127,8 @@ def test_restore_all_opens_one_laptop_window_per_living_session(tmp_path):
 def test_cli_save_and_list_need_no_control_plane(tmp_path, monkeypatch):
     monkeypatch.setenv("ORION_DEV_UNIVERSE_STATE", str(tmp_path))
     monkeypatch.setattr(cli.live_mod, "tmux_panes", lambda *a, **k: {1: {"tmux": "cc-a", "attached": 1}})
-    monkeypatch.setattr(on_screen, "tick", lambda state: {"saved_at": "t", "sessions": [{"tmux": "cc-a", "attached": 1}]})
+    monkeypatch.setattr(on_screen.live_mod, "tmux_panes",
+                        lambda run_fn=None, socket_dir=None, failed=None: {1: {"tmux": "cc-a", "attached": 1}})
     monkeypatch.setattr(on_screen, "restore_rows", lambda state: {
         "saved_at": "t",
         "sessions": [{"tmux": "cc-a", "alive": True, "attached": 1, "title": "Sky",
@@ -112,9 +137,23 @@ def test_cli_save_and_list_need_no_control_plane(tmp_path, monkeypatch):
     out = io.StringIO()
     assert cli.run(["on-screen", "save"], env={}, out=out) == 0
     assert "saved 1 terminals" in out.getvalue()
+    assert [s["tmux"] for s in on_screen.load(tmp_path)["sessions"]] == ["cc-a"]
     out = io.StringIO()
     assert cli.run(["on-screen"], env={}, out=out) == 0
     assert "cc-a" in out.getvalue() and "just now" in out.getvalue()
+
+
+def test_cli_save_survives_every_window_detaching_between_the_two_scans(tmp_path, monkeypatch):
+    monkeypatch.setenv("ORION_DEV_UNIVERSE_STATE", str(tmp_path))
+    scans = [
+        {1: {"tmux": "cc-a", "attached": 1}},
+        {1: {"tmux": "cc-a", "attached": 0}},
+    ]
+    monkeypatch.setattr(cli.live_mod, "tmux_panes", lambda *a, **k: scans.pop(0) if scans else {1: {"tmux": "cc-a", "attached": 0}})
+    monkeypatch.setattr(on_screen, "tick", lambda state: None)
+    out = io.StringIO()
+    assert cli.run(["on-screen", "save"], env={}, out=out) == 0
+    assert "left as it was" in out.getvalue()
 
 
 def test_cli_save_says_when_no_window_is_attached(tmp_path, monkeypatch, capsys):

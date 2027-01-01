@@ -67,6 +67,24 @@ def _run(app, fn):
     return asyncio.run(go())
 
 
+def test_sessions_json_filters_to_the_saved_on_screen_set(tmp_path):
+    (tmp_path / "on-screen.json").write_text(json.dumps({
+        "saved_at": "2026-12-08T03:00:00+00:00",
+        "sessions": [{"tmux": "cc-sky-1a2b", "attached": 0}],
+        "frozen": True,
+    }))
+
+    async def fn(c):
+        body = await (await c.get("/sessions.json?live=on-screen")).json()
+        assert [s["id"] for s in body["sessions"]] == [SID]
+        assert body["on_screen"] == ["cc-sky-1a2b"]
+        assert "last_typed_at" in body["sessions"][0]
+    _run(_app(tmp_path, live_sessions=[{
+        "session_id": SID, "kind": "interactive", "status": "idle",
+        "open": {"tmux": "cc-sky-1a2b", "attached": 0},
+    }]), fn)
+
+
 def test_sessions_json_and_page(tmp_path):
     async def fn(c):
         r = await c.get("/sessions.json")

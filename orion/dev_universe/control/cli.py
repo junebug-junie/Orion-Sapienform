@@ -334,8 +334,14 @@ def _on_screen(state: Path, args: argparse.Namespace, out) -> int:
                 print("No window is attached, so the last saved set was left as it was.", file=out)
             return 0
         saved = on_screen_mod.tick(state)
+        if not saved:
+            if args.json:
+                print(json.dumps({"sessions": []}, indent=2), file=out)
+            else:
+                print("No window is attached, so the last saved set was left as it was.", file=out)
+            return 0
         if args.json:
-            print(json.dumps(saved or {"sessions": []}, indent=2), file=out)
+            print(json.dumps(saved, indent=2), file=out)
         else:
             print(f"saved {len(saved['sessions'])} terminals that had a window.", file=out)
         return 0

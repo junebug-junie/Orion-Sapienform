@@ -638,7 +638,10 @@ def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str | Callable[
                 if time.time() - last_on_screen >= ON_SCREEN_SAVE_SECONDS:
                     last_on_screen = time.time()
                     saver = save_on_screen or (lambda: on_screen_mod.tick(snapshots.state_dir))
-                    await loop.run_in_executor(None, saver)
+                    try:
+                        await loop.run_in_executor(None, saver)
+                    except Exception as exc:
+                        print(f"on-screen save failed: {exc}", flush=True)
                 if pending and time.time() - last_build >= WATCH_MIN_REBUILD_SECONDS:
                     last_build = time.time()
                     await loop.run_in_executor(None, lambda: snapshots.get(refresh=True, min_age=0.0))

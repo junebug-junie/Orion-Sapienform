@@ -130,6 +130,21 @@ def test_last_typed_comes_from_the_prompt_ledger_not_transcript_activity(tmp_pat
     assert [r["id"] for r in built][0] == SID
 
 
+def test_cursor_last_typed_uses_the_later_typed_prompt(tmp_path):
+    path = tmp_path / "chat.jsonl"
+    path.write_text(
+        json.dumps({"role": "user", "message": {"content": [{"type": "text", "text":
+            "<timestamp>Monday, Dec 7, 2026, 6:59 PM (UTC-7)</timestamp>\n<user_query>\nfirst\n</user_query>"}]}}) + "\n"
+        + json.dumps({"role": "user", "message": {"content": [{"type": "text", "text":
+            "<timestamp>Monday, Dec 7, 2026, 8:15 PM (UTC-7)</timestamp>\n<user_query>\nsecond\n</user_query>"}]}}) + "\n"
+    )
+    snap = snapshot()
+    snap["sessions"][2]["transcript_path"] = str(path)
+    built = st.build_rows(snap, {"status": "ok", "sessions": []}, {}, folder_exists=lambda p: True)
+    by = {r["id"]: r for r in built}
+    assert by[CUR]["last_typed_at"] == "2026-12-08T03:15:00+00:00"
+
+
 def test_last_typed_skips_a_command_line_launch_prompt(tmp_path, monkeypatch):
     hist = tmp_path / "history.jsonl"
     hist.write_text(json.dumps({"display": "the brief", "timestamp": 1_700_000_000_000, "sessionId": SID}) + "\n")

@@ -55,7 +55,8 @@ def load(state: Path) -> dict[str, Any] | None:
     sessions = []
     for row in data["sessions"]:
         if isinstance(row, dict) and isinstance(row.get("tmux"), str) and live_mod.TMUX_NAME_RE.match(row["tmux"]):
-            sessions.append({"tmux": row["tmux"], "attached": int(row.get("attached") or 1)})
+            attached = row.get("attached")
+            sessions.append({"tmux": row["tmux"], "attached": 1 if attached is None else int(attached)})
     if not sessions:
         return None
     return {"saved_at": data.get("saved_at"), "sessions": sessions, "frozen": bool(data.get("frozen"))}
@@ -107,9 +108,12 @@ def tick(state: Path, *, run: live_mod.Runner = live_mod._run, socket_dir: Path 
     merged = {s["tmux"]: s for s in current}
     frozen = False
     if previous and previous.get("frozen"):
+        prev_attached = {row["tmux"]: int(row.get("attached") or 0) for row in previous["sessions"]}
         for row in previous["sessions"]:
             name = row["tmux"]
-            if name not in merged and name in alive:
+            # Keep a saved name that has not come back since the drop. Once it has
+            # been attached again, a later detach is an intentional close.
+            if name not in merged and name in alive and prev_attached.get(name, 0) == 0:
                 merged[name] = {"tmux": name, "attached": 0}
         still = [name for name in merged if name in alive]
         frozen = any(merged[name]["attached"] == 0 for name in still)

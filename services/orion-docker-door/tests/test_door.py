@@ -674,6 +674,49 @@ def test_look_only_resolve_failure_refuses_inspect(tmp_path: Path) -> None:
     assert fake.lines() == ["GET /containers/json HTTP/1.1"]
 
 
+def test_look_only_resolve_failure_leaves_known_full_caller(tmp_path: Path) -> None:
+    # A durable-runs DNS miss must not take inspect away from the governor.
+    async def script(port, fake, door, _sock):
+        door.allowed_callers = ("127.0.0.1",)
+        door.look_only_callers = ("name-that-does-not-resolve.invalid",)
+        inspect = await call(port, b"GET /containers/orion-athena-hub/json HTTP/1.1\r\nHost: d\r\n\r\n")
+        logs = await call(port, b"GET /containers/orion-athena-hub/logs HTTP/1.1\r\nHost: d\r\n\r\n")
+        return inspect, logs, fake
+    inspect, logs, fake = run_door(tmp_path, script)
+    assert inspect.startswith(b"HTTP/1.1 200") and logs.startswith(b"HTTP/1.1 200")
+    assert [r["reason"] for r in records(tmp_path)] == ["look", "look"]
+    assert fake.lines() == [
+        "GET /containers/orion-athena-hub/json HTTP/1.1",
+        "GET /containers/orion-athena-hub/logs HTTP/1.1",
+    ]
+
+
+def test_look_only_resolve_failure_still_refuses_look_only_name(tmp_path: Path) -> None:
+    # If the look-only name itself is the one that failed, that caller stays unresolved.
+    async def script(port, fake, door, _sock):
+        # Distinct tuple objects: CPython can intern two identical literals as one object.
+        door.allowed_callers = tuple(["127.0.0.1"])
+        door.look_only_callers = tuple(["127.0.0.1"])
+        orig = door._resolve_names
+
+        async def resolve(names):
+            # Fail only the look-only refresh, not the allow-list refresh.
+            if names is door.look_only_callers:
+                return {}, False
+            return await orig(names)
+
+        door._resolve_names = resolve
+        inspect = await call(port, b"GET /containers/orion-athena-hub/json HTTP/1.1\r\nHost: d\r\n\r\n")
+        listing = await call(port, b"GET /containers/json HTTP/1.1\r\nHost: d\r\n\r\n")
+        return inspect, listing, fake
+    inspect, listing, fake = run_door(tmp_path, script)
+    assert inspect.startswith(b"HTTP/1.1 403")
+    assert b"could not be resolved" in inspect
+    assert listing.startswith(b"HTTP/1.1 200")
+    assert [r["reason"] for r in records(tmp_path)] == ["look_only_unresolved", "look"]
+    assert fake.lines() == ["GET /containers/json HTTP/1.1"]
+
+
 def test_unknown_caller_is_refused_and_nothing_is_forwarded(tmp_path: Path) -> None:
     # The head is read first, so the health path can answer loopback. After that the caller
     # check comes before anything else, and a name that does not resolve allows nobody.

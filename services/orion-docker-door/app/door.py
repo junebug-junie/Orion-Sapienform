@@ -560,8 +560,22 @@ class Door:
         if ip in self._look_only_ips:
             return "look_only"
         if not self._look_only_resolve_ok:
+            # A look-only DNS miss must not strip inspect from a known full caller
+            # such as the harness governor. A caller whose allowed name is also a
+            # look-only name stays unresolved, so a failed durable-runs lookup
+            # cannot fall through to full look rights.
+            if await self._known_full_caller(ip):
+                return "full"
             return "unresolved"
         return "full"
+
+    async def _known_full_caller(self, ip: str) -> bool:
+        """True when the allow list resolved this IP to a name that is not look-only."""
+        if not self.allowed_callers:
+            return False
+        await self.caller_allowed(ip)
+        name = self._caller_names.get(ip) or ""
+        return bool(name) and name not in self.look_only_callers
 
     async def caller_is_look_only(self, ip: str) -> bool:
         return await self.look_only_state(ip) == "look_only"

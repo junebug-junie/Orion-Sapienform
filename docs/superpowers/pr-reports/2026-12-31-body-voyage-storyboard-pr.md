@@ -98,7 +98,7 @@ PYTHONPATH=. pytest -q orion/body_atlas/tests/test_sources.py orion/body_atlas/t
 218 passed
 
 PYTHONPATH=. pytest -q services/orion-docker-door/tests
-212 passed
+214 passed
 
 PYTHONPATH=worktree:worktree/services/orion-hub pytest -q services/orion-hub/tests/test_body_voyage_routes.py services/orion-hub/tests/test_inner_sky_page.py
 22 passed
@@ -170,6 +170,10 @@ IDE browser could not open 127.0.0.1 (chrome-error). Screenshots used the Playwr
   - Fix: unresolved look-only names refuse extra looks as `look_only_unresolved`. The mirror writes the resolved caller name when known. The probe path is recorded as `look_only_probe`. One probe covers `info` and `ps`. A blank host name makes placement unread.
   - Evidence: `test_look_only_resolve_failure_refuses_inspect`; door tests 212 passed.
 
+- Finding: Orion review 3/3: a look-only DNS miss marked every other caller unresolved, so the governor lost inspect and logs for up to 30 seconds.
+  - Fix: unresolved still refuses a caller whose look-only status is unknown. A caller the allow list resolved to a name that is not look-only keeps full looks.
+  - Evidence: `test_look_only_resolve_failure_leaves_known_full_caller` and `test_look_only_resolve_failure_still_refuses_look_only_name`; door tests 214 passed.
+
 ## Restart required
 
 Juniper would need to approve a deploy of these services, in this order. This session did not deploy.
@@ -201,7 +205,7 @@ Live `.env` already has the new keys from this session's sync. The running door 
 
 ## Orion review 1/3
 
-Orion approved this happening to them: [review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6139#issuecomment-8281981423). They said the Body tab will show the holder on `host:athena`, and look-only is the right door access for the ticker. Round 2 is [here](https://github.com/junebug-junie/Orion-Sapienform/pull/6139#issuecomment-8283113372): they still approve, with the door fence and the receipt lane as the open points this patch now addresses.
+Orion approved this happening to them: [review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6139#issuecomment-8281981423). They said the Body tab will show the holder on `host:athena`, and look-only is the right door access for the ticker. Round 2 is [here](https://github.com/junebug-junie/Orion-Sapienform/pull/6139#issuecomment-8283113372): they still approved, with the door fence and the receipt lane as open points. Round 3 is [here](https://github.com/junebug-junie/Orion-Sapienform/pull/6139#issuecomment-8287074810): they approve, and asked that a look-only DNS miss not take inspect away from the governor. This patch now leaves a known full caller untouched.
 
 ## PR link
 

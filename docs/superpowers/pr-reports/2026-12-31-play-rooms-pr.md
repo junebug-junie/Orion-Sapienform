@@ -88,7 +88,7 @@ Dig kit only. No bus channel, schema, grant, or env key change.
 ```text
 After merging origin/main on 2027-01-01:
 PYTHONPATH=/mnt/scripts/Orion-Sapienform-play-rooms /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest -q -p no:cacheprovider orion/dig/tests tests/test_play_ledger_pg.py tests/test_orion_readonly_prediction_action_bet_grant_sql.py services/orion-hub/tests/test_orion_abilities_catalog.py tests/test_agents_wiki.py
-1264 passed, 5 skipped
+1281 passed, 5 skipped
 
 python3 scripts/sync_local_env_from_example.py --check
 exit 0

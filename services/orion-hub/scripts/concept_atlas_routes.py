@@ -23,6 +23,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import threading
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
@@ -889,6 +890,10 @@ class _CountingSubstrateStore:
         self.edges_written += 1
 
 
+def _concepts_in(snapshot: Any) -> list[Any]:
+    return [n for n in snapshot.nodes.values() if getattr(n, "node_kind", None) == "concept"]
+
+
 def _concept_nodes(store: Any) -> list[Any]:
     """All concept-kind nodes from the store's snapshot, or [] on any failure."""
     try:
@@ -896,7 +901,7 @@ def _concept_nodes(store: Any) -> list[Any]:
     except Exception as exc:
         logger.warning("concept_atlas_snapshot_failed error=%s", exc)
         return []
-    return [n for n in snapshot.nodes.values() if getattr(n, "node_kind", None) == "concept"]
+    return _concepts_in(snapshot)
 
 
 def _typed_relation_classification_candidates(store: Any) -> tuple[dict[str, Any], list[Any]]:
@@ -1111,8 +1116,41 @@ def _resolve_store_for_graph_param(graph: Optional[str]) -> tuple[Any, str]:
     return _get_substrate_store(), "orion"
 
 
+# A reload takes minutes and each waiting summary holds one of the threads that every plain `def`
+# route shares (40), so only a few may wait.
+_SUMMARY_MAX_WAITING = 4
+_summary_slots = threading.BoundedSemaphore(_SUMMARY_MAX_WAITING)
+
+
+# /structure, /neighborhood and /path each hold a thread of the other shared pool (asyncio.to_thread,
+# 32) for as long as FalkorDB takes, with no timeout. So they share a small cap too.
+_GRAPH_READ_MAX = 4
+_graph_read_slots = threading.BoundedSemaphore(_GRAPH_READ_MAX)
+
+
+class _GraphBusy(Exception):
+    pass
+
+
+async def _graph_read(collect: Any) -> Any:
+    """Run a blocking graph read in a thread, or raise _GraphBusy when enough of them run already."""
+
+    def in_slot() -> Any:
+        # Taken and given back in the thread: a page that goes away cancels the await, not the read.
+        if not _graph_read_slots.acquire(blocking=False):
+            raise _GraphBusy(f"{_GRAPH_READ_MAX} graph reads are already running")
+        try:
+            return collect()
+        finally:
+            _graph_read_slots.release()
+
+    return await asyncio.to_thread(in_slot)
+
+
 @router.get("/api/substrate/concepts/summary")
-async def concept_atlas_summary(graph: Optional[str] = Query(None)) -> dict[str, Any]:
+def concept_atlas_summary(graph: Optional[str] = Query(None)) -> dict[str, Any]:
+    # A plain `def`, so FastAPI runs it in a thread: snapshot() may reload the whole graph, which
+    # held every Hub page for 2 min 40 s on 2026-12-31 when this ran on the event loop.
     store, graph_label = _resolve_store_for_graph_param(graph)
     if store is None:
         return _unavailable(
@@ -1125,7 +1163,21 @@ async def concept_atlas_summary(graph: Optional[str] = Query(None)) -> dict[str,
             graph=graph_label,
         )
 
-    concept_nodes = _concept_nodes(store)
+    empty: dict[str, Any] = dict(
+        total_concepts=0, by_promotion_state={}, by_anchor_scope={}, edge_counts_by_predicate={}, at_risk=[],
+        graph=graph_label,
+    )
+    if not _summary_slots.acquire(blocking=False):
+        return _unavailable("graph_reloading", **empty)
+    try:
+        # One snapshot for both halves: a write between two would reload the graph twice.
+        snapshot = store.snapshot()
+    except Exception as exc:
+        logger.warning("concept_atlas_snapshot_failed error=%s", exc)
+        return _unavailable("snapshot_failed", str(exc), **empty)  # never a confident zero
+    finally:
+        _summary_slots.release()
+    concept_nodes = _concepts_in(snapshot)
 
     by_promotion_state: dict[str, int] = {}
     by_anchor_scope: dict[str, int] = {}
@@ -1135,7 +1187,6 @@ async def concept_atlas_summary(graph: Optional[str] = Query(None)) -> dict[str,
 
     edge_counts_by_predicate: dict[str, int] = {}
     try:
-        snapshot = store.snapshot()
         concept_ids = {n.node_id for n in concept_nodes}
         for edge in snapshot.edges.values():
             if edge.source.node_id in concept_ids or edge.target.node_id in concept_ids:
@@ -1246,7 +1297,7 @@ def _compute_connected_components(nodes: list[Any], edges: list[Any]) -> dict[st
 
 
 @router.get("/api/substrate/concepts/network")
-async def concept_atlas_network(
+def concept_atlas_network(
     scope: Optional[str] = Query(None),
     min_activation: Optional[str] = Query(None),
     focus: Optional[str] = Query(None),
@@ -2233,7 +2284,9 @@ async def concept_atlas_structure(graph: Optional[str] = Query(None)) -> dict[st
         }
 
     try:
-        collected = await asyncio.to_thread(_collect)
+        collected = await _graph_read(_collect)
+    except _GraphBusy as exc:
+        return _unavailable("graph_busy", str(exc), graph=graph_label)
     except Exception as exc:  # noqa: BLE001 - never 500 an operator page
         logger.warning("concept_atlas_structure_failed graph=%s error=%s", graph_label, exc)
         return _unavailable("graph_analytics_error", str(exc), graph=graph_label)
@@ -2400,7 +2453,9 @@ async def concept_atlas_neighborhood(
         }
 
     try:
-        collected = await asyncio.to_thread(_collect)
+        collected = await _graph_read(_collect)
+    except _GraphBusy as exc:
+        return _unavailable("graph_busy", str(exc), graph=graph_label, nodes=[])
     except ValueError as exc:  # bad rel_types -- a caller error, not a backend one
         return _unavailable("invalid_rel_types", str(exc), graph=graph_label, nodes=[])
     except Exception as exc:  # noqa: BLE001 - never 500 an operator page
@@ -2478,7 +2533,9 @@ async def concept_atlas_path(
         return {"hops": hops, "unresolved": False, "from_id": a_id, "to_id": b_id}
 
     try:
-        collected = await asyncio.to_thread(_collect)
+        collected = await _graph_read(_collect)
+    except _GraphBusy as exc:
+        return _unavailable("graph_busy", str(exc), graph=graph_label, hops=[])
     except ValueError as exc:
         return _unavailable("invalid_rel_types", str(exc), graph=graph_label, hops=[])
     except Exception as exc:  # noqa: BLE001

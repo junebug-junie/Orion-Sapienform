@@ -363,7 +363,7 @@ def test_list_sessions_joins_filters_window_and_reads_snapshot(monkeypatch):
         seen.append(str(request.url))
         path = request.url.path
         if path == "/snapshot.json":
-            return httpx.Response(200, json={"sessions": [
+            return httpx.Response(200, json={"built_at": "2026-12-25T14:50:00+00:00", "sessions": [
                 {"id": live_id, "specs": [
                     "docs/superpowers/specs/2026-12-24-living-memory-design.md",
                     "docs/superpowers/specs/assets/x.png",
@@ -394,7 +394,9 @@ def test_list_sessions_joins_filters_window_and_reads_snapshot(monkeypatch):
     real = httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
     sessions, status = asyncio.run(list_sessions(universe_url="http://map.test:8790", now=now))
-    assert status == {"status": "ok"}
+    assert status["status"] == "ok"
+    assert status["snapshot_built_at"] == "2026-12-25T14:50:00+00:00"
+    assert status["snapshot_age_seconds"] == 600
     ids = [s["id"] for s in sessions]
     assert live_id in ids
     assert recent_id in ids
@@ -424,3 +426,24 @@ def test_list_sessions_http_error_is_unread(monkeypatch):
     assert sessions == []
     assert status["status"] == "UNREAD"
     assert status.get("reason")
+
+
+def test_list_sessions_records_snapshot_age_from_the_table_when_snapshot_has_none(monkeypatch):
+    import httpx
+
+    now = datetime(2026, 12, 25, 15, tzinfo=timezone.utc)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/snapshot.json":
+            return httpx.Response(200, json={"sessions": []})
+        if request.url.path == "/sessions.json":
+            return httpx.Response(200, json={"snapshot_built_at": "2026-12-25T14:00:00+00:00", "sessions": []})
+        return httpx.Response(404)
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    sessions, status = asyncio.run(list_sessions(universe_url="http://map.test:8790", now=now))
+    assert sessions == []
+    assert status["status"] == "ok"
+    assert status["snapshot_built_at"] == "2026-12-25T14:00:00+00:00"
+    assert status["snapshot_age_seconds"] == 3600

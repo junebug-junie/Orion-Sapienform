@@ -82,7 +82,9 @@
     const now = Date.now();
     rows = data.sessions || [];
     const c = data.counts || {};
-    el("devSessionsStatus").textContent = (c.shown ?? rows.length) + " shown of " + (c.total ?? "?") + " (" + (c.claude ?? "?") + " Claude, " + (c.cursor ?? "?") + " Cursor, " + (c.running ?? "?") + " running; " + (c.headless ?? 0) + " headless runs " + (data.headless_filter === "hide" ? "hidden" : "shown") + ") · snapshot " + ago(data.snapshot_built_at, now);
+    const typedUnread = data.typed_ledger === "UNREAD";
+    const noSave = el("devSessionsLive").value === "on-screen" && data.on_screen_saved === false;
+    el("devSessionsStatus").textContent = (c.shown ?? rows.length) + " shown of " + (c.total ?? "?") + " (" + (c.claude ?? "?") + " Claude, " + (c.cursor ?? "?") + " Cursor, " + (c.running ?? "?") + " running; " + (c.headless ?? 0) + " headless runs " + (data.headless_filter === "hide" ? "hidden" : "shown") + ") · snapshot " + ago(data.snapshot_built_at, now) + (typedUnread ? " · prompt ledger unread" : "") + (noSave ? " · no on-screen set is saved" : "");
     el("devSessionsRows").innerHTML = rows.map((r, i) => {
       const act = hubAction(r, MAP_URL);
       const gh = (r.prs || []).map((p) => ({ ...p, k: "PR" })).concat((r.issues || []).map((x) => ({ ...x, k: "issue" })))
@@ -92,7 +94,7 @@
         '<td class="p-2 max-w-sm"><div class="text-gray-100 font-semibold">' + esc(r.title) + '</div><div class="text-gray-500">' + esc(r.id.slice(0, 8)) + " · title from " + esc(String(r.title_source || "").replace("_", " ")) + "</div></td>" +
         '<td class="p-2"><span class="' + (r.source === "cursor" ? "text-teal-300" : "text-indigo-300") + '">' + (r.source === "cursor" ? "Cursor" : "Claude") + "</span>" + (r.headless ? '<div class="text-amber-300" title="' + esc(r.kind_label || "") + '">headless · Orion run?</div>' : "") + "</td>" +
         '<td class="p-2 ' + (r.live && (r.live.state === "live" || r.live.state === "tmux") ? "text-emerald-300" : "text-gray-500") + '">' + esc(liveText(r)) + "</td>" +
-        '<td class="p-2">' + esc(ago(r.last_at, now)) + '<div class="text-gray-500">' + esc(local(r.last_at)) + "</div></td>" +
+        '<td class="p-2">' + esc(r.last_typed_at ? ago(r.last_typed_at, now) : (typedUnread && r.source !== "cursor" ? "unread" : "never typed")) + '<div class="text-gray-500">' + esc(r.last_typed_at ? local(r.last_typed_at) : "") + "</div></td>" +
         '<td class="p-2 text-gray-400">' + esc(local(r.first_at)) + "</td>" +
         '<td class="p-2">' + esc(r.workstream || "") + (r.branch ? '<div class="text-gray-500">' + esc(r.branch) + "</div>" : "") + "</td>" +
         '<td class="p-2 text-gray-400">' + esc(r.model || "unknown") + "</td>" +

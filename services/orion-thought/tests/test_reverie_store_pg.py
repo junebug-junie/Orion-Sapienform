@@ -118,3 +118,25 @@ def test_which_newest_memories_rest(db):
     _question(db, "m1", "far_memory", days=5, refs=["episode_memory:old", "episode_memory:x"])
     _question(db, "m2", "far_memory", days=1, refs=["episode_memory:new", "episode_memory:y"])
     assert store.load_far_memory_anchors(3) == {"episode_memory:new"}
+
+
+def test_the_start_up_sweep_adopts_only_slot_full_rows(db):
+    from orion.curiosity.focus import PENDING_KEPT
+
+    def _insert(qid, note):
+        with db.connect() as c:
+            c.execute(text(
+                "INSERT INTO reverie_question (question_id, thread_id, thread_key, seed_kind, seed_refs, "
+                "seed_material, correlation_id, question, routed_to, route_note, offer_status, created_at) "
+                "VALUES (:q, :q, :q, 'lost_bet', '{}', 'm', :q, 'Q?', 'none', :n, NULL, now())"),
+                {"q": qid, "n": note})
+
+    _insert("cap1", "focus cap reached (3 of 3 in 24 h)")
+    _insert("unread1", "focus count unreadable, not routed")
+    _insert("slot1", f"focus refused: {PENDING_KEPT} (pending: 'x')")
+    swept = store.sweep_waiting_reverie_questions()
+    assert swept["adopted"] == 1
+    with db.connect() as c:
+        rows = {r[0]: r[1] for r in c.execute(text(
+            "SELECT question_id, offer_status FROM reverie_question WHERE question_id IN ('cap1','unread1','slot1')"))}
+    assert rows["cap1"] is None and rows["unread1"] is None and rows["slot1"] == "waiting"

@@ -398,6 +398,7 @@ def test_the_retired_text_chain_endpoint_is_gone(client):
 
 
 def test_router_registered_on_api_routes():
+    pytest.importorskip("aiohttp")  # reading CI is a slim env; Hub's full suite still runs this
     _ensure_hub_scripts_import_path()
     from scripts import api_routes
 
@@ -407,12 +408,13 @@ def test_router_registered_on_api_routes():
 
 
 def test_question_view_says_waiting_for_a_waiting_question():
-    """Reverie Patch 3 review: a question waiting for the focus slot is not shown as "kept, not sent"."""
+    """A waiting question is not shown as "kept, not sent". The words cover a full slot and a cap."""
     row = {"question_id": "q1", "thread_id": "t", "created_at": datetime(2026, 11, 25, tzinfo=timezone.utc),
            "seed_kind": "lost_bet", "question": "Q?", "routed_to": "none", "offer_status": "waiting",
-           "route_note": "waiting for the focus slot: another focus was pending"}
+           "route_note": "waiting to be offered again: the daily cap is reached"}
     view = reverie_routes.question_view(row)
-    assert view["offer_status"] == "waiting" and view["routed_words"] == "waiting for the focus slot"
+    assert view["offer_status"] == "waiting" and view["routed_words"] == "waiting to be offered again"
     assert "offer_status" in reverie_routes._QUESTIONS_SQL
     js = (Path(__file__).resolve().parents[1] / "static" / "js" / "reverie-tab.js").read_text()
     assert 'q.offer_status === "waiting"' in js
+    assert "waiting to be offered again" in js

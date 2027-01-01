@@ -177,12 +177,41 @@ test("an UNREAD empty page never says 0 arcs in play or paints the tile as 0", (
   assert.equal(home.tileCount("arcs", line, 0), "–");
   assert.equal(arcs.statusLine(body({ payload: { main_arcs: [] } })),
     "0 arcs in play. Written 2026-12-25T13:00:00Z.");
+  const githubDown = body({
+    sources: {
+      github: { status: "UNREAD", reason: "github down" },
+      universe: {
+        status: "ok",
+        snapshot_built_at: "2026-12-25T14:50:00+00:00",
+        snapshot_age_seconds: 600,
+      },
+    },
+  });
+  githubDown.payload.sources = githubDown.sources;
+  assert.match(arcs.statusLine(githubDown), /universe snapshot 2026-12-25T14:50:00\+00:00/);
+  assert.match(arcs.statusLine(githubDown), /\d+ s old/);
 });
 
 test("card status says the daily write is off when write_enabled is false", () => {
   assert.match(arcs.statusLine(body({ write_enabled: false })), /daily write is off/i);
   assert.match(arcs.statusLine({ notes: ["no_page_yet"], write_enabled: false }), /daily write is off/i);
   assert.doesNotMatch(arcs.statusLine(body({ write_enabled: true })), /daily write is off/i);
+});
+
+test("status line names the universe snapshot age when the read succeeded", () => {
+  const line = arcs.statusLine(body({
+    sources: {
+      github: { status: "ok" },
+      universe: {
+        status: "ok",
+        snapshot_built_at: "2026-12-25T14:50:00+00:00",
+        snapshot_age_seconds: 600,
+      },
+    },
+  }));
+  assert.match(line, /universe snapshot 2026-12-25T14:50:00\+00:00/);
+  assert.match(line, /\d+ s old/);
+  assert.doesNotMatch(line, /600 s old/);
 });
 
 test("a PR whose file list was cut says so", () => {

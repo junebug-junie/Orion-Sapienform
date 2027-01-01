@@ -210,6 +210,32 @@ def test_door_refuses_exec_into_sql_db_by_default() -> None:
     assert "DOCKER_DOOR_NO_EXEC=orion-athena-sql-db" in example
 
 
+def test_door_lets_durable_runs_look_and_not_exec() -> None:
+    env = _compose()["services"]["docker-door"]["environment"]
+    callers = env["DOCKER_DOOR_ALLOWED_CALLERS"]
+    look_only = env["DOCKER_DOOR_LOOK_ONLY_CALLERS"]
+    assert "durable-runs" in callers and "harness-governor" in callers
+    assert "durable-runs" in look_only and "harness-governor" not in look_only
+    example = (SERVICE / ".env_example").read_text()
+    assert "orion-athena-durable-runs" in example
+    assert "DOCKER_DOOR_LOOK_ONLY_CALLERS=orion-athena-durable-runs" in example
+
+
+def test_durable_runs_reads_docker_through_the_door_not_the_socket() -> None:
+    path = SERVICE.parents[0] / "orion-durable-runs" / "docker-compose.yml"
+    compose = yaml.safe_load(path.read_text())
+    svc = compose["services"]["durable-runs"]
+    dumped = yaml.safe_dump(svc)
+    assert "docker.sock" not in dumped
+    assert svc["environment"]
+    env = {e.split("=", 1)[0]: e.split("=", 1)[1] if "=" in e else "" for e in svc["environment"]}
+    assert env["DOCKER_HOST"] == "${DOCKER_HOST:-tcp://orion-athena-docker-door:2375}"
+    assert "orion-door-net" in svc["networks"]
+    dockerfile = (SERVICE.parents[0] / "orion-durable-runs" / "Dockerfile").read_text()
+    assert "docker.sock" not in dockerfile
+    assert "docker-ce" not in dockerfile and "docker.io" not in dockerfile
+
+
 # ---- the governor side of the wall (Orion's review of PR #4360, Q2 and Q5) ----------------
 
 def _governor() -> dict:

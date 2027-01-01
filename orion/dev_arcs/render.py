@@ -1,6 +1,7 @@
 """Plain lines for the daily work-in-play page."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
 
 WRITE_UNSEEN_NO_PAGE = (
@@ -15,6 +16,31 @@ WRITE_UNSEEN_STALE = (
 def _filename(spec: Any) -> str:
     text = str(spec or "")
     return text.rsplit("/", 1)[-1] if text else ""
+
+
+def _parse_time(value: Any) -> datetime | None:
+    if not value:
+        return None
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _snapshot_age_now(built_at: Any, stored_age: Any, now: datetime) -> int | None:
+    parsed = _parse_time(built_at)
+    if parsed is not None:
+        return max(0, int((now - parsed).total_seconds()))
+    if stored_age is None:
+        return None
+    try:
+        return int(stored_age)
+    except (TypeError, ValueError):
+        return None
 
 
 def _source_unread(sources: dict[str, Any] | None, name: str) -> tuple[bool, str]:
@@ -113,6 +139,7 @@ def render_lines(
     stale: bool,
     write_enabled: bool | None,
     past_day: bool = False,
+    now: datetime | None = None,
 ) -> list[str]:
     """write_enabled None means this reader cannot see Hub's switch. It never reads as on or off."""
     if not payload or not payload.get("day"):
@@ -144,6 +171,13 @@ def render_lines(
         lines.append(f"github UNREAD {github_reason}".rstrip())
     if universe_unread:
         lines.append(f"universe UNREAD {universe_reason}".rstrip())
+    else:
+        universe = (sources or {}).get("universe") or {}
+        built = universe.get("snapshot_built_at")
+        age = _snapshot_age_now(built, universe.get("snapshot_age_seconds"), now or datetime.now(timezone.utc))
+        if built:
+            age_bit = f" {age} s old" if age is not None else ""
+            lines.append(f"universe snapshot {built}{age_bit}")
 
     files_unread = payload.get("files_unread") or []
     if files_unread and not github_unread:

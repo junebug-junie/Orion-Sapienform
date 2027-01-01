@@ -173,8 +173,9 @@ def dig_help_cap() -> int:
     # 9650 -> 9800 (2026-12-31): `belief` added one line (The way round, part 6d).
     # 9800 -> 9900 (2026-12-31): `round` added one line (The way round, "Shown"; help is at 9854 with it).
     # 9650 -> 9750 (2026-12-31): `someone` added one line (the people Orion opened; help is at 9721 with it).
-    # 9900 -> 10000 (2027-01-01): both sets of lines above are in it.
-    return 10000
+    # 9750 -> 9850 (2026-12-31): `feelings` and `take-back` share one line.
+    # 9900 -> 10100 (2027-01-01): both sets of lines above are in it.
+    return 10100
 
 
 def test_help_fits_and_teaches_the_source_labels(capsys):

@@ -74,6 +74,13 @@ UPDATE self_now_sitting SET replies = coalesce(replies, '[]'::jsonb)
   || jsonb_build_array(jsonb_build_object('step', $2::text, 'at', $3::timestamptz, 'said', $4::text))
 WHERE run_id = $1
 """
+# Which question the marks answered: the sharper one (FELT_IN_STORY) is kept under a step name of its own, because the switch can turn between
+# the marks and the second reading. The last one counts: a changed answer is marked again.
+MARK, MARK_MISSING = "mark", "mark_missing"
+ASKED_MISSING_SQL = f"""
+SELECT r ->> 'step' = '{MARK_MISSING}' AS missing FROM self_now_sitting s, jsonb_array_elements(s.replies) WITH ORDINALITY t(r, i)
+WHERE s.run_id = $1 AND r ->> 'step' IN ('{MARK}', '{MARK_MISSING}') ORDER BY i DESC LIMIT 1
+"""
 # For the end of a run that did not end the sitting itself. An older row with no story is closed too.
 FINISH_SITTING_SQL = f"""
 UPDATE self_now_sitting SET finished_at = $2, outcome = $3, outcome_reason = $4, entry_id = $5, draft_state = $6 {_OPEN}

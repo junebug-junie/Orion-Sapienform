@@ -25,6 +25,8 @@ on:
       - "orion/privacy/**"
       - "orion/schemas/reminiscence_run.py"   # test_reminisce_cmd.py pins the daily run's receipt contract
       - "orion/look_back/**"                  # `dig look-back`
+      - "orion/fcc/feeling_hook.py"           # `dig feelings`, `take-back`
+      - "orion/feeling/noticed.py"
       - "orion/schemas/look_back_run.py"
       - "orion/schemas/dream_day.py"          # test_dream_day_cmd.py pins the day dream's read receipt
       - "orion/harness/prefix.py"
@@ -86,6 +88,8 @@ on:
       - "orion/privacy/**"
       - "orion/schemas/reminiscence_run.py"   # test_reminisce_cmd.py pins the daily run's receipt contract
       - "orion/look_back/**"                  # `dig look-back`
+      - "orion/fcc/feeling_hook.py"           # `dig feelings`, `take-back`
+      - "orion/feeling/noticed.py"
       - "orion/schemas/look_back_run.py"
       - "orion/schemas/dream_day.py"          # test_dream_day_cmd.py pins the day dream's read receipt
       - "orion/harness/prefix.py"

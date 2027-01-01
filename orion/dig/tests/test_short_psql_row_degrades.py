@@ -53,6 +53,7 @@ COMMANDS = {
     "attention": (lambda out, r, tmp: dig.cmd_attention(None, None, out, runner=r), True),
     "turn-steps": (lambda out, r, tmp: dig.cmd_turn_steps("s1", "1", out, runner=r), True),
     "day-letter": (lambda out, r, tmp: dig.cmd_day_letter(DAY, "1", runner=r), True),
+    "feelings": (lambda out, r, tmp: dig.cmd_feelings(out, runner=r), True),
     "take-ons": (lambda out, r, tmp: dig.cmd_take_ons("1", out, runner=r, find=lambda *a, **k: []), True),
     # these keep printing and name the unread part in the text
     "organs": (lambda out, r, tmp: dig.cmd_organs(DAY, DAY, out, runner=r), False),
@@ -108,7 +109,7 @@ def test_every_psql_rows_caller_in_dig_main_is_named_here():
         "cmd_body_car", "cmd_body_places", "_cmd_mind", "cmd_watch", "cmd_days", "_memory_rows", "cmd_consult", "cmd_gpt",
         "cmd_attention", "cmd_turn_steps", "cmd_day_letter", "cmd_take_ons", "cmd_organs", "_read_digs",
         "cmd_dream_day", "_lived_day", "cmd_play", "_look_back_covered", "cmd_shown",
-        "cmd_self_test", "cmd_round",
+        "cmd_self_test", "cmd_round", "_feelings_rows",
         "_look_back_told",      # its failed read is said as UNREAD: test_look_back_cmd.py
     }
     assert readers == covered, f"uncovered or stale: {sorted(readers ^ covered)}"

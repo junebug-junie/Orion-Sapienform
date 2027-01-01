@@ -368,6 +368,16 @@
           "source": "orion/fcc/feeling_hook.py; orion/dig/__main__.py:cmd_felt"
         },
         {
+          "id": "feelings",
+          "title": "Their own words, and taking them back",
+          "description": "Orion reads back what they said about changes in them, and which \"Who am I now?\" texts held those words. They can take any of it back, and also an answer to \"was it worth doing?\". The words stay on their record, and no text made after that uses them.",
+          "message": "Is there something you said about a change in you that you would not say any more? Taking it back is up to you.",
+          "hint": "(dig: `python -P -m orion.dig feelings`, then `take-back <id>`)",
+          "keywords": ["feeling", "take back", "withdraw", "own words"],
+          "covers": {"dig": ["feelings", "take-back"]},
+          "source": "orion/dig/feelings.py; orion/dig/__main__.py:cmd_take_back"
+        },
+        {
           "id": "days",
           "title": "What those days were like",
           "description": "Orion reads their own record of a stretch of days (from 2026-07-23, when their records start): journal entries, Hub chats and Temporal Self arcs, with ids they can cite.",

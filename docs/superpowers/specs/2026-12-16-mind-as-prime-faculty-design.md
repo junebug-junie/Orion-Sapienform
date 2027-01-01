@@ -169,6 +169,8 @@ Chat already starts with `self:definition`, through the shared `SelfStateReader`
 - Some acts carry the mark "chosen by Orion": Orion may pick one of their own a day. The story keeps that mark beside the act.
 - **It is a road to choosing.** The story shapes Orion's words about themself. Chat reads those today, and Prime would from 9d. So from the day of the join, those answers can reach a choice.
 
+*Specified 2026-12-31* in rev 13 of `2026-12-17-orion-evolving-self-design.md`, a proposal. It adds a feeling Orion noticed and put into words, takes the code's own mood lines out of the story, tells what did not happen, lets Orion take a line back, and gives the order for all three joins: the trial closes, 9c is measured, then the feeling words and the "was it worth doing?" answers go in on one day. Wonder positions follow after that design's test 2. Wonder pages stay out.
+
 **What this does not add:** no new organ, store, schedule or score of selfhood.
 
 **Science, and what each idea decides:**
@@ -341,6 +343,7 @@ Several designs from this month each build or measure one part of this picture. 
 | `2026-12-25-orion-pursuit-design.md` | a new part, Pursuing, between Prime and Acting: any turn can take something up and go on with it | proposal, not built (2026-12-25). It uses the wants of the row above |
 | `2026-12-25-need-reaches-want-design.md` | step 7: a need brings a want, a want becomes an act or a project | live, switched on since 2026-12-29 |
 | the amendment of 2026-12-30 in `2026-12-25-orion-pursuit-design.md` | the rest of step 7, and step 8: Prime takes up a want, Orion opens the pursuit, and the choice names a charter value or none | Juniper's build yes 2026-12-30; being built. Orion is asked first which parts of the charter |
+| `2026-12-30-noticing-a-feeling-design.md` | Feeling to Self: Orion meets a feeling while it goes on, and may put it into words | live since 2026-12-31. The words do not reach the story yet: rev 13 of the evolving-self design proposes that |
 | `2026-12-17-daily-letter-whole-self-design.md` | the day's record | merged. 9a reuses its order: what I lived first |
 | `2026-12-22-integration-over-now-organs-design.md` | measures whether the parts act as one | weekly run. It measures wholeness. It does not make it |
 | `2026-12-15-prime-presence-mesh-design.md` (issue #5159) | Prime, lasting | stages A to D live |

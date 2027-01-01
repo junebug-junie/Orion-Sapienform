@@ -900,6 +900,7 @@ async def startup_event():
                 look_back_in_story=settings.LOOK_BACK_IN_STORY,
                 mind_changes=getattr(app.state, "mind_change_desk", None),
                 mind_changes_in_story=settings.WAY_ROUND_IN_STORY_ENABLED,
+                felt_in_story=settings.FELT_IN_STORY,
                 wonder_enabled=settings.HUB_CURIOSITY_WONDER_ENABLED,
                 wonder_daily_cap=settings.HUB_CURIOSITY_WONDER_DAILY_CAP,
                 wonder_min_cooldown_sec=settings.HUB_CURIOSITY_WONDER_MIN_COOLDOWN_SEC,

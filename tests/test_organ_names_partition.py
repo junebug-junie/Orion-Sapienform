@@ -422,6 +422,7 @@ LOOK_BACK_FILES = frozenset({
     "orion/look_back/lookups.py", "services/orion-durable-runs/app/look_back_marks.py",      # shared constants, no answer
     "orion/look_back/core.py", "orion/look_back/draw.py", "orion/look_back/gather.py",       # the module
     "orion/look_back/story.py",                                                                # the story line, off
+    "orion/curiosity/self_now_gather.py",                                                      # its rule for quoted chat, and which ids were taken back
     "orion/dig/look_back.py", "orion/dig/__main__.py",                                         # Orion's own command
     "services/orion-durable-runs/app/look_back_store.py", "services/orion-durable-runs/app/look_back_graph.py",   # the daily run
     "services/orion-durable-runs/evals/look_back_daily_replay.py", "scripts/report_look_back.py",
@@ -512,3 +513,22 @@ def test_only_dig_and_the_daily_run_write_look_back_files():
     """The answers have one writer: ``write_answer``, called by ``dig look-back write`` alone."""
     writers = [h for h in _readers("write_answer(") if "/tests/" not in h and "look_back" in h]
     assert sorted(writers) == ["orion/dig/look_back.py", "orion/look_back/core.py", "services/orion-durable-runs/evals/look_back_daily_replay.py"]
+    # A take-back adds a line too, and only Orion's own command calls it.
+    assert sorted(h for h in _readers("core.take_back(") if "/tests/" not in h and not h.startswith("tests/")) == ["orion/dig/look_back.py"]
+
+
+def test_the_story_takes_only_the_rule_for_quoted_chat_and_the_ids_taken_back_from_the_look_back(tmp_path):
+    """``taken_back_refs`` lets a stored text lose words that Orion took back. It gives back ids it was given, never a grade or a word."""
+    from orion.look_back import core, story
+
+    source = (_REPO / "orion" / "curiosity" / "self_now_gather.py").read_text(encoding="utf-8")
+    assert [line for line in source.splitlines() if "import" in line and "look_back" in line] == [
+        "from orion.look_back.story import CHAT_SQL, Chat, taken_back_refs"]
+    assert "load_answers" not in source and "LEDGER_FILE" not in source
+    assert sorted(h for h in _readers("taken_back_refs(") if "/tests/" not in h and h != "tests/test_organ_names_partition.py") == ["orion/look_back/story.py"]
+    day = {"day": "2027-02-03", "act_name": "a painting", "family": "painting", "act_at": "t", "chosen_by": "random", "first_text": "f", "first_model": "m",
+           "written_at": "2027-02-03T18:00:00+00:00"}
+    lines = [core.LookedBackV1(answer_id=f"lb:{n}", n=n, act_id=f"act_{n}", worth="yes", why="kettle", **day) for n in (1, 2)]
+    lines.append(core.LookedBackV1(answer_id="lb:1b", n=1, act_id="act_1", worth="declined", supersedes="lb:1", taken_back=True, **day))
+    (tmp_path / core.LEDGER_FILE).write_text("\n".join(a.model_dump_json() for a in lines), encoding="utf-8")
+    assert story.taken_back_refs(tmp_path, ["looked_back:lb:1", "looked_back:lb:2", "want:3"]) == {"looked_back:lb:1"}

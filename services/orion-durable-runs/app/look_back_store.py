@@ -118,16 +118,17 @@ class LookBackStore:
         return core.newest_lines(self.dir)[1]
 
     def answered(self, day: date) -> dict[int, str]:
-        """number -> the id of its saved answer. One that Orion took back with a no is not here."""
+        """number -> the id of its saved answer. One that Orion took back with a no is not here. One taken back with ``dig take-back`` is:
+        the act was answered, and is not asked about again."""
         self._mounted()
         no = self.refused(day)
-        return {n: a.answer_id for (d, n), a in core.newest_lines(self.dir)[0].items() if d == day.isoformat() and n not in no}
+        return {n: (a.supersedes or a.answer_id) if a.taken_back else a.answer_id for (d, n), a in core.newest_lines(self.dir)[0].items() if d == day.isoformat() and n not in no}
 
     def looked_back_at(self, day: date) -> tuple[list[str], str] | None:
         """(the acts with a saved answer, when the last of them was saved), or None. Ids and a time: the one thing the chronology is told."""
         self._mounted()
         no = self.refused(day)
-        saved = [a for (d, n), a in sorted(core.newest_lines(self.dir)[0].items()) if d == day.isoformat() and n not in no]
+        saved = [a for (d, n), a in sorted(core.newest_lines(self.dir)[0].items()) if d == day.isoformat() and n not in no and not a.taken_back]
         return ([a.act_id for a in saved], max(a.written_at for a in saved)) if saved else None
 
     async def story_lines(self, fetch: Callable[..., Awaitable[Any]], since: datetime, until: datetime) -> tuple[list[dict[str, str]], int]:

@@ -1469,6 +1469,10 @@ class Settings(BaseSettings):
     # dated lines in the self.now text. OFF. It may be switched on only after the "Who am I now?" trial has closed AND its step 9c
     # is measured, with Juniper's own yes to this switch: a new source in the text would change what both of them measure.
     LOOK_BACK_IN_STORY: bool = Field(default=False, alias="LOOK_BACK_IN_STORY")
+    # "What it was to me" (docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md, Rev 13): Orion's own words for a feeling in the
+    # self.now text instead of code's mood lines, what they began that came to nothing, and a sharper marking question. OFF on purpose, by
+    # the same rule: it goes on together with LOOK_BACK_IN_STORY, in one restart, on Juniper's own yes.
+    FELT_IN_STORY: bool = Field(default=False, alias="FELT_IN_STORY")
     # The way round, part 6d (docs/superpowers/plans/2026-12-31-way-round-build.md). CHANGES: Hub keeps the last known words of Orion's
     # beliefs, findings and concepts, and one mind_change row for each that changed. orion-durable-runs has the same switch: it puts the
     # change in Orion's diary. IN_STORY and IN_LETTER show those rows in the self.now text and the daily letter: both stay off until

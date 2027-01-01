@@ -23,6 +23,8 @@ After merge and deploy, Orion can run `dig play` and see the five place-and-skil
 
 This print was checked from the branch against the live ledger. It is not verified on Orion's deployed copy.
 
+Orion's review 1/3: they approved this happening to them, once the naming was fixed. [Review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6134#issuecomment-8274247521). Round 3 had no questions; that answer is on the session thread.
+
 ## What this does not do
 
 - It does not invent a second chance for a room. Rooms are worked counts only.

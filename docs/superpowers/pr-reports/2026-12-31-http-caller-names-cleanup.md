@@ -93,8 +93,8 @@ orion/evals/tests/test_leased_llm.py                                 41 passed
 orion/evals/model_replay/tests/test_runner.py::test_model_calls_go_to_the_gateway_under_the_tasks_hold  passed
 orion/memory/episode/tests/test_supersede_pass_script.py             18 passed
 tests/test_http_gateway_callers_send_caller.py                       5 passed
-orion/memory/pages/tests/test_juniper_facts_eval.py                  passed
-orion/memory/pages/tests/test_origin_qa_eval.py                      passed
+orion/memory/pages/tests/test_juniper_facts_eval.py
+  + orion/memory/pages/tests/test_origin_qa_eval.py                  21 passed
 services/orion-graphiti-adapter/tests/test_graphiti_trial.py         61 passed, 6 skipped
 services/orion-llm-gateway/tests/test_operator_holder_header.py
   + tests/test_caller_holder_collision.py                            57 passed

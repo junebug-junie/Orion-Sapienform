@@ -175,5 +175,5 @@ async def _answer(
         payload={**payload, "source": DRY_RUN_LABEL if no_write else TURN_SOURCE, "chat_history_source": TURN_SOURCE, "no_write": no_write},
         continuity_messages=build_continuity_messages(history=room, latest_user_prompt=said, turns=turns, keep_timestamps=True),
         harness_rpc_bus=rpc_bus or bus, harness_step_relay=harness_step_relay,
-        utterance_origin=None, client_meta=client_meta(payload), user_sent_at=user_sent_at, reply_gate=gate)
+        utterance_origin=None, door="callsyne", client_meta=client_meta(payload), user_sent_at=user_sent_at, reply_gate=gate)
     return for_the_bridge(frames, correlation_id)

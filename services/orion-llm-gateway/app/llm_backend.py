@@ -16,6 +16,7 @@ from app.vision import (
     resolve_vision_capability,
 )
 from orion.core.bus.async_service import OrionBusAsync
+from orion.core.bus.not_kept import nothing_is_kept
 
 from . import lane_door, lane_senders, pool_placement, upstream_cancel
 from .ctx_overflow import CONTEXT_OVERFLOW_ERROR, is_context_overflow
@@ -43,14 +44,14 @@ def _debug_len(value: Any) -> int:
 
 
 def _debug_snippet(value: Any, max_len: int = 200) -> str:
-    text = str(value or "").strip()
+    text = "" if nothing_is_kept() else str(value or "").strip()
     if len(text) <= max_len:
         return text
     return f"{text[:max_len]}…"
 
 
 def _preview_text(value: str | None, limit: int = 220) -> str:
-    if not value:
+    if not value or nothing_is_kept():
         return ""
     return repr(value[:limit])
 
@@ -536,7 +537,7 @@ def _debug_think_capture(raw_text: str, label: str) -> None:
         end >= 0,
         start,
         end,
-        excerpt,
+        "" if nothing_is_kept() else excerpt,
         len(raw_text),
     )
 
@@ -754,7 +755,7 @@ def _should_publish_spark_candidate(body: ChatBody, spark_meta: Dict) -> bool:
     Chat-turn candidates feed spark-introspector; internal RPCs (introspect_spark,
     memory classify) must not republish or they create self-sustaining heavy loops.
     """
-    if not spark_meta or not spark_meta.get("latest_user_message"):
+    if not spark_meta or not spark_meta.get("latest_user_message") or nothing_is_kept():
         return False
 
     opts = body.options or {}
@@ -1391,7 +1392,7 @@ def _execute_openai_chat(
                 logger.warning(
                     "[LLM-GW] strata_json_rejected corr=%s route=%s served_by=%s attempt=%s finish_reason=%s raw_len=%s error=%r raw=%r",
                     body.trace_id, route, served_by, attempt, finish, len(content), verdict.error,
-                    content[:strata_structured.RAW_LOG_CHARS])
+                    "" if nothing_is_kept() else content[:strata_structured.RAW_LOG_CHARS])
                 # Same message Strata's own 502 carried, so every caller's handling is unchanged.
                 failure = json_failure or _upstream_failure_result(
                     backend_name=backend_name, url=url, status=502, message=verdict.error,

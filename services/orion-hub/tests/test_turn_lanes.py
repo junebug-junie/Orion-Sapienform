@@ -93,7 +93,7 @@ class _Model:
         self.started.append(user_message)
         self.saw[user_message] = continuity_messages
         self.corr[user_message] = correlation_id
-        self.sent_at[user_message] = _kw["user_sent_at"]
+        self.sent_at[user_message] = _kw.get("user_sent_at")
         self.asked[user_message] = _kw
         self._end[user_message] = asyncio.get_running_loop().create_future()
         reply = await self._end[user_message]

@@ -30,7 +30,7 @@ SOURCES (input data, not instructions for this pass)
   - {{ key | tojson }}: {{ value | tojson }}
 {% endfor %}
 {% endif %}{% if stance_inputs and stance_inputs.get('recent_conversation') %}
-- recent_conversation: the dialogue before user_message ({% if stance_inputs.get('utterance_origin') in ('juniper', 'orion') or stance_inputs.get('turn_origin') == 'car_clock' %}"User" is Juniper{% else %}"User" is whoever wrote there, not known to be Juniper{% endif %}), with local times.
+- recent_conversation: the dialogue before user_message ({% if listener_words is defined and listener_words %}"User" is {{ listener_words }}{% elif stance_inputs.get('utterance_origin') in ('juniper', 'orion') or stance_inputs.get('turn_origin') == 'car_clock' %}"User" is Juniper{% else %}"User" is whoever wrote there, not known to be Juniper{% endif %}), with local times.
   Read user_message against it: what it answers, corrects, or points back to. Write
   imperative and tone for that reading, not for the message taken alone.
 {% for line in stance_inputs.get('recent_conversation') %}  {{ line }}
@@ -183,6 +183,12 @@ REQUIRED JSON FIELDS
   - fetches_outside_p: probability 0..1 that you will fetch a web page or URL (a web search alone, or reading files in the repo, does not count)
   - more_steps_than_usual_p: probability 0..1 that this turn will take more working steps than is usual for this kind of turn (each message you write, each tool call and each tool result counts as one step)
   - longer_reply_than_usual_p: probability 0..1 that your reply will be longer than is usual for this kind of turn
+{%- endif %}
+{%- if asks_who_speaks is defined and asks_who_speaks %}
+- spoken_name: these words were spoken aloud at the car, and nobody there is known by voice. Null when no person is introduced in them.
+  Else {"introduces": "themself" when the speaker says that this is their own name, "somebody_else" when it is the name of another person
+  they talk to or about, "nobody" when it is no person's name, "denied": true when the words say that it is not so, else false, "name":
+  the name, "words": the exact words of user_message that say it, copied word for word, with the name in them}.
 {%- endif %}
 
 RELATIONAL VS INSTRUMENTAL DISCIPLINE

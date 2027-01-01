@@ -1797,7 +1797,7 @@ def _verbatim_option(ctx: Dict[str, Any], key: str) -> Any:
 # turn, no topic text) to the GPU and the caller would score or store it as an
 # answer. Each verb here has a .j2 that starts with the "Unused when
 # options.caller_messages_verbatim" comment; a test keeps the two lists equal.
-VERBATIM_ONLY_VERBS = frozenset({"memory_turn_classify", "topic_foundry_extract", "attention_win_match", "self_now_turn", "juniper_card_stranger", "vision_council_interpret", "room_reply_look"})
+VERBATIM_ONLY_VERBS = frozenset({"memory_turn_classify", "topic_foundry_extract", "attention_win_match", "self_now_turn", "juniper_card_stranger", "vision_council_interpret", "room_reply_look", "dream_recombine", "memory_concept_relation", "hub_concept_relation_classify", "curiosity_finding_judge", "core_page_fold", "durable_frozen_evidence"})
 
 
 def require_caller_messages_verbatim(verb_name: Any, ctx: Dict[str, Any]) -> None:
@@ -4808,6 +4808,15 @@ async def call_step_services(
                     **lane_opts,
                     "verb": gateway_call_verb(verb_name=step.verb_name),
                 }
+                # These three omitted temperature on the direct gateway call, so the
+                # model host's own default applied. Filling 0.7 would change sampling
+                # at deploy, and llm_call_usage has no temperature column to show it.
+                if raw_temperature is None and step.verb_name in {
+                    "dream_recombine",
+                    "memory_concept_relation",
+                    "hub_concept_relation_classify",
+                }:
+                    gateway_options.pop("temperature", None)
                 for _fwd_key in _CALLER_GATEWAY_OPTION_KEYS:
                     if _fwd_key in ctx_options and ctx_options[_fwd_key] is not None:
                         gateway_options[_fwd_key] = ctx_options[_fwd_key]
@@ -5308,6 +5317,12 @@ BRAIN_REPLY_CONTEXT_SKIP_VERBS = frozenset(
         "memory_turn_classify",
         "topic_foundry_extract",
         "vision_council_interpret",
+        "dream_recombine",
+        "memory_concept_relation",
+        "hub_concept_relation_classify",
+        "curiosity_finding_judge",
+        "core_page_fold",
+        "durable_frozen_evidence",
         # An explorer's model pick (issue #5619): a start and a list of options, from metadata.
         "explore_next_step",
         # An investigation's step and a replicant's review (issue #5159, step 7b): the whole prompt comes from metadata.

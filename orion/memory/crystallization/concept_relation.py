@@ -6,9 +6,11 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from orion.cognition.cortex_payload_extract import gateway_chat_fields_from_cortex_payload
 from orion.core.bus.async_service import OrionBusAsync
-from orion.core.bus.bus_schemas import BaseEnvelope, ChatRequestPayload, LLMMessage, ServiceRef
+from orion.core.bus.bus_schemas import BaseEnvelope, LLMMessage, ServiceRef
 from orion.core.llm_json import parse_json_object
+from orion.schemas.cortex.contracts import CortexClientContext, CortexClientRequest, RecallDirective
 from orion.memory.crystallization.bus_emit import emit_crystallization_lifecycle
 from orion.memory.crystallization.candidate_retrieval import fetch_similar_candidates
 from orion.memory.crystallization.dynamics import reinforce
@@ -125,23 +127,41 @@ async def resolve_concept_relation(
     try:
         prompt = _build_relation_prompt(candidate, similar_existing)
         rpc_corr = str(uuid4())
-        reply_channel = f"orion:exec:result:LLMGatewayService:{rpc_corr}"
+        result_prefix = str(getattr(settings, "CHANNEL_CORTEX_RESULT_PREFIX", "orion:cortex:result"))
+        reply_channel = f"{result_prefix}:{rpc_corr}"
         route = str(getattr(settings, "TURN_CHANGE_CLASSIFY_ROUTE", "metacog") or "metacog")
-        payload = ChatRequestPayload(
-            messages=[LLMMessage(role="user", content=prompt)],
-            route=route,
+        timeout_sec = float(getattr(settings, "CONCEPT_RELATION_TIMEOUT_SEC", 8.0))
+        payload = CortexClientRequest(
+            mode="brain",
+            route_intent="none",
+            verb="memory_concept_relation",
+            packs=[],
             options={
                 "return_logprobs": False,
                 "max_tokens": 200,
                 "llm_route": route,
+                "execution_lane": "background",
+                "caller_messages_verbatim": True,
+                "skip_brain_reply_context": True,
+                "skip_unified_beliefs": True,
+                "skip_autonomy_context": True,
+                "skip_chat_stance_inputs": True,
+                "no_write": True,
                 "purpose": "classify",
                 "skip_spark_candidate_publish": True,
                 "chat_template_kwargs": {"enable_thinking": False},
                 "structured_output_method": "json_object_only",
+                "gateway_read_timeout_sec": timeout_sec,
             },
+            recall=RecallDirective(enabled=False),
+            context=CortexClientContext(
+                messages=[LLMMessage(role="user", content=prompt)],
+                trace_id=rpc_corr,
+                metadata={"purpose": "classify"},
+            ),
         )
         env = BaseEnvelope(
-            kind="llm.chat.request",
+            kind="cortex.orch.request",
             source=ServiceRef(name=settings.SERVICE_NAME, version=settings.SERVICE_VERSION, node=settings.NODE_NAME),
             correlation_id=rpc_corr,
             reply_to=reply_channel,
@@ -150,14 +170,16 @@ async def resolve_concept_relation(
         # Plain getattr default (no `or` fallback): these are numeric fields where an
         # explicit 0 is a meaningful operator choice, not "unset" -- `0 or default`
         # would silently clobber it back to the default.
-        timeout_sec = float(getattr(settings, "CONCEPT_RELATION_TIMEOUT_SEC", 8.0))
+        request_channel = str(getattr(settings, "CHANNEL_CORTEX_REQUEST", "orion:cortex:request"))
         msg = await bus.rpc_request(
-            settings.CHANNEL_LLM_INTAKE, env, reply_channel=reply_channel, timeout_sec=timeout_sec,
+            request_channel, env, reply_channel=reply_channel, timeout_sec=timeout_sec + 2.0,
         )
         decoded = bus.codec.decode(msg.get("data"))
         if not decoded.ok:
             raise RuntimeError(decoded.error)
-        content = str(decoded.envelope.payload.get("content") or decoded.envelope.payload.get("text") or "")
+        body = decoded.envelope.payload if isinstance(decoded.envelope.payload, dict) else {}
+        fields = gateway_chat_fields_from_cortex_payload(body)
+        content = str(fields.get("content") or "")
         # Models sometimes wrap the JSON object in prose or markdown fences despite
         # instructions -- reuse the shared, already-battle-tested LLM JSON extraction
         # (handles ```json fences, trailing commas, Python True/False/None literals)

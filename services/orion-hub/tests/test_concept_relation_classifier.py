@@ -125,7 +125,11 @@ def _content_msg(content: str) -> dict:
 
 
 def _decode_content_passthrough(data: dict) -> _FakeDecoded:
-    return _FakeDecoded(ok=True, payload={"content": data["content"]})
+    content = data["content"]
+    return _FakeDecoded(ok=True, payload={
+        "ok": True, "final_text": content,
+        "steps": [{"result": {"LLMGatewayService": {"content": content, "raw": {}}}}],
+    })
 
 
 # --- clear supports / contradicts cases -------------------------------------

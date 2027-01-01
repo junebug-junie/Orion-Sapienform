@@ -268,7 +268,7 @@ def test_the_model_gate_a_reply_from_an_unevaluated_model_never_admits():
     asyncio.run(door.SelfQuestionDoor(enabled=True, pool_provider=lambda: db, judge=judge_src(passed),
                                       clock=lambda: NOW).tick())
     assert r["door"] == "admitted" and r["door_judge_model"] == FLASH
-    sent = passed.sent[0][1].payload["messages"][1]["content"]
+    sent = passed.sent[0][1].payload["context"]["messages"][1]["content"]
     assert sent.startswith("QUESTION: " + QUESTION_LINE) and sent.endswith("FINDING: Who am I?")
 
 

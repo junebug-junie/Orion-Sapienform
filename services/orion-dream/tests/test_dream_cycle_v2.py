@@ -503,8 +503,18 @@ class _ReplyBus:
     def __init__(self, payload):
         from types import SimpleNamespace
 
+        content = ""
+        raw = {}
+        if isinstance(payload, dict):
+            content = str(payload.get("content") or payload.get("text") or "")
+            raw = payload.get("raw") if isinstance(payload.get("raw"), dict) else {}
+        cortex = {
+            "ok": True,
+            "final_text": content,
+            "steps": [{"result": {"LLMGatewayService": {"content": content, "text": content, "raw": raw}}}],
+        }
         self.codec = SimpleNamespace(
-            decode=lambda _data: SimpleNamespace(ok=True, envelope=SimpleNamespace(payload=payload))
+            decode=lambda _data: SimpleNamespace(ok=True, envelope=SimpleNamespace(payload=cortex))
         )
 
     async def rpc_request(self, *_a, **_k):

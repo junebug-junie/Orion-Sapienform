@@ -111,7 +111,12 @@ class TestResolveConceptRelation:
         decoded = MagicMock()
         decoded.ok = True
         decoded.envelope.payload = {
-            "content": '{"relation": "same", "target_crystallization_id": "crys_x", "confidence": 0.8}'
+            "ok": True,
+            "final_text": '{"relation": "same", "target_crystallization_id": "crys_x", "confidence": 0.8}',
+            "steps": [{"result": {"LLMGatewayService": {
+                "content": '{"relation": "same", "target_crystallization_id": "crys_x", "confidence": 0.8}',
+                "raw": {},
+            }}}],
         }
         bus.codec.decode = MagicMock(return_value=decoded)
 
@@ -134,7 +139,10 @@ class TestResolveConceptRelation:
         bus.rpc_request = AsyncMock(return_value={"data": b"whatever"})
         decoded = MagicMock()
         decoded.ok = True
-        decoded.envelope.payload = {"content": "not json at all, no braces here"}
+        decoded.envelope.payload = {
+            "ok": True, "final_text": "not json at all, no braces here",
+            "steps": [{"result": {"LLMGatewayService": {"content": "not json at all, no braces here", "raw": {}}}}],
+        }
         bus.codec.decode = MagicMock(return_value=decoded)
 
         decision = await resolve_concept_relation(
@@ -174,10 +182,18 @@ class TestResolveConceptRelation:
         decoded = MagicMock()
         decoded.ok = True
         decoded.envelope.payload = {
-            "content": (
+            "ok": True,
+            "final_text": (
                 '{"reasoning": "because they match", "relation": "same", '
                 '"target_crystallization_id": "crys_x", "confidence": 0.8}'
-            )
+            ),
+            "steps": [{"result": {"LLMGatewayService": {
+                "content": (
+                    '{"reasoning": "because they match", "relation": "same", '
+                    '"target_crystallization_id": "crys_x", "confidence": 0.8}'
+                ),
+                "raw": {},
+            }}}],
         }
         bus.codec.decode = MagicMock(return_value=decoded)
 

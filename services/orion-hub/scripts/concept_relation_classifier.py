@@ -47,9 +47,11 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict
 
+from orion.cognition.cortex_payload_extract import gateway_chat_fields_from_cortex_payload
 from orion.core.bus.async_service import OrionBusAsync
-from orion.core.bus.bus_schemas import BaseEnvelope, ChatRequestPayload, LLMMessage, ServiceRef
+from orion.core.bus.bus_schemas import BaseEnvelope, LLMMessage, ServiceRef
 from orion.core.llm_json import parse_json_object
+from orion.schemas.cortex.contracts import CortexClientContext, CortexClientRequest, RecallDirective
 from orion.core.schemas.cognitive_substrate import (
     ConceptNodeV1,
     SubstrateEdgePredicateV1,
@@ -143,22 +145,38 @@ async def _classify_pair_async(
     try:
         prompt = _build_relation_prompt(node_a, node_b, edge)
         rpc_corr = str(uuid4())
-        gateway_service_name = str(getattr(settings, "LLM_GATEWAY_SERVICE_NAME", "LLMGatewayService"))
-        reply_channel = f"orion:exec:result:{gateway_service_name}:{rpc_corr}"
-        payload = ChatRequestPayload(
-            messages=[LLMMessage(role="user", content=prompt)],
-            route=route,
+        result_prefix = str(getattr(settings, "CORTEX_ORCH_RESULT_PREFIX", "orion:cortex:result"))
+        reply_channel = f"{result_prefix}:{rpc_corr}"
+        payload = CortexClientRequest(
+            mode="brain",
+            route_intent="none",
+            verb="hub_concept_relation_classify",
+            packs=[],
             options={
                 "return_logprobs": False,
                 "max_tokens": _DEFAULT_MAX_TOKENS,
                 "llm_route": route,
+                "execution_lane": "background",
+                "caller_messages_verbatim": True,
+                "skip_brain_reply_context": True,
+                "skip_unified_beliefs": True,
+                "skip_autonomy_context": True,
+                "skip_chat_stance_inputs": True,
+                "no_write": True,
                 "purpose": "classify",
                 "skip_spark_candidate_publish": True,
                 "chat_template_kwargs": {"enable_thinking": False},
+                "gateway_read_timeout_sec": timeout_sec,
             },
+            recall=RecallDirective(enabled=False),
+            context=CortexClientContext(
+                messages=[LLMMessage(role="user", content=prompt)],
+                trace_id=rpc_corr,
+                metadata={"purpose": "classify"},
+            ),
         )
         env = BaseEnvelope(
-            kind="llm.chat.request",
+            kind="cortex.orch.request",
             source=ServiceRef(
                 name=settings.SERVICE_NAME,
                 version=settings.SERVICE_VERSION,
@@ -168,18 +186,19 @@ async def _classify_pair_async(
             reply_to=reply_channel,
             payload=payload.model_dump(mode="json"),
         )
+        request_channel = str(getattr(settings, "CORTEX_ORCH_REQUEST_CHANNEL", "orion:cortex:request"))
         msg = await bus.rpc_request(
-            settings.CHANNEL_LLM_INTAKE,
+            request_channel,
             env,
             reply_channel=reply_channel,
-            timeout_sec=timeout_sec,
+            timeout_sec=timeout_sec + 2.0,
         )
         decoded = bus.codec.decode(msg.get("data"))
         if not decoded.ok:
             raise RuntimeError(decoded.error)
-        content = str(
-            decoded.envelope.payload.get("content") or decoded.envelope.payload.get("text") or ""
-        )
+        body = decoded.envelope.payload if isinstance(decoded.envelope.payload, dict) else {}
+        fields = gateway_chat_fields_from_cortex_payload(body)
+        content = str(fields.get("content") or "")
         # Models sometimes wrap the JSON object in prose or markdown fences despite
         # instructions -- reuse the shared, already-battle-tested LLM JSON extraction
         # (handles ```json fences, trailing commas, Python True/False/None literals)

@@ -178,16 +178,19 @@ def test_llm_complete_forwards_gpu_lease_route_and_tokens():
 
         async def rpc_request(self, channel, env, *, reply_channel, timeout_sec):
             sent.update(channel=channel, env=env, timeout=timeout_sec)
-            return {"data": self.codec.encode(BaseEnvelope(kind="llm.chat.result", source=ServiceRef(name="gw"),
-                                                           payload={"content": "{\"passage\": \"p\"}"}))}
+            return {"data": self.codec.encode(BaseEnvelope(
+                kind="cortex.orch.result", source=ServiceRef(name="orch"),
+                payload={"ok": True, "final_text": "{\"passage\": \"p\"}",
+                         "steps": [{"result": {"LLMGatewayService": {"content": "{\"passage\": \"p\"}", "raw": {}}}}]}))}
 
     text = asyncio.run(llm.complete(Bus(), "hi", max_tokens=700, purpose="dream_carry",
                                     route=DREAM_CARRY_LLM_ROUTE, gpu_lease=LEASE, timeout_sec=120.0))
     assert text.startswith("{")
+    assert sent["channel"] == "orion:cortex:request" and sent["env"].kind == "cortex.orch.request"
     opts = sent["env"].payload["options"]
     assert opts["gpu_lease"] == LEASE and opts["max_tokens"] == 700 and opts["purpose"] == "dream_carry"
-    assert opts["llm_route"] == DREAM_CARRY_LLM_ROUTE and sent["env"].payload["route"] == DREAM_CARRY_LLM_ROUTE
-    assert sent["timeout"] == 120.0 and opts["gateway_read_timeout_sec"] == 120.0
+    assert opts["llm_route"] == DREAM_CARRY_LLM_ROUTE and sent["env"].payload["verb"] == "dream_recombine"
+    assert sent["timeout"] == 125.0 and opts["gateway_read_timeout_sec"] == 120.0
     # the recombination call is unchanged: no lease, 320 tokens
     asyncio.run(llm.complete(Bus(), "hi"))
     opts = sent["env"].payload["options"]

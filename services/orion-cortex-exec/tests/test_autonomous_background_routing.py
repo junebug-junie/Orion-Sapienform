@@ -56,6 +56,8 @@ def _decide(route, priority, *, override=None, enabled=True):
 @pytest.mark.parametrize("verb", [
     "dream_cycle", "dream_synthesis", "log_orion_metacognition",
     "memory_turn_classify", "topic_foundry_extract", "vision_council_interpret",
+    "dream_recombine", "memory_concept_relation", "hub_concept_relation_classify",
+    "curiosity_finding_judge",
 ])
 def test_orions_background_verbs_are_low_priority(verb):
     """These are _BACKGROUND_VERBS -- Orion dreaming and journalling, nobody waiting on them."""

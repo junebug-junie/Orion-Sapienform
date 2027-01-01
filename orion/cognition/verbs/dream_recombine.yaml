@@ -1,0 +1,43 @@
+name: dream_recombine
+label: Dream recombine
+description: >
+  One short completion for dream-cycle REM recombination or a dream-carry text hop.
+  The caller sends its own user message (options.caller_messages_verbatim) and names
+  the lane (background). No recall, no identity injection. A GPU hold on the carry
+  hop rides options.gpu_lease.
+
+category: MetaCognition
+priority: low
+
+interruptible: true
+can_interrupt_others: false
+
+requires_gpu: true
+requires_memory: false
+recall_enabled: false
+
+timeout_ms: 95000
+max_recursion_depth: 0
+
+services:
+  - LLMGatewayService
+
+prompt_template: dream_recombine.j2
+
+plan:
+  - name: llm_dream_recombine
+    description: Single completion. Messages come from the caller.
+    order: 0
+    prompt_template: dream_recombine.j2
+    services:
+      - LLMGatewayService
+    requires_gpu: true
+    requires_memory: false
+
+safety_rules: []
+
+physiology:
+  tier: 1
+  family: dream.cycle
+  lanes: [fast]
+  deferrable_window_s: 21600

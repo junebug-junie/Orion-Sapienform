@@ -140,9 +140,17 @@ class LaneBus:
 
     def __init__(self, text: str = "", raw: Mapping[str, Any] | None = None) -> None:
         self.sent: dict[str, Any] | None = None
-        body = {"content": text, "text": text, "raw": dict(raw or reply_of(text)), "model_used": "lane-test", "meta": {}}
+        self._text = text
+        self._raw = dict(raw or reply_of(text))
+        gateway = {"content": text, "text": text, "raw": self._raw, "model_used": "lane-test", "meta": {}}
+        cortex = {"ok": True, "final_text": text, "metadata": {"model": "lane-test"},
+                  "steps": [{"result": {"LLMGatewayService": {"content": text, "text": text, "raw": self._raw,
+                                                              "model_used": "lane-test"}}}]}
+        self._gateway = gateway
+        self._cortex = cortex
         self.codec = SimpleNamespace(decode=lambda _d: SimpleNamespace(
-            ok=True, error=None, envelope=SimpleNamespace(payload=body, kind="llm.chat.result")))
+            ok=True, error=None, envelope=SimpleNamespace(payload=self._reply, kind="llm.chat.result")))
+        self._reply = gateway
 
     async def connect(self) -> None: ...
 
@@ -150,6 +158,7 @@ class LaneBus:
 
     async def rpc_request(self, _channel: str, env: Any, **_kw: Any) -> dict[str, Any]:
         self.sent = env.payload if isinstance(env.payload, dict) else env.payload.model_dump(mode="json")
+        self._reply = self._cortex if getattr(env, "kind", "") == "cortex.orch.request" else self._gateway
         return {"data": b"reply"}
 
 
@@ -687,7 +696,12 @@ def _dream() -> LaneCase:
 
         async def complete(bus: LaneBus) -> str:
             return "" if (await dream.complete(bus, "Join these two notes in one line.", route="metacog_background", timeout_sec=5)).strip() else "empty"
-        return _bus_case("dream_recombine", complete, LONG, json_reply=False)
+        bus = LaneBus(LONG)
+        _run(complete(bus))
+        if bus.sent is None:
+            raise AssertionError("dream_recombine sent nothing")
+        return _case("dream_recombine", through_orch(bus.sent),
+                     lambda text, _raw: "" if (text or "").strip() else "empty", LONG, json_reply=False)
 
 
 def _orch_callers() -> Iterator[LaneCase]:
@@ -720,7 +734,13 @@ def _hub_callers() -> Iterator[LaneCase]:
             with patch.object(register, "judge_model_passed", lambda _m: True):   # the model gate is a separate finding
                 got = await register.judge_finding(bus, intake_channel="c", gateway_service="g", source_ref=_me(), route="agent", question="Why?", answer=LONG)
             return got.error or ""
-        yield _bus_case("curiosity_register_judge", judge, json.dumps({"register": "operational", "reason": "It reports a log."}))
+        bus = LaneBus(json.dumps({"register": "operational", "reason": "It reports a log."}))
+        _run(judge(bus))
+        if bus.sent is None:
+            raise AssertionError("curiosity_register_judge sent nothing")
+        good = json.dumps({"register": "operational", "reason": "It reports a log."})
+        yield _case("curiosity_register_judge", through_orch(bus.sent),
+                    lambda text, _raw: "" if isinstance(json.loads(text), dict) else "unparseable_reply", good)
 
         async def goal(bus: LaneBus) -> str:
             with patch("orion.core.bus.async_service.OrionBusAsync", lambda *_a, **_kw: bus):
@@ -734,7 +754,7 @@ def _concept_relation() -> LaneCase:
     from orion.memory.crystallization import concept_relation
 
     decision = concept_relation.ConceptRelationDecision   # resolve_concept_relation swallows every fault, so its two halves are used apart
-    return _case("memory_concept_relation", _concept_relation_request(concept_relation),
+    return _case("memory_concept_relation", through_orch(_concept_relation_request(concept_relation)),
                 lambda text, _raw: decision.model_validate(concept_relation.parse_json_object(text)) and "",
                  json.dumps({"relation": "unrelated", "target_crystallization_id": None, "confidence": 0.4}))
 

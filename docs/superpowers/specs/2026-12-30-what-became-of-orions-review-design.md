@@ -165,7 +165,7 @@ Run on 2026-12-30 and 12-31. Two local models read the same 40 old reviews, draw
 
 - **Orion saw single lines, not whole reviews.** At least one "unsure" came from the line being cut too short.
 - **Shared diction is not ruled out.** Flash-Next wrote the reviews behind 116 of the 135 readings, and Orion was running on it when they marked. Orion asked for a third reader that is a different model.
-- **Most old rows would never be confirmed.** All 2,534 old messages would give about 10,000 rows. Whether to load all of them, or only those for places Orion keeps coming back to, is an open question.
+- **Most old rows would never be confirmed.** All 2,534 old messages would give about 10,000 rows. Unconfirmed rows count in no total, so the totals would come almost entirely from new reviews. Recommended: load only the rows for places Orion keeps coming back to (359 files named on three or more pull requests). Juniper decides.
 - **Reasons were graded afterward, on 24 rows Orion asked for.** 20 were right. The faults were cut-off beginnings, and one finding stored as a reason. The other reasons are ungraded.
 - **The instructions turned offers and open questions into wants.** The Want, Option and Question rows above are the answer to that.
 - **Nothing catches a sentence that adds something the review never said.** Both models did it, once on the same passage. That is why the reader's sentence is never the record.

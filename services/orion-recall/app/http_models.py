@@ -53,6 +53,8 @@ class LivedKnowRequestBody(BaseModel):
     # The chat turn's correlation id, so the lookup counts toward read demand for that turn.
     turn_id: Optional[str] = Field(default=None, max_length=200)
     max_hits: int = Field(default=8, ge=1, le=12)
+    # False: the turn that asks is not kept ("Don't keep what is said"), so the lookup's words are not stored either.
+    keep: bool = True
 
 
 class LivedKnowHit(BaseModel):

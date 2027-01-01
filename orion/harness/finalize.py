@@ -697,12 +697,13 @@ def build_finalize_reflect_context(
     situation_notes: str | None = None,
     pending_offers: list[str] | None = None,
     open_promises: list[OpenPromiseRefV1] | None = None,
+    promise_ledger: bool | None = None,
     allow_thinking: bool = True,
     first_reply: str | None = None,
     earlier_lines: Sequence[HarnessEarlierLineV1] = (),
     heard_message: str | None = None,
 ) -> dict[str, Any]:
-    promise_ledger = promise_ledger_enabled()
+    promise_ledger = promise_ledger_enabled() if promise_ledger is None else promise_ledger
     route, lane, judge_lease = resolve_finalize_judge_placement(
         gpu_lease=gpu_lease,
         fcc_model_label=fcc_model_label,
@@ -711,7 +712,7 @@ def build_finalize_reflect_context(
         "draft_text": draft_text,
         # self_prediction is stance's private bet about this turn; the judge grading against it
         # would turn the bet into an order (TurnSelfPredictionV1).
-        "thought_event": thought.model_dump(mode="json", exclude={"self_prediction", "stance_failed"}),
+        "thought_event": thought.model_dump(mode="json", exclude={"self_prediction", "stance_failed", "spoken_name", "listener_applied"}),
         "substrate_appraisal": substrate_appraisal.model_dump(mode="json"),
         "grammar_receipts": grammar_receipt_summaries(grammar_receipts),
         "tool_execution": format_tool_execution_digest(grammar_receipts),
@@ -788,6 +789,7 @@ def build_finalize_reflect_plan_request(
     situation_notes: str | None = None,
     pending_offers: list[str] | None = None,
     open_promises: list[OpenPromiseRefV1] | None = None,
+    promise_ledger: bool | None = None,
     allow_thinking: bool = True,
     first_reply: str | None = None,
     earlier_lines: Sequence[HarnessEarlierLineV1] = (),
@@ -814,6 +816,7 @@ def build_finalize_reflect_plan_request(
             situation_notes=situation_notes,
             pending_offers=pending_offers,
             open_promises=open_promises,
+            promise_ledger=promise_ledger,
             allow_thinking=allow_thinking,
             first_reply=first_reply,
             earlier_lines=earlier_lines,
@@ -871,6 +874,7 @@ async def run_finalize_reflection(
     situation_notes: str | None = None,
     pending_offers: list[str] | None = None,
     open_promises: list[OpenPromiseRefV1] | None = None,
+    promise_ledger: bool | None = None,
     heard_message: str | None = None,
     first_reply: str | None = None,
     earlier_lines: Sequence[HarnessEarlierLineV1] = (),
@@ -912,6 +916,7 @@ async def run_finalize_reflection(
             situation_notes=situation_notes,
             pending_offers=pending_offers,
             open_promises=open_promises,
+            promise_ledger=promise_ledger,
             allow_thinking=allow_thinking,
             first_reply=first_reply,
             earlier_lines=earlier_lines,
@@ -991,6 +996,7 @@ async def run_finalize_reflection(
             reply_text=draft_text,
             pending_offers=pending_offers or [],
             open_promises=open_promises or [],
+            enabled=promise_ledger,
             correlation_id=correlation_id,
         ).reflection
     except Exception as exc:
@@ -1069,6 +1075,7 @@ async def maybe_run_finalize_tool_retry(
     deadline_monotonic: float | None = None,
     pending_offers: list[str] | None = None,
     open_promises: list[OpenPromiseRefV1] | None = None,
+    promise_ledger: bool | None = None,
     heard_message: str | None = None,
     first_reply: str | None = None,
     earlier_lines: Sequence[HarnessEarlierLineV1] = (),
@@ -1243,6 +1250,7 @@ async def maybe_run_finalize_tool_retry(
             situation_notes=situation_notes,
             pending_offers=pending_offers,
             open_promises=open_promises,
+            promise_ledger=promise_ledger,
             heard_message=heard_message,
             first_reply=first_reply,
             earlier_lines=earlier_lines,
@@ -2123,11 +2131,15 @@ async def run_harness_finalize_chain(
     deadline_monotonic: float | None = None,
     pending_offers: list[str] | None = None,
     open_promises: list[OpenPromiseRefV1] | None = None,
+    promise_ledger: bool | None = None,
     heard_message: str | None = None,
     first_reply: str | None = None,
     earlier_lines: Sequence[HarnessEarlierLineV1] = (),
+    allow_tools: bool = True,
 ) -> HarnessFinalizeChainResult:
     """Orion capability: unified-turn reflection and conditional response repair.
+
+    ``allow_tools``: False for a turn somebody other than Juniper hears: the judge can ask for no camera look.
 
     ``heard_message``: what Juniper typed, when ``user_message`` also carries a retry's text
     (``HarnessRunRequestV1.heard_message``). The judge still reads ``user_message``.
@@ -2182,6 +2194,7 @@ async def run_harness_finalize_chain(
         # Intention ledger D1: what the judge may mark kept / accepted (judge only, never the motor).
         pending_offers=pending_offers,
         open_promises=open_promises,
+        promise_ledger=promise_ledger,
         heard_message=heard_message,
         first_reply=first_reply,
         earlier_lines=earlier_lines,
@@ -2197,7 +2210,7 @@ async def run_harness_finalize_chain(
     # so the same tool is never dispatched twice regardless of the loop bound.
     finalize_loop_retried = False
     finalize_loop_tool: str | None = None
-    for _attempt in range(MAX_FINALIZE_LOOP_RETRIES):
+    for _attempt in range(MAX_FINALIZE_LOOP_RETRIES if allow_tools else 0):
         reflection, grammar_receipts, attempt_retried, attempt_tool, attempt_trace_id = (
             await maybe_run_finalize_tool_retry(
                 correlation_id=correlation_id,
@@ -2218,6 +2231,7 @@ async def run_harness_finalize_chain(
                 deadline_monotonic=deadline_monotonic,
                 pending_offers=pending_offers,
                 open_promises=open_promises,
+                promise_ledger=promise_ledger,
                 heard_message=heard_message,
                 first_reply=first_reply,
                 earlier_lines=earlier_lines,

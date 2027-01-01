@@ -17,6 +17,7 @@ from orion.schemas.collapse_mirror_chat_reply import (
     COLLAPSE_MIRROR_CHAT_REPLY_CHANNEL,
     CollapseMirrorChatReplyRequestV1,
 )
+from orion.schemas.listener import juniper_alone
 from orion.schemas.notify import HubNotificationEvent
 
 logger = logging.getLogger("orion-hub.collapse_mirror_chat_reply")
@@ -414,6 +415,7 @@ class CollapseMirrorChatReplyHandler:
                     harness_rpc_bus=getattr(self._outreach, "_harness_rpc_bus", None) or bus,
                     harness_step_relay=relay,
                     harness_step_queue=step_queue,
+                    listener=juniper_alone(),    # Orion answers Juniper
                 ),
                 timeout=self._turn_timeout_sec,
             )

@@ -242,7 +242,10 @@ def test_only_a_hand_is_told_about_cards():
     assert "by asking Juniper" in hand and "by asking Juniper" in old
 
 
-def test_the_card_called_junipers_words_is_dealt_from_her_words_only():
+def test_the_card_that_says_juniper_typed_it_holds_only_her_words():
+    """A guest's message at the game page, one from a relayed room or a clip from the car has no turn_origin that says so."""
+    from orion.regulation.juniper_turns import JUNIPER_TURN_PREDICATE
     from orion.schemas.said import words_are_junipers_sql
 
-    assert "Juniper typed" in dice.KIND_WORDS["chat"] and words_are_junipers_sql() in dice.MOMENT_SQL["chat"]
+    assert "Juniper typed" in dice.KIND_WORDS["chat"]
+    assert JUNIPER_TURN_PREDICATE in dice.MOMENT_SQL["chat"] and words_are_junipers_sql() in dice.MOMENT_SQL["chat"]

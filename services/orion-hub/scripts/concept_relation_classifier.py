@@ -7,23 +7,17 @@ nodes and the ``SubstrateEdgeV1`` connecting them, ask an LLM whether one
 ``supports``/``contradicts``/``refines`` the other, or ``None`` if the
 relationship is not confidently one of those three.
 
-Mechanism chosen: a direct, bounded, structured-output bus RPC to the LLM
-gateway (``settings.CHANNEL_LLM_INTAKE``) -- the same shape already proven by
-``orion/memory/crystallization/concept_relation.py::resolve_concept_relation()``
-(same-shaped judgment: two candidates in, one of a small set of typed
-relations or "none" out, never raises) and by this service's own existing
-bus-RPC client convention (``pre_turn_appraisal_client.py``,
-``thought_client.py``: a small class/function wrapping
-``OrionBusAsync.rpc_request()`` directly against a bus channel). This is
-deliberately NOT ``CortexGatewayClient.chat()``
-(``services/orion-hub/scripts/bus_clients/cortex_client.py``): that sends a
-``CortexChatRequest`` through the full cortex-orch cognition pipeline
-(self-state, drives, memory recall, session context) -- the wrong weight
-class for a bounded per-pair classification call, and reusing it here would
-mean constructing a full chat request just to get a one-word structured
-answer. The direct-RPC path requires no new plumbing: Hub already imports
-``OrionBusAsync``/``bus_schemas`` and calls ``bus.rpc_request()`` directly in
-multiple existing files.
+Mechanism: a bounded, structured-output bus RPC to cortex-orch, verb
+``hub_concept_relation_classify``, with the prompt sent verbatim
+(``options.caller_messages_verbatim``) and recall, beliefs and stance switched
+off. It was a direct gateway call until the cortex routing move (issue #4162).
+It is NOT ``CortexGatewayClient.chat()``, which runs the full chat pipeline.
+
+``orion/memory/crystallization/concept_relation.py`` uses the same call shape for
+a different question, so it has its own verb (``memory_concept_relation``). That one
+compares a new memory with several stored ones and answers
+same/refines/contradicts/unrelated plus which one. This one compares two concepts
+and answers supports/contradicts/refines/none.
 
 ``RelationClassifier`` is a plain **synchronous** 3-arg callable --
 ``classify_relation()`` calls it directly, not awaited (see
@@ -47,7 +41,10 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict
 
-from orion.cognition.cortex_payload_extract import gateway_chat_fields_from_cortex_payload
+from orion.cognition.cortex_payload_extract import (
+    cortex_exec_failure_detail,
+    gateway_chat_fields_from_cortex_payload,
+)
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import BaseEnvelope, LLMMessage, ServiceRef
 from orion.core.llm_json import parse_json_object
@@ -199,6 +196,9 @@ async def _classify_pair_async(
         body = decoded.envelope.payload if isinstance(decoded.envelope.payload, dict) else {}
         fields = gateway_chat_fields_from_cortex_payload(body)
         content = str(fields.get("content") or "")
+        if not content.strip():
+            # Name the broken hop: without this a dead cortex reads as a JSON parse error.
+            raise RuntimeError(f"cortex_empty_reply: {cortex_exec_failure_detail(body) or 'no error given'}")
         # Models sometimes wrap the JSON object in prose or markdown fences despite
         # instructions -- reuse the shared, already-battle-tested LLM JSON extraction
         # (handles ```json fences, trailing commas, Python True/False/None literals)

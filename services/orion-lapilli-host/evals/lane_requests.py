@@ -229,16 +229,25 @@ def _first(text: str) -> Callable[..., Awaitable[Any]]:
     return chat
 
 
-def through_exec(plan_request: Any, text: str = "{}") -> dict[str, Any]:
-    """The llm.chat.request cortex-exec sends for a plan's model step."""
+def _answering(reply: Any) -> Callable[..., Awaitable[Any]]:
+    async def chat(_self: Any, **kw: Any) -> Any:
+        chat.call = kw  # type: ignore[attr-defined]
+        return reply
+    chat.call = None  # type: ignore[attr-defined]
+    return chat
+
+
+def exec_step(plan_request: Any, reply: Any) -> tuple[dict[str, Any], Any, str | None]:
+    """cortex-exec's own model step against one gateway reply: (what it passed to LLMGatewayClient.chat,
+    the StepExecutionResult it made, the model name its router would report)."""
     from orion.core.bus.bus_schemas import ServiceRef
 
     with service("orion-cortex-exec") as load:
-        executor, exec_ctx = load("app.executor"), load("app.exec_ctx")
+        executor, exec_ctx, router = load("app.executor"), load("app.exec_ctx"), load("app.router")
         ctx = exec_ctx.build_exec_ctx(payload_context=dict(plan_request.context or {}), req=plan_request, trace_id=CORR,
                                       parent_event_id=None, corr_id=CORR)
         ctx.setdefault("verb", plan_request.plan.verb_name)
-        chat = _first(text)
+        chat = _answering(reply)
         steps = [s for s in plan_request.plan.steps
                  if set(s.services) & {"LLMGatewayService", "MetacogDraftService"}]
         if not steps:
@@ -246,9 +255,17 @@ def through_exec(plan_request: Any, text: str = "{}") -> dict[str, Any]:
         with patch.object(executor.LLMGatewayClient, "chat", chat):
             result = _run(executor.call_step_services(bus=MagicMock(), source=ServiceRef(name="lane-test"), step=steps[-1],
                                                       ctx=ctx, correlation_id=CORR))
-        if chat.sent is None:  # type: ignore[attr-defined]
+        if chat.call is None:  # type: ignore[attr-defined]
             raise AssertionError(f"{plan_request.plan.verb_name} made no model call: {result.status} {result.error}")
-        return chat.sent  # type: ignore[attr-defined]
+        return chat.call, result, router._last_model_used([result])  # type: ignore[attr-defined]
+
+
+def through_exec(plan_request: Any, text: str = "{}") -> dict[str, Any]:
+    """The llm.chat.request cortex-exec sends for a plan's model step."""
+    from orion.core.bus.bus_schemas import ChatResponsePayload
+
+    call, _result, _model = exec_step(plan_request, ChatResponsePayload(content=text, raw=reply_of(text)))
+    return call["req"].model_dump(mode="json")
 
 
 def through_orch(client_request: Any, text: str = "{}") -> dict[str, Any]:
@@ -259,6 +276,26 @@ def through_orch(client_request: Any, text: str = "{}") -> dict[str, Any]:
     with service("orion-cortex-orch") as load:
         plan_request = load("app.orchestrator").build_plan_request(request, CORR)
     return through_exec(plan_request, text)
+
+
+def cortex_round_trip(client_request: Any, reply: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    """(exec's call to the gateway client, the CortexClientResult payload the caller gets back).
+
+    The plan, the step result and the reply schema are the real ones, so a caller's reader is held to what
+    cortex-exec writes and not to a reply shape a test made up. Only the last assembly in cortex-orch main is by hand."""
+    from orion.schemas.cortex.contracts import CortexClientRequest, CortexClientResult
+
+    request = CortexClientRequest.model_validate(client_request)
+    with service("orion-cortex-orch") as load:
+        plan_request = load("app.orchestrator").build_plan_request(request, CORR)
+    call, step, model = exec_step(plan_request, reply)
+    ok = step.status == "success"
+    block = (step.result or {}).get("LLMGatewayService") or {}
+    return call, CortexClientResult(
+        ok=ok, mode=request.mode, verb=request.verb, status=step.status, final_text=block.get("content") or None,
+        memory_used=False, recall_debug={}, steps=[step.model_dump(mode="json")],
+        error=None if ok else {"message": step.error or "verb_failed"},
+        correlation_id=CORR, metadata={"model": model} if model else {}).model_dump(mode="json")
 
 
 # --- checks ---------------------------------------------------------------------------------------------------------

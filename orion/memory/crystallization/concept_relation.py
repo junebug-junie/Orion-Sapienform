@@ -6,7 +6,10 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from orion.cognition.cortex_payload_extract import gateway_chat_fields_from_cortex_payload
+from orion.cognition.cortex_payload_extract import (
+    cortex_exec_failure_detail,
+    gateway_chat_fields_from_cortex_payload,
+)
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import BaseEnvelope, LLMMessage, ServiceRef
 from orion.core.llm_json import parse_json_object
@@ -180,6 +183,9 @@ async def resolve_concept_relation(
         body = decoded.envelope.payload if isinstance(decoded.envelope.payload, dict) else {}
         fields = gateway_chat_fields_from_cortex_payload(body)
         content = str(fields.get("content") or "")
+        if not content.strip():
+            # Name the broken hop: without this a dead cortex reads as a JSON parse error.
+            raise RuntimeError(f"cortex_empty_reply: {cortex_exec_failure_detail(body) or 'no error given'}")
         # Models sometimes wrap the JSON object in prose or markdown fences despite
         # instructions -- reuse the shared, already-battle-tested LLM JSON extraction
         # (handles ```json fences, trailing commas, Python True/False/None literals)

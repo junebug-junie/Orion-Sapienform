@@ -27,6 +27,7 @@ import argparse
 import json
 import os
 import sys
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -40,11 +41,13 @@ from app.store import JUNIPER_MESSAGE_SQL, PostgresStore  # noqa: E402
 # One entry per turn, at its first save: a turn that was tried again has more than one row.
 # created_at is when the row was saved (the database's now()), before and after the fix. It is never the send time,
 # so rows saved after the fix are in the file too, and their save time is what hides them from earlier forecasts.
+# Since 2026-12-24 a reply runs under an id of its own (reply_turn_id), and its steps are stored under that one.
 SEND_TIMES_SQL = (
-    "SELECT json_agg(json_build_array(l.correlation_id, l.saved_at, c.t) ORDER BY l.saved_at, l.correlation_id) FROM "
-    "(SELECT correlation_id, min(created_at) AS saved_at FROM chat_history_log WHERE coalesce(prompt, '') <> '' GROUP BY 1) l "
-    "JOIN (SELECT correlation_id, min(ts) AS t FROM cockpit_turn_sighting GROUP BY 1) c ON c.correlation_id = l.correlation_id "
-    "WHERE c.t < l.saved_at")
+    "SELECT json_agg(json_build_array(x.correlation_id, x.saved_at, x.t) ORDER BY x.saved_at, x.correlation_id) FROM "
+    "(SELECT l.correlation_id, min(l.created_at) AS saved_at, min(c.t) AS t FROM chat_history_log l "
+    "LEFT JOIN (SELECT correlation_id, min(ts) AS t FROM cockpit_turn_sighting GROUP BY 1) c "
+    "ON c.correlation_id = coalesce(l.reply_turn_id, l.correlation_id) WHERE coalesce(l.prompt, '') <> '' GROUP BY 1) x "
+    "WHERE x.t < x.saved_at")
 
 
 def send_times(msgs: list[tuple[datetime, str]], turns: dict[str, tuple[datetime, datetime]]
@@ -59,6 +62,23 @@ def _grade(rows: list[dict], buckets: dict[datetime, int] | None = None) -> dict
     v = R.verdict([{**r, "state_bucket": buckets[r["origin"]]} for r in rows] if buckets else rows)
     keys = ("n_hours", "n_hours_with_message", "log_loss", "vs_baseline")
     return {part: {k: v[part][k] for k in keys} for part in ("all", "cold")}
+
+
+def _hub_grade(rows: list[dict], outreach, buckets: dict[datetime, int]) -> dict:
+    """The live Hub grade (full local days, same gates) on ``rows``, which must carry p_no_hub."""
+    v = R.hub_vs_no_hub(R.mark_outreach([{**r, "state_bucket": buckets[r["origin"]]} for r in rows], outreach))
+    keys = ("n_hours", "n_days", "n_hours_with_message", "gap_per_day", "gap_se", "prob_better")
+    return {part: {k: v[part][k] for k in keys} if v[part] else None for part in ("all", "no_outreach", "cold", "hub_on")}
+
+
+def _flips(rows: list[dict], happened: dict[datetime, bool], buckets: dict[datetime, int]) -> dict:
+    """Which way the outcomes moved, over the hours of ``rows``, with the span they cover."""
+    def one(sub):
+        return {"message_to_silent": sum(1 for r in sub if r["happened"] and not happened[r["origin"]]),
+                "silent_to_message": sum(1 for r in sub if not r["happened"] and happened[r["origin"]])}
+    origins = [r["origin"] for r in rows]
+    return {"n": len(rows), "first_origin": min(origins, default=None), "last_origin": max(origins, default=None),
+            "all": one(rows), "cold": one([r for r in rows if buckets[r["origin"]] >= R.COLD_BUCKET])}
 
 
 def send_time_report(sent: list[tuple[datetime, datetime, datetime]], origins: list[datetime], stored_rows: list[dict],
@@ -76,7 +96,16 @@ def send_time_report(sent: list[tuple[datetime, datetime, datetime]], origins: l
         new_rows.append({**f, "happened": happened[o]})
     settled = [r for r in live_rows if r.get("happened") is not None and r["origin"] in happened]
     by_true = [{**r, "happened": happened[r["origin"]]} for r in settled]
-    hub, hub_since = inputs[2], inputs[3]
+    hub, hub_since, outreach = inputs[2], inputs[3], inputs[4]
+    # The Hub bar on send times (Orion's review of PR #6128): every arm on the hours the service stored p_no_hub for,
+    # full local days only, as hub_vs_no_hub counts them: a one-hour stub would weigh as a day in service_vs_base.
+    day = lambda r: r["origin"].astimezone(R.LOCAL_TZ).date()  # noqa: E731
+    paired = [r for r in settled if r.get("p_no_hub") is not None]
+    per_day = Counter(day(r) for r in paired)
+    paired = [r for r in paired if per_day[day(r)] >= R.FULL_DAY_HOURS]
+    bar = {r["origin"] for r in paired}
+    on_bar = lambda rows: [r for r in rows if r["origin"] in bar]  # noqa: E731
+    stored_on_true = [{**r, "happened": happened[r["origin"]]} for r in stored_rows]
     until = origins[-1] + R.WINDOW
     recent = until - timedelta(days=R.SILENT_TRACKER_DAYS) - R.SILENT_TRACKER_LOOK
     silent = lambda ts: {k: v for k, v in R.count_silent_tracker_hours(  # noqa: E731 -- the integrity count, same span as live
@@ -90,9 +119,20 @@ def send_time_report(sent: list[tuple[datetime, datetime, datetime]], origins: l
         "unsaved_at_next_origin": sum(1 for s, v, _ in sent if v >= R.hour_floor(s) + R.WINDOW),
         "replay": {"stored_times": _grade(stored_rows, buckets), "send_times": _grade(new_rows, buckets),
                    # the same outcomes for both, so only the forecaster differs
-                   "stored_times_forecast_on_true_outcomes": _grade(
-                       [{**r, "happened": happened[r["origin"]]} for r in stored_rows], buckets)},
+                   "stored_times_forecast_on_true_outcomes": _grade(stored_on_true, buckets)},
+        "hub_bar": {"flips": _flips(paired, happened, buckets),
+                    # the stored forecasts: only the outcomes differ
+                    "service_as_settled": _hub_grade(paired, outreach, buckets),
+                    "service_on_true_outcomes": _hub_grade(on_bar(by_true), outreach, buckets),
+                    # refitted on the same hours: stored times, stored-times forecast on true outcomes, all send times
+                    "replay_stored_times": _hub_grade(on_bar(stored_rows), outreach, buckets),
+                    "replay_stored_times_on_true_outcomes": _hub_grade(on_bar(stored_on_true), outreach, buckets),
+                    "replay_send_times": _hub_grade(on_bar(new_rows), outreach, buckets),
+                    # the cold forecast against the base rate, on these hours only
+                    "service_vs_base": {"as_settled": _grade(paired, buckets) if paired else None,
+                                        "on_true_outcomes": _grade(on_bar(by_true), buckets) if paired else None}},
         "service_rows": {"n": len(settled),
+                         "flips": _flips(settled, happened, buckets),
                          "outcome_flipped": sum(1 for a, b in zip(settled, by_true) if a["happened"] != b["happened"]),
                          "as_the_service_grades_them": _grade(settled) if settled else None,
                          "as_settled": _grade(settled, buckets) if settled else None,

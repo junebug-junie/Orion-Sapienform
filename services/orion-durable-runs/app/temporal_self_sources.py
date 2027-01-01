@@ -446,6 +446,12 @@ SELECT event_id, occurred_at, payload_json FROM temporal_self_event
 WHERE source_kind = 'feeling_noticed' AND source_table = 'feeling'
   AND occurred_at >= %(lo)s AND occurred_at < %(hi)s
 """),
+    # Issue #5646: one marker a local day that the daily rollup write failed.
+    SourceQuery("feeling_rollup_lane_failed", """
+SELECT event_id, occurred_at, payload_json FROM temporal_self_event
+WHERE source_kind = 'feeling_rollup_lane_failed' AND source_table = 'feeling'
+  AND occurred_at >= %(lo)s AND occurred_at < %(hi)s
+"""),
     # A belief, finding or concept of Orion's that changed (orion-hub scripts/mind_changes.py). The words stay in the table: they are not
     # selected here. A reason added later (kind reason_added) is no new change. Available when written.
     SourceQuery("mind_change", """

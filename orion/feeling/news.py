@@ -165,8 +165,8 @@ def _is_calm(frame: FeelingFrameV1, cfg: FeelingNewsConfig) -> bool:
 def _causes_and_summary(frame: FeelingFrameV1, kind: FeelingTransitionKind) -> tuple[list[str], str]:
     causes = list(dict.fromkeys(it.label for it in frame.evidence if it.magnitude > 0.0))[:6]
     r = frame.readout
-    val_str = "unknown" if r.valence is None else f"{r.valence:+.2f}"
-    act_str = "unknown" if r.activation is None else f"{r.activation:.2f}"
+    val_str = "no reading" if r.valence is None else f"{r.valence:+.2f}"
+    act_str = "no reading" if r.activation is None else f"{r.activation:.2f}"
     cause_text = ", ".join(causes[:3]) if causes else "steady baseline"
     summary = f"feeling {kind}: valence={val_str}, activation={act_str} ({r.status}; {cause_text})"
     return causes, summary

@@ -122,6 +122,26 @@ Hub page, socket and `/api/chat`; the unified turn; the harness motor's task anc
 
 Postgres tests ran on a throwaway `postgres:16` container.
 
+After the sixth round, on the code merged with main (c94f3d55bf):
+
+```text
+orion/{memory,schemas,memory_graph,discussion_window,hub,harness,orion_day,curiosity,dig,understanding}, appraisal, with Postgres
+                                       8610 passed, 11 skipped
+Hub, whole suite                       7900 passed, 1056 skipped, 2 failed: the energy-bill PDF, which fails on main too, and the async
+                                       route check, which fails only when started outside the repo root and passes from the root
+Hub, other chats and carried words, with Postgres   35 passed
+durable-runs, whole suite, with Postgres   2823 passed, 1 failed: a test database without main's room message table, fixed;
+                                       that file and the dream day: 28 passed
+harness-governor 239 passed; memory-consolidation 688 passed, 3 skipped; recall 841 passed, 16 skipped
+who-spoke tests in tests/, async route check   49 passed, 7 skipped, 1 failed: main's new list of reads did not name two of this
+                                       branch's files; they are named with a reason now, and that file passes (3)
+Python 3.10                            the six files of the CI job 240 passed; the carried-words tests 106 passed
+```
+
+The browser eval was not run again: the chat page and its scripts did not change. The Hub Postgres files other than the two above were not run again.
+
+Earlier rounds:
+
 ```text
 orion/memory, orion/schemas                    4268 passed, 11 skipped, 1 failed: a test table without client_meta, fixed; file passes
 orion/{hub,harness,privacy,dig,cognition}      2977 passed, 4 skipped

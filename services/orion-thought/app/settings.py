@@ -106,9 +106,10 @@ class ThoughtSettings(BaseSettings):
     # A lane refusal writes no row, so it does not spend the ref. Two questions on one thread_key
     # inside this window share a thread_id.
     reverie_thread_lapse_days: float = Field(14.0, gt=0.0, alias="ORION_REVERIE_THREAD_LAPSE_DAYS")
-    # Patch 3 (app/reverie_threads.py): a question turned away only because the focus slot was full waits
-    # and is offered again when the slot is free (no model call); the dig's outcome is read back onto the
-    # question; a dig that said continue makes its thread the next reverie's seed. Off = Patch 1 behavior.
+    # Patch 3 (app/reverie_threads.py): a question turned away because the focus slot was full or the
+    # daily cap was reached waits and is offered again when the slot is free and the cap has room (no
+    # model call); the dig's outcome is read back onto the question; a dig that said continue makes its
+    # thread the next reverie's seed. Off = Patch 1 behavior.
     # Requires services/orion-sql-db/manual_migration_reverie_question_threads.sql.
     reverie_threads_enabled: bool = Field(True, alias="ORION_REVERIE_THREADS_ENABLED")
     # A thread closes `exhausted` after this many of its questions were dug. 0 = no bound.
@@ -119,8 +120,9 @@ class ThoughtSettings(BaseSettings):
     )
     # Local time for the absence seed's window words ("between 07:00 and 08:00").
     reverie_timezone: str = Field("America/Denver", alias="ORION_REVERIE_TIMEZONE")
-    # When this many accepted questions are already offer_status=waiting, the quiet gate skips minting
-    # (no model call) so curiosity can catch up. Waiting re-offers still run. 0 = pause off.
+    # When threads are on and this many accepted focus-bound questions are already offer_status=waiting,
+    # new focus-bound minting pauses (no model call) so curiosity can catch up. Pool kinds and waiting
+    # re-offers still run. With threads off the pause does not apply. 0 = pause off.
     reverie_waiting_backlog_max: int = Field(3, ge=0, alias="ORION_REVERIE_WAITING_BACKLOG_MAX")
     # Patch 2 body_change: Orion's own sandbox git checkout (SHA + paths only; never the body atlas).
     reverie_sandbox_repo: str = Field("/mnt/orion-fcc/repo", alias="ORION_REVERIE_SANDBOX_REPO")

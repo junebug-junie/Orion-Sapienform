@@ -267,6 +267,37 @@ def test_declines_a_mixed_person_and_thing(tmp_path):
     assert _rows(album) == []
 
 
+def test_a_frame_younger_than_min_age_is_not_kept(tmp_path):
+    """VISION_ALBUM_MIN_AGE_SEC is the half-written-frame guard. A whole JPEG
+    that is still younger than the window must be declined, even when it is
+    the nearest frame to the event. The integrity gate is a second check; this
+    one has to fire first, or a torn write that still happens to carry EOI
+    could be copied. An older frame of the same event is kept."""
+    album = _album(tmp_path)
+    young_root = tmp_path / "young"
+    young_root.mkdir()
+    young = _ring(young_root, offsets_ms=[1000])
+    assert capture_event_frame(
+        album_dir=album, stream_id="walkway", event_id="attention-young",
+        event_type="attention_worthy", narrative="a van stayed where a stay is rare",
+        entities=["vehicle"], ring_dir=young,
+        event_at=NOW - timedelta(milliseconds=1000), now=NOW,
+        min_age_sec=2.0, tolerance_ms=3000) is None
+    assert _rows(album) == [] and _files(album) == []
+
+    older_root = tmp_path / "older"
+    older_root.mkdir()
+    older = _ring(older_root, offsets_ms=[3000])
+    kept = capture_event_frame(
+        album_dir=album, stream_id="walkway", event_id="attention-older",
+        event_type="attention_worthy", narrative="a van stayed where a stay is rare",
+        entities=["vehicle"], individual_id="ind_7f2ad84f38", ring_dir=older,
+        event_at=NOW - timedelta(milliseconds=3000), now=NOW,
+        min_age_sec=2.0, tolerance_ms=3000)
+    assert kept is not None
+    assert _files(album) == ["vehicle-dwell-d84f38-20261231T145957Z.jpg"]
+
+
 def test_torn_frame_is_not_kept_and_leaves_nothing_behind(tmp_path):
     ring = _ring(tmp_path, offsets_ms=[2000], torn=("m2000",))
     album = _album(tmp_path)

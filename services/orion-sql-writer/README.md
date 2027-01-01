@@ -1226,6 +1226,25 @@ went half-blind on 2026-10-22..23 and nothing was left to look at.
   the root is touched. About 0.3 GB at 14 days.
 - `VISION_HOURLY_FRAMES_ENABLED=false` turns it off.
 
+### Walkway album hook (2026-12-31)
+
+`app/vision_album.py` copies the ring frame behind each walkway
+`attention_worthy` event, because the ring holds a frame for about five
+minutes and an Orion turn lands about once every 80 minutes. The copy is
+queued at the event insert and written after that batch commits. Dark by
+default (`VISION_ALBUM_ENABLED=false`). The album directory must already be
+mounted at `VISION_ALBUM_DIR`; a missing mount is declined with
+`album_dir_absent` and nothing is created. Indoor streams are refused in
+code. A person, bicycle, or stroller subject is declined. The album rolls
+after 14 days or 500 frames.
+
+- Join: the sighting's `ended_at`, not the fire moment. A frame younger
+  than `VISION_ALBUM_MIN_AGE_SEC` (default 2) is skipped.
+- Files: `<VISION_ALBUM_DIR>/frames/<slug>-<stamp>.jpg`, `album.jsonl`,
+  and `album_prune.jsonl` for drops.
+- This pull request does not add the compose mount. The mount and the
+  flag have to go on together.
+
 ### Walkway rollups by hour, day, week and month (2026-10-18)
 
 `orion/vision/walkway_rollup.py` (pure) + `app/vision_rollup.py` (reads, build

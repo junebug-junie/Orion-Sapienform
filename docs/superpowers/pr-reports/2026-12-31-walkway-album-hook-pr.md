@@ -34,7 +34,7 @@ What the album will look like, stated plainly: at the live threshold the qualifi
 - `_score_and_maybe_event` **queues** the keep in a required `pending_keeps` list; `_one_stream` copies it through `_run_album_keeps` after its `engine.begin()` block closes. One failing keep is a log line, not a lost cycle.
 - A missing `VISION_ALBUM_DIR` mount is declined with `album_dir_absent` and nothing is created: the hook never makes the album directory, only `<album>/frames` under a directory the operator mounted.
 - All seven `VISION_ALBUM_*` keys reach the hook, including `VISION_ALBUM_MIN_AGE_SEC` (the half-written-frame guard).
-- Tests: 32 in `test_vision_album.py`, including a real `_score_and_maybe_event` run with the album on (queue only, then the commit-time copy) and with it dark.
+- Tests: 33 in `test_vision_album.py`, including a real `_score_and_maybe_event` run with the album on (queue only, then the commit-time copy) and with it dark, and a check that a frame younger than `VISION_ALBUM_MIN_AGE_SEC` is declined.
 
 ## Outcome moved
 
@@ -58,7 +58,8 @@ The album can keep a findable outdoor frame for a walkway attention event, inste
 - `services/orion-sql-writer/app/vision_individuals_loop.py`: env to config, including `album_min_age_sec`
 - `services/orion-sql-writer/app/settings.py`: album settings, `VISION_ALBUM_MIN_AGE_SEC` added
 - `services/orion-sql-writer/.env_example`: album keys, dark by default
-- `services/orion-sql-writer/tests/test_vision_album.py`: join, privacy, indoor refusal, roll, mixed v1 index, end-to-end hook (queue then commit-time copy), missing-mount refusal, knob plumbing, live-threshold qualifier reachability
+- `services/orion-sql-writer/tests/test_vision_album.py`: join, privacy, indoor refusal, roll, mixed v1 index, end-to-end hook (queue then commit-time copy), missing-mount refusal, knob plumbing, live-threshold qualifier reachability, min-age skip
+- `services/orion-sql-writer/README.md`: operator note for the dark album hook, the missing mount, and the min-age skip
 - `services/orion-sql-writer/tests/test_vision_walkway_faces_stationary.py`: call site gained the required `pending_keeps` argument
 - `docs/superpowers/pr-reports/2026-12-31-walkway-album-hook-pr.md`: this report
 
@@ -104,6 +105,19 @@ PYTHONPATH=<worktree> python -m pytest -q \
 
 python3 scripts/check_orion_pr_sandbox.py --force --require-base
 orion_pr_sandbox_gate: OK (8 changed file(s) checked against 0d28081746a1)
+
+Independent review of head 99d5d23f24 (2027-01-01), same worktree:
+
+PYTHONPATH=<worktree>:<worktree>/services/orion-sql-writer python -m pytest -q \
+  services/orion-sql-writer/tests/test_vision_album.py
+33 passed
+
+PYTHONPATH=<worktree>:<worktree>/services/orion-sql-writer python -m pytest -q \
+  services/orion-sql-writer/tests/test_vision_album.py \
+  services/orion-sql-writer/tests/test_vision_walkway_faces_stationary.py \
+  services/orion-sql-writer/tests/test_vision_walkway_zones_thumbs_cursor.py \
+  services/orion-sql-writer/tests/test_vision_individuals.py
+108 passed
 ```
 
 Environment note, because it cost a false failure: the shared test venv had no
@@ -155,6 +169,10 @@ Seeded album rows also live under /mnt/orion-fcc/projects/proj_4269e590371d/albu
   - Fix: an independent review of head `8cb2b5ad` ran in this session. It found the GitHub description stale and the dark-path test no longer proving the album stays off. The dark test now asserts an empty queue. The GitHub body is updated to this report. A session comment is not a `claude[bot]` comment, so the CI check still has to post its own review.
   - Evidence: 107 passed across the album and individuals tests after the dark-test fix. CI `claude-review` remains red until `claude[bot]` posts.
 
+- Finding: independent review of head `99d5d23f24` found two gaps. `VISION_ALBUM_MIN_AGE_SEC` was plumbed and never proven: no test declined a whole JPEG younger than the window. The sql-writer README documented hourly frames and story strips, and said nothing about the album hook.
+  - Fix: `test_a_frame_younger_than_min_age_is_not_kept` declines a 1-second-old whole JPEG at `min_age_sec=2`, then keeps a 3-second-old frame. Removing the `mature_ms` filter makes that test fail. The README now has a short album section: dark by default, mount required, indoor and person subjects declined, min-age skip.
+  - Evidence: with the filter removed, the new test failed (`assert {album row} is None`). With the filter restored, it passed.
+
 - Finding (Athena, independently, in `fde0809106`): the same three — an unmounted album dir got created and logged as `album_kept`; the qualifier almost always reads `dwell`; the keep was copied inside the event's own transaction.
   - Fix: her commit landed on the remote branch while this round's commit `35fadc491a` was being pushed, so the branch was merged rather than forced. One implementation survived each: the guard is in `capture_event_frame`, and the queue is the **required** `pending_keeps` argument with `_run_album_keeps` after the transaction.
   - Evidence: the merge kept her `ON CONFLICT DO NOTHING` crash caveat in the docstring and dropped her duplicate `album_dir_absent` guard and duplicate tests (`test_missing_album_dir_is_declined_and_not_created`, `test_score_queues_the_keep_until_the_batch_commits`), both superseded by `test_an_album_directory_the_writer_invented_is_declined_loudly` and the end-to-end queue test. Her version left an inline copy path for callers that pass no queue; the merged code has none, because that path is exactly how a keep gets back inside a transaction.
@@ -183,7 +201,7 @@ Seeded album rows also live under /mnt/orion-fcc/projects/proj_4269e590371d/albu
 
 - Already fixed before those reviews, in `aef83f179c` (round 2): the unbounded read of `album.jsonl` in `seen_event_ids` (it streams line by line and keeps only the `event_id` set) and `_run_album_keeps` being unreachable from production (it is called at the end of `_one_stream`, which the cycle runs).
 
-- Out of this pull request: CallSyne 9/3 findings on `roll_live_test.py` (`_env_float` tests, and `--check` printing "no keeps found yet" and exiting 0 while the feature is dark). That script is not in this diff and not in the repository — `git diff --name-only origin/main...HEAD` lists eight files, none of them `roll_live_test.py`; the live check lives in the project folder `proj_4269e590371d/`. The critique of its `--check` is fair and belongs to that script: with the flag dark, "nothing kept" must read as *not running*, not as *healthy*. It is not fixed in this pull request, because this pull request does not contain it; it belongs to that script.
+- Out of this pull request: CallSyne 9/3 findings on `roll_live_test.py` (`_env_float` tests, and `--check` printing "no keeps found yet" and exiting 0 while the feature is dark). That script is not in this diff and not in the repository — `git diff --name-only origin/main...HEAD` lists nine files, none of them `roll_live_test.py`; the live check lives in the project folder `proj_4269e590371d/`. The critique of its `--check` is fair and belongs to that script: with the flag dark, "nothing kept" must read as *not running*, not as *healthy*. It is not fixed in this pull request, because this pull request does not contain it; it belongs to that script.
 
 - Not a defect, checked against the code: CallSyne 9/3 #12 said `prune_album` opens `album_prune.jsonl` for append on every call, so a plain keep leaves a 0-byte file. The `open(..., "a")` is inside `if removed:` (`app/vision_album.py`, tail of `prune_album`).
   - Evidence: `test_a_keep_that_prunes_nothing_leaves_no_prune_file` keeps one frame and asserts `album_prune.jsonl` is never created.
@@ -208,9 +226,9 @@ No restart required for this merge. The hook stays dark until Juniper adds the a
 - Concern: a crash between the batch commit and the album copy can leave an event with no keep. The next score of that sighting will not retry, because the insert is `ON CONFLICT DO NOTHING`.
 - Mitigation: the copy runs immediately after commit, while the ring still holds the frame. A missing keep is a lost souvenir, not an album row without an event.
 
-- Severity: low
-- Concern: CI `claude-review` has posted no `claude[bot]` comment on the last two heads.
-- Mitigation: this session will run an independent review of the round-3 diff. The CI check still has to post its own review.
+- Severity: medium
+- Concern: CI `claude-review` has posted no `claude[bot]` comment on this pull request. The same job failed on PR #6127 and PR #6120. Last successful `claude[bot]` review was PR #6083 on 2026-12-30.
+- Mitigation: this session reviewed the current head and fixed the min-age test gap and the missing README note. The CI check still has to post its own `claude[bot]` review.
 
 ## PR link
 

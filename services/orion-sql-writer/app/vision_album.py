@@ -61,17 +61,25 @@ instead of rolls"): a frame older than ``retention_days`` is deleted, and past
 ``max_frames`` the oldest keeps go first. Every deletion is appended to
 ``album_prune.jsonl``, so the index is honest about what is no longer on disk.
 
+Live walkway ``attention_worthy`` rows almost always fire because the stay
+was already rare, so the filename qualifier is expected to read ``dwell``
+for nearly every keep. The ``individual_id`` tail and the frame stamp are
+what make one keep findable from another.
+
 Idempotent by ``event_id``: the index is read before writing, so a re-run, a
 retried batch, or two writers never keep the same frame twice. A failure here
 never fails the batch — the event row is the durable record; a kept frame is
 the souvenir. The caller copies AFTER its transaction commits, so an album row
 always has a committed ``vision_events`` row behind it: a batch that rolls back
-keeps nothing. The ring holds ~307 s and the commit costs seconds, so the
-deferral cannot lose a frame.
+keeps nothing. The ring holds ~307 s and the commit costs seconds, so waiting
+for the commit cannot lose a keep. What the deferral does open is the other
+hole, stated plainly: a crash between the commit and the copy leaves an event
+with no keep, and it is not retried, because the insert is
+``ON CONFLICT DO NOTHING``.
 
 Cost, measured live 2026-12-31 on a real ring frame (654,507 bytes, machine at
 load average 20.8): sha256 of the source 1.77 ms, copy 0.86 ms, sha256 of the
-copy 1.73 ms — ~4.4 ms inside the insert transaction.
+copy 1.73 ms — ~4.4 ms per keep, now after the insert transaction.
 
 Ported from the standalone writer ``proj_4269e590371d/capture.py`` (tested
 2026-12-30: join deltas 64 ms / 185 ms / 217 ms, dedupe-by-event_id verified).

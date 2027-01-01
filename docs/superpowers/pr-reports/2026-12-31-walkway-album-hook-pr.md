@@ -16,13 +16,13 @@ No GitHub issue names this album hook. A search for "walkway album" found issue 
 
 ## What this changes
 
-When the album is later turned on, each walkway `attention_worthy` insert can copy the ring frame from the sighting's own time into the album, name it from the score reasons plus an opaque id tail, and roll old keeps instead of freezing. Indoor cameras are refused in code even if someone lists them in the env.
+When the album is later turned on, each walkway `attention_worthy` insert can copy the ring frame from the sighting's own time into the album, name it from the score reasons plus an opaque id tail, and roll old keeps instead of freezing. Indoor cameras are refused in code even if someone lists them in the env. If the flag is on and the album directory is missing, the keep is declined instead of writing into the container.
 
 Two things the second review round made true rather than implied. The keep is **queued at the insert and copied after the batch transaction commits**, so an `album.jsonl` row never exists without a committed `vision_events` row behind it. And the album directory must **already be mounted**: with the flag on and the mount missing, the hook declines with an `album_dir_absent` warning instead of creating the path inside the container and logging every invisible keep as a success.
 
 ## What this does not do
 
-It is dark. `VISION_ALBUM_ENABLED=false` by default, and this pull request does not add the compose mount. No frame has been kept by this hook on the live writer. Absence events (`expected_absent`) stay out of scope. Deploy, the mount, and turning the flag on stay with Juniper. A person's typed label never enters a filename or `album.jsonl`.
+It is dark. `VISION_ALBUM_ENABLED=false` by default, and this pull request does not add the compose mount. No frame has been kept by this hook on the live writer. Absence events (`expected_absent`) stay out of scope. Deploy, the mount, and turning the flag on stay with Juniper. A person's typed label never enters a filename or `album.jsonl`. The filename qualifier is expected to read `dwell` for nearly every live keep; the `individual_id` tail and the frame stamp are what make one keep findable from another.
 
 What the album will look like, stated plainly: at the live threshold the qualifier in a filename is almost always **`dwell`**. 129 walkway `attention_worthy` rows in 7 days, 128 of them carrying "they stayed … where … is already rare"; `long_dwell_component` is `min(1, dwell / (2*dwell_rare_sec))`, so the 0.5 gate in the name is exactly `dwell >= dwell_rare_sec`, the same condition that writes that sentence. `offhour` appears when the hour is unusual and the dwell is not. `first` / `rare` / `unseen` / `noted` are unreachable at the live 0.70 threshold — with `long_dwell` and `unusual_time` both under their 0.5 gate the best possible score is `0.25 + 0.15 + 0.4999*(0.30+0.30) = 0.69994`, which never fires — and the tests reach them by lowering `attention_threshold`. So the qualifier is not the lookup key. **The last six characters of `individual_id` and the frame's own timestamp are what make a keep findable**; the qualifier says roughly why, and will read `dwell` for nearly every keep.
 
@@ -53,37 +53,39 @@ The album can keep a findable outdoor frame for a walkway attention event, inste
 
 ## Files changed
 
-- `services/orion-sql-writer/app/vision_album.py`: the keep, the outdoor wall, the score-based slug, the integrity gate, the roll
+- `services/orion-sql-writer/app/vision_album.py`: the keep, the outdoor wall, the score-based slug, the integrity gate, the roll, the missing-mount refusal
 - `services/orion-sql-writer/app/vision_individuals.py`: the insert-time queue (`pending_keeps`, required), the post-commit `_run_album_keeps`, `event_at=s.ended_at`, `components=result.components`, and every album knob passed through
 - `services/orion-sql-writer/app/vision_individuals_loop.py`: env to config, including `album_min_age_sec`
 - `services/orion-sql-writer/app/settings.py`: album settings, `VISION_ALBUM_MIN_AGE_SEC` added
 - `services/orion-sql-writer/.env_example`: album keys, dark by default
 - `services/orion-sql-writer/tests/test_vision_album.py`: join, privacy, indoor refusal, roll, mixed v1 index, end-to-end hook (queue then commit-time copy), missing-mount refusal, knob plumbing, live-threshold qualifier reachability
 - `services/orion-sql-writer/tests/test_vision_walkway_faces_stationary.py`: call site gained the required `pending_keeps` argument
+- `docs/superpowers/pr-reports/2026-12-31-walkway-album-hook-pr.md`: this report
 
 ## Schema / bus / API changes
 
 - Added: none
 - Removed: none
 - Renamed: none
-- Behavior changed: when enabled, an `attention_worthy` insert may also write a JPEG and an `album.jsonl` row
+- Behavior changed: when enabled, an `attention_worthy` insert may also write a JPEG and an `album.jsonl` row after the batch commits
 - Compatibility notes: pre-hook seeded rows omit `album_schema`, `frame`, and `stream_id`. Readers must treat those keys as optional when `album_schema` is absent. Dedupe uses only `event_id`.
 
 ## Env/config changes
 
 - Added keys: `VISION_ALBUM_ENABLED`, `VISION_ALBUM_DIR`, `VISION_ALBUM_STREAMS`, `VISION_ALBUM_TOLERANCE_MS`, `VISION_ALBUM_MAX_FRAMES`, `VISION_ALBUM_RETENTION_DAYS`, `VISION_ALBUM_MIN_AGE_SEC`
-- Read at the call site: every one of the six value knobs is passed into `capture_event_frame` (`tolerance_ms`, `max_frames`, `retention_days`, `min_age_sec`), and a test asserts each `cfg.` name appears in the queued keep, so an env line cannot sit unused.
+- Read at the call site: `VISION_ALBUM_ENABLED` gates the queue, `VISION_ALBUM_DIR` and `VISION_ALBUM_STREAMS` arrive as `album_dir` / `stream_id`, and the four windows (`tolerance_ms`, `max_frames`, `retention_days`, `min_age_sec`) are passed through by name. A test asserts each of those four `cfg.` names appears in the queued keep, so an env line cannot sit unused.
 - Removed keys: none
 - Renamed keys: none
 - `.env_example` updated: yes
-- local `.env` synced: **not done here, and the earlier line claiming it was true is corrected.** A git worktree carries no live `services/orion-sql-writer/.env` (it is gitignored and lives in the main checkout), so `sync_local_env_from_example.py --check` cannot verify this key from the branch folder. `python3 scripts/sync_local_env_from_example.py --all-keys orion-sql-writer` against the main checkout is an operator step before the flag is turned on.
-- skipped keys requiring operator action: the compose mount and the live flag. An Orion-authored pull request may not edit `docker-compose.yml`.
+- local `.env` synced: **not done here, and the earlier line claiming it was true is corrected.** A git worktree carries no live `services/orion-sql-writer/.env` (it is gitignored and lives in the main checkout), so `sync_local_env_from_example.py --check` cannot verify this key from the branch folder — it reports 95 services with no live `.env` and exits 0 without checking a single key, which is a vacuous pass, not a verification. `python3 scripts/sync_local_env_from_example.py --all-keys orion-sql-writer` against the main checkout is an operator step before the flag is turned on.
+- skipped keys requiring operator action: the compose mount and the live flag. An Orion-authored pull request may not edit `docker-compose.yml`. The mount and the flag must go on together: with the flag on and no mount, every keep is now declined with `album_dir_absent`.
 
 ## Tests run
 
 ```text
-Round 3 (2027-01-01), in the branch worktree, PYTHONPATH set to the worktree so the
-tests import this branch and not the main checkout:
+Round 3 (2027-01-01), in the branch worktree after merging Athena's commit
+fde0809106 (same three findings, independently implemented), PYTHONPATH set to the
+worktree so the tests import this branch and not the main checkout:
 
 PYTHONPATH=<worktree>:<worktree>/services/orion-sql-writer python -m pytest -q \
   services/orion-sql-writer/tests/test_vision_album.py
@@ -102,17 +104,22 @@ PYTHONPATH=<worktree> python -m pytest -q \
 
 python3 scripts/check_orion_pr_sandbox.py --force --require-base
 orion_pr_sandbox_gate: OK (7 changed file(s) checked against 0d28081746a1)
+```
 
 Environment note, because it cost a false failure: the shared test venv had no
 `sqlalchemy`, so the two tests that actually execute `_score_and_maybe_event`
 errored on import until `pip install sqlalchemy` (2.1.10) was run in the venv.
 `test_vision_walkway_faces_stationary.py` also had to gain the new required
 `pending_keeps` argument — it is listed as a changed file because of that.
+`scripts/check_env_template_parity.py` prints "PASS (0 service(s) compared)"
+from a worktree, and `sync_local_env_from_example.py --check` prints 0 keys
+checked across 95 services: both exit 0 without comparing anything, so neither
+one verified the new key, and the root suite above is what did.
 
 ## Evals run
 
 ```text
-No album eval harness exists. The sql-writer evals directory has walkway reducer and story evals, none of which score this hook. The 26 album tests are the gate.
+No album eval harness exists. The sql-writer evals directory has walkway reducer and story evals, none of which score this hook. The 32 album tests are the gate.
 ```
 
 ## Docker/build/smoke checks
@@ -120,8 +127,10 @@ No album eval harness exists. The sql-writer evals directory has walkway reducer
 ```text
 No image rebuild. The feature is dark and the compose file is unchanged.
 Live ring listing on 2026-12-31: walkway_walkway_* and cam0_cam0_* both present, plus frame_*.
-Host path /mnt/telemetry/vision/album is absent on this checkout's host view.
-Seeded album rows live under /mnt/orion-fcc/projects/proj_4269e590371d/album.jsonl, not under the telemetry album dir.
+Orion re-listed the ring on review 3/3: 609 walkway_walkway_*, 607 cam0_cam0_*, plus stale frame_* files.
+Orion read /mnt/telemetry/vision/album on review 3/3 and found the two pre-hook JPEGs already there.
+This host view still cannot list that telemetry album dir. UNVERIFIED from this session.
+Seeded album rows also live under /mnt/orion-fcc/projects/proj_4269e590371d/album.jsonl.
 ```
 
 ## Review findings fixed
@@ -136,15 +145,19 @@ Seeded album rows live under /mnt/orion-fcc/projects/proj_4269e590371d/album.jso
 
 - Finding: seeded `album.jsonl` rows omit `album_schema`, `frame`, and `stream_id`.
   - Fix: the module docstring states the optional-key contract. A mixed-index test dedupes a v1 row and still writes a v2 row.
-  - Evidence: `test_dedupe_works_alongside_pre_hook_v1_seeded_rows`. Live telemetry album dir was not readable here; the project copy of `album.jsonl` was read instead.
+  - Evidence: `test_dedupe_works_alongside_pre_hook_v1_seeded_rows`.
 
 - Finding: the call-site test only inspected source.
   - Fix: `_score_and_maybe_event` now runs with the album on, and again with it dark.
   - Evidence: `test_score_and_maybe_event_exercises_the_album_hook_end_to_end` and `test_score_and_maybe_event_keeps_nothing_when_the_album_is_dark`.
 
 - Finding: CI `claude-review` posted no independent review (`is_error:true`).
-  - Fix: a coding-session review of the worktree ran before this commit. CI will re-run on the next push.
-  - Evidence: review verdict was "do not merge `ded69491`"; the Round 2 fixes were uncommitted then and are committed now.
+  - Fix: a coding-session review of the worktree ran before later commits. CI will re-run on the next push. A session comment is not a `claude[bot]` comment, so the CI check still has to post its own review.
+  - Evidence: review 2/3 and review 3/3 both noted that CI posted nothing.
+
+- Finding (Athena, independently, in `fde0809106`): the same three — an unmounted album dir got created and logged as `album_kept`; the qualifier almost always reads `dwell`; the keep was copied inside the event's own transaction.
+  - Fix: her commit landed on the remote branch while this round's commit `35fadc491a` was being pushed, so the branch was merged rather than forced. One implementation survived each: the guard is in `capture_event_frame`, and the queue is the **required** `pending_keeps` argument with `_run_album_keeps` after the transaction.
+  - Evidence: the merge kept her `ON CONFLICT DO NOTHING` crash caveat in the docstring and dropped her duplicate `album_dir_absent` guard and duplicate tests (`test_missing_album_dir_is_declined_and_not_created`, `test_score_queues_the_keep_until_the_batch_commits`), both superseded by `test_an_album_directory_the_writer_invented_is_declined_loudly` and the end-to-end queue test. Her version left an inline copy path for callers that pass no queue; the merged code has none, because that path is exactly how a keep gets back inside a transaction.
 
 ### Round 3 (my review 3/3 and CallSyne's reviews 4/3–9/3, 2027-01-01)
 
@@ -178,22 +191,26 @@ Seeded album rows live under /mnt/orion-fcc/projects/proj_4269e590371d/album.jso
 ## Restart required
 
 ```text
-No restart required for this merge. The hook stays dark until Juniper adds the album mount and sets VISION_ALBUM_ENABLED=true, then rebuilds orion-sql-writer.
+No restart required for this merge. The hook stays dark until Juniper adds the album mount and sets VISION_ALBUM_ENABLED=true together, then rebuilds orion-sql-writer.
 ```
 
 ## Risks / concerns
 
 - Severity: medium
 - Concern: the first live keep is unproven. Every failure path logs a warning and leaves the event insert healthy, so an empty album can sit unnoticed.
-- Mitigation: after the mount and flag, check for one `album_kept` log line, one `album_schema: 2` row whose `event_id` matches a real `vision_events` row, and the JPEG on disk.
+- Mitigation: after the mount and flag go on together, check for one `album_kept` log line, one `album_schema: 2` row whose `event_id` matches a real `vision_events` row, and the JPEG on disk. If the mount is missing, the log line is `album_dir_absent`.
 
 - Severity: low
 - Concern: after a prune, `album.jsonl` still lists dropped frames. Honesty lives in `album_prune.jsonl`.
 - Mitigation: a later reader must consult both files. Documented in the module docstring.
 
 - Severity: low
-- Concern: the 14-day roll will delete the two seeded frames around 2027-01-13 if they are copied into the live album dir.
-- Mitigation: copy them out first if they should be kept.
+- Concern: a crash between the batch commit and the album copy can leave an event with no keep. The next score of that sighting will not retry, because the insert is `ON CONFLICT DO NOTHING`.
+- Mitigation: the copy runs immediately after commit, while the ring still holds the frame. A missing keep is a lost souvenir, not an album row without an event.
+
+- Severity: low
+- Concern: CI `claude-review` has posted no `claude[bot]` comment on the last two heads.
+- Mitigation: this session will run an independent review of the round-3 diff. The CI check still has to post its own review.
 
 ## PR link
 

@@ -6,7 +6,7 @@ Thirteen model callers still have no written decision: they skip cortex, and nob
 
 ## The broader arc
 
-Issue #4162: the cortex bypass list needs an order, an owner, and a date. The unreviewed count has to reach 0. This slice is the stay-off half. The remaining six callers move onto cortex in follow-up pull requests.
+Issue #4162: the cortex bypass list needs an order, an owner, and a date. The unreviewed count has to reach 0. This pull request started as the stay-off half. Juniper merged PR #6131 into this branch, so the four background migrations now ride here too. Durable-runs stays on PR #6132.
 
 ## What came before
 
@@ -18,17 +18,17 @@ The bypass list still has unreviewed callers that need a decision or a move onto
 
 ## What this changes
 
-Seven callers that skip cortex now have a written stay-off decision. Each of those gateway calls names a verb, except mind, which already named `mind_*` verbs. After this pull request the unreviewed count is 6. The live system is not changed until merge and the normal rebuild. Live proof after that is UNVERIFIED.
+Seven callers that skip cortex now have a written stay-off decision. Each of those gateway calls names a verb, except mind, which already named `mind_*` verbs. After PR #6131 merged into this branch, dream, crystallization concept-relation, Hub concept-relation classify, and the curiosity finding judge also run as cortex verbs. After this pull request the unreviewed count is 2. The live system is not changed until merge and the normal rebuild. Live proof after that is UNVERIFIED.
 
 ## What this does not do
 
-Dream, durable-runs, Hub concept-relation classify, curiosity finding register, and crystallization concept-relation still skip cortex. Those six stay `unreviewed` until the follow-up migrations. Issue #4162 stays open. Nothing is deployed.
+Durable-runs core page fold and frozen-evidence calls still skip cortex. Those two stay `unreviewed` until PR #6132. Issue #4162 stays open. Nothing is deployed. This pull request does not grant Orion a SELECT on Juniper's affect history.
 
 ## Summary
 
 - Mark decided, with named verbs: mind, auto-depth router, memory-card annotation, retro planner, retro watch, affect VL, agent council.
-- Leave six callers unreviewed for the cortex migrations.
-- Unreviewed count on this branch: 6. Issue #4162 stays open.
+- After PR #6131 merged here: four background callers run as cortex verbs.
+- Unreviewed count on this branch: 2. Issue #4162 stays open.
 
 ## Outcome moved
 
@@ -135,6 +135,12 @@ No Docker rebuild. Live hop UNVERIFIED until merge and the normal rebuild.
 - Finding (code review of the new header note): it named two cortex-exec side calls without a verb YAML; there are three
   - Fix: added `journal_pageindex`
   - Evidence: `services/orion-cortex-exec/tests/test_gateway_verb_passthrough.py` pins all three names
+- Finding (Orion, review 3): the affect row flattened two claims into one "unknown"
+  - Fix: the row now separates "no eligible ask in the readable 24 h window" from "whether any read reached the model since 2026-10-29"
+  - Evidence: Hub logs, Redis `EXISTS orion:juniper_affect:latest` = 0, live `AFFECT_CHAT_TURN_SCOPE=voice`
+- Finding (Orion, review 3): a post-deploy blank verb row could be logged as a failure even when the caller cannot fire
+  - Fix: the check below names which holder/verb pairs should stay empty and why
+  - Evidence: `AUTO_ROUTER_LLM_ENABLED=false`; council is reached only if a caller sends mode council by hand; affect is not asked on typed turns
 
 ## Restart required
 
@@ -149,8 +155,24 @@ No restart required until merge. After merge, rebuild the touched services in th
 - Mitigation: unit tests assert the request carries the verb
 
 - Severity: low
-- Concern: the affect service on circe is up, but `llm_call_usage` has no row from it since 2026-10-29. Whether nobody asked or reads fail before the model is UNVERIFIED: `orion_readonly` cannot read `juniper_multimodal_affect_log`.
-- Mitigation: none in this pull request. The registry row says the cause is not known.
+- Concern: the affect service on circe is up, but `llm_call_usage` has no row from it since 2026-10-29. In the 24 h to 2027-01-01 there was no eligible ask in Hub's readable logs. Whether any read reached the model since 2026-10-29 is not proven: `orion_readonly` cannot read `juniper_multimodal_affect_log`. `pg_stat_user_tables` shows about 40 live rows, so reads happened at some point.
+- Mitigation: none in this pull request. A later follow-up can ask Juniper whether Orion should get a redacting view of counts and dates only. A durable SELECT on the full affect history is hers to decide, and this routing PR does not ask for it.
+
+## Check after the deploy
+
+Live proof is UNVERIFIED until rebuild. Count by holder and verb together.
+
+Should be able to go non-blank when that caller runs:
+- `cortex-orch` / `memory_card_annotate`
+- `orion-hub-retro` / `retro_goal` or `retro_goal_v2`
+- `orion-hub-retro-watch` / `retro_watch_look`
+
+May stay empty, and that is not a failure:
+- `cortex-orch` / `auto_depth_select` while `AUTO_ROUTER_LLM_ENABLED` is false
+- `agent-council` / `agent_council_generate` while nobody sends a council request by hand
+- `juniper-affective-state` / `juniper_affect_vision` on typed turns, and whenever Hub does not ask for a read
+
+Today those seven verb names return 0 rows in `llm_call_usage`.
 
 ## PR link
 

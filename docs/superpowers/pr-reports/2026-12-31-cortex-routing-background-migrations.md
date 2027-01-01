@@ -144,6 +144,10 @@ Then orion-dream, orion-hub and orion-memory-consolidation. A caller rebuilt bef
 - Concern: a judge wait on route `agent` can exceed the 180 s read. In the 7 days to 2027-01-01, 2 of 156 hub/`agent` calls waited more than 180 s (max 257.5 s). Those hops time out, retry twice, then store `judge_error`.
 - Mitigation: the day-after check prints `wait_ms`. There is no per-caller switch back to the direct gateway call; a revert is a rebuild.
 
+## Merge
+
+Juniper merged PR #6131 into `feat/cortex-routing-decisions` at commit `933a213115`. The temperature fix `3d20bee9ae` landed after that merge, so it is carried onto PR #6130. Live hops remain UNVERIFIED.
+
 ## PR link
 
 https://github.com/junebug-junie/Orion-Sapienform/pull/6131

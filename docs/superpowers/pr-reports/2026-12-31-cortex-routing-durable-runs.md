@@ -10,7 +10,7 @@ Issue #4162: the cortex bypass list needs an order, an owner, and a date. This i
 
 ## What came before
 
-PR #5552 made cortex carry `gpu_lease` and `gateway_pool_wait_sec`. Durable-runs already sent other verbs through cortex with the run hold. The stay-off decisions and the four background migrations are the two stacked pull requests this one sits on.
+PR #5552 made cortex carry `gpu_lease` and `gateway_pool_wait_sec`. Durable-runs already sent other verbs through cortex with the run hold. This pull request sits on PR #6130. Juniper already merged PR #6131 into that branch.
 
 ## Related tickets
 
@@ -22,7 +22,7 @@ Core page fold and frozen-evidence durable-run calls become traced cortex verbs.
 
 ## What this does not do
 
-Nothing is deployed. Live cortex hops for these verbs are UNVERIFIED. This pull request is stacked on the background-migrations branch.
+Nothing is deployed. Live cortex hops for these verbs are UNVERIFIED. Deploying this does not give the fold a better GPU seat, and it does not raise an alarm when a core page goes stale. This pull request is stacked on PR #6130.
 
 ## Summary
 
@@ -115,14 +115,16 @@ No Docker rebuild. Live hop UNVERIFIED until merge and the normal rebuild.
 - Finding: the fold accepted a page cut at max_tokens, and refused a good page that opens on words such as "read timeout"
   - Fix: a cut page is refused; the page text is kept and the cite check judges it
   - Evidence: `test_a_page_cut_at_max_tokens_is_refused`, `test_a_page_that_opens_on_an_error_it_remembers_is_kept`
+- Finding (Orion, review 2/3): a refused frozen-evidence reply might freeze nothing and still look like success
+  - Fix: `_call_frozen_evidence_llm` raises. Distill retries, then marks the run `failed`. A cut answer can split the episode; one message that cannot split fails the attempt. Resonance does the same retry-then-fail. Nothing is frozen from a refused reply.
+  - Evidence: `runner.py` `_call_frozen_evidence_llm`; `episode_distill_graph.py` `distill_attempt`; `test_frozen_evidence_cut_answer.py`
 
 ## Merge order
 
-1. PR #6130 (`feat/cortex-routing-decisions`, into main).
-2. PR #6131 (`feat/cortex-routing-migrate`).
-3. PR #6132 (this one), last.
+1. PR #6130 (`feat/cortex-routing-decisions`, into main). PR #6131 is already merged into that branch.
+2. PR #6132 (this one), last. Its base is `feat/cortex-routing-decisions`. Merging this pull request first would only update that branch. Main would not get these verbs until PR #6130 merges.
 
-Each must reach main. Issue #4162 closes, and the unreviewed count is 0 on main, only when the third one does.
+Issue #4162 closes, and the unreviewed count is 0 on main, only when both remaining pull requests reach main.
 
 ## Restart required
 
@@ -138,8 +140,11 @@ Until cortex-orch and cortex-exec run the new code, these calls fail or lose the
 - Concern: live hold pass-through on these two verbs is UNVERIFIED
 - Mitigation: unit tests assert gpu_lease on the frozen-evidence cortex request; core page fold still takes its own gateway lease as before. The same path already carries holds live for other durable-run verbs. After the deploy, post the `gpu_pool_leases` rows for one distill run on the pull request
 - Severity: medium
-- Concern: no alarm when a core page goes stale. The old page stays, and only the `memory_page_fold_attempt` and `memory_page_fold_tick` rows and a Hub tab note say so. On 2026-12-30 all nine fold attempts failed; each waited 300 s for a GPU seat and got none. This is older than this pull request
-- Mitigation: the rows now name the reason; the evidence is on issue #4843
+- Concern: no alarm when a core page goes stale. The old page stays, and only the `memory_page_fold_attempt` and `memory_page_fold_tick` rows and a Hub tab note say so. On 2026-12-30 all nine fold attempts failed; each waited 300 s for a GPU seat and got none. This is older than this pull request. Deploying this pull request does not restore the fold's seat and does not alert anyone.
+- Mitigation: the rows now name the reason. Issue #4843 is the open fold-failure ticket. This pull request does not add a cron check or a Hub Pending Attention card. That alarm is not owned here.
+- Severity: medium
+- Concern: the fold still asks for route `memory_distill` (live `CORE_PAGE_FOLD_ROUTE=memory_distill`). The pool gives that route priority `system`. The move changes who is named as the caller. It does not give the fold a better seat. If the seat is gone, the fold still fails the same way, and the row now names `no_gpu_seat`.
+- Mitigation: `llm_lane: chat` keeps the named route. Live seat odds after deploy are UNVERIFIED.
 - Severity: low
 - Concern: these calls now show holder `cortex-exec` instead of `orion-durable-runs` in `gpu_pool_leases`, so a report grouped by holder (`orion/physiology/heat_archaeology.py`) shows a step on the deploy day
 - Mitigation: join `cognition_traces` on `correlation_id` = `turn_correlation_id` to get the verb

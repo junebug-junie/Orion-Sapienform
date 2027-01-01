@@ -164,7 +164,7 @@ bypass:
   services/orion-juniper-affective-state/app/vision_backend.py:
     rails: [bus_gateway]
     status: decided
-    reason: "Juniper affect VL read stays off cortex: it sends clip-frame percept attachments, and cortex image pass-through is UNVERIFIED live (contracts.md / issue #4162), same decision as the foveal probe. The service runs on circe, not athena, so athena's container list does not show it; its health check answered on 2027-01-01. Hub asks it for a read when Juniper speaks a turn (AFFECT_CHAT_TURN_SCOPE=voice) or uses the Vision panel. llm_call_usage has no row from it since the table began on 2026-10-29 (read 2027-01-01): no read is recorded as reaching the model, and why is not known. The gateway call names verb juniper_affect_vision."
+    reason: "Juniper affect VL read stays off cortex: it sends clip-frame percept attachments, and cortex image pass-through is UNVERIFIED live (contracts.md / issue #4162), same decision as the foveal probe. The service runs on circe, not athena, so athena's container list does not show it; its health check answered on 2027-01-01. Hub asks it for a read when Juniper speaks a turn (AFFECT_CHAT_TURN_SCOPE=voice) or uses the Vision panel. In the 24 h to 2027-01-01 Hub logged reads of Redis key orion:juniper_affect:latest with found=False and none with found=True, and no chat_turn_affect fire; typed turns do not ask. llm_call_usage has no row from it since the table began on 2026-10-29. Whether any read reached the model since then is not proven: orion_readonly cannot read juniper_multimodal_affect_log. The gateway call names verb juniper_affect_vision."
     ref: "#4162"
     decided_by: juniper
     decided_on: "2026-12-31"

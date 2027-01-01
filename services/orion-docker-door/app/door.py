@@ -70,6 +70,14 @@ REFUSE_CHANGE = "Orion's Docker door: changing containers is off (Juniper, 2026-
 REFUSE_HOST = "Orion's Docker door: exec into a container that leads back to the host is off."
 REFUSE_COPY = "Orion's Docker door: copying files out of a container that leads back to the host is off."
 REFUSE_CALLER = "Orion's Docker door: this caller is not allowed."
+REFUSE_LOOK_ONLY = "Orion's Docker door: this caller may only look."
+REFUSE_LOOK_ONLY_UNRESOLVED = (
+    "Orion's Docker door: look-only callers could not be resolved, so this look is refused."
+)
+# durable-runs needs docker info and docker ps. Other GETs (inspect, logs) stay closed.
+LOOK_ONLY_PATHS = frozenset({"/info", "/containers/json"})
+# The body-lens ticker inspects this name to prove the running door is look-only.
+LOOK_ONLY_PROBE_PATH = "/containers/orion-body-lens-look-only-probe/json"
 REFUSE_RECORD = "Orion's Docker door: could not write the record, so nothing passes."
 REFUSE_NO_EXEC = ("Orion's Docker door: exec into this container is off (DOCKER_DOOR_NO_EXEC). "
                   "Read Postgres over TCP as orion_readonly instead (dig does).")
@@ -483,12 +491,19 @@ class Door:
     socket_path: str
     record: Record
     allowed_callers: tuple[str, ...]  # DNS names; empty = any caller (tests only)
+    # Callers that may GET/HEAD (look) and nothing else. durable-runs reads docker ps this way.
+    look_only_callers: tuple[str, ...] = ()
     # Container names no exec (and no copy-out) may enter, whatever host_reach says.
     # DOCKER_DOOR_NO_EXEC; orion-athena-sql-db trusts local logins, so an exec there is the
     # Postgres superuser with no password (spec 2026-12-03, A1).
     no_exec: tuple[str, ...] = ()
     _caller_ips: set[str] = field(default_factory=set)
+    _caller_names: dict[str, str] = field(default_factory=dict)
     _caller_ips_at: float = 0.0
+    _look_only_ips: set[str] = field(default_factory=set)
+    _look_only_names: dict[str, str] = field(default_factory=dict)
+    _look_only_ips_at: float = 0.0
+    _look_only_resolve_ok: bool = True
     get_json: Callable[[str, str], Awaitable[Optional[dict[str, Any]]]] = docker_get_json
     head_timeout: float = HEAD_TIMEOUT_SEC
     body_timeout: float = BODY_TIMEOUT_SEC
@@ -508,20 +523,70 @@ class Door:
     publish: Optional[Callable[[str, str, dict[str, Any], Optional[str]], bool]] = None
     bus_status: Callable[[], str] = field(default=lambda: "unknown")
 
+    async def _resolve_names(self, names: tuple[str, ...]) -> tuple[dict[str, str], bool]:
+        """Map each resolved IPv4 address to the caller name. The flag is False if any name failed."""
+        loop = asyncio.get_running_loop()
+        found: dict[str, str] = {}
+        ok = True
+        for name in names:
+            try:
+                infos = await asyncio.wait_for(loop.getaddrinfo(name, None, family=socket.AF_INET), 5)
+            except (OSError, asyncio.TimeoutError):
+                ok = False
+                continue
+            for info in infos:
+                found[info[4][0]] = name
+        return found, ok
+
     async def caller_allowed(self, ip: str) -> bool:
         if not self.allowed_callers:
             return True
         if time.monotonic() - self._caller_ips_at > 30 or ip not in self._caller_ips:
-            loop = asyncio.get_running_loop()
-            ips: set[str] = set()
-            for name in self.allowed_callers:
-                try:
-                    infos = await asyncio.wait_for(loop.getaddrinfo(name, None, family=socket.AF_INET), 5)
-                except (OSError, asyncio.TimeoutError):
-                    continue
-                ips.update(info[4][0] for info in infos)
-            self._caller_ips, self._caller_ips_at = ips, time.monotonic()
+            names, _ok = await self._resolve_names(self.allowed_callers)
+            self._caller_names, self._caller_ips = names, set(names)
+            self._caller_ips_at = time.monotonic()
         return ip in self._caller_ips
+
+    async def look_only_state(self, ip: str) -> str:
+        """``look_only``, ``full``, or ``unresolved``. Unresolved fails closed."""
+        if not self.look_only_callers:
+            return "full"
+        stale = time.monotonic() - self._look_only_ips_at > 30
+        if stale or (ip not in self._look_only_ips and self._look_only_resolve_ok):
+            names, ok = await self._resolve_names(self.look_only_callers)
+            self._look_only_names, self._look_only_ips = names, set(names)
+            self._look_only_resolve_ok = ok
+            self._look_only_ips_at = time.monotonic()
+        if ip in self._look_only_ips:
+            return "look_only"
+        if not self._look_only_resolve_ok:
+            # A look-only DNS miss must not strip inspect from a known full caller
+            # such as the harness governor. A caller whose allowed name is also a
+            # look-only name stays unresolved, so a failed durable-runs lookup
+            # cannot fall through to full look rights.
+            if await self._known_full_caller(ip):
+                return "full"
+            return "unresolved"
+        return "full"
+
+    async def _known_full_caller(self, ip: str) -> bool:
+        """True when the allow list resolved this IP to a name that is not look-only."""
+        if not self.allowed_callers:
+            return False
+        await self.caller_allowed(ip)
+        name = self._caller_names.get(ip) or ""
+        return bool(name) and name not in self.look_only_callers
+
+    async def caller_is_look_only(self, ip: str) -> bool:
+        return await self.look_only_state(ip) == "look_only"
+
+    async def caller_name(self, ip: str) -> str:
+        """Resolved container name for the record, or empty when the name is unknown."""
+        if self.allowed_callers:
+            await self.caller_allowed(ip)
+        if self.look_only_callers:
+            await self.look_only_state(ip)
+        return self._caller_names.get(ip) or self._look_only_names.get(ip) or ""
 
     async def docker_root(self) -> Optional[str]:
         """The daemon's DockerRootDir (here /mnt/docker, not /var/lib/docker), read once."""
@@ -654,7 +719,7 @@ class Door:
             "exec_user": entry.get("exec_user") or "",
             "decision": decision,
             "reason": entry.get("reason") or "",
-            "caller": entry.get("caller_ip") or "",
+            "caller": entry.get("caller_name") or entry.get("caller_ip") or "",
             "claimed_turn": entry.get("claimed_turn") or "",
         }
         if not payload["call_id"]:
@@ -740,6 +805,9 @@ class Door:
                       writers: list[asyncio.StreamWriter]) -> None:
         peer = client_w.get_extra_info("peername") or ("?", 0)
         entry: dict[str, Any] = {"caller_ip": str(peer[0])}
+        name = await self.caller_name(str(peer[0]))
+        if name:
+            entry["caller_name"] = name
         # Parse the head before the caller fence so /_door/health is reachable from loopback
         # (tripwires) without writing refuse rows into the audit record.
         try:
@@ -776,6 +844,15 @@ class Door:
                                "400 Bad Request")
             return
         route = classify(req.method, path)
+        look_state = await self.look_only_state(str(peer[0]))
+        if look_state == "unresolved" and (route.kind != "look" or path not in LOOK_ONLY_PATHS):
+            await self._refuse(
+                client_w, {**entry, "reason": "look_only_unresolved"}, REFUSE_LOOK_ONLY_UNRESOLVED)
+            return
+        if look_state == "look_only" and (route.kind != "look" or path not in LOOK_ONLY_PATHS):
+            reason = "look_only_probe" if path == LOOK_ONLY_PROBE_PATH else "look_only"
+            await self._refuse(client_w, {**entry, "reason": reason}, REFUSE_LOOK_ONLY)
+            return
         try:
             allow, reason, extra = await asyncio.wait_for(
                 self.decide(route, body, length is not None), DAEMON_TIMEOUT_SEC)
@@ -874,6 +951,7 @@ def main() -> None:
         socket_path=os.environ.get("DOCKER_DOOR_SOCKET", "/var/run/docker.sock"),
         record=record,
         allowed_callers=callers,
+        look_only_callers=tuple(c.strip() for c in os.environ.get("DOCKER_DOOR_LOOK_ONLY_CALLERS", "").split(",") if c.strip()),
         no_exec=parse_names(os.environ.get("DOCKER_DOOR_NO_EXEC", "")),
         publish=bus_pub.publish,
         bus_status=bus_pub.bus_status,

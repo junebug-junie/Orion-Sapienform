@@ -1,8 +1,12 @@
 """Whole-body source parsers and the gather step, on fixtures only (no DB, no docker, no network)."""
 from __future__ import annotations
 
+import io
+import json
 import textwrap
+import urllib.error
 
+import pytest
 import yaml
 
 from orion.body_atlas import sources as S
@@ -230,6 +234,106 @@ def test_gather_reads_everything_and_reports_what_failed(tmp_path):
     assert not procs["brand.new"].declared  # seen running, not in the Literal: still a part
     walkway = next(s for s in body.sensors if s.name == "walkway")
     assert walkway.events == 900 and body.persisted == {"orion:chat:history": "orion-sql-writer"}
+
+
+def test_docker_http_reads_info_and_ps_when_the_cli_is_missing(monkeypatch):
+    """durable-runs has no docker binary. With DOCKER_HOST on the door, placement still reads."""
+    monkeypatch.delenv("DOCKER_HOST", raising=False)
+    monkeypatch.setenv("DOCKER_HOST", "tcp://orion-athena-docker-door:2375")
+
+    def boom(*_a, **_k):
+        raise FileNotFoundError("docker")
+
+    class _Resp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    seen = []
+
+    def fake_urlopen(url, timeout=10):  # noqa: ARG001
+        seen.append(url)
+        if url.endswith("/containers/orion-body-lens-look-only-probe/json"):
+            raise urllib.error.HTTPError(
+                url, 403, "Forbidden", hdrs=None,
+                fp=io.BytesIO(b"Orion's Docker door: this caller may only look."),
+            )
+        if url.endswith("/info"):
+            return _Resp(json.dumps({"Name": "athena"}).encode())
+        if "/containers/json" in url:
+            return _Resp(json.dumps([{"Names": ["/orion-athena-hub"]}, {"Names": ["/orion-gpu-pool"]}]).encode())
+        raise AssertionError(url)
+
+    monkeypatch.setattr(S, "_look_only_ok_until", 0.0)
+    monkeypatch.setattr(S.subprocess, "run", boom)
+    monkeypatch.setattr(S.urllib.request, "urlopen", fake_urlopen)
+    assert S._docker(["info", "--format", "{{.Name}}"]).strip() == "athena"
+    names = [n for n in S._docker(["ps", "--format", "{{.Names}}"]).splitlines() if n.strip()]
+    assert names == ["orion-athena-hub", "orion-gpu-pool"]
+    assert seen == [
+        "http://orion-athena-docker-door:2375/containers/orion-body-lens-look-only-probe/json",
+        "http://orion-athena-docker-door:2375/info",
+        "http://orion-athena-docker-door:2375/containers/json",
+    ]
+
+
+def test_docker_http_stays_unread_when_the_door_is_not_look_only(monkeypatch):
+    """An old door that lists durable-runs as a full caller forwards inspect. Do not use it."""
+    monkeypatch.setenv("DOCKER_HOST", "tcp://orion-athena-docker-door:2375")
+    monkeypatch.setattr(S, "_look_only_ok_until", 0.0)
+    monkeypatch.setattr(S.subprocess, "run", lambda *_a, **_k: (_ for _ in ()).throw(FileNotFoundError("docker")))
+
+    def fake_urlopen(url, timeout=10):  # noqa: ARG001
+        if url.endswith("/containers/orion-body-lens-look-only-probe/json"):
+            raise urllib.error.HTTPError(url, 404, "Not Found", hdrs=None, fp=io.BytesIO(b'{"message":"No such container"}'))
+        raise AssertionError(f"must not read docker after a door that is not look-only: {url}")
+
+    monkeypatch.setattr(S.urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(RuntimeError, match="look-only Docker door"):
+        S._docker(["ps", "--format", "{{.Names}}"])
+
+
+def test_docker_http_blank_host_name_is_unread(monkeypatch):
+    monkeypatch.setenv("DOCKER_HOST", "tcp://orion-athena-docker-door:2375")
+    monkeypatch.setattr(S, "_look_only_ok_until", 0.0)
+    monkeypatch.setattr(S.subprocess, "run", lambda *_a, **_k: (_ for _ in ()).throw(FileNotFoundError("docker")))
+
+    class _Resp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    def fake_urlopen(url, timeout=10):  # noqa: ARG001
+        if url.endswith("/containers/orion-body-lens-look-only-probe/json"):
+            raise urllib.error.HTTPError(
+                url, 403, "Forbidden", hdrs=None,
+                fp=io.BytesIO(b"Orion's Docker door: this caller may only look."),
+            )
+        if url.endswith("/info"):
+            return _Resp(json.dumps({"Name": ""}).encode())
+        raise AssertionError(url)
+
+    monkeypatch.setattr(S.urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(RuntimeError, match="no host Name"):
+        S._docker(["info", "--format", "{{.Name}}"])
+
+
+def test_docker_http_refuses_anything_but_info_and_ps(monkeypatch):
+    monkeypatch.setenv("DOCKER_HOST", "tcp://orion-athena-docker-door:2375")
+    monkeypatch.setattr(S.subprocess, "run", lambda *_a, **_k: (_ for _ in ()).throw(FileNotFoundError("docker")))
+    with pytest.raises(RuntimeError, match="only reads"):
+        S._docker(["exec", "orion-athena-hub", "true"])
+
+
+def test_docker_missing_cli_and_no_host_stays_unread(monkeypatch):
+    monkeypatch.delenv("DOCKER_HOST", raising=False)
+    monkeypatch.setattr(S.subprocess, "run", lambda *_a, **_k: (_ for _ in ()).throw(FileNotFoundError("docker")))
+    with pytest.raises(FileNotFoundError):
+        S._docker(["ps", "--format", "{{.Names}}"])
 
 
 def test_live_readers_missing_are_unread_never_silent(tmp_path):

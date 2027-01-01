@@ -64,6 +64,13 @@ from orion.memory.pages.guard_sql import (
 
 logger = logging.getLogger("orion-durable-runs.core_page_fold")
 
+# Why a fold's model call failed, stored with the attempt and tick rows (codes only, never page text).
+NO_GPU_SEAT = "no_gpu_seat"
+LLM_TIMEOUT = "llm_timeout"
+ANSWER_CUT = "answer_cut_at_max_tokens"
+NO_GATEWAY_REPLY = "no_gateway_reply"
+LLM_ERROR = "llm_error"
+
 # The alias read failed: the referent check (#4428) did not run on this attempt.
 NAME_ALIASES_UNREADABLE = "name_aliases_unreadable"
 
@@ -79,6 +86,21 @@ SELF_CONCEPT_KIND = "self_concept.history.write.v1"
 
 CallLlm = Callable[[str], Awaitable[dict[str, Any]]]
 Publish = Callable[[str, str, Any, uuid.UUID], Awaitable[bool]]
+
+
+def llm_failure_kind(exc: BaseException) -> str:
+    """One stored code for a failed fold call. ``llm_failed`` alone never said why (issue #4843)."""
+    text = str(exc)
+    # Three clocks: this caller's wait, the gateway's budget (raw.error timeout / upstream_timeout), cortex-exec's step.
+    if isinstance(exc, TimeoutError) or any(s in text.lower() for s in ("timeout", "timed out")):
+        return LLM_TIMEOUT
+    if text.startswith(ANSWER_CUT):
+        return ANSWER_CUT
+    if "gpu_pool_unavailable" in text:
+        return NO_GPU_SEAT
+    if text.startswith("cortex_no_gateway_reply"):
+        return NO_GATEWAY_REPLY
+    return LLM_ERROR
 
 
 def _aware(value: Any) -> datetime | None:
@@ -458,6 +480,7 @@ class CorePageFolder:
             reply = await self.call_llm(prompt)
         except Exception as exc:  # noqa: BLE001 -- gateway/pool refusal or timeout: next tick retries
             result.decision, result.error = "llm_failed", f"{type(exc).__name__}: {exc}"[:300]
+            result.notes.append(llm_failure_kind(exc))
             logger.warning("core_page_fold_llm_failed page=%s %s", self.spec.concept_id, result.error)
             return result
         result.latency_ms = int((time.monotonic() - started) * 1000)
@@ -761,46 +784,78 @@ async def run_not_started_forever(pool: Any, concept_ids: list[str], reason: str
 
 
 def bus_llm_caller(bus: Any, settings: Any, source: Any) -> CallLlm:
-    """One tool-free gateway call on ``CORE_PAGE_FOLD_ROUTE``. No ``gpu_lease`` option: the gateway
+    """One tool-free cortex call on ``CORE_PAGE_FOLD_ROUTE``. No ``gpu_lease`` option: the gateway
     takes its own pool lease for the call (config/gpu_pool.yaml routes). Thinking off: the page is
     short prose, and Qwen-family thinking eats ``max_tokens`` on prose."""
-    from orion.core.bus.bus_schemas import BaseEnvelope, ChatRequestPayload, LLMMessage
+    from orion.cognition.cortex_payload_extract import (
+        cortex_exec_failure_detail, cortex_payload_truncated, gateway_chat_fields_from_cortex_payload,
+        has_gateway_chat_block,
+    )
+    from orion.cognition.model_output import AnswerCutAtMaxTokens
+    from orion.core.bus.bus_schemas import BaseEnvelope, LLMMessage
+    from orion.schemas.cortex.contracts import CortexClientContext, CortexClientRequest, RecallDirective
 
     async def call(prompt: str) -> dict[str, Any]:
         if bus is None:
             raise RuntimeError("no_bus")
         route = str(settings.core_page_fold_route)
         timeout = float(settings.core_page_fold_timeout_sec)
-        payload = ChatRequestPayload(
-            messages=[LLMMessage(role="user", content=prompt)],
-            route=route,
+        payload = CortexClientRequest(
+            mode="brain",
+            route_intent="none",
+            verb="core_page_fold",
+            packs=[],
             options={
                 "llm_route": route,
                 "max_tokens": int(settings.core_page_fold_max_tokens),
                 "temperature": 0.3,
                 "purpose": "core_page_fold",
+                "execution_lane": "background",
+                # Keeps ``llm_route``. With no hold, a background llm_lane makes the gateway send the page to
+                # metacog_background, the small lane CORE_PAGE_FOLD_ROUTE refuses (runner.verb_payload does the same).
+                "llm_lane": "chat",
+                "caller_messages_verbatim": True,
+                "skip_brain_reply_context": True,
+                "skip_unified_beliefs": True,
+                "skip_autonomy_context": True,
+                "skip_chat_stance_inputs": True,
+                "no_write": True,
                 "chat_template_kwargs": {"enable_thinking": False},
                 "skip_spark_candidate_publish": True,
                 "gateway_read_timeout_sec": timeout,
             },
+            recall=RecallDirective(enabled=False),
+            context=CortexClientContext(
+                messages=[LLMMessage(role="user", content=prompt)],
+                metadata={"purpose": "core_page_fold"},
+            ),
         )
         corr = uuid.uuid4()
-        reply_channel = f"orion:exec:result:LLMGatewayService:{corr}"
-        envelope = BaseEnvelope(kind="llm.chat.request", source=source, correlation_id=corr,
+        reply_channel = f"orion:cortex:result:core-page-fold:{corr}"
+        envelope = BaseEnvelope(kind="cortex.orch.request", source=source, correlation_id=corr,
                                 reply_to=reply_channel, payload=payload.model_dump(mode="json"))
-        msg = await bus.rpc_request(settings.llm_intake_channel, envelope, reply_channel=reply_channel,
+        request_channel = str(getattr(settings, "cortex_request_channel", "orion:cortex:request"))
+        msg = await bus.rpc_request(request_channel, envelope, reply_channel=reply_channel,
                                     timeout_sec=timeout + 30.0, require_listener=True)
         decoded = bus.codec.decode(msg.get("data"))
         if not decoded.ok or decoded.envelope is None:
             raise RuntimeError(f"gateway_decode_failed:{decoded.error}")
         result = decoded.envelope.payload if isinstance(decoded.envelope.payload, dict) else {}
-        raw = result.get("raw") if isinstance(result.get("raw"), dict) else {}
+        if not has_gateway_chat_block(result):
+            raise RuntimeError(f"cortex_no_gateway_reply:{str(cortex_exec_failure_detail(result) or 'no_reason')[:200]}")
+        # Kept even if it reads like an error: a page may open on "the read timeout we fixed". The cite check
+        # refuses real error text.
+        fields = gateway_chat_fields_from_cortex_payload(result, drop_error_text=False)
+        raw = fields.get("raw") if isinstance(fields.get("raw"), dict) else {}
         if raw.get("error"):
             raise RuntimeError(f"gateway_error:{raw.get('error')}")
-        text = str(result.get("content") or result.get("text") or "")
+        if cortex_payload_truncated(result):   # a page cut mid-thought is not tonight's page
+            raise AnswerCutAtMaxTokens(f"{ANSWER_CUT}:{int(settings.core_page_fold_max_tokens)}")
+        text = str(fields.get("content") or "")
         if not text.strip():
             raise RuntimeError("gateway_empty_text")
-        return {"text": text, "model": raw.get("model") or result.get("model")}
+        meta = result.get("metadata") if isinstance(result.get("metadata"), dict) else {}
+        return {"text": text, "model": raw.get("model") or meta.get("model")}
 
     return call
 

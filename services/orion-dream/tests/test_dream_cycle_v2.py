@@ -503,8 +503,20 @@ class _ReplyBus:
     def __init__(self, payload):
         from types import SimpleNamespace
 
+        content = ""
+        raw = {}
+        if isinstance(payload, dict):
+            content = str(payload.get("content") or payload.get("text") or "")
+            raw = payload.get("raw") if isinstance(payload.get("raw"), dict) else {}
+        cortex = {
+            "ok": payload.get("ok", True) if isinstance(payload, dict) else True,
+            "final_text": content,
+            "steps": [{"result": {"LLMGatewayService": {"content": content, "text": content, "raw": raw}}}],
+        }
+        if isinstance(payload, dict) and payload.get("error"):
+            cortex["error"] = payload["error"]
         self.codec = SimpleNamespace(
-            decode=lambda _data: SimpleNamespace(ok=True, envelope=SimpleNamespace(payload=payload))
+            decode=lambda _data: SimpleNamespace(ok=True, envelope=SimpleNamespace(payload=cortex))
         )
 
     async def rpc_request(self, *_a, **_k):
@@ -526,6 +538,8 @@ def test_gateway_error_reply_raises_instead_of_returning_empty_text():
         asyncio.run(llm.complete(_ReplyBus(_SHED_REPLY), "p"))
     with pytest.raises(llm.GatewayRefused):
         asyncio.run(llm.complete(_ReplyBus({"content": "   "}), "p"))
+    with pytest.raises(RuntimeError, match="cortex"):
+        asyncio.run(llm.complete(_ReplyBus({"ok": False, "error": "cortex exec failed", "content": ""}), "p"))
     with pytest.raises(llm.GatewayRefused, match="upstream_error"):
         asyncio.run(llm.complete(_ReplyBus({"content": "[Error: llamacpp URL not configured]", "raw": {}}), "p"))
     assert asyncio.run(llm.complete(_ReplyBus({"content": '{"link": false}'}), "p")) == '{"link": false}'

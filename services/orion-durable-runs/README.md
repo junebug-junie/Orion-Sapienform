@@ -1204,8 +1204,16 @@ Not a durable run: it is one LLM call, so it is a tick (`app/core_page_fold.py`)
   is pinned while a record in the fold's sources holds it as her own words (a person fact, a stance, her chat
   prompt, or a memory's verified `chat_prompt` evidence quote) and no quote veto names it. It counts as kept
   only inside quotation marks, under a cite that holds it. The next prompt names the quote. Every real
-  attempt is stored in `memory_page_fold_attempt` (decision, error kinds, pin counts; no page text), and the
-  day's count is read back after a restart. A night the read of her verified words failed carries the error
+  attempt is stored in `memory_page_fold_attempt` (decision, error kinds, pin counts; no page text). An
+  `llm_failed` row names why: `no_gpu_seat`, `llm_timeout`, `answer_cut_at_max_tokens`, `no_gateway_reply` or `llm_error`. The
+  day's count is read back after a restart.
+- **How a page goes unwritten** (`app/core_page_fold.py`). The old page stays. The attempt or tick row names why:
+  - `llm_failed`: the model call failed. `error_kinds` holds one of `no_gpu_seat`, `llm_timeout`, `answer_cut_at_max_tokens`, `no_gateway_reply`, `llm_error`.
+  - `rejected`: the model answered, and `check_page` refused the page. Two kinds are `unbacked_number` and `unsupported_quote`. Other check kinds use the same decision. The next tick in the window tries again.
+  - `attempts_spent`: `CORE_PAGE_FOLD_MAX_ATTEMPTS_PER_DAY` LLM calls are already spent today, failed and rejected ones included. The day is closed for that page.
+  - `outside_window`: the Denver clock is outside [`CORE_PAGE_FOLD_HOUR_LOCAL`, `CORE_PAGE_FOLD_END_HOUR_LOCAL`). Each page's folder records this on its own tick.
+  - `done_today`: a version of that page was already written today, or this process already published one today.
+  A seat-only alarm would miss a `rejected` night that later ends in `attempts_spent`. A night the read of her verified words failed carries the error
   kind `her_words_unreadable` (the pin fell back to every quote a source holds, and the prompt does not call
   them hers). Every loop tick, attempt or not, upserts its decision into `memory_page_fold_tick` (page, Denver
   day, decision, first/last time, count): the heartbeat for nights with no attempt. Its `notes` carry `veto_table_missing` while `memory_page_veto`

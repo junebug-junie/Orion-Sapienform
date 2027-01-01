@@ -352,8 +352,12 @@ def test_published_but_not_yet_visible_does_not_refold_tonight():
 def _gateway_reply(payload: dict):
     from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 
-    env = BaseEnvelope(kind="llm.chat.result", source=ServiceRef(name="llm-gateway", version="t", node="n"),
-                       payload=payload)
+    content = str(payload.get("content") or payload.get("text") or "")
+    raw = payload.get("raw") if isinstance(payload.get("raw"), dict) else {}
+    env = BaseEnvelope(kind="cortex.orch.result", source=ServiceRef(name="orion-cortex-orch", version="t", node="n"),
+                       payload={"ok": True, "final_text": content,
+                                "metadata": {"model": raw.get("model")},
+                                "steps": [{"result": {"LLMGatewayService": {"content": content, "raw": raw}}}]})
     return env
 
 
@@ -380,7 +384,7 @@ def _caller(env):
     from orion.core.bus.bus_schemas import ServiceRef
 
     s = SimpleNamespace(core_page_fold_route="memory_distill", core_page_fold_timeout_sec=600.0,
-                        core_page_fold_max_tokens=3000, llm_intake_channel="orion:exec:request:LLMGatewayService")
+                        core_page_fold_max_tokens=3000, cortex_request_channel="orion:cortex:request")
     bus = _RpcBus(env)
     return bus, bus_llm_caller(bus, s, ServiceRef(name="orion-durable-runs", version="t", node="athena"))
 
@@ -390,10 +394,11 @@ def test_bus_llm_caller_sends_the_route_without_a_hold_and_parses_the_reply():
     out = asyncio.run(call("prompt"))
     assert out == {"text": "Page [S1].", "model": "m27b"}
     ((channel, env, reply, timeout, require_listener),) = bus.sent
-    assert channel == "orion:exec:request:LLMGatewayService" and require_listener is True
+    assert channel == "orion:cortex:request" and require_listener is True
     assert reply.endswith(str(env.correlation_id)) and timeout == 630.0
     opts = env.payload["options"]
-    assert env.payload["route"] == "memory_distill" and opts["llm_route"] == "memory_distill"
+    assert env.kind == "cortex.orch.request" and env.payload["verb"] == "core_page_fold"
+    assert opts["llm_route"] == "memory_distill"
     assert "gpu_lease" not in opts and opts["chat_template_kwargs"] == {"enable_thinking": False}
 
 
@@ -405,6 +410,55 @@ def test_bus_llm_caller_raises_on_gateway_error_or_empty_text(payload, err):
     _, call = _caller(_gateway_reply(payload))
     with pytest.raises(RuntimeError, match=err):
         asyncio.run(call("prompt"))
+
+
+def _cortex_reply(payload: dict):
+    from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+
+    return BaseEnvelope(kind="cortex.orch.result", source=ServiceRef(name="orion-cortex-orch", version="t", node="n"),
+                        payload=payload)
+
+
+def test_a_reply_without_the_gateway_block_is_refused_even_with_final_text():
+    """Orion, PR #6132 Q4: finish_reason lives only in the gateway block. Without it a cut page reads as whole."""
+    _, call = _caller(_cortex_reply({"ok": True, "final_text": "Juniper lives in", "steps": []}))
+    with pytest.raises(RuntimeError, match="cortex_no_gateway_reply:no_reason"):
+        asyncio.run(call("prompt"))
+    _, call = _caller(_cortex_reply({"ok": False, "status": "fail", "steps": [{"error": "rpc_timeout"}]}))
+    with pytest.raises(RuntimeError, match="cortex_no_gateway_reply:rpc_timeout"):
+        asyncio.run(call("prompt"))
+
+
+def test_a_page_that_opens_on_an_error_it_remembers_is_kept():
+    text = "We fixed the read timeout on the bus [S1]."
+    _, call = _caller(_gateway_reply({"content": text, "raw": {"model": "m"}}))
+    assert asyncio.run(call("prompt"))["text"] == text
+
+
+def test_a_page_cut_at_max_tokens_is_refused():
+    _, call = _caller(_gateway_reply({"content": "Page [S1]. And then", "raw": {"choices": [{"finish_reason": "length"}]}}))
+    with pytest.raises(RuntimeError, match="answer_cut_at_max_tokens:3000"):
+        asyncio.run(call("prompt"))
+
+
+@pytest.mark.parametrize("exc, kind", [
+    (RuntimeError("gateway_error:gpu_pool_unavailable"), "no_gpu_seat"),
+    (RuntimeError("cortex_no_gateway_reply:gpu_pool_unavailable:deadline"), "no_gpu_seat"),
+    (RuntimeError("cortex_no_gateway_reply:no_reason"), "no_gateway_reply"),
+    (RuntimeError("answer_cut_at_max_tokens:3000"), "answer_cut_at_max_tokens"),
+    (asyncio.TimeoutError(), "llm_timeout"),
+    (RuntimeError("gateway_error:upstream_timeout"), "llm_timeout"),
+    (RuntimeError("cortex_no_gateway_reply:RPC timed out"), "llm_timeout"),
+    (RuntimeError("Juniper's words in an error"), "llm_error"),
+])
+def test_a_failed_call_stores_why_and_keeps_the_old_page(exc, kind):
+    h = Harness()
+
+    async def fail(_prompt):
+        raise exc
+    h.folder.call_llm = fail
+    assert h.tick().decision == "llm_failed" and h.published == []
+    assert h.folder.pool.attempt_rows[-1]["error_kinds"] == [kind]
 
 
 def test_bus_llm_caller_raises_on_undecodable_reply():

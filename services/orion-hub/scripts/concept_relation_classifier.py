@@ -7,23 +7,17 @@ nodes and the ``SubstrateEdgeV1`` connecting them, ask an LLM whether one
 ``supports``/``contradicts``/``refines`` the other, or ``None`` if the
 relationship is not confidently one of those three.
 
-Mechanism chosen: a direct, bounded, structured-output bus RPC to the LLM
-gateway (``settings.CHANNEL_LLM_INTAKE``) -- the same shape already proven by
-``orion/memory/crystallization/concept_relation.py::resolve_concept_relation()``
-(same-shaped judgment: two candidates in, one of a small set of typed
-relations or "none" out, never raises) and by this service's own existing
-bus-RPC client convention (``pre_turn_appraisal_client.py``,
-``thought_client.py``: a small class/function wrapping
-``OrionBusAsync.rpc_request()`` directly against a bus channel). This is
-deliberately NOT ``CortexGatewayClient.chat()``
-(``services/orion-hub/scripts/bus_clients/cortex_client.py``): that sends a
-``CortexChatRequest`` through the full cortex-orch cognition pipeline
-(self-state, drives, memory recall, session context) -- the wrong weight
-class for a bounded per-pair classification call, and reusing it here would
-mean constructing a full chat request just to get a one-word structured
-answer. The direct-RPC path requires no new plumbing: Hub already imports
-``OrionBusAsync``/``bus_schemas`` and calls ``bus.rpc_request()`` directly in
-multiple existing files.
+Mechanism: a bounded, structured-output bus RPC to cortex-orch, verb
+``hub_concept_relation_classify``, with the prompt sent verbatim
+(``options.caller_messages_verbatim``) and recall, beliefs and stance switched
+off. It was a direct gateway call until the cortex routing move (issue #4162).
+It is NOT ``CortexGatewayClient.chat()``, which runs the full chat pipeline.
+
+``orion/memory/crystallization/concept_relation.py`` uses the same call shape for
+a different question, so it has its own verb (``memory_concept_relation``). That one
+compares a new memory with several stored ones and answers
+same/refines/contradicts/unrelated plus which one. This one compares two concepts
+and answers supports/contradicts/refines/none.
 
 ``RelationClassifier`` is a plain **synchronous** 3-arg callable --
 ``classify_relation()`` calls it directly, not awaited (see
@@ -47,9 +41,14 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict
 
+from orion.cognition.cortex_payload_extract import (
+    cortex_exec_failure_detail,
+    gateway_chat_fields_from_cortex_payload,
+)
 from orion.core.bus.async_service import OrionBusAsync
-from orion.core.bus.bus_schemas import BaseEnvelope, ChatRequestPayload, LLMMessage, ServiceRef
+from orion.core.bus.bus_schemas import BaseEnvelope, LLMMessage, ServiceRef
 from orion.core.llm_json import parse_json_object
+from orion.schemas.cortex.contracts import CortexClientContext, CortexClientRequest, RecallDirective
 from orion.core.schemas.cognitive_substrate import (
     ConceptNodeV1,
     SubstrateEdgePredicateV1,
@@ -67,6 +66,9 @@ _SUMMARY_TRUNC_CHARS = 300
 # bounded per-pair structured judgment, not a conversational turn.
 _DEFAULT_ROUTE = "quick"
 _DEFAULT_MAX_TOKENS = 40
+# The gateway stops at timeout_sec. This caller waits this much longer, for the way through orch and exec
+# (up to 4.9 s in 42 live cortex calls, 2026-12-28 to 2027-01-01).
+CORTEX_HOP_MARGIN_SEC = 5.0
 
 
 class _RelationJudgment(BaseModel):
@@ -143,22 +145,42 @@ async def _classify_pair_async(
     try:
         prompt = _build_relation_prompt(node_a, node_b, edge)
         rpc_corr = str(uuid4())
-        gateway_service_name = str(getattr(settings, "LLM_GATEWAY_SERVICE_NAME", "LLMGatewayService"))
-        reply_channel = f"orion:exec:result:{gateway_service_name}:{rpc_corr}"
-        payload = ChatRequestPayload(
-            messages=[LLMMessage(role="user", content=prompt)],
-            route=route,
+        result_prefix = str(getattr(settings, "CORTEX_ORCH_RESULT_PREFIX", "orion:cortex:result"))
+        reply_channel = f"{result_prefix}:{rpc_corr}"
+        payload = CortexClientRequest(
+            mode="brain",
+            route_intent="none",
+            verb="hub_concept_relation_classify",
+            packs=[],
             options={
                 "return_logprobs": False,
                 "max_tokens": _DEFAULT_MAX_TOKENS,
                 "llm_route": route,
+                "execution_lane": "background",
+                # The gateway keeps the caller's route only on the chat lane; on the background lane it would
+                # swap ``quick`` for metacog_background. An operator waits on this call. Never falls back to chat.
+                "llm_lane": "chat",
+                "allow_chat_fallback": False,
+                "caller_messages_verbatim": True,
+                "skip_brain_reply_context": True,
+                "skip_unified_beliefs": True,
+                "skip_autonomy_context": True,
+                "skip_chat_stance_inputs": True,
+                "no_write": True,
                 "purpose": "classify",
                 "skip_spark_candidate_publish": True,
                 "chat_template_kwargs": {"enable_thinking": False},
+                "gateway_read_timeout_sec": timeout_sec,
             },
+            recall=RecallDirective(enabled=False),
+            context=CortexClientContext(
+                messages=[LLMMessage(role="user", content=prompt)],
+                trace_id=rpc_corr,
+                metadata={"purpose": "classify"},
+            ),
         )
         env = BaseEnvelope(
-            kind="llm.chat.request",
+            kind="cortex.orch.request",
             source=ServiceRef(
                 name=settings.SERVICE_NAME,
                 version=settings.SERVICE_VERSION,
@@ -168,18 +190,22 @@ async def _classify_pair_async(
             reply_to=reply_channel,
             payload=payload.model_dump(mode="json"),
         )
+        request_channel = str(getattr(settings, "CORTEX_ORCH_REQUEST_CHANNEL", "orion:cortex:request"))
         msg = await bus.rpc_request(
-            settings.CHANNEL_LLM_INTAKE,
+            request_channel,
             env,
             reply_channel=reply_channel,
-            timeout_sec=timeout_sec,
+            timeout_sec=timeout_sec + CORTEX_HOP_MARGIN_SEC,
         )
         decoded = bus.codec.decode(msg.get("data"))
         if not decoded.ok:
             raise RuntimeError(decoded.error)
-        content = str(
-            decoded.envelope.payload.get("content") or decoded.envelope.payload.get("text") or ""
-        )
+        body = decoded.envelope.payload if isinstance(decoded.envelope.payload, dict) else {}
+        fields = gateway_chat_fields_from_cortex_payload(body)
+        content = str(fields.get("content") or "")
+        if not content.strip():
+            # Name the broken hop: without this a dead cortex reads as a JSON parse error.
+            raise RuntimeError(f"cortex_empty_reply: {cortex_exec_failure_detail(body) or 'no error given'}")
         # Models sometimes wrap the JSON object in prose or markdown fences despite
         # instructions -- reuse the shared, already-battle-tested LLM JSON extraction
         # (handles ```json fences, trailing commas, Python True/False/None literals)

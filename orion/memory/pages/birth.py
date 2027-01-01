@@ -21,6 +21,7 @@ from typing import Any, Collection, Iterable, Mapping, Sequence
 import yaml
 
 from orion.dig.wiki import CORE_PAGE_SLUGS
+from orion.schemas.said import words_are_junipers_sql
 
 CONCEPT_PAGE_PREFIX = "page:concept:"
 CORE_PAGE_IDS: frozenset[str] = frozenset(f"page:{slug}" for slug in CORE_PAGE_SLUGS)
@@ -293,9 +294,10 @@ def scratch_opens_to_read_rows(wiki_root: Path) -> list[dict[str, Any]]:
 # --- SQL templates -----------------------------------------------------------------------------
 
 # Juniper-spoke turn set (spec 2026-12-25 + 2026-12-06):
-#   chat_history_log.source = 'hub_orion' AND non-empty prompt AND correlation_id in cockpit_turn_sighting.
+#   chat_history_log.source = 'hub_orion' AND non-empty prompt AND correlation_id in cockpit_turn_sighting
+#   AND words_are_junipers_sql (orion/schemas/said.py). A prompt may be somebody else's.
 #   AI Town (chat_quick) and hub-grounding-only corr ids never count as Juniper-spoke.
-BIRTH_DEMAND_SQL = """
+BIRTH_DEMAND_SQL = f"""
 WITH window_start AS (
     SELECT now() - make_interval(days => $1::int) AS since_ts
 ),
@@ -312,6 +314,7 @@ juniper_spoke AS (
     WHERE c.created_at >= w.since_ts
       AND c.source = 'hub_orion'
       AND coalesce(btrim(c.prompt), '') <> ''
+      AND {words_are_junipers_sql("c")}
 ),
 served AS (
     SELECT
@@ -372,7 +375,7 @@ WHERE all_hub_turns >= 1
 ORDER BY juniper_spoke_turns DESC, distinct_memories DESC, referent_key ASC
 """
 
-BIRTH_WINDOW_TOTALS_SQL = """
+BIRTH_WINDOW_TOTALS_SQL = f"""
 WITH window_start AS (
     SELECT now() - make_interval(days => $1::int) AS since_ts
 ),
@@ -389,6 +392,7 @@ juniper_spoke AS (
     WHERE c.created_at >= w.since_ts
       AND c.source = 'hub_orion'
       AND coalesce(btrim(c.prompt), '') <> ''
+      AND {words_are_junipers_sql("c")}
 ),
 lived_ok AS (
     SELECT DISTINCT r.corr_id::text AS corr_id

@@ -8,6 +8,7 @@ from pathlib import Path
 from orion.memory.pages.birth import (
     ARCHIVE_CANDIDATES_SQL,
     BIRTH_DEMAND_SQL,
+    BIRTH_WINDOW_TOTALS_SQL,
     BirthDenylist,
     check_active_sources,
     evaluate_birth_candidates,
@@ -15,6 +16,7 @@ from orion.memory.pages.birth import (
     scratch_opens_to_read_rows,
     slug_from_referent,
 )
+from orion.schemas.said import words_are_junipers_sql
 
 
 DENY = BirthDenylist(
@@ -147,6 +149,8 @@ def test_birth_demand_sql_counts_juniper_spoke_apart_from_all_hub():
     assert "chat_quick" not in sql
     assert "source_kind = 'dig.page'" in sql
     assert "memory_page_read" in sql
+    assert words_are_junipers_sql("c") in sql
+    assert words_are_junipers_sql("c") in BIRTH_WINDOW_TOTALS_SQL
 
 
 def test_slug_from_referent_strips_the_kind_prefix():

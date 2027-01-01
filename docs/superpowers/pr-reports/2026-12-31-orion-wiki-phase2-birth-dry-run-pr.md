@@ -111,9 +111,11 @@ PYTHONPATH=<worktree> pytest tests/test_agents_wiki.py
   tests/test_core_page_fold.py tests/test_core_page_fold_referents.py
   tests/test_core_page_fold_removed_facts.py -> 87 passed before the wiki-copy grant test
 (cd services/orion-durable-runs) ORION_ADMISSION_TEST_DSN=<throwaway>
-  pytest tests/test_phase2_birth_sql_postgres.py -> 2 passed
+  pytest tests/test_phase2_birth_sql_postgres.py -> 3 passed
+PYTHONPATH=<worktree> pytest tests/test_who_spoke_no_second_copy.py
+  tests/test_who_spoke_migrations.py -> 18 passed
 (cd services/orion-durable-runs) ORION_ADMISSION_TEST_DSN=<throwaway>
-  pytest tests -> 2886 passed, 3 skipped
+  pytest tests -> 2888 passed, 3 skipped
 (cd services/orion-hub) pytest tests/test_memory_pages_ui.py
   tests/test_memory_page_dig_routes.py tests/test_orion_abilities_catalog.py
   -> 24 passed
@@ -199,6 +201,9 @@ Not run. No deploy. Live dry-run UNVERIFIED.
   - Evidence: `test_wiki_copy_grant_miss_fails_the_tick` failed before the change.
 - Finding: restore accepts any non-empty turn id.
   - Fix: none. The scratch-wiki spec counts a non-null `turn_id` as an Orion-turn open. Wiki itself checks presence, not a database join. Hub already refuses restore when the id is missing.
+- Finding: CI static gates failed because `birth.py` asked whether Juniper spoke without `orion/schemas/said.py`.
+  - Fix: both birth SQL templates use `words_are_junipers_sql("c")`. A stranger's prompt and an assumed car clip stay out of Juniper-spoke counts.
+  - Evidence: `test_no_file_asks_whether_juniper_spoke_without_the_shared_rule` failed on `orion/memory/pages/birth.py`. `test_a_stranger_prompt_does_not_count_as_juniper_spoke` failed with 5 spoke turns before the SQL change, then passed with 3.
 
 ## Restart required
 

@@ -95,7 +95,7 @@ path of a file with the full result; read only what you need from that file.
   day-letter <date> <part>  one part of that day's letter to Juniper; part 1 says how many there are.
   claude-grants [set <category> allow|ask|deny because <reason>]   what Claude in Hub may see.
   know <words>           your lived memories matching <words>; run it before saying you don't remember.
-  play                   your play ledger: skill chances, last misses, how the shadow is graded, with row ids.
+  play                   your play ledger: skill chances, rooms that missed, last misses, how the shadow is graded, with row ids.
   library                every document on the shelf Juniper chose. A hit is a document, not a memory.
   library <words>        passages on that shelf that share a word with <words>. No shared word: no hits.
   library open <id>      one passage and where it sits in the document.
@@ -2762,7 +2762,7 @@ def cmd_days_memories(start: date, end: date, out: Out, runner=None) -> str:
 # --- play ledger (action bets) -------------------------------------------------------------
 
 def cmd_play(out: Out, runner=None, get_json=None) -> str:
-    """Writes nothing itself: skill chances, last misses, and how the shadow is graded against the served chance."""
+    """Writes nothing itself: skill chances, rooms that missed, last misses, and how the shadow is graded."""
     from orion.body_atlas.sources import psql_rows
     from orion.dig import play
     from orion.evals.model_replay.sandbox import ReadOnlyPsql
@@ -2778,7 +2778,7 @@ def cmd_play(out: Out, runner=None, get_json=None) -> str:
         except RuntimeError as exc:
             unread[part] = str(exc)
             if not rows and "permission denied" in str(exc):
-                break  # the whole table is closed: one answer, not four
+                break  # the whole table is closed: one answer, not one per read
     if not rows:  # say it once, with the grant that would open it; the live page may still answer
         unread = {"the ledger's rows": play.rows_error(next(iter(unread.values())))}
     try:
@@ -2788,7 +2788,8 @@ def cmd_play(out: Out, runner=None, get_json=None) -> str:
             raise DigError(f"play: could not look ({next(iter(unread.values()))}). The live page did not answer either ({exc})") from exc
         unread["graded numbers"] = str(exc)
     path = out.write("play", {**rows, "live": live, "unread": unread})
-    return capped(play.render(rows, live, unread), tail=f"full play ledger: {path}")
+    body, grade = play.print_parts(play.render(rows, live, unread))
+    return capped(body, tail="\n".join([*grade, f"full play ledger: {path}"]))
 
 
 # --- consults (Orion + Claude -> Juniper) --------------------------------------------------

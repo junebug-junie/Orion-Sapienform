@@ -45,6 +45,9 @@ ROWS = [
     ("b6", "traverse", None, 0.5, "void", "never_settled", None, 6),
     ("b7", "traverse", None, 0.5, "abandoned", "a new word", None, 7),
     ("b8", "traverse", None, 0.5, None, None, None, None),
+    ("b9", "traverse", "zelda:0:118:E", 0.4, "failure", "budget_expired", None, 8),
+    ("b10", "enter", None, 0.28, "failure", "budget_expired", None, 9),
+    ("b11", "enter", None, 0.28, "failure", "budget_expired", None, 10),
 ]
 
 
@@ -103,18 +106,57 @@ def test_closed_before_the_grant_and_every_read_runs_after_it(orion):
     counts = dict(rows["counts"][0])
     last_placed = counts.pop("last_placed")  # compared as a time: its text depends on the server's time zone
     assert datetime.fromisoformat(last_placed) == datetime.fromisoformat(LAST_PLACED)
-    assert counts == {"n": "8", "open": "1", "never_settled": "1", "void": "1", "settled": "5"}
+    assert counts == {"n": "11", "open": "1", "never_settled": "1", "void": "1", "settled": "8"}
     assert [(r["skill"], r["successes"], r["failures"], r["newest_bet_id"]) for r in rows["skills"]] == [
-        ("enter", "1", "0", "b3"), ("hold", "1", "0", "b4"), ("traverse", "1", "2", "b5")]
-    assert [(r["bet_id"], float(r["shadow_p"] or -1)) for r in rows["misses"]] == [("b5", -1), ("b2", 2.4e-05)]
+        ("enter", "1", "2", "b11"), ("hold", "1", "0", "b4"), ("traverse", "1", "3", "b9")]
+    assert [(r["bet_id"], float(r["shadow_p"] or -1)) for r in rows["misses"]] == [
+        ("b11", -1), ("b10", -1), ("b9", -1), ("b5", -1), ("b2", 2.4e-05)]
+    # more misses first: enter at no place has 2 failures and a 67% miss rate; the one-try room is 100% miss.
+    # A rate-first sort would put the one-try room ahead of enter.
+    assert [(r["place"], r["skill"], r["successes"], r["failures"], r["newest_bet_id"]) for r in rows["rooms"]] == [
+        ("", "traverse", "0", "2", "b5"), ("", "enter", "1", "2", "b11"),
+        ("zelda:0:118:E", "traverse", "0", "1", "b9")]
     # b4 and b5 have a blob with no usable chance: read, not carried, and no cast that could fail the whole read.
     shadow = rows["shadow rows"][0]
-    assert (shadow["recent"], shadow["recent_with"], shadow["newest_bet_id"], shadow["newest_tag"]) == ("4", "2", "b2", TAG)
+    assert (shadow["recent"], shadow["recent_with"], shadow["newest_bet_id"], shadow["newest_tag"]) == ("5", "2", "b2", TAG)
 
     text = "\n".join(play.render(rows, None, {"graded numbers": "not in this test"}))
     assert f"last bet placed {last_placed}." in text
     assert "1 rows carry a result this command does not know" in text
-    assert "2 of the newest 4 settled acquire, hold, traverse bets carry a shadow chance" in text
+    assert "2 of the newest 5 settled acquire, hold, traverse bets carry a shadow chance" in text
+    assert "traverse at no place named: worked 0 of 2 settled tries." in text
+    assert "enter at no place named: worked 1 of 3 settled tries." in text
+    assert "traverse at zelda:0:118:E: worked 0 of 1 settled tries." in text
+    rooms = text.split("Rooms that missed", 1)[1]
+    assert rooms.index("enter at no place named") < rooms.index("traverse at zelda:0:118:E")
+
+
+def _insert_settled(admin, bet_id, body, skill, place, minute):
+    _exec(admin, "INSERT INTO prediction_action_bet (bet_id, domain, body, skill, context, place, action, model, p, "
+                 "p_baseline, level, counts, session_id, placed_at, settled_at, result, outcome, shadow) VALUES "
+                 "(%s, 'retro:zelda', %s, %s, '{}', %s, '{}', 'action_beta_backoff', 0.4, 0.9, 'skill', '[]', 's1', "
+                 "'2026-12-26T07:00Z', '2026-12-26T07:00Z'::timestamptz + %s * interval '1 minute', 'failure', "
+                 "'budget_expired', NULL)",
+          (bet_id, body, skill, place, minute))
+
+
+def test_the_room_list_stops_at_eight_and_skips_car_and_mind(orion):
+    admin, runner = orion
+    _psql_file(admin, REPO / play.GRANT_FILE)
+    for i, place in enumerate(("zelda:0:200:N", "zelda:0:201:N", "zelda:0:202:N",
+                               "zelda:0:203:N", "zelda:0:204:N", "zelda:0:205:N")):
+        _insert_settled(admin, f"r{i}", "retro", "traverse", place, 20 + i)
+    _insert_settled(admin, "car1", "car", "traverse", "car:dock", 30)
+    _insert_settled(admin, "mind1", "mind", "traverse", "mind:room", 31)
+    rooms = psql_rows(runner, play.ROOMS_SQL)
+    places = [row["place"] for row in rooms]
+    assert len(rooms) == play.ROOM_LIMIT
+    assert "zelda:0:205:N" not in places  # ninth room that missed, lowest rank among one-try rooms
+    assert "car:dock" not in places and "mind:room" not in places
+    skills = {row["skill"]: row for row in psql_rows(runner, play.SKILLS_SQL)}
+    misses = {row["bet_id"] for row in psql_rows(runner, play.MISSES_SQL)}
+    assert "car1" not in misses and "mind1" not in misses
+    assert skills["traverse"]["failures"] == "9"  # 3 original + 6 extra retro; car and mind stay out
 
 
 def test_the_grant_leaves_the_raw_command_closed(orion):

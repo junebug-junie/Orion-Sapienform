@@ -27,8 +27,13 @@ SHADOW = [{"recent": "100", "recent_with": "97", "newest_bet_id": BET, "newest_a
            "newest_tag": "zelda-body-v1:t1"}]
 STATUS = [{"n": "2567", "open": "0", "never_settled": "0", "void": "0", "settled": "2567",
            "last_placed": "2026-12-13 03:04:00+00"}]
+ROOMS = [
+    {"place": "", "skill": "enter", "successes": "69", "failures": "168", "newest_bet_id": "retro:zelda:enter:1"},
+    {"place": "zelda:0:118:E", "skill": "traverse", "successes": "0", "failures": "1", "newest_bet_id": BET},
+]
 NO_SHADOW = [{"recent": "0", "recent_with": "0", "newest_bet_id": "", "newest_at": "", "newest_tag": ""}]
-PARTS = {play.STATUS_SQL: "status", play.SKILLS_SQL: "skills", play.MISSES_SQL: "misses", play.SHADOW_SQL: "shadow"}
+PARTS = {play.STATUS_SQL: "status", play.SKILLS_SQL: "skills", play.MISSES_SQL: "misses", play.SHADOW_SQL: "shadow",
+         play.ROOMS_SQL: "rooms"}
 
 
 def _page(verdict="worse", loaded=True, **over):
@@ -52,9 +57,9 @@ def _csv(rows, fields):
 class Runner:
     """Answers each of the dig's reads by its exact text. The SQL itself runs in tests/test_play_ledger_pg.py."""
 
-    def __init__(self, *, skills=SKILLS, misses=MISSES, shadow=SHADOW, status=STATUS, fail=None, fail_parts=()):
-        self.data = {"skills": skills, "misses": misses, "shadow": shadow, "status": status}
-        self.fields = {"skills": SKILLS, "misses": MISSES, "shadow": SHADOW, "status": STATUS}
+    def __init__(self, *, skills=SKILLS, misses=MISSES, shadow=SHADOW, status=STATUS, rooms=ROOMS, fail=None, fail_parts=()):
+        self.data = {"skills": skills, "misses": misses, "shadow": shadow, "status": status, "rooms": rooms}
+        self.fields = {"skills": SKILLS, "misses": MISSES, "shadow": SHADOW, "status": STATUS, "rooms": ROOMS}
         self.fail, self.fail_parts, self.seen = fail, fail_parts, []
 
     def run(self, sql, flags):
@@ -84,6 +89,86 @@ def test_play_prints_the_live_pages_chance_beside_the_raw_count():
     assert f"[newest of these: prediction_action_bet:{BET}]" in text
     assert "hold: worked 76 of 76 settled tries." in text  # not on the page: the raw count alone
     assert "The chance is the live page's number, and the one to quote" in text
+
+
+def test_play_prints_the_rooms_that_missed_as_worked_counts():
+    text = _play()
+    assert "Rooms that missed (worked counts; the chance to quote is still the skill line):" in text
+    rooms = text.split("Rooms that missed", 1)[1].split("Last misses:", 1)[0]
+    assert rooms.index("enter at no place named: worked 69 of 237 settled tries.") < rooms.index("traverse at zelda:0:118:E: worked 0 of 1 settled tries.")
+    assert f"traverse at zelda:0:118:E: worked 0 of 1 settled tries. [newest of these: prediction_action_bet:{BET}]" in text
+    assert "enter at no place named: worked 69 of 237 settled tries. [newest of these: prediction_action_bet:retro:zelda:enter:1]" in text
+    room_block = text.split("Rooms that missed", 1)[1].split("Last misses:", 1)[0]
+    assert "chance about" not in room_block
+
+
+def test_no_room_miss_is_said_plainly():
+    text = _play(Runner(rooms=[]))
+    assert "Rooms that missed" in text and "  none." in text.split("Rooms that missed", 1)[1]
+
+
+def test_a_long_print_still_shows_the_rooms_and_the_shadow_grade():
+    """Eight room lines push the live ledger past the 4,000-char dig cap. The grade must still print."""
+    rooms = [
+        {"place": "", "skill": "enter", "successes": "69", "failures": "168",
+         "newest_bet_id": "retro:zelda:fc9b4e07-20c6-4352-aad1-f378ca4fdb72:2:8"},
+        {"place": "", "skill": "traverse", "successes": "2253", "failures": "109",
+         "newest_bet_id": "retro:zelda:fc9b4e07-20c6-4352-aad1-f378ca4fdb72:2:7"},
+        {"place": "", "skill": "engage", "successes": "88", "failures": "87",
+         "newest_bet_id": "retro:zelda:fc9b4e07-20c6-4352-aad1-f378ca4fdb72:2:10"},
+        {"place": "zelda:0:73:N", "skill": "traverse", "successes": "3", "failures": "41",
+         "newest_bet_id": "retro:zelda:09c7b90c-2b5f-4e32-9852-2b9d267b779f:2:11"},
+        {"place": "", "skill": "acquire", "successes": "38", "failures": "35",
+         "newest_bet_id": "retro:zelda:fc9b4e07-20c6-4352-aad1-f378ca4fdb72:2:1"},
+        {"place": "zelda:0:88:E", "skill": "traverse", "successes": "7", "failures": "6",
+         "newest_bet_id": "retro:zelda:7c4d9708-ee7d-44cb-ad3f-8fb619a6891a:2:15"},
+        {"place": "zelda:0:43:E", "skill": "traverse", "successes": "5", "failures": "5",
+         "newest_bet_id": "retro:zelda:ed3a6301-bba1-49ce-aa35-8cb1d5ea6ab1:2:89"},
+        {"place": "zelda:0:104:E", "skill": "traverse", "successes": "8", "failures": "4",
+         "newest_bet_id": "retro:zelda:4fe10bc8-1cfa-459b-be06-b751fe7c0a60:2:43"},
+    ]
+    misses = [
+        {"bet_id": f"retro:zelda:fc9b4e07-20c6-4352-aad1-f378ca4fdb72:2:{n}", "skill": "enter", "place": "",
+         "p": "0.29", "shadow_p": "", "settled_at": "2026-12-27 17:55:34.915104+00",
+         "session_id": "fc9b4e07-20c6-4352-aad1-f378ca4fdb72"}
+        for n in range(8, 0, -1)
+    ]
+    skills = [
+        {"skill": "acquire", "successes": "38", "failures": "35",
+         "newest_bet_id": "retro:zelda:fc9b4e07-20c6-4352-aad1-f378ca4fdb72:2:1"},
+        {"skill": "engage", "successes": "88", "failures": "87",
+         "newest_bet_id": "retro:zelda:fc9b4e07-20c6-4352-aad1-f378ca4fdb72:2:10"},
+        {"skill": "enter", "successes": "69", "failures": "168",
+         "newest_bet_id": "retro:zelda:fc9b4e07-20c6-4352-aad1-f378ca4fdb72:2:8"},
+        {"skill": "hold", "successes": "76", "failures": "0",
+         "newest_bet_id": "retro:zelda:e17c02c5-e897-4d97-89f8-f5fc1e09552a:8:20"},
+        {"skill": "traverse", "successes": "4160", "failures": "260",
+         "newest_bet_id": "retro:zelda:fc9b4e07-20c6-4352-aad1-f378ca4fdb72:2:16"},
+        {"skill": "withdraw", "successes": "233", "failures": "3",
+         "newest_bet_id": "retro:zelda:fc9b4e07-20c6-4352-aad1-f378ca4fdb72:2:9"},
+    ]
+    page = {
+        "skills": [
+            {"skill": "acquire", "mean": 0.52}, {"skill": "engage", "mean": 0.50},
+            {"skill": "enter", "mean": 0.29}, {"skill": "hold", "mean": 0.99},
+            {"skill": "traverse", "mean": 0.95}, {"skill": "withdraw", "mean": 0.98},
+        ],
+        "shadow_verdict": {"model": "transition_mlp", "baseline": "served", "n_scored": 4341, "n_independent": 49,
+                           "rel_mse": 1.49, "verdict": "worse", "tags": ["zelda-body-v1:581932rows:20261028T222311Z"]},
+        "world_model_shadow": {"loaded": True, "tag": "zelda-body-v1:581932rows:20261028T222311Z", "error": None},
+        "last_bets": [],
+    }
+    text = _play(Runner(skills=skills, rooms=rooms, misses=misses), page)
+    assert len(text) <= dig.MAX_CHARS
+    assert "cut at 4000 chars" in text
+    assert "enter at no place named: worked 69 of 237 settled tries." in text
+    assert "traverse at zelda:0:104:E: worked 8 of 12 settled tries." in text
+    printed_misses = [row["bet_id"] for row in misses if f"prediction_action_bet:{row['bet_id']}" in text.split("Last misses:", 1)[1].split("cut at 4000", 1)[0]]
+    assert 0 < len(printed_misses) < len(misses)
+    saved = json.loads(Path(text.rsplit(": ", 1)[1].strip()).read_text())
+    assert [row["bet_id"] for row in saved["misses"]] == [row["bet_id"] for row in misses]
+    assert "worse than the served chance" in text
+    assert "Its weights are loaded now:" in text
 
 
 def test_play_prints_last_misses_with_bet_ids():
@@ -177,7 +262,8 @@ def test_a_blank_database_answer_is_not_an_empty_ledger():
     assert "No play bets" not in text and "settled 0 of 0" not in text
 
 
-@pytest.mark.parametrize("part, name", [("misses", "misses"), ("shadow", "shadow rows"), ("skills", "skills"), ("status", "counts")])
+@pytest.mark.parametrize("part, name", [("misses", "misses"), ("shadow", "shadow rows"), ("skills", "skills"),
+                                        ("status", "counts"), ("rooms", "rooms")])
 def test_one_failed_read_is_named_and_the_rest_still_prints(part, name):
     text = _play(Runner(fail="ERROR:  canceling statement due to statement timeout", fail_parts=(part,)))
     assert f"UNREAD {name}: " in text and "statement timeout" in text
@@ -194,7 +280,7 @@ def test_a_result_word_nobody_knows_is_counted_out_loud():
 
 def test_empty_ledger_is_not_a_zero_skill_chance():
     empty = [{"n": "0", "open": "0", "never_settled": "0", "void": "0", "settled": "0", "last_placed": ""}]
-    text = _play(Runner(skills=[], misses=[], shadow=NO_SHADOW, status=empty))
+    text = _play(Runner(skills=[], misses=[], shadow=NO_SHADOW, status=empty, rooms=[]))
     assert "no play bets" in text.lower()
     assert "worked 0 of 0" not in text
 
@@ -202,7 +288,7 @@ def test_empty_ledger_is_not_a_zero_skill_chance():
 def test_void_only_ledger_is_not_empty():
     void = [{"n": "3", "open": "0", "never_settled": "3", "void": "3", "settled": "0",
              "last_placed": "2026-12-13 03:04:00+00"}]
-    text = _play(Runner(skills=[], misses=[], shadow=NO_SHADOW, status=void), {**_page("pending"), "skills": []})
+    text = _play(Runner(skills=[], misses=[], shadow=NO_SHADOW, status=void, rooms=[]), {**_page("pending"), "skills": []})
     assert "no play bets" not in text.lower()
     assert "3 void, of them 3 never settled (all-time)" in text
     assert "no settled success or failure yet" in text
@@ -237,12 +323,14 @@ def test_the_saved_file_keeps_the_rows_and_drops_what_the_grant_leaves_closed():
     saved = Path(text.rsplit(": ", 1)[1].strip()).read_text()
     payload = json.loads(saved)
     assert payload["skills"][0]["skill"] == "hold" and payload["misses"][0]["bet_id"] == BET
+    assert payload["rooms"][0]["skill"] == "enter" and payload["rooms"][0]["failures"] == "168"
     assert payload["live"]["shadow_verdict"]["verdict"] == "worse"
     assert "SECRET" not in saved and "last_bets" not in saved
 
 
 def test_help_lists_play():
     assert "play" in dig.HELP
+    assert "rooms that missed" in dig.HELP
     assert "skill" in dig.HELP.lower() or "play ledger" in dig.HELP.lower()
 
 

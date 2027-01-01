@@ -28,7 +28,7 @@ Held leased calls also now send `X-Orion-Operator-Holder`. On an operator route 
 select c.holder call_says, h.holder hold_says, count(*) from gpu_pool_events c join gpu_pool_events h on h.lease_id = c.detail->>'hold_lease_id' and h.event = 'admitted' where c.event = 'admitted' and c.holder like 'operator:%' and c.holder <> h.holder and c.generated_at > now() - interval '7 days' group by 1, 2
 ```
 
-Four readers of GPU time and waits would have counted a named eval wrongly, because its calls now carry the same name as its hold. They now leave out a call an eval made inside its own hold: the physiology report's card holders and queue waits, the power attribution tool, and Mind Atlas.
+Four readers of GPU time and waits would have counted a named eval wrongly, because its calls now carry the same name as its hold. They now leave out a call whose holder is `operator:%` and that ran inside a hold: the physiology report's card holders and queue waits, the power attribution tool, and Mind Atlas. That gate is deliberate. Live, in 7 days to 2027-01-01 11:00Z, it matches 0 of 42,674 hold-child `admitted` rows, because those children are still named `http:*` or a bus holder. Nested calls that are not named `operator:%` still count beside their holds. This slice stops the new same-name duplication. It does not make every nested call count once.
 
 Live rows are UNVERIFIED until those callers run again from this code. Nothing is deployed.
 
@@ -42,7 +42,7 @@ AI Town's live Convex client is still outside this repo. Unnamed `quick_backgrou
 - Model replay and the Graphiti trial send a caller name with the hold.
 - Direct gateway scripts and evals that used to omit the header now send one.
 - CI scans the leased-lane `GATEWAY_CALLERS` inventory, plus a short analysis list, and request-level tests already read the header off mocked calls.
-- Readers of `gpu_pool_events` count a named eval once: its hold, not its hold plus the calls inside it.
+- Readers of `gpu_pool_events` leave out an `operator:%` call made inside a hold, so a named eval is counted once. Nested calls still named `http:*` are unchanged.
 - Power attribution now counts a lease that is still open at the end of the window. It had the start and end times swapped for those.
 
 ## Outcome moved
@@ -88,7 +88,7 @@ Held leased calls on main sent only the GPU lease header. Live `llm_call_usage` 
 - Added: none
 - Removed: none
 - Renamed: none
-- Behavior changed: in-repo HTTP callers send `X-Orion-Caller`. Held leased calls also send `X-Orion-Operator-Holder`. Four readers leave out an eval's calls inside its own hold.
+- Behavior changed: in-repo HTTP callers send `X-Orion-Caller`. Held leased calls also send `X-Orion-Operator-Holder`. Four readers leave out an `operator:%` call made inside a hold.
 - Compatibility notes: unnamed calls still keep the door label. Operator holder still wins on operator routes.
 
 ## Env/config changes
@@ -134,6 +134,20 @@ The whole orion-durable-runs suite was not completed here: with a test database 
   and was stopped. CI runs it.
 ```
 
+Added after Orion's review 3/3:
+
+```text
+orion/introspect/tests/test_power_attribution.py
+  + orion/physiology/tests/test_heat_archaeology.py                    36 passed
+services/orion-hub/tests/test_power_attribution_introspect_listener.py 7 passed
+orion/mind_atlas                                                       22 passed
+services/orion-durable-runs/tests/test_hold_calls_stay_out_of_background_readers.py
+  + tests/test_physiology_report.py                                    46 passed, 2 skipped (no local DSN)
+
+break-the-code: with the old inline predicate, test_pool_busy_sql_uses_the_shared_hold_child_predicate failed;
+  after calling not_a_hold_child_sql("s") it passed.
+```
+
 ## Evals run
 
 ```text
@@ -160,6 +174,10 @@ Orion approved the direction, not the completion. Answers:
 
 Orion approved the direction, on one condition: use the lease's own holder, or say plainly that the operator name is typed by the caller. The report now says it, under "What this changes". The lease header's holder is no safer, so it was not used. Answers are on session thread `dce3d51abca7`.
 
+## Orion review 3/3
+
+Orion approved the direction, not a finished thing. They do not approve reading "four readers count a named eval once" as "no reader double-counts a nested call". The report now says the `operator:%` gate is deliberate and live matches 0 rows. Answers are on session thread `dce3d51abca7`.
+
 ## Review findings fixed
 
 - Finding: the report said unnamed `agent`-route rows had no correlation id, without naming the door (Orion, 2/3).
@@ -168,8 +186,11 @@ Orion approved the direction, on one condition: use the lease's own holder, or s
   - Fix: the scan reads the syntax tree and wants the header as a key of a headers mapping.
   - Evidence: `test_naming_the_header_without_sending_it_does_not_count`.
 - Finding: a held eval would be counted twice, once as its hold and once as its calls (found while answering 2/3; the last two readers by code review).
-  - Fix: card holders, queue waits, power attribution and Mind Atlas leave those calls out.
+  - Fix: card holders, queue waits, power attribution and Mind Atlas leave out an `operator:%` call made inside a hold. Nested `http:*` calls still count.
   - Evidence: `test_an_eval_that_names_its_calls_is_counted_once_on_postgres`.
+- Finding: power attribution inlined its own hold-child test, with no `event = 'admitted'` filter (Orion, 3/3).
+  - Fix: it now calls `not_a_hold_child_sql("s")`, still gated on `operator:%`.
+  - Evidence: `test_pool_busy_sql_uses_the_shared_hold_child_predicate`.
 - Finding: power attribution never counted a lease still open at the end of the window, and could subtract time (older bug, found by the same test).
   - Fix: both halves of the `union all` list start before end.
   - Evidence: the same test. Live, a 48 h window ending 2027-01-01 05:00Z gains 0.09 h for one open run.
@@ -217,7 +238,7 @@ run_dream_day_eval inside the Hub and durable-runs images stay unnamed until tho
 
 - Severity: low
 - Concern: no named row from this code exists yet.
-- Mitigation: the first proof should be cheap and write nothing to Orion's memory. Held: one short request through `python -m orion.evals.leased_llm chat --lane fast --holder operator:caller-name-proof`. Direct: `services/orion-ai-town/scripts/smoke_llm_rail.sh`, which stores `http:openai/ai-town-smoke`. Run both from the primary checkout after the merge and pull. Do not use `scripts/memory_supersede_pass.py` for this.
+- Mitigation: the first proof should be cheap and write nothing to Orion's memory. Held: one short request through `python -m orion.evals.leased_llm chat --lane fast --holder operator:caller-name-proof`. Direct: `services/orion-ai-town/scripts/smoke_llm_rail.sh`, which stores `http:openai/ai-town-smoke` on `/v1/chat/completions`. The session runs both after the merge and pull. The pull is a deploy and needs Juniper's yes. Do not use `scripts/memory_supersede_pass.py` for this. Live proof stays UNVERIFIED. Issue #4260's exit is a named row on `http_openai` (`/v1/chat/completions`) or `http_anthropic` (`/v1/messages`). `/v1/embeddings` writes no `llm_call_usage` row.
 
 - Severity: low
 - Concern: the source scan sees a headers mapping with the name in it, not that the mapping reaches the gateway call.

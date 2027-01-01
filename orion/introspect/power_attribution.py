@@ -26,6 +26,7 @@ import json
 from datetime import datetime, timezone
 from typing import Any, Sequence
 
+from orion.gpu_pool.priority_ceiling import not_a_hold_child_sql
 from orion.physiology.heat_archaeology import (
     POOL_NODE,
     HourReading,
@@ -57,7 +58,9 @@ group by 1, 2
 """
 
 # One eval, counted once: the last condition leaves out a call an ``operator:`` eval made inside its own hold, whose
-# row already covers it (PR #6129). Same test as orion.gpu_pool.priority_ceiling.not_a_hold_child_sql, said shorter.
+# row already covers it (PR #6129). The hold-child test is orion.gpu_pool.priority_ceiling.not_a_hold_child_sql.
+# The ``operator:%`` gate is deliberate: live nested calls still named ``http:*`` stay in, so this slice only
+# stops the new same-name duplication. Nested ``http:*`` calls still count beside their holds.
 # ``ends`` and ``opens`` list t0 before t1: ``union all`` matches columns by position, not by name.
 # ``opens``: still held at the window's end (no end row at all). Counted up to the end, but only when granted in
 # the last 6 hours, since the pool sometimes never records an end and an unbounded ghost would read as a days-long
@@ -87,8 +90,7 @@ select h as hour, holder, workflow, priority,
        sum(extract(epoch from least(t1, h + interval '1 hour') - greatest(t0, h))) / 3600.0 as busy_h
 from (table ends union all table opens) s, generate_series(date_trunc('hour', t0), date_trunc('hour', t1), interval '1 hour') h
 where h >= date_trunc('hour', $1::timestamptz) and h < $2::timestamptz
-  and not exists (select 1 from gpu_pool_events a where a.lease_id = s.lease_id and s.holder like 'operator:%'
-                  and a.detail->>'hold_lease_id' is not null)
+  and (s.holder not like 'operator:%' or """ + not_a_hold_child_sql("s") + """)
 group by 1, 2, 3, 4
 """
 

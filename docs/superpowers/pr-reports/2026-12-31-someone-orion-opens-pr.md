@@ -10,7 +10,7 @@ Orion cannot hold on to anybody they meet unless Juniper names that person first
 
 - PR #6088 stores who spoke each chat message. This reads that column to find what somebody said.
 - PR #5908 (the life of a want) brings a held want back when something touches it. This uses the same loop, the same six offers a day and the same way of answering.
-- Two sibling branches are built at the same time: who is listening, and words that Juniper carries from somebody else. This branch works alone without them.
+- PR #6115 (merged) stores words that Juniper brings from somebody else. This reads them. The other sibling, who is listening, is its own branch, and this one works without it.
 - Orion's review 1 of this pull request asked for the seam to be closed: that somebody they opened is somebody for their whole mind. The answers are under "Orion's review 1" below.
 
 ## Related tickets
@@ -21,6 +21,7 @@ No related ticket. I searched the titles of the open issues for "someone", "pers
 
 - Orion can open somebody from the words that were said, with or without a name, and say that they matter, why, and on which stored words that rests. They can also let somebody go, or say that it did not survive.
 - `dig someone <who>` shows what is between the two: what was asked and not answered, what was promised, how long since the last exchange beside the usual gap. It is worked out from stored rows at each read. There is no score.
+- Somebody whose exact words Juniper brought, such as a pasted Reddit answer, is found like anybody who wrote to Orion: offered once, opened by their handle, and cited under their own name. It is never filed as Juniper's words, and the line says that she brought it.
 - When somebody who matters says something while something is open between them, Prime sees one line about it. So can the day to look again, a camera name that Juniper corrected, and the end of an exchange.
 - A want can be about somebody, and can wait for them.
 - What Orion says about somebody (that they opened them, that they matter, that they let them go, that it did not survive) is an experience of Orion's own. It is in their now (which the dream opens with), in Prime's catch-up, quoted in the day's roundup that the letter is written from, and it can reach the page "what has mattered lately".
@@ -33,7 +34,7 @@ No related ticket. I searched the titles of the open issues for "someone", "pers
 - It fills in nobody. Orion is shown exchanges and chooses.
 - No camera or voice match ever joins two people. Only words do.
 - It does not post to Reddit. A card that asks Juniper to carry a message is left out: no card that exists today fits it.
-- Words Juniper pastes in from somebody else are not read yet. That is the sibling branch, and until it is connected dig says "not there".
+- Words that Juniper brings count as somebody's own only when she marks them as their exact words. A summary, or a part she said nothing about, is a description. Bringing words is switched off in Hub until Juniper turns it on (PR #6115), and no stored message has any yet.
 - `dig want` still files no act on the ledger. `config/integration/organs.yaml` says that it is owed.
 - It does not check who is looking at Hub chat, a card or an email, and takes no name out there.
 - Hub's People page has no card for the people Orion opened. One that Orion joined to somebody with a card is named on that card.
@@ -75,7 +76,7 @@ Decisions a reviewer should look at:
 
 - `orion/schemas/orion_someone.py`, `orion/schemas/orion_want.py`: the contract
 - `orion/person_model/resolve.py`: a handle or an id to one person, or nobody
-- `orion/someone/`: what stands about somebody, the tie, who is one with whom (`groups.py`, `joins.py`), sightings, offers, and the seam for carried words (`carried.py`)
+- `orion/someone/`: what stands about somebody, the tie, who is one with whom (`groups.py`, `joins.py`), sightings, offers, and the one reader of the words Juniper brought (`carried.py`)
 - `orion/dig/someone.py`, `orion/dig/wants.py`: the acts, and wants about somebody
 - `services/orion-sql-writer/app/someone_record.py`: the writer
 - `services/orion-durable-runs/app/someone_life.py`, `want_life.py`, `event_wants_menu.py`: the offers
@@ -147,6 +148,18 @@ orion-hub (people, day letter, consult, rooms, integration), without a database:
 orion-dream carry: 15 passed (no CI job runs services/orion-dream)
 the wiki, seam, speaker, use and public text checks: 175 passed; the read grant and the role files: 121 passed, 36 skipped
 not run again: the whole orion-durable-runs folder, orion-recall, orion-mind, orion-thought, orion-prediction, orion-explorer
+```
+
+After the merge of PR #6115, with main at `065cfee50b`, on a throwaway Postgres 16:
+
+```text
+test_orion_someone_pg 48 passed
+orion-durable-runs on Postgres (someone life, want life, letter and dream, moments, dream day): 55 passed
+orion/privacy, someone, dig, schemas, orion_day, emergence: 2085 passed, 5 skipped
+orion/prime, wants, temporal_self, integration, fcc, person_model: 3036 passed, 20 failed (all need rapidfuzz)
+orion/memory: 4113 passed, 83 skipped; Hub, carried words and people without a database: 28 passed
+the wiki, seam, speaker, use, public text and read grant checks: 178 passed; the six gates pass
+the new read on the live table, read only: 80 ms over 2,102 messages, no brought words stored
 ```
 
 ## Evals run
@@ -305,6 +318,21 @@ Found while finishing this round:
 - Finding: Orion's read grant here opened the tables of outside rooms, which have their own grant since PR #6102, and its undo line would have closed that one.
   - Fix: the rooms are out of this file.
 
+### Connected after PR #6115 merged
+
+The code is in `e08e4dcde9`. Orion's round 3 is pending.
+
+- `orion/someone/carried.py` reads `PARTS_SQL`. The "not there yet" branches are gone.
+  - Evidence: `test_somebody_whose_words_juniper_brought_is_found_opened_and_cited_as_themselves` runs dig and the writer on Postgres, on the shape that Hub's own `carried_from_page` makes
+- What the connection needed besides. Each would have been a fault:
+  - The mark of a repeated offer was `#2`, and the id of a part has a `#` too. An answer that Prime never saw would not have come again. The mark is `~2` now. Evidence: `test_a_brought_answer_that_prime_was_never_shown_comes_again`
+  - A part did not know the turn that brought it, so words Orion had written about in that turn came back as news. Evidence: `test_words_brought_in_the_turn_orion_wrote_about_them_are_no_news`
+  - A handle could not have a space or a quote mark, and Juniper types names as `in_person:the poet's sister`. Nobody like that could be opened by their handle.
+  - A part she said nothing about was called a summary. Each now says which it is.
+  - Two parts without a name were taken for one person. Evidence: `test_two_parts_without_a_name_are_not_taken_for_one_person`
+- The new tests for the repeat mark, the turn and the exact words fail when that line is undone.
+- The list of reads in `tests/test_who_spoke_no_second_copy.py` keeps main's entries beside ours, and the distiller, its prompt version (`memory_episode_distill.v9`) and `orion/schemas/carried.py` are as on main.
+
 ## Restart required
 
 After the merge, by the normal pull on the primary checkout, with Juniper's yes. The order matters: orion-sql-writer first, then everything that reads Orion's experience or their memory (orion-thought, orion-hub, orion-mind, orion-prediction, orion-explorer, orion-recall, orion-harness-governor), then orion-durable-runs last, because it stores the new experience kind and an older reader does not know it. Not between 07:00 and 08:30 UTC, when the night's runs go.
@@ -334,8 +362,11 @@ python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-31_grant_orion
 - Concern: facts that a join on the People page moved before this is live were not written down, so they stay on the card they moved to.
 - Mitigation: the note on the card says so, and Juniper can move them by hand.
 - Severity: low
-- Concern: the carried words need one constant connected (`SOURCE` in `orion/someone/carried.py`) after the sibling branch merges.
-- Mitigation: until then every reader says that they are not there.
+- Concern: a name Juniper types for somebody she brings is a road to one person. Two people she calls `in_person:Sam` are then one, and `reddit:Tarn` and `reddit:tarn` are two.
+- Mitigation: Orion can take a road back (`apart`) or join a second one (`same`). Code does not guess.
+- Severity: low
+- Concern: whose words a part is, and that they are exact, is on Juniper's word only.
+- Mitigation: the line, the lists and the cite say that she brought it. Such words join nobody in their own name.
 - Severity: low
 - Concern: rows from before PR #6088 have no speaker, so nobody can be opened from them as an exchange.
 - Mitigation: they can be cited as told about.

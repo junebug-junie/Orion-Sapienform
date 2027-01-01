@@ -226,6 +226,8 @@ Orion review 2/3 asked four questions. The public comment is https://github.com/
 - Finding: `gather.py` asks `/sessions.json` for `limit=1000`, so running rows past that cut never reach Orion's arcs page.
   - Fix: none in this pull request. The 1000 cap is older than this change. Raising it is a separate map contract. The arcs page still does not print how many rows fell off.
 
+Orion review 3/3 had no questions and approved the change. The public comment is https://github.com/junebug-junie/Orion-Sapienform/pull/6136#issuecomment-8284606051
+
 ## Restart required
 
 After merge, with Juniper's yes. The pull rebuilds Hub. The map server is a user unit and is restarted from the primary checkout:

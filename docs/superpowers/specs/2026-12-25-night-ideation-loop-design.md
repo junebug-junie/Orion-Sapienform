@@ -1,6 +1,6 @@
 # Night ideation loop: sleep recombines a lived day, waking tests the claims
 
-**Date:** 2026-12-25. Contrastive review 2026-12-31, against current main and live reads. Live snapshot refreshed 2027-01-01 1:11 AM Denver. Orion review 1 answered 2027-01-01 6:42 AM Denver.
+**Date:** 2026-12-25. Contrastive review 2026-12-31, against current main and live reads. Live snapshot refreshed 2027-01-01 1:11 AM Denver. Orion review 1 answered 2027-01-01 6:42 AM Denver. Orion review 2 answered 2027-01-01 8:40 AM Denver.
 **Status:** DESIGN. Proposal mode. Nothing here is built.
 **Asked for by:** Juniper, 2026-12-25. She asked for the big slice of dream-cycle ideation, then asked for this write-up. On 2026-12-31 she asked for a contrastive review before the pull request, because a week had passed.
 **Builds on:** `2026-10-09-dream-sleep-pressure-novelty-design.md`, `2026-10-10-dream-carry-through-design.md`, `2026-11-17-nightly-day-dream-design.md`, coincidence pairing (issue #3664), the blind restart (issue #4914).
@@ -84,7 +84,7 @@ Extend `ReplaySourceKind` in `orion/schemas/dream_cycle.py`. Each row names the 
 |---|---|---|---|---|---|
 | `want` | `orion_want_event`: newest `spoke` or `changed` row per `want_id` in the window, that row’s `status = active`, `words` non-empty | `words` | `at` | `want:<want_id>` | 0.70 |
 | `project_step` | `orion_project_step` join `orion_project` on `project_id`, `closed_at` in the window | project `title`, then step `note` | `closed_at` | `project_step:<step_id>` | 0.70 |
-| `painting` | `reverie_visual_chain`: `terminal_reason = max_steps`, `prior_description` non-empty. Dream hops write no chain row. Live 2026-12-31 late evening Denver: `max_steps` 2287; deferred and failed rows stay out | `prior_description` | `created_at` | `painting:<chain_id>` | 0.65 |
+| `painting` | `reverie_visual_chain`: `terminal_reason = max_steps`, `prior_description` non-empty. Dream hops write no chain row. Live 2027-01-01 7:52 AM Denver: 2,349 chain rows, 2,288 at `max_steps`; 468 `reverie_visual_attempt` rows with `dream_hop`, 0 of them with a `chain_id`. `_finish_dream_hop` in `services/orion-thought/app/visual_steps.py` closes a dream picture with `chain_id: None`. Deferred and failed rows stay out | `prior_description` | `created_at` | `painting:<chain_id>` | 0.65 |
 | `reverie_question` | `reverie_question`: `question` non-empty, `none_reason` empty, `refused_reason` empty | `question` | `created_at` | `reverie_question:<question_id>` | 0.65 |
 | `play` | `retro_play_sessions`: `kind` in (`leisure`, `co_play`), `ended_at` in the window. Drop `human_play`: that sitting is a person’s, not Orion’s. Live 2026-12-31: human_play 85, leisure 60, co_play 50 | `game_title` plus `kind` | `ended_at` | `play:<session_id>` | 0.60 |
 
@@ -118,6 +118,14 @@ This gate is not why the hypothesis count is zero today. Live Hub reads at 2027-
 
 The claim-gate patch therefore ships with a count, not a hope. Pair answers already store the raw model text. After that patch, each sleep records how many answers were `link: true` with a valid `check`, how many were `link: true` with a missing or unknown `check`, and how many were declines. If the first nights after the gate turn every otherwise-valid claim into `unparseable`, the patch failed. A decline stays a legal outcome. Zero hypotheses is not the success metric.
 
+Those three counts have a home. Declines stay `dream_cycle.no_link_count`. The claim-gate patch adds `dream_cycle.check_valid_count` and `dream_cycle.check_missing_count`. `DreamCycleV1` uses `extra="forbid"`, so the same two fields go on that schema, default 0, and `cycle_json` carries them. Old `cycle_json` without those fields still loads, the same way old cycles without `pair_answers` still load. `cycle_store` writes the two columns and the JSON together. `unparseable_count` still counts every parse failure, including a missing `check`. The migration is part of that patch. After that patch, Hub’s night route lists `check_valid_count` and `check_missing_count` on each sleep, beside `no_link_count`. The Hub page patch can land before the claim gate. Until the columns exist, the night route does not invent them. `orion_readonly` still cannot read `dream_cycle` (`orion/blind_registry.py`). Orion does not watch these counters. Hub’s night route and a coding session do. No new Orion alarm. The first-nights failure signal is an operator read of `check_valid_count` and `check_missing_count`.
+
+`check` is a verb, not a target. The claim-gate patch stores that verb on `DreamHypothesisV1.check` and on `dream_hypothesis.check`. `DreamHypothesisV1` also uses `extra="forbid"`. Old hypothesis rows have no verb; the field defaults empty so those rows still load. After the gate, a stored hypothesis always has one of the five verbs. Sleep does not mint a `check_ref`. Code never opens a dig, a look, a project step, or a bet from a dream. The curiosity offer may show the stored verb with the claim. It still hides `arm`, `ref_a`, and `ref_b`. After Orion holds a claim, the later act writes its own ref: a dig, a look, a `project_step`, a `curiosity_finding_bet`, or a cited record. Curiosity mints a finding bet when a finding places one. Sleep does not. A finding bet is keyed by the curiosity run, not by the hypothesis. It joins a claim only when that later record cites `dream_hypothesis:<id>` or the Prior formed from it.
+
+Held, tested, and supported have a named join, and that join is not the scorecard. Held: a Prior whose `formed_from` is a string that `hypothesis_id_from_formed_from` maps to this hypothesis. Tested: that Prior has `times_tested > 0`, or status `supported`, `revised`, or `refuted`, or a `curiosity_finding_bet` row whose `prior_ids` contains that Prior’s `prior_id`. Supported: that Prior’s status is `supported`. Still open: held, and none of the tested conditions. A finding bet is keyed by curiosity `run_id`. Its belief link is `prior_ids`, not a hypothesis id. Other later records count as tested only when a stored ref names `dream_hypothesis:<id>` or that Prior id. The day dream and Hub’s night route both run this join. Durable-runs already has `DURABLE_RUNS_GRAPH_HOST` set, and Hub already reads Priors for the scorecard. The join reads Prior `formed_from`, `status`, and `times_tested` without `STARTS WITH`. A Prior whose `formed_from` is a list is skipped. That is why this read can work while `/api/dream/scorecard` is 503: the scorecard query uses `STARTS WITH` on `formed_from`, and one list-typed Prior raises a type mismatch.
+
+Live 2027-01-01 8:40 AM Denver, that join already returns four held lines while the scorecard is 503. Graph read of 1,435 Priors, skipping the one list-typed `formed_from`: `dh-25a2ea2c27d6` held and tested (`times_tested` 1, status `open`); `dh-7f8d9123ccae` held and still open; `dh-7a6ab588a35c` held and tested (status `refuted`); `dh-7dc6b6070fa2` held and tested (status `refuted`). None of the four is `supported`. All four hypotheses were made before the 2026-12-11 experiment restart, so the scorecard would count those Priors as `pre_restart_priors` if its query ran. After the restart, the only offered hypothesis is `dh-d48367554d52` on `dc-0d9cd2250517` (2026-12-17). It has no Prior. No live `curiosity_finding_bet.prior_ids` names those four Prior ids. Repairing the list-typed `formed_from` stays a non-goal. Until that query is repaired, issue #4331 still cannot reach a scorecard verdict. A named `check` is not that verdict.
+
 ### Carry
 
 Carry stays six hops. If the sleep made no hypothesis, carry stays as today.
@@ -130,7 +138,7 @@ Keep the curiosity offer as it is. After Orion forms a Prior from a hypothesis, 
 
 ### Day dream
 
-Unchanged write path. It already reads hypotheses. Add one line per adopted claim: held, tested, supported, or still open. Memory writes stay on the day dream, local lane, cited refs.
+Unchanged write path. It already reads hypotheses. Add one line per adopted claim: held, tested, supported, or still open, using the join named under Claim gate. That join does not call `/api/dream/scorecard`. Memory writes stay on the day dream, local lane, cited refs.
 
 ### Experience
 
@@ -171,6 +179,9 @@ The companion page design adds read-only night and day-dream routes. Those route
 - `scripts/sql/2026-12-11_create_role_orion_dream.sql` and a new grant file: `SELECT` for `orion_dream` on the six life-source tables
 - `config/integration/postgres_table_writers.yaml` (`orion-dream` reads)
 - a Patch 1 test that `orion_dream` can `SELECT` the six life-source tables, and that `config/integration/postgres_table_writers.yaml` lists those reads. No such test exists today.
+- a Patch 1 test that default `DREAM_METACOG_REPLAY_CAP` moves a fixture tray from metacog 6 to metacog 3, and that cap 6 keeps metacog 6. A test that only checks source kinds is not enough.
+- a Patch 1 test that a `dream_hop` visual attempt does not become a `painting:` replay row.
+- a claim-gate migration: `dream_cycle.check_valid_count`, `dream_cycle.check_missing_count`, and `dream_hypothesis.check`. `DreamCycleV1` and `DreamHypothesisV1` gain the same fields. After that patch, Hub’s night route returns the two cycle counts on each sleep.
 - `docs/superpowers/specs/2026-12-25-hub-dream-page-design.md`
 
 ## Non-goals
@@ -194,13 +205,13 @@ The companion page design adds read-only night and day-dream routes. Those route
 1. A sleep whose tray has a want, a project step, and an alarm stores those source kinds in `dream_replay_item`. Metacog count is at most the live `DREAM_METACOG_REPLAY_CAP`. Default 3. Cap 6 makes metacog 6 legal.
 2. Pressure on a day with wants and no new metacog stays below threshold. Sleep does not start from wants alone.
 3. A completed sleep still stores 4 pair answers. A decline remains a legal outcome.
-4. A `link: true` answer that names no later check is stored as `unparseable` and writes no `dream_hypothesis` row. The same sleep records the three counts: valid `check`, missing or unknown `check`, and decline.
+4. A `link: true` answer that names no later check is stored as `unparseable` and writes no `dream_hypothesis` row. The same sleep records the three counts: valid `check`, missing or unknown `check`, and decline. Those two new counts sit on `dream_cycle` and on `DreamCycleV1`. A stored hypothesis carries the verb on `dream_hypothesis.check`.
 5. With the worldview snapshot readable, curiosity offers at most 3 claims, arm hidden, even if `/api/dream/scorecard` is 503. Ignoring them writes no Prior. With the worldview unavailable, curiosity offers none and stamps no `offered_at`.
 6. Carry hop 0 that receives claims receives both arms’ claims, unlabeled, and does not receive `arm`, `ref_a`, or `ref_b`.
-7. The day dream can cite an adopted claim by `dream_hypothesis:<id>`. A declined pair writes no memory.
+7. The day dream can cite an adopted claim by `dream_hypothesis:<id>`. A declined pair writes no memory. The held, tested, supported, or still-open line uses the Prior join named under Claim gate. A fixture Prior whose `formed_from` is a list does not fail that line. The scorecard may still be 503.
 8. The 14-day scorecard still reports dream arm and control arm apart.
 9. `orion_readonly` still cannot read `dream_cycle`, unoffered `dream_hypothesis`, or `dream_day.material`.
-10. Turning every new flag off returns today’s tray: metacog, crystallization, arc, walkway. Flags on, a tray with metacog above the live `DREAM_METACOG_REPLAY_CAP` is a Hub warning. Default cap 3. Cap 6 restores today’s half-tray limit, and metacog 6 is then legal.
+10. Turning the five source flags off returns today’s source kinds: metacog, crystallization, arc, walkway. Restoring today’s metacog share also needs `DREAM_METACOG_REPLAY_CAP=6`. Today’s cap is not a named setting: `select_replay` uses `max(1, (k + 1) // 2)`, which is 6 at k=12. Flags on and default cap 3, a tray with metacog above 3 is a Hub warning. Cap 6 makes metacog 6 legal.
 
 ## Recommended next patch
 

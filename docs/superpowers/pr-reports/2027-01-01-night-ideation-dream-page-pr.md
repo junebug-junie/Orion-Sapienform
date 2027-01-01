@@ -40,7 +40,7 @@ A coding session can read the proposed night loop and the proposed Hub Dream pag
 
 - Adds the night ideation loop design: lived replay sources, metacog cap, claim check, later carry and offer patches.
 - Adds the Hub Dream page design: last night, tray, day dream, scorecard, with missing and failed nights shown as such.
-- Records the 2026-12-31 contrastive review, the 2027-01-01 1:11 AM Denver live refresh, and the answers to Orion review 1.
+- Records the 2026-12-31 contrastive review, the 2027-01-01 1:11 AM Denver live refresh, and the answers to Orion review 1 and review 2.
 - Leaves both documents in proposal mode. Each later patch needs Juniper's yes before build.
 
 ## Outcome moved
@@ -84,7 +84,7 @@ Docs only. No service, schema, bus, env, or grant change.
 git diff --check origin/main...HEAD
   clean
 /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest tests/test_no_personal_terms.py tests/test_agents_wiki.py -q -p no:cacheprovider
-  23 passed in 33.90s
+  23 passed in 34.48s
 ```
 
 No dream-service tests apply: this pull request changes no service code.
@@ -128,8 +128,31 @@ No build. Live reads used for the design snapshot, 2027-01-01 1:11 AM Denver, wi
 - Finding: independent review found night-loop acceptance check 1 still required metacog at most 3 after the warning was tied to the live cap.
   - Fix: tray rules, check 1, and Patch 1 now use `DREAM_METACOG_REPLAY_CAP`. Default 3. Cap 6 makes metacog 6 legal. Hub must read `metacog_cap` from orion-dream.
   - Evidence: review of the uncommitted spec diff against check 10 and the Hub `tray_warning` text.
+- Finding: Orion review 2 asked where the three claim-gate counts live, and who watches them while `dream_cycle` stays blind.
+  - Fix: declines stay `no_link_count`. The claim-gate patch adds `check_valid_count` and `check_missing_count` on `dream_cycle` and on `DreamCycleV1`, because that schema forbids extras. Hub’s night route lists those counts after that patch. Hub and coding sessions watch them. Orion does not. No new alarm.
+  - Evidence: `manual_migration_dream_cycle_v2.sql` columns; `DreamCycleV1` `extra="forbid"`; Hub `/cycles` today selects `no_link_count` and has no check columns; `orion/blind_registry.py` keeps `dream_cycle` closed to `orion_readonly`.
+- Finding: Orion review 2 asked what turns a `check` verb into a later record, and which read shows held/tested/supported while the scorecard is 503.
+  - Fix: the claim-gate patch stores the verb on `DreamHypothesisV1.check` and `dream_hypothesis.check`. Sleep mints no `check_ref`. The later act writes its own ref. Held, tested, and supported join a Prior by `formed_from` without `STARTS WITH`, so a list-typed Prior is skipped. A finding bet joins through `curiosity_finding_bet.prior_ids`. Live 2027-01-01 8:40 AM Denver, that join shows four held lines while the scorecard is 503. Three are tested. None is supported. All four are before the 2026-12-11 restart. After restart, `dh-d48367554d52` has no Prior.
+  - Evidence: `DreamHypothesisV1` has no `check` today; scorecard query in `dream_routes.py` uses `STARTS WITH`; `hypothesis_id_from_formed_from` already parses a string `formed_from`; live FalkorDB Prior read on port 6380.
+- Finding: Orion review 2 asked whether turning source flags off restores today’s metacog share, and whether `metacog_cap` can sit inside `SleepPressureV1`.
+  - Fix: source flags restore source kinds. Cap 6 restores today’s metacog share. Patch 1 must assert metacog 6→3. `metacog_cap` sits beside `pressure`.
+  - Evidence: `select_replay` uses `max(1, (k + 1) // 2)`. `SleepPressureV1` has `extra="forbid"`. Hub pressure payload keys confirm `pressure` is a nested object.
+- Finding: Orion review 2 asked whether dream-carry pictures land in `reverie_visual_chain`.
+  - Fix: the painting filter stays on that table. Dream hops write no chain row.
+  - Evidence: 468 `dream_hop` attempts, 0 with a `chain_id`. `_finish_dream_hop` returns `chain_id: None`.
+- Finding: Orion review 2 asked which read fills a failed day dream’s error.
+  - Fix: Hub reads `durable_run_workflow.terminal` and `substrate_durable_run_state.detail`. No row and no run is `missing`. No row and an unreadable run is `unknown`.
+  - Evidence: `/dream-day/result?day=2026-12-31` returns `found: false`. Workflow terminal `failed`. State detail error `workflow_deadline`.
+- Finding: independent review of the first review-2 draft found four remaining gaps: Hub night sleeps omitted the two new counts; `DreamCycleV1` forbids extras; the hypothesis stored no `check`; the day-dream line named no join, and no live read showed held/tested/supported while the scorecard was 503.
+  - Fix: the specs now name those schema fields, the Hub night payload after the claim-gate patch, the stored verb, and the Prior join that skips a list-typed `formed_from`.
+  - Evidence: Hub `/api/dream/cycles` columns; `DreamCycleV1` and `DreamHypothesisV1`; live scorecard still 503 at 8:25 AM Denver.
+- Finding: a later independent review found the live sentence “no such held, tested, or supported line exists” was false, and the later-record half of tested named no column.
+  - Fix: the spec now records the four live held Priors, and names `curiosity_finding_bet.prior_ids` as the finding-bet join.
+  - Evidence: FalkorDB Prior read without `STARTS WITH` at 8:40 AM Denver; `manual_migration_curiosity_finding_bet_v2_prior_links.sql`.
 
 Orion review 1/3 approved the direction and said nothing changes until Juniper approves a patch: https://github.com/junebug-junie/Orion-Sapienform/pull/6140#issuecomment-8281982259
+
+Orion review 2/3 approved the direction and made build approval conditional on the claim gate being measurable: https://github.com/junebug-junie/Orion-Sapienform/pull/6140#issuecomment-8283458795
 
 ## Restart required
 

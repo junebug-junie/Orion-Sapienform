@@ -109,32 +109,87 @@ class SnapshotCache:
     def __init__(self, state_dir: Path, ttl: float, window_days: float, builder=snapshot_mod.run):
         self.state_dir, self.ttl, self.window_days, self.builder = state_dir, ttl, window_days, builder
         self.lock = threading.Lock()
+        self._bg_lock = threading.Lock()
+        self._bg_running = False
+        self._bg_failed_at = 0.0
 
-        self._parsed: tuple[float, dict] | None = None
+        self._parsed: tuple[tuple[int, int, int], dict] | None = None
 
-    def _get(self, refresh: bool, min_age: float | None) -> tuple[bytes, float]:
+    def _age(self) -> float | None:
+        try:
+            return time.time() - (self.state_dir / "snapshot.json").stat().st_mtime
+        except OSError:
+            return None
+
+    def _stamp(self, st: os.stat_result) -> tuple[int, int, int]:
+        return (st.st_ino, st.st_mtime_ns, st.st_size)
+
+    def _read(self) -> tuple[bytes, tuple[int, int, int]]:
         path = self.state_dir / "snapshot.json"
+        # snapshot.run replaces the file in one step. Stat, read, stat again, so the
+        # bytes and the stamp belong to the same file. A replace in between retries.
+        for _ in range(5):
+            before = self._stamp(path.stat())
+            body = path.read_bytes()
+            after = path.stat()
+            stamp = self._stamp(after)
+            if before == stamp and len(body) == after.st_size:
+                return body, stamp
+        raise OSError(f"{path} changed while it was being read")
+
+    def _rebuild_in_background(self) -> None:
+        if time.time() - self._bg_failed_at < MIN_REFRESH_SECONDS:
+            return
+        with self._bg_lock:
+            if self._bg_running or self.lock.locked():
+                return
+            self._bg_running = True
+
+        def run() -> None:
+            try:
+                with self.lock:
+                    age = self._age()
+                    if age is None or age >= self.ttl:
+                        self.builder(state_dir=self.state_dir, window_days=self.window_days)
+            except Exception as exc:  # a failed rebuild leaves the last snapshot in place
+                self._bg_failed_at = time.time()
+                print(f"snapshot rebuild failed: {exc}", flush=True)
+            finally:
+                with self._bg_lock:
+                    self._bg_running = False
+
+        threading.Thread(target=run, daemon=True, name="snapshot-rebuild").start()
+
+    def _get(self, refresh: bool, min_age: float | None) -> tuple[bytes, tuple[int, int, int]]:
+        age = self._age()
+        floor = MIN_REFRESH_SECONDS if min_age is None else min_age
+        forced = refresh and (age is None or age >= floor)
+        # A rebuild on this host now takes about a minute. Hub waits 8 seconds.
+        # Readers keep the last snapshot; only a missing file, or an asked refresh, waits.
+        if age is not None and not forced:
+            if age >= self.ttl:
+                self._rebuild_in_background()
+            return self._read()
         with self.lock:
-            age = (time.time() - path.stat().st_mtime) if path.exists() else None
+            age = self._age()
             stale = age is None or age >= self.ttl
-            floor = MIN_REFRESH_SECONDS if min_age is None else min_age
             forced = refresh and (age is None or age >= floor)
             if stale or forced:
                 self.builder(state_dir=self.state_dir, window_days=self.window_days)
-            # Bytes and mtime read under the lock, so a rebuild cannot slip in between.
-            return path.read_bytes(), path.stat().st_mtime
+            return self._read()
 
     def get(self, refresh: bool = False, min_age: float | None = None) -> bytes:
-        """The snapshot bytes. Rebuilt when older than ttl, or when refresh is asked and the
-        snapshot is older than min_age (MIN_REFRESH_SECONDS unless given)."""
+        """The snapshot bytes. A reader gets the last file at once. A missing file is
+        built first. refresh rebuilds when the file is older than min_age
+        (MIN_REFRESH_SECONDS unless given). An old file is rebuilt in the background."""
         return self._get(refresh, min_age)[0]
 
     def parsed(self) -> dict:
         """The snapshot as a dict, parsed once per build."""
-        body, mtime = self._get(False, None)
+        body, stamp = self._get(False, None)
         cached = self._parsed
-        if cached is None or cached[0] != mtime:
-            cached = (mtime, json.loads(body))
+        if cached is None or cached[0] != stamp:
+            cached = (stamp, json.loads(body))
             self._parsed = cached
         return cached[1]
 
@@ -152,7 +207,8 @@ class FreshnessWatch:
     and SessionEnd hooks touch (scripts/hooks/dev_universe_poke.py), and the transcript
     folders (a new transcript file or chat folder moves its folder's mtime; Cursor has no
     hooks, so this is how Cursor chats show up). When the signature changes, the server
-    rebuilds the snapshot; GitHub titles come from a cache, so the rebuild is quick."""
+    rebuilds the snapshot. GitHub titles come from a cache. On 2027-01-01 a rebuild
+    on athena took 59 seconds."""
 
     def __init__(self, poke: Path, folders: Callable[[], list[Path]]):
         self.poke, self.folders = poke, folders
@@ -211,6 +267,10 @@ class LiveCache:
                 self.value = self.source()
                 self.at = time.time()
             return self.value
+
+    def invalidate(self) -> None:
+        with self.lock:
+            self.at = 0.0
 
 
 def load_or_create_key(state_dir: Path) -> str:
@@ -359,6 +419,8 @@ def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str | Callable[
     allowed = {h.lower() for h in allowed_hosts}
     origins = {o.lower().rstrip("/") for o in allowed_origins}
     attached: dict[str, int] = {}  # tmux name -> browsers attached through this server
+    # /sessions.json asks every cc-* socket. Cache that scan the same way live panes are cached.
+    resumed_cache = LiveCache(source=resumed, ttl=LIVE_TTL_SECONDS)
 
     def log_attach(event: dict) -> None:
         if attach_log is not None:
@@ -415,7 +477,7 @@ def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str | Callable[
 
     def _sessions(q: str, source: str, live_filter: str, limit: int, is_paired: bool, headless: str = "") -> dict:
         return sessions_table.sessions_payload(
-            snapshots.parsed(), lives.get(), resumed(), q=q, source=source, live_filter=live_filter,
+            snapshots.parsed(), lives.get(), resumed_cache.get(), q=q, source=source, live_filter=live_filter,
             headless=headless, linger=linger,
             limit=limit, paired=is_paired, folder_exists=folder_exists,
             history=touched_mod.HISTORY, state_dir=snapshots.state_dir)
@@ -498,7 +560,8 @@ def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str | Callable[
                         "folder": row["folder"], "tmux": out["tmux"], "scope": out.get("scope"),
                         "remote": request.remote, "origin": request.headers.get("Origin"),
                         "user_agent": (request.headers.get("User-Agent") or "")[:200]})
-            lives.at = 0.0  # the next live read shows it running
+            lives.invalidate()  # the next live read shows it running
+            resumed_cache.invalidate()  # the next table read asks tmux again
             return web.json_response({"tmux": out["tmux"], "term": "/term?s=" + out["tmux"]})
         finally:
             launching.discard(sid)
@@ -646,7 +709,8 @@ def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str | Callable[
                     last_build = time.time()
                     await loop.run_in_executor(None, lambda: snapshots.get(refresh=True, min_age=0.0))
                     pending = False  # only after a good build: a failed one is tried again next tick
-                    lives.at = 0.0
+                    lives.invalidate()
+                    resumed_cache.invalidate()
                     print(f"freshness rebuild: a session started or ended; snapshot rebuilt in "
                           f"{time.time() - last_build:.1f} s", flush=True)
             except asyncio.CancelledError:
@@ -715,7 +779,7 @@ def main(argv: list[str] | None = None) -> int:
     keys = KeyFile(args.state_dir)
     keys.current()  # make the key file now, so the pairing hint below points at a real file
     hosts = {args.host, "127.0.0.1", "localhost", *args.allow_host}
-    # GitHub titles are reused for one TTL, so a rebuild the watcher starts takes seconds, not a minute.
+    # GitHub titles are reused for one TTL. On 2026-12-31 a rebuild on athena still took about a minute.
     builder = functools.partial(snapshot_mod.run, github_max_age=args.ttl)
     watch = FreshnessWatch(args.state_dir / "poke", watch_folders(snapshot_mod.DEFAULT_PROJECTS_ROOT,
                                                                   snapshot_mod.DEFAULT_CURSOR_ROOT,

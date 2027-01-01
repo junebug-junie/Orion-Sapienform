@@ -344,6 +344,118 @@ def test_resume_never_passes_a_prompt():
         assert not [p for p in inspect.signature(fn).parameters if "prompt" in p.lower()], fn
 
 
+def test_sessions_json_stays_fast_while_a_forced_rebuild_runs(tmp_path, monkeypatch):
+    """The live handlers call SnapshotCache through run_in_executor. A rebuild that
+    holds the default pool must not make /sessions.json wait for that rebuild."""
+    monkeypatch.setattr(serve, "MIN_REFRESH_SECONDS", 0.0)
+    started = {"rebuild": False}
+    release = {"go": False}
+    calls = []
+    snap = _snapshot(tmp_path)
+
+    def builder(*, state_dir, window_days):
+        calls.append(1)
+        if len(calls) > 1:
+            started["rebuild"] = True
+            deadline = time.time() + 5
+            while not release["go"] and time.time() < deadline:
+                time.sleep(0.01)
+        (state_dir / "snapshot.json").write_text(json.dumps({**snap, "built_at": f"n{len(calls)}"}))
+
+    async def fn(c):
+        first = await (await c.get("/sessions.json")).json()
+        assert first["snapshot_built_at"] == "n1"
+        rebuild = asyncio.create_task(c.get("/snapshot.json?refresh=1"))
+        for _ in range(50):
+            if started["rebuild"]:
+                break
+            await asyncio.sleep(0.02)
+        assert started["rebuild"]
+        t0 = time.time()
+        reads = await asyncio.gather(*[c.get("/sessions.json") for _ in range(4)])
+        elapsed = time.time() - t0
+        bodies = [await r.json() for r in reads]
+        release["go"] = True
+        rebuilt = await rebuild
+        assert rebuilt.status == 200
+        assert elapsed < 1.0, elapsed
+        assert all(r.status == 200 for r in reads)
+        assert all(b["snapshot_built_at"] == "n1" for b in bodies)
+        later = await (await c.get("/sessions.json")).json()
+        assert later["snapshot_built_at"] == "n2"
+
+    snaps = serve.SnapshotCache(tmp_path, ttl=3600, window_days=7, builder=builder)
+    lives = serve.LiveCache(source=lambda: {"status": "ok", "error": None, "sessions": []})
+    app = serve.make_app(snapshots=snaps, lives=lives, key=KEY, allowed_hosts={"127.0.0.1", "localhost"},
+                         allowed_origins={ORIGIN}, resumed=lambda: {})
+    _run(app, fn)
+
+
+def test_resume_asks_tmux_again_even_when_the_table_scan_is_cached(tmp_path):
+    calls = []
+    launches = []
+
+    def resumed():
+        calls.append(1)
+        return {}
+
+    snap = _snapshot(tmp_path)
+
+    def builder(*, state_dir, window_days):
+        (state_dir / "snapshot.json").write_text(json.dumps(snap))
+
+    def launcher(source, sid, folder):
+        launches.append((source, sid, folder))
+        return {"tmux": "cc-main-1a2b", "scope": True}
+
+    async def fn(c):
+        assert (await c.get("/sessions.json")).status == 200
+        assert len(calls) == 1
+        c.session.cookie_jar.update_cookies({serve.COOKIE: KEY})
+        token = (await (await c.get("/sessions/token")).json())["token"]
+        r = await c.post("/resume", json={"session_id": SID, "token": token}, headers={"Origin": ORIGIN})
+        assert r.status == 200
+        assert len(calls) == 2
+        assert (await c.get("/sessions.json")).status == 200
+        assert len(calls) == 3
+
+    snaps = serve.SnapshotCache(tmp_path, ttl=3600, window_days=7, builder=builder)
+    lives = serve.LiveCache(source=lambda: {"status": "ok", "error": None, "sessions": []})
+    app = serve.make_app(snapshots=snaps, lives=lives, key=KEY, allowed_hosts={"127.0.0.1", "localhost"},
+                         allowed_origins={ORIGIN}, resumed=resumed, launcher=launcher)
+    _run(app, fn)
+    assert launches == [("claude", SID, str(tmp_path))]
+
+
+def test_sessions_json_reuses_one_resume_scan_inside_the_live_ttl(tmp_path):
+    calls = []
+
+    def resumed():
+        calls.append(1)
+        time.sleep(0.05)
+        return {}
+
+    async def fn(c):
+        first = await asyncio.gather(*[c.get("/sessions.json") for _ in range(3)])
+        assert all(r.status == 200 for r in first)
+        assert len(calls) == 1
+        time.sleep(serve.LIVE_TTL_SECONDS + 0.05)
+        again = await c.get("/sessions.json")
+        assert again.status == 200
+        assert len(calls) == 2
+
+    snap = _snapshot(tmp_path)
+
+    def builder(*, state_dir, window_days):
+        (state_dir / "snapshot.json").write_text(json.dumps(snap))
+
+    snaps = serve.SnapshotCache(tmp_path, ttl=3600, window_days=7, builder=builder)
+    lives = serve.LiveCache(source=lambda: {"status": "ok", "error": None, "sessions": []})
+    app = serve.make_app(snapshots=snaps, lives=lives, key=KEY, allowed_hosts={"127.0.0.1", "localhost"},
+                         allowed_origins={ORIGIN}, resumed=resumed)
+    _run(app, fn)
+
+
 def test_read_linger_parses_loginctl():
     yes = lambda *a, **k: SimpleNamespace(stdout="yes\n")  # noqa: E731
     no = lambda *a, **k: SimpleNamespace(stdout="no\n")  # noqa: E731

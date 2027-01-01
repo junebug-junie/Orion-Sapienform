@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import time
 
 from orion.dev_universe import live
 
@@ -62,6 +63,27 @@ def test_unavailable_live_list_is_reported_not_empty_success(tmp_path):
         raise RuntimeError("claude: command not found")
     out = live.live_sessions(run, socket_dir=tmp_path)
     assert out["status"] == "unavailable" and "not found" in out["error"] and out["sessions"] == []
+
+
+def test_tmux_resumed_reads_many_sockets_without_waiting_on_each_one(tmp_path):
+    # athena had 1899 cc-* sockets on 2026-12-31. A serial scan took 7.6 s, and
+    # /sessions.json then missed Hub's 8 s wait. Each fake read here sleeps 0.1 s.
+    names = [f"cc-scan-{i:04d}" for i in range(32)]
+    for name in names:
+        (tmp_path / name).touch()
+    resume_id = "11111111-2222-3333-4444-555555555555"
+
+    def run(cmd):
+        time.sleep(0.1)
+        if cmd[2] == "cc-scan-0007":
+            return f"0\t1\tclaude --resume {resume_id}\n"
+        return "0\t0\tclaude\n"
+
+    started = time.monotonic()
+    got = live.tmux_resumed(run=run, socket_dir=tmp_path)
+    elapsed = time.monotonic() - started
+    assert got == {resume_id: {"tmux": "cc-scan-0007", "attached": 1, "dead": False}}
+    assert elapsed < 1.5, elapsed
 
 
 def test_tmux_exists_refuses_names_outside_the_cc_namespace():

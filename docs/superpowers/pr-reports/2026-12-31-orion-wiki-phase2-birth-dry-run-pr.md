@@ -31,6 +31,8 @@ After merge, migrate, grant, and deploy, Orion can list and open guarded pages w
 - It does not apply the new tables, grants, or service rebuilds. Those wait on merge, then the normal deploy, and the readonly grant waits until this file is on main.
 - It does not claim the live dry-run ladder has been read. That proof is UNVERIFIED until deploy.
 
+Orion review 1/3: unsure. They approve the dry-run half, and they object to the missing-stamp speaker rule and the old unverified restore. [Review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6141#issuecomment-8281462043).
+
 ## Summary
 
 - Adds `memory_page_read`, `memory_page_status`, and `memory_page_birth_dry_run`, plus a named-column `orion_readonly` grant file.
@@ -111,14 +113,16 @@ PYTHONPATH=<worktree> pytest tests/test_agents_wiki.py
   tests/test_core_page_fold.py tests/test_core_page_fold_referents.py
   tests/test_core_page_fold_removed_facts.py -> 87 passed before the wiki-copy grant test
 (cd services/orion-durable-runs) ORION_ADMISSION_TEST_DSN=<throwaway>
-  pytest tests/test_phase2_birth_sql_postgres.py -> 3 passed
+  pytest tests/test_phase2_birth_sql_postgres.py -> 6 passed
+(cd services/orion-durable-runs) ORION_ADMISSION_TEST_DSN=<throwaway>
+  pytest tests -> 2890 passed, 3 skipped  (before the later slug-join and dig.page motor-id cases; those two cases passed in the 6-test SQL file)
 PYTHONPATH=<worktree> pytest tests/test_who_spoke_no_second_copy.py
   tests/test_who_spoke_migrations.py -> 18 passed
 (cd services/orion-durable-runs) ORION_ADMISSION_TEST_DSN=<throwaway>
   pytest tests -> 2888 passed, 3 skipped
 (cd services/orion-hub) pytest tests/test_memory_pages_ui.py
   tests/test_memory_page_dig_routes.py tests/test_orion_abilities_catalog.py
-  -> 24 passed
+  -> 25 passed
 (cd services/orion-hub) pytest tests -> 8134 passed, 1076 skipped, 2 failed
   locally: test_the_real_repo_is_clean needs repo-root cwd (passed from root);
   test_pdf_fills_fields_and_saves_nothing fails ModuleNotFoundError pypdfium2
@@ -200,10 +204,17 @@ Not run. No deploy. Live dry-run UNVERIFIED.
   - Fix: skip only a missing `memory_page_read` table.
   - Evidence: `test_wiki_copy_grant_miss_fails_the_tick` failed before the change.
 - Finding: restore accepts any non-empty turn id.
-  - Fix: none. The scratch-wiki spec counts a non-null `turn_id` as an Orion-turn open. Wiki itself checks presence, not a database join. Hub already refuses restore when the id is missing.
+  - Fix: Hub restore now requires that turn id in `cockpit_turn_sighting`. Archive survival uses the same sighting check. An unsighted id still logs the open, and does not restore or keep the page alive.
+  - Evidence: `test_dig_open_with_an_unsighted_turn_id_does_not_restore` and `test_archive_ignores_a_dig_page_open_whose_turn_id_is_not_sighted`.
 - Finding: CI static gates failed because `birth.py` asked whether Juniper spoke without `orion/schemas/said.py`.
   - Fix: both birth SQL templates use `words_are_junipers_sql("c")`. A stranger's prompt and an assumed car clip stay out of Juniper-spoke counts.
   - Evidence: `test_no_file_asks_whether_juniper_spoke_without_the_shared_rule` failed on `orion/memory/pages/birth.py`. `test_a_stranger_prompt_does_not_count_as_juniper_spoke` failed with 5 spoke turns before the SQL change, then passed with 3.
+- Finding: Orion review 1/3. Live recall and `dig.page` store the motor turn id, which is often `chat_history_log.reply_turn_id`. The spoke join on `correlation_id` alone kept 59 of 131 Hub prompt turns in 14 days.
+  - Fix: a Hub chat row counts as Juniper-spoke when sighting matches `correlation_id` or `reply_turn_id`, and both ids are emitted. The dry-run log line now says `recall_served_all_hub_turns`.
+  - Evidence: live replay of the new join keeps 131 of 131 Hub prompt turns. Window totals move from 48 Juniper-spoke recall turns to 106. `test_spoke_turns_match_recall_when_sighting_is_on_reply_turn_id` failed with 0 spoke turns before the SQL change, then passed with 3. Live, 0 of 131 Hub prompt turns have recall or sighting on both ids, so emitting both ids does not double-count a serve.
+- Finding: code review asked for a `dig.page` open on the motor id, and a test of the new log label.
+  - Fix: add `test_phase2_birth` summary-line assert, and a Postgres case whose `dig.page` turn ids are `reply_turn_id`.
+  - Evidence: those tests passed.
 
 ## Restart required
 
@@ -218,6 +229,22 @@ readonly grant. That deploy needs Juniper's yes.
 - Severity: medium
 - Concern: live dry-run, Hub open, and title index are UNVERIFIED until deploy.
 - Mitigation: apply stays off; dry-run writes counts only; live proof after deploy.
+
+- Severity: medium
+- Concern: `said.py` still treats a missing speaker stamp as Juniper. Live, 5 of 131 Hub prompt turns in 14 days have a stamp. Apply stays off. A positive `speaker = 'juniper'` rule, or a wait for stamped history, is an apply-time decision for Juniper.
+- Mitigation: this dry-run keeps the house rule and prints Juniper-spoke beside recall-served turns.
+
+- Severity: medium
+- Concern: the denylist blocks `person:juniper` and `person:orion` by key, and has no `person:` prefix. A `person:` prefix waits on Juniper, because the denylist is hers.
+- Mitigation: apply is a later patch. Two keys that share a slug are already ineligible.
+
+- Severity: low
+- Concern: a `dig.page` open of `page:concept:<slug>` counts on every referent key with that slug, because the page id stores only the slug.
+- Mitigation: `test_a_page_open_counts_on_every_referent_key_that_shares_the_slug` pins that join, and `evaluate_birth_candidates` marks both keys ineligible.
+
+- Severity: low
+- Concern: first apply night still needs Juniper's yes. Phase 2 recommends one birth a night. This patch writes no page.
+- Mitigation: apply is a later patch after she reads the ladder.
 
 - Severity: low
 - Concern: first birth still has no concept page to open, so demand counts recall serves of referent memories.

@@ -123,7 +123,8 @@ class BirthDryRunReport:
     def summary_line(self) -> str:
         return (
             f"memory_page_birth_dry_run date={self.run_date.isoformat()} "
-            f"all_hub_turns={self.all_hub_total_turns} juniper_spoke_turns={self.juniper_spoke_total_turns} "
+            f"recall_served_all_hub_turns={self.all_hub_total_turns} "
+            f"juniper_spoke_turns={self.juniper_spoke_total_turns} "
             f"raw_ge_min={self.raw_ge_min} after_min_memories={self.after_min_memories} "
             f"eligible={self.after_denylist}"
         )
@@ -294,9 +295,26 @@ def scratch_opens_to_read_rows(wiki_root: Path) -> list[dict[str, Any]]:
 # --- SQL templates -----------------------------------------------------------------------------
 
 # Juniper-spoke turn set (spec 2026-12-25 + 2026-12-06):
-#   chat_history_log.source = 'hub_orion' AND non-empty prompt AND correlation_id in cockpit_turn_sighting
-#   AND words_are_junipers_sql (orion/schemas/said.py). A prompt may be somebody else's.
+#   chat_history_log.source = 'hub_orion' AND non-empty prompt AND a sighting on
+#   chat.correlation_id or chat.reply_turn_id, AND words_are_junipers_sql.
+#   Recall and dig.page store the motor turn id, which live is often reply_turn_id.
 #   AI Town (chat_quick) and hub-grounding-only corr ids never count as Juniper-spoke.
+_SPOKE_SIGHTING = """
+      AND EXISTS (
+          SELECT 1
+          FROM cockpit_turn_sighting s
+          WHERE s.correlation_id::text = c.correlation_id::text
+             OR (
+                 c.reply_turn_id IS NOT NULL
+                 AND s.correlation_id::text = c.reply_turn_id::text
+             )
+      )
+"""
+_SPOKE_IDS = """
+    SELECT chat_corr AS corr_id FROM spoke_chat
+    UNION
+    SELECT reply_corr FROM spoke_chat WHERE reply_corr IS NOT NULL
+"""
 BIRTH_DEMAND_SQL = f"""
 WITH window_start AS (
     SELECT now() - make_interval(days => $1::int) AS since_ts
@@ -306,15 +324,20 @@ sighting_turns AS (
     FROM cockpit_turn_sighting, window_start
     WHERE created_at >= since_ts AND correlation_id IS NOT NULL
 ),
-juniper_spoke AS (
-    SELECT DISTINCT c.correlation_id::text AS corr_id
+spoke_chat AS (
+    SELECT
+        c.correlation_id::text AS chat_corr,
+        nullif(btrim(c.reply_turn_id::text), '') AS reply_corr
     FROM chat_history_log c
-    JOIN sighting_turns s ON s.corr_id = c.correlation_id::text
     CROSS JOIN window_start w
     WHERE c.created_at >= w.since_ts
       AND c.source = 'hub_orion'
       AND coalesce(btrim(c.prompt), '') <> ''
       AND {words_are_junipers_sql("c")}
+{_SPOKE_SIGHTING}
+),
+juniper_spoke AS (
+{_SPOKE_IDS}
 ),
 served AS (
     SELECT
@@ -384,15 +407,20 @@ sighting_turns AS (
     FROM cockpit_turn_sighting, window_start
     WHERE created_at >= since_ts AND correlation_id IS NOT NULL
 ),
-juniper_spoke AS (
-    SELECT DISTINCT c.correlation_id::text AS corr_id
+spoke_chat AS (
+    SELECT
+        c.correlation_id::text AS chat_corr,
+        nullif(btrim(c.reply_turn_id::text), '') AS reply_corr
     FROM chat_history_log c
-    JOIN sighting_turns s ON s.corr_id = c.correlation_id::text
     CROSS JOIN window_start w
     WHERE c.created_at >= w.since_ts
       AND c.source = 'hub_orion'
       AND coalesce(btrim(c.prompt), '') <> ''
       AND {words_are_junipers_sql("c")}
+{_SPOKE_SIGHTING}
+),
+juniper_spoke AS (
+{_SPOKE_IDS}
 ),
 lived_ok AS (
     SELECT DISTINCT r.corr_id::text AS corr_id
@@ -473,6 +501,10 @@ latest_open AS (
     WHERE r.source_kind = 'dig.page'
       AND r.concept_id LIKE 'page:concept:%'
       AND r.turn_id IS NOT NULL
+      AND EXISTS (
+          SELECT 1 FROM cockpit_turn_sighting s
+          WHERE s.correlation_id::text = r.turn_id::text
+      )
     GROUP BY r.concept_id
 )
 SELECT lp.concept_id

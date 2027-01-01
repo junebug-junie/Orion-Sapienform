@@ -365,6 +365,9 @@ WHERE h.concept_id = ANY($1::text[]) OR h.concept_id LIKE 'page:concept:%'
 ORDER BY h.concept_id, h.version DESC
 """
 _DIG_PAGE_STATUS_SQL = "SELECT status FROM memory_page_status WHERE concept_id = $1"
+_DIG_SIGHTING_SQL = (
+    "SELECT 1 AS ok FROM cockpit_turn_sighting WHERE correlation_id::text = $1 LIMIT 1"
+)
 _DIG_READ_INSERT_SQL = """
 INSERT INTO memory_page_read (read_id, concept_id, version, turn_id, read_at, source_kind, ref_id)
 VALUES ($1, $2, $3, $4, now(), $5, $6)
@@ -419,12 +422,23 @@ async def dig_open_page(body: DigPageOpenRequest, request: Request) -> dict[str,
             try:
                 st_row = await conn.fetchrow(_DIG_PAGE_STATUS_SQL, cid)
                 if st_row is not None and str(st_row["status"]) == "archived":
+                    sighted = False
                     if tid:
+                        try:
+                            sighted = await conn.fetchrow(_DIG_SIGHTING_SQL, tid) is not None
+                        except _SCHEMA_ERRORS:
+                            sighted = False
+                    if sighted:
                         await conn.execute(_DIG_RESTORE_SQL, cid)
                         restored = True
                         status = "active"
                     else:
                         status = "archived"
+                        if tid:
+                            logger.warning(
+                                "memory_page_restore_refused page=%s reason=turn_id_not_sighted",
+                                cid,
+                            )
                 elif st_row is not None:
                     status = str(st_row["status"] or "active")
             except _SCHEMA_ERRORS:

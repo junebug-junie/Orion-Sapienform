@@ -48,7 +48,7 @@ def _setup(conn) -> None:
     conn.execute(
         """
         CREATE TABLE chat_history_log (
-            correlation_id text, source text, prompt text, created_at timestamptz,
+            correlation_id text, reply_turn_id text, source text, prompt text, created_at timestamptz,
             speaker text, speaker_basis text, door text
         );
         CREATE TABLE cockpit_turn_sighting (
@@ -85,16 +85,18 @@ def _spoke(
     speaker: str | None = None,
     speaker_basis: str | None = None,
     door: str | None = None,
+    reply_turn_id: str | None = None,
+    sighting_id: str | None = None,
 ) -> None:
     conn.execute(
-        "INSERT INTO chat_history_log (correlation_id, source, prompt, created_at, speaker, speaker_basis, door) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s)",
-        (corr, source, prompt, NOW - timedelta(days=1), speaker, speaker_basis, door),
+        "INSERT INTO chat_history_log (correlation_id, reply_turn_id, source, prompt, created_at, speaker, speaker_basis, door) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+        (corr, reply_turn_id, source, prompt, NOW - timedelta(days=1), speaker, speaker_basis, door),
     )
     if sighting:
         conn.execute(
             "INSERT INTO cockpit_turn_sighting (correlation_id, created_at) VALUES (%s, %s)",
-            (corr, NOW - timedelta(days=1)),
+            (sighting_id or reply_turn_id or corr, NOW - timedelta(days=1)),
         )
 
 
@@ -179,6 +181,10 @@ def test_archive_counts_dig_page_turn_opens_and_ignores_list_and_know():
             (old, old, old),
         )
         conn.execute(
+            "INSERT INTO cockpit_turn_sighting (correlation_id, created_at) VALUES ('turn-keep', %s)",
+            (recent,),
+        )
+        conn.execute(
             """
             INSERT INTO memory_page_read (read_id, concept_id, version, turn_id, read_at, source_kind, ref_id)
             VALUES
@@ -194,3 +200,116 @@ def test_archive_counts_dig_page_turn_opens_and_ignores_list_and_know():
     assert "page:concept:drag-race" in ids
     assert "page:concept:kept" not in ids
     assert "page:juniper" not in ids
+
+
+def test_spoke_turns_match_recall_when_sighting_is_on_reply_turn_id():
+    """Recall and dig.page store the motor turn id. Live, that id is chat.reply_turn_id."""
+    with _connect() as conn:
+        _setup(conn)
+        conn.execute(
+            "INSERT INTO episode_memory_referent (memory_id, referent_key, role) VALUES (%s, 'concept:drag-race', 'about'), (%s, 'concept:drag-race', 'about')",
+            (MEM_A, MEM_B),
+        )
+        for i, motor in enumerate(("motor-1", "motor-2", "motor-3")):
+            _spoke(conn, f"chat-{i+1}", reply_turn_id=motor, sighting_id=motor)
+            _serve(conn, motor, MEM_A if i < 2 else MEM_B)
+        conn.commit()
+        rows = conn.execute(_psycopg_sql(BIRTH_DEMAND_SQL), (14,)).fetchall()
+        totals = conn.execute(_psycopg_sql(BIRTH_WINDOW_TOTALS_SQL), (14,)).fetchone()
+    by_key = {r["referent_key"]: r for r in rows}
+    assert by_key["concept:drag-race"]["juniper_spoke_turns"] == 3
+    assert totals["juniper_spoke_total_turns"] == 3
+    assert totals["all_hub_total_turns"] == 3
+
+    with _connect() as conn:
+        _setup(conn)
+        conn.execute(
+            "INSERT INTO episode_memory_referent (memory_id, referent_key, role) VALUES (%s, 'concept:drag-race', 'about'), (%s, 'concept:drag-race', 'about')",
+            (MEM_A, MEM_B),
+        )
+        for i, motor in enumerate(("motor-1", "motor-2", "motor-3")):
+            _spoke(conn, f"chat-{i+1}", reply_turn_id=motor, sighting_id=motor)
+            conn.execute(
+                """
+                INSERT INTO memory_page_read
+                  (read_id, concept_id, version, turn_id, read_at, source_kind, ref_id)
+                VALUES (%s, 'page:concept:drag-race', 1, %s, %s, 'dig.page', 'drag-race')
+                """,
+                (str(uuid4()), motor, NOW - timedelta(days=1)),
+            )
+        conn.commit()
+        rows = conn.execute(_psycopg_sql(BIRTH_DEMAND_SQL), (14,)).fetchall()
+    by_key = {r["referent_key"]: r for r in rows}
+    assert by_key["concept:drag-race"]["juniper_spoke_turns"] == 3
+
+
+def test_archive_ignores_a_dig_page_open_whose_turn_id_is_not_sighted():
+    old = NOW - timedelta(days=40)
+    recent = NOW - timedelta(days=1)
+    with _connect() as conn:
+        _setup(conn)
+        conn.execute(
+            "INSERT INTO self_concept_history (concept_id, created_at) VALUES ('page:concept:kept', %s), ('page:concept:fake', %s)",
+            (old, old),
+        )
+        conn.execute(
+            "INSERT INTO cockpit_turn_sighting (correlation_id, created_at) VALUES ('turn-keep', %s)",
+            (recent,),
+        )
+        conn.execute(
+            """
+            INSERT INTO memory_page_read (read_id, concept_id, version, turn_id, read_at, source_kind, ref_id)
+            VALUES
+              (%s, 'page:concept:kept', 1, 'turn-keep', %s, 'dig.page', 'kept'),
+              (%s, 'page:concept:fake', 1, 'not-a-real-turn', %s, 'dig.page', 'fake')
+            """,
+            (str(uuid4()), recent, str(uuid4()), recent),
+        )
+        conn.commit()
+        rows = conn.execute(_psycopg_sql(ARCHIVE_CANDIDATES_SQL), (30,)).fetchall()
+    ids = {r["concept_id"] for r in rows}
+    assert "page:concept:kept" not in ids
+    assert "page:concept:fake" in ids
+
+
+def test_a_page_open_counts_on_every_referent_key_that_shares_the_slug():
+    """page:concept:<slug> stores only the slug, so an open matches every key with that slug.
+
+    Two keys that share a slug are later marked ineligible. This test pins the SQL join.
+    """
+    with _connect() as conn:
+        _setup(conn)
+        conn.execute(
+            """
+            INSERT INTO episode_memory_referent (memory_id, referent_key, role) VALUES
+              (%s, 'concept:cats', 'about'),
+              (%s, 'concept:cats', 'about'),
+              (%s, 'person:cats', 'about'),
+              (%s, 'person:cats', 'about')
+            """,
+            (MEM_A, MEM_B, MEM_A, MEM_B),
+        )
+        for corr in ("spoke-1", "spoke-2", "spoke-3"):
+            _spoke(conn, corr)
+            conn.execute(
+                """
+                INSERT INTO memory_page_read
+                  (read_id, concept_id, version, turn_id, read_at, source_kind, ref_id)
+                VALUES (%s, 'page:concept:cats', 1, %s, %s, 'dig.page', 'cats')
+                """,
+                (str(uuid4()), corr, NOW - timedelta(days=1)),
+            )
+        conn.commit()
+        rows = conn.execute(_psycopg_sql(BIRTH_DEMAND_SQL), (14,)).fetchall()
+    by_key = {r["referent_key"]: r for r in rows}
+    assert by_key["concept:cats"]["juniper_spoke_turns"] == 3
+    assert by_key["person:cats"]["juniper_spoke_turns"] == 3
+    from orion.memory.pages.birth import BirthDenylist, evaluate_birth_candidates
+
+    report = evaluate_birth_candidates(
+        rows,
+        run_date=NOW.date(),
+        denylist=BirthDenylist(),
+    )
+    assert report.after_denylist == 0
+    assert all(c.eligible is False for c in report.candidates)

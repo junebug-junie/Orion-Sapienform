@@ -32,6 +32,8 @@ class FakeConn:
         if "FROM memory_page_status" in sql:
             status = self.db.status.get(args[0])
             return {"status": status} if status else None
+        if "FROM cockpit_turn_sighting" in sql:
+            return {"ok": 1} if args[0] in self.db.sighted else None
         return None
 
     async def fetch(self, sql, *args):
@@ -74,6 +76,7 @@ class FakePool:
         self.status = {"page:concept:drag-race": "archived"}
         self.reads: list[dict] = []
         self.restored: list[str] = []
+        self.sighted = {"turn-9"}
         self.calls: list = []
 
     @asynccontextmanager
@@ -110,6 +113,15 @@ def test_dig_list_logs_one_dig_pages_row_and_does_not_restore():
     slugs = {p["slug"] for p in out["pages"]}
     assert "juniper" in slugs
     assert "drag-race" not in slugs  # archived, hidden unless include_archived
+
+
+def test_dig_open_with_an_unsighted_turn_id_does_not_restore():
+    pool = FakePool()
+    out = run(mp.dig_open_page(mp.DigPageOpenRequest(slug="drag-race", turn_id="not-a-real-turn"), _req(pool)))
+    assert out["restored"] is False
+    assert pool.restored == []
+    assert pool.reads[0]["turn_id"] == "not-a-real-turn"
+    assert pool.status["page:concept:drag-race"] == "archived"
 
 
 def test_dig_open_without_a_turn_id_does_not_restore():

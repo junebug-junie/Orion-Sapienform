@@ -10,6 +10,7 @@ from orion.memory.pages.birth import (
     BIRTH_DEMAND_SQL,
     BIRTH_WINDOW_TOTALS_SQL,
     BirthDenylist,
+    BirthDryRunReport,
     check_active_sources,
     evaluate_birth_candidates,
     load_birth_denylist,
@@ -151,6 +152,19 @@ def test_birth_demand_sql_counts_juniper_spoke_apart_from_all_hub():
     assert "memory_page_read" in sql
     assert words_are_junipers_sql("c") in sql
     assert words_are_junipers_sql("c") in BIRTH_WINDOW_TOTALS_SQL
+    assert "c.reply_turn_id" in sql
+    assert "s.correlation_id::text = c.reply_turn_id::text" in sql
+    assert "c.reply_turn_id" in BIRTH_WINDOW_TOTALS_SQL
+    line = BirthDryRunReport(
+        run_date=date(2026, 12, 31),
+        all_hub_total_turns=3959,
+        juniper_spoke_total_turns=106,
+        raw_ge_min=0,
+        after_min_memories=0,
+        after_denylist=0,
+    ).summary_line()
+    assert "recall_served_all_hub_turns=3959" in line
+    assert "juniper_spoke_turns=106" in line
 
 
 def test_slug_from_referent_strips_the_kind_prefix():

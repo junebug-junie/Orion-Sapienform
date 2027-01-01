@@ -785,6 +785,8 @@ async def handle_harness_run_request(
             first_reply=getattr(request, "first_reply", None),
             earlier_lines=list(getattr(request, "earlier_lines", None) or []),
             open_promises=list(getattr(request, "open_promises", None) or []),
+            # Every reader of a stored promise carries it for Juniper. One made to somebody else is asked for and kept by nobody.
+            promise_ledger=False if fenced else None,
             cut_short=bool(getattr(motor, "cut_short_reason", None)),
             # The perception re-check (finalize._recheck_unsupported_claim_repair)
             # stays inside the reply budget instead of running it out.

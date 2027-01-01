@@ -57,16 +57,18 @@ def decide_listener(*, speaker: Optional[str], hearers: Iterable[Optional[str]] 
 
 
 class SpokenNameV1(BaseModel):
-    """What the stance heard a person say about who they are: the name, and the exact words. A claim only: code takes it when
-    those words are in what was said (orion/common_ground/spoken_name.py)."""
+    """A name the stance heard in what was said at the car, and what was said with it. A claim only: code takes it when the speaker gave it
+    as their own and those words were said (orion/common_ground/spoken_name.py). Every field must be there: an answer without one is no claim."""
+    introduces: Literal["themself", "somebody_else", "nobody"]    # who these words say the name belongs to
+    denied: bool                                                   # the words say that it is not so ("I am not ...")
     name: str = Field(min_length=1, max_length=80)
     words: str = Field(min_length=1, max_length=300)
 
 
 class AtTheDoorV1(BaseModel):
     """What Orion is told about the person at a door that knows them only by what was said there (the car)."""
-    speaker: str                        # "unknown", "juniper" (said, not checked), or "car:<name>"
-    name: Optional[str] = Field(default=None, max_length=80)
+    speaker: str                        # "unknown", or "car:<name>" with a number behind it for the next person of that name
+    name: Optional[str] = Field(default=None, max_length=80)    # with "unknown": the name was given, and it changes nothing ("I am Juniper")
     own_line: bool = False              # nobody said anything: Orion speaks first
     tell_not_hidden: bool = False       # nobody told this person yet that what they say is not hidden from Juniper
 

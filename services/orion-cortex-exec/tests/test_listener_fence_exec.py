@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from unittest.mock import AsyncMock
 
 import pytest
 
 from app import router
 from orion.core.bus.bus_schemas import ServiceRef
+from orion.core.verbs.registry import registry
 from orion.schemas.cortex.schemas import ExecutionPlan, ExecutionStep, PlanExecutionArgs, PlanExecutionRequest, StepExecutionResult
 from orion.schemas.listener import ListenerV1, juniper_alone
 from orion.schemas.thought import GroundingCapsuleV1
@@ -16,6 +18,25 @@ from orion.schemas.thought import GroundingCapsuleV1
 SOMEONE = "person-1b4e28ba-2fa1-5d2b-883f-0016d3cca427"
 LISTENERS = [ListenerV1(kind="someone", people=[SOMEONE]), ListenerV1(kind="several", people=["juniper", SOMEONE]),
              ListenerV1(kind="unknown"), ListenerV1(kind="public")]
+
+# Other files in this folder drop ``app`` from sys.modules while they are collected. What the service imports at call time then comes from a
+# second copy of it, which the patches here never reached. So each test runs with the copy that this file imported, and only that.
+APP = {name: module for name, module in sys.modules.items() if name == "app" or name.startswith("app.")}
+
+
+@pytest.fixture(autouse=True)
+def one_copy_of_the_service(monkeypatch):
+    monkeypatch.setattr(registry, "_verbs", {})     # one for the whole process; a second copy may not register its verbs again
+    monkeypatch.setattr(router.settings, "chat_pcr_enabled", False)     # conftest.py sets it on the copy that is there when the session starts
+
+    def swap(modules):
+        was = {name: sys.modules.pop(name) for name in list(sys.modules) if name == "app" or name.startswith("app.")}
+        sys.modules.update(modules)
+        return was
+
+    was = swap(APP)
+    yield
+    APP.update(swap(was))
 
 
 def mark(name: str) -> str:

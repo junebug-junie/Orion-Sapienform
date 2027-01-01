@@ -608,7 +608,7 @@ class ExploreTalkClock:
         spoken = str(text).strip()
         from scripts import car_door
 
-        kept = spoken[:SPOKE_TEXT_MAX] if car_door.keeps_words() else None
+        kept = spoken[:SPOKE_TEXT_MAX] if car_door.keeps_words(lease_id) else None
         self._store.record(
             "spoke", lease_id=lease_id, session_id=browser_session,
             correlation_id=correlation_id,

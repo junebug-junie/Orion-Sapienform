@@ -6,7 +6,7 @@ from typing import Optional, Sequence
 
 from orion.common_ground.fence import listener_words
 from orion.schemas.listener import AtTheDoorV1, ListenerV1
-from orion.schemas.said import SPEAKER_JUNIPER
+from orion.schemas.said import SPEAKER_UNKNOWN
 from orion.schemas.pre_turn_appraisal import TurnWindowMessageV1
 from orion.schemas.thought import ThoughtEventV1
 
@@ -16,8 +16,8 @@ def door_lines(door: Optional[AtTheDoorV1]) -> list[str]:
     if door is None:
         return []
     lines = []
-    if door.speaker == SPEAKER_JUNIPER:
-        lines.append("The person at the car said that they are Juniper. Nobody checked that, so nothing of Juniper's is in front of you.")
+    if door.name and door.speaker == SPEAKER_UNKNOWN:
+        lines.append(f"The person at the car said that they are {door.name}. Nobody checked that, so nothing of Juniper's is in front of you.")
     elif door.name:
         lines.append(f"The person at the car goes by {door.name}. That is what was said there, and nobody checked it.")
     if door.tell_not_hidden:

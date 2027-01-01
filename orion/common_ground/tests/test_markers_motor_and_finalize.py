@@ -147,7 +147,7 @@ async def finalize_sees(req: HarnessRunRequestV1, monkeypatch) -> tuple[str, lis
         cortex_client=fenced_cortex_client(cortex, req.listener) if fenced else cortex, allow_tools=not fenced,
         substrate_client=AsyncMock(return_value=make_appraisal(surprise_level=0.9, alignment_hints=[mark("substrate_appraisal")])),
         situation_notes=mark("time_and_cabinet"), first_reply=mark("first_reply"), earlier_lines=request().earlier_lines,
-        pending_offers=[mark("open_promises")], open_promises=request().open_promises)
+        pending_offers=[mark("open_promises")], open_promises=request().open_promises, promise_ledger=False if fenced else None)
     return "\n".join(prompts), verbs
 
 

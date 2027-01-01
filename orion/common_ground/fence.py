@@ -23,6 +23,11 @@ logger = logging.getLogger("orion.common_ground.fence")
 # can never reach one that would give it tools: Hub finds nobody there and ends the turn. Part of the contract, not a setting.
 FENCED_RUN_REQUEST_CHANNEL = "orion:harness:run:request:fenced"
 
+
+class NobodyRunsFencedTurns(Exception):
+    """No orion-harness-governor listens on FENCED_RUN_REQUEST_CHANNEL. The message says why."""
+
+
 # Doors where the speaker hears the answer. At "hub" the answer goes to Juniper's page, also when the words are somebody else's.
 _ANSWERED_THERE = frozenset({"car", "game", "town", "reddit"})
 
@@ -191,5 +196,5 @@ def their_lines(rows: Sequence[Mapping[str, Any]], listener: ListenerV1, *, stor
     return out[-limit:] if limit > 0 else []
 
 
-__all__ = ["FENCED_RUN_REQUEST_CHANNEL", "Fence", "StoredIds", "fence_context", "fence_exec_ctx", "fence_run_request", "fence_stance_request", "fence_thought",
+__all__ = ["FENCED_RUN_REQUEST_CHANNEL", "Fence", "NobodyRunsFencedTurns", "StoredIds", "fence_context", "fence_exec_ctx", "fence_run_request", "fence_stance_request", "fence_thought",
            "fenced_cortex_client", "is_fenced", "listener_words", "their_lines", "turn_listener"]

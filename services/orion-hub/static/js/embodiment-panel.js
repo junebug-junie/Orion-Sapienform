@@ -233,17 +233,19 @@
   }
 
   // Who is at the car on this drive, in words (car_door.py).
+  const NOT_KEPT = 'What is said from now on is not stored. What was sent between Orion\'s services before you chose this stays in their message copy for about a day, and an answer that was already being worked on can leave its working notes. If Orion uses a tool, what the tool does stays.';
   function doorWords(door) {
     if (!door.live) return 'No drive is running. You can choose after you open a window.';
     let text;
     if (door.who === 'just_me') text = 'Orion answers as they do when you two are alone.';
+    else if (door.who === 'unknown' && door.name) text = 'Somebody said out loud that they are ' + door.name + '. That opens nothing, and their words are not kept as yours. Choose Just me if you are there alone.';
     else if (door.who === 'unknown') text = 'Orion does not know who is there. They answer with nothing that is private to you.';
-    else if (door.name === 'Juniper') text = 'Somebody said out loud that they are Juniper. Choose Just me if you are there alone.';
     else text = (door.said_out_loud ? 'Somebody said out loud that they are ' + door.name + '.' : 'You said ' + door.name + ' is there.') + ' Orion answers with nothing that is private to you.';
-    return text + (door.keep ? '' : ' What is said is not stored.');
+    return text + (door.keep ? '' : ' ' + NOT_KEPT);
   }
   function doorWho(line) {
     if (line.role === 'assistant') return 'Orion';
+    if (line.who === 'unknown' && line.name) return 'Somebody who said they are ' + line.name;
     return line.name || (line.who === 'juniper' ? 'You' : 'Somebody');
   }
 
@@ -695,6 +697,7 @@
     const doorKeep = h('input', {type: 'checkbox', data: {emb: 'door-dont-keep'}});
     const doorNote = h('div', {class: 'emb-muted', role: 'status', data: {emb: 'door-note'}});
     const doorLines = h('div', {class: 'emb-chat', data: {emb: 'door-lines'}});
+    const doorUnsaid = h('div', {class: 'emb-chat', data: {emb: 'door-unsaid'}});
     const doorBox = h('div', {hidden: true, data: {emb: 'door'}}, [
       h('div', {text: 'Who is at the car?'}),
       h('div', {class: 'emb-row', role: 'radiogroup', 'aria-label': 'Who is at the car'}, [
@@ -703,7 +706,7 @@
         doorRadio('unknown', "I don't know"),
       ]),
       h('label', {class: 'emb-row'}, [doorKeep, h('span', {text: "Don't keep what is said"})]),
-      doorNote,
+      doorNote, doorUnsaid,
       h('div', {class: 'emb-muted', text: 'At the car, this drive'}), doorLines,
     ]);
 
@@ -1278,11 +1281,13 @@
 
     // ---- who is at the car
     let doorBusy = false;
+    let doorDrive = null; // the drive this page shows: a choice is for that one
     let doorTurn = 0; // a read that started before her press does not draw over it
     function drawDoor(door) {
       doorBox.hidden = !door.on;
       carMicNote.textContent = door.on ? CAR_MIC_AT_DOOR : CAR_MIC_HERS;
       if (!door.on) return;
+      doorDrive = door.drive || null;
       ['just_me', 'name', 'unknown'].forEach((value) => { doorBits[value].checked = door.live && door.who === value; doorBits[value].disabled = !door.live; });
       doorKeep.disabled = !door.live;
       doorKeep.checked = door.live && !door.keep;
@@ -1291,6 +1296,10 @@
       clear(doorLines);
       (door.lines || []).forEach((line) => doorLines.append(h('p', {}, [h('b', {text: doorWho(line) + ': '}), h('span', {text: line.content})])));
       doorLines.hidden = !(door.lines || []).length;
+      clear(doorUnsaid);
+      (door.unsaid || []).forEach((line) => doorUnsaid.append(h('p', {}, [h('b', {text: 'For you, not said aloud: '}), h('span', {text: line.content})])));
+      doorUnsaid.hidden = !(door.unsaid || []).length;
+      if (!doorUnsaid.hidden) doorUnsaid.append(h('p', {class: 'emb-muted', text: 'Who was at the car had changed, or somebody spoke. These lines go away after 10 minutes.'}));
     }
 
     async function doorTick() {
@@ -1310,7 +1319,7 @@
     async function chooseDoor(body) {
       const turn = (doorTurn += 1);
       try {
-        const door = await post('/car-door', body);
+        const door = await post('/car-door', {drive: doorDrive, ...body});
         if (turn !== doorTurn) return;
         drawDoor(door);
         if (door.saved === false) doorNote.textContent += ' It holds until the Hub restarts.';

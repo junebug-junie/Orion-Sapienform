@@ -29,6 +29,7 @@ MAX_TOKENS = 80
 LINE_MAX_CHARS = 300
 BEFORE_MESSAGES, BEFORE_MAX_CHARS = 4, 240
 MESSAGE_MAX_CHARS = 2000
+NOT_KEPT_TTL_SEC = 15 * 60
 # The id its speech runs under. A report about it is never a report about the reply.
 SPEECH_ID_PREFIX = "quick-"
 
@@ -123,6 +124,8 @@ async def mutter_line(*, user_message: str, steps: Sequence[str], said: Sequence
     return line
 
 
-async def keep_ack(bus: Any, message_id: str, line: str) -> None:
-    """Under the message's own id: the full turn reads it just before its motor starts, in every attempt."""
-    await keep_chat_turn_fact(bus, fact=FACT_FIRST_REPLY, chat_correlation_id=message_id, value=line)
+async def keep_ack(bus: Any, message_id: str, line: str, *, not_kept: bool = False) -> None:
+    """Under the message's own id: the full turn reads it just before its motor starts, in every attempt. ``not_kept``: a turn whose words
+    may not be stored. Its line waits for that turn and is gone after a quarter of an hour."""
+    await keep_chat_turn_fact(bus, fact=FACT_FIRST_REPLY, chat_correlation_id=message_id, value=line,
+                              **({"ttl_sec": NOT_KEPT_TTL_SEC} if not_kept else {}))

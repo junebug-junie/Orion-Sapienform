@@ -1,5 +1,7 @@
-"""Is it true that somebody just said who they are? The stance reads the message and says so (ThoughtEventV1.spoken_name). Code takes it
-only when the words it quotes were said, in that order, and hold the name. There is no list of phrases."""
+"""Is it true that somebody just said who they are? The stance reads the message and says so (ThoughtEventV1.spoken_name): whose name it
+is, whether the words deny it, and the words. Code takes it only when the speaker gave the name as their own, did not deny it, and the
+words were said, in that order, with the name in them. There is no list of phrases. How well the stance reads this is measured with
+orion/common_ground/evals/run_spoken_name_eval.py."""
 
 from __future__ import annotations
 
@@ -31,7 +33,7 @@ def shown_name(name: str) -> Optional[str]:
 
 def said_name(claim: Optional[SpokenNameV1], transcript: str) -> Optional[str]:
     """The name, when the claim holds against what was said. Else None."""
-    if claim is None:
+    if claim is None or claim.introduces != "themself" or claim.denied:
         return None
     words = _words(claim.words)
     if not _holds(_words(transcript), words) or not _holds(words, _words(claim.name)):

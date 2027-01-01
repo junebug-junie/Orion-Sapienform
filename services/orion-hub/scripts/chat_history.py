@@ -279,7 +279,7 @@ def build_chat_history_envelope(
     }
     if role == "user":
         payload_kwargs["said"] = said_at_door(source=source_label, prompt=content, turn_origin=turn_origin,
-                                              client_meta=client_meta, decided=decided)
+                                              client_meta=client_meta, decided=decided, fence_on=settings.HUB_LISTENER_FENCE_ENABLED is True)
     if message_id:
         payload_kwargs["message_id"] = message_id
     if timestamp:
@@ -399,7 +399,8 @@ def build_chat_turn_envelope(
         f"preview={_preview_text(normalized_preview)}",
         flush=True,
     )
-    said = said_at_door(source=source_label, prompt=prompt, turn_origin=turn_origin, client_meta=client_meta, decided=decided)
+    said = said_at_door(source=source_label, prompt=prompt, turn_origin=turn_origin, client_meta=client_meta, decided=decided,
+                        fence_on=settings.HUB_LISTENER_FENCE_ENABLED is True)
     payload = ChatHistoryTurnV1(
         id=turn_id,
         correlation_id=str(correlation_id) if correlation_id is not None else None,

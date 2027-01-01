@@ -29,6 +29,11 @@ def keeping_nothing(when: Union[bool, Callable[[], bool]] = True) -> Iterator[No
         _when.reset(token)
 
 
+def from_here_on(when: Union[bool, Callable[[], bool]]) -> None:
+    """The same for the rest of this task, and for tasks it starts. A loop says it anew for each thing it takes."""
+    _when.set(when if callable(when) else lambda: when)
+
+
 def handling(envelope: Any) -> Any:
     """Around the work that a received message asks for."""
     return keeping_nothing(is_marked(getattr(envelope, "trace", None)))
@@ -53,4 +58,4 @@ def marked(message: Any) -> Any:
     return message
 
 
-__all__ = ["MARK", "handling", "is_marked", "keeping_nothing", "marked", "nothing_is_kept"]
+__all__ = ["MARK", "from_here_on", "handling", "is_marked", "keeping_nothing", "marked", "nothing_is_kept"]

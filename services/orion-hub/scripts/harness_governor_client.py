@@ -7,7 +7,7 @@ import uuid
 from time import perf_counter
 from typing import Callable, Optional
 
-from orion.common_ground.fence import FENCED_RUN_REQUEST_CHANNEL, is_fenced
+from orion.common_ground.fence import FENCED_RUN_REQUEST_CHANNEL, NobodyRunsFencedTurns, is_fenced
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.llm.routes import is_agent_route_model_label
@@ -25,6 +25,8 @@ LivenessCheckFn = Callable[[float], bool]
 # a governor hears it, for at most this long, then gives up at once.
 NO_LISTENER_WAIT_SEC = 120.0
 NO_LISTENER_RETRY_SEC = 3.0
+# For a turn somebody other than Juniper hears: that person stands at the car. Long enough for a governor that restarts.
+FENCED_NO_LISTENER_WAIT_SEC = 45.0
 # Turns Juniper stopped (cancel()) while their request waited for a governor: never sent again,
 # or the new governor would run a stopped turn. Bounded; oldest dropped first.
 _STOPPED: "collections.OrderedDict[str, None]" = collections.OrderedDict()
@@ -266,6 +268,9 @@ class HarnessGovernorClient:
         if publish_counting is None:
             await self.bus.publish(request_channel, envelope)
             return True
+        fenced = request_channel == FENCED_RUN_REQUEST_CHANNEL
+        wait_sec = FENCED_NO_LISTENER_WAIT_SEC if fenced else NO_LISTENER_WAIT_SEC
+        older = 0
         started = perf_counter()
         while True:
             try:
@@ -280,11 +285,19 @@ class HarnessGovernorClient:
             if not isinstance(heard, int) or heard > 0:
                 return True
             waited = perf_counter() - started
-            if waited >= NO_LISTENER_WAIT_SEC:
+            if fenced:
+                # A governor that hears Juniper's turns and not these is from before the fence: waiting does not help. Seen twice, because
+                # one that starts opens its channels one after the other.
+                older = older + 1 if await self.bus._listener_count(settings.CHANNEL_HARNESS_RUN_REQUEST) else 0
+                if older >= 2:
+                    raise NobodyRunsFencedTurns("the governor that runs is from before the listener fence")
+            if waited >= wait_sec:
                 logger.error(
                     "[%s] harness governor not listening on %s after %.0fs: giving up on this turn",
                     correlation_id, request_channel, waited,
                 )
+                if fenced:
+                    raise NobodyRunsFencedTurns(f"no governor listened for {waited:.0f} s")
                 return False
             logger.warning(
                 "[%s] harness governor not listening on %s (restarting?): publishing again in %.0fs",

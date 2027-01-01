@@ -1,7 +1,8 @@
 """A turn whose words may not be stored ("Don't keep what is said", the Talk panel).
 
 Every record of a turn leaves its service as a publish on the bus, and orion-sql-writer stores it. So such a turn gets a bus that sends
-requests and answers, and nothing else: a record somebody adds later is stopped too, without being named here."""
+requests and answers, and nothing else: a record somebody adds later is stopped too, without being named here. It asks at each record,
+because the panel can be used while the turn runs."""
 
 from __future__ import annotations
 
@@ -14,21 +15,21 @@ logger = logging.getLogger("orion.common_ground.keep_nothing")
 class KeepNothingBus:
     """The bus of one turn. Requests (``rpc_request``), reads and everything else go through. ``publish`` reaches only ``answers``."""
 
-    def __init__(self, bus: Any, *, answers: frozenset[str] = frozenset()) -> None:
-        self._bus, self._answers = bus, answers
+    def __init__(self, bus: Any, *, answers: frozenset[str] = frozenset(), when: Callable[[], bool] = lambda: True) -> None:
+        self._bus, self._answers, self._when = bus, answers, when
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._bus, name)
 
     async def publish(self, channel: str, message: Any, *args: Any, **kwargs: Any) -> Any:
-        if channel in self._answers:
+        if channel in self._answers or not self._when():
             return await self._bus.publish(channel, message, *args, **kwargs)
         logger.info("keep_nothing_not_published channel=%s", channel)
         return None
 
 
-def quiet(bus: Any, *, answers: frozenset[str] = frozenset()) -> Any:
-    return bus if bus is None or isinstance(bus, KeepNothingBus) else KeepNothingBus(bus, answers=answers)
+def quiet(bus: Any, *, answers: frozenset[str] = frozenset(), when: Callable[[], bool] = lambda: True) -> Any:
+    return bus if bus is None or isinstance(bus, KeepNothingBus) else KeepNothingBus(bus, answers=answers, when=when)
 
 
 def quiet_cortex_client(client: Callable[[Any], Awaitable[Any]]) -> Callable[[Any], Awaitable[Any]]:

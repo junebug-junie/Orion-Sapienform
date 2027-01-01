@@ -115,7 +115,7 @@ async def test_a_cortex_exec_that_does_not_say_it_fenced_ends_the_turn(nothing_i
         await bl.run_stance_react(request(LISTENERS[0]), bus=None, cortex_client=client)
 
 
-SAID = {"name": "Sam", "words": "I'm Sam"}
+SAID = {"introduces": "themself", "denied": False, "name": "Sam", "words": "I'm Sam"}
 
 
 class _Hears(_Client):
@@ -145,7 +145,7 @@ async def handled(monkeypatch, req, client):
 
 
 def test_only_the_car_asks_who_speaks():
-    asked = "who they themselves"
+    asked = "nobody there is known by voice"
     assert asked in " ".join(sees(request(LISTENERS[2], asks_who_speaks=True)).split())
     assert asked not in sees(request(LISTENERS[2])) and asked not in sees(request())
     assert asked in " ".join(sees(request(asks_who_speaks=True)).split()), "also when the panel says Juniper is alone: somebody can walk up"

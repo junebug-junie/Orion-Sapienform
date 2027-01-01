@@ -124,3 +124,35 @@ async def test_a_fenced_run_goes_where_an_older_governor_does_not_listen(monkeyp
             await client_mod.HarnessGovernorClient(bus).run(HarnessRunRequestV1(
                 correlation_id=CORR5, listener=listener, user_message="hi", thought_event=_thought(), **fields))
     assert sent == [FENCED_RUN_REQUEST_CHANNEL, client_mod.settings.CHANNEL_HARNESS_RUN_REQUEST]
+
+
+class _TwoChannels(_CountingBus):
+    """Nobody hears the fenced channel. ``others``: who hears the ordinary one, asked each time."""
+
+    def __init__(self, heard, others):
+        super().__init__(heard)
+        self.others = list(others)
+
+    async def _listener_count(self, channel):
+        assert channel == client_mod.settings.CHANNEL_HARNESS_RUN_REQUEST
+        return self.others.pop(0) if self.others else 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("heard, others, sent, why", [
+    ([0] * 1000, [1, 1], 2, "before the listener fence"),      # an older governor runs: waiting does not help
+    ([0, 0, 1], [0, 1], 3, None),                              # one that starts opens its channels one after the other
+    ([0] * 1000, [], None, "no governor listened"),
+])
+async def test_a_fenced_run_nobody_takes_ends_soon_and_says_why(monkeypatch, heard, others, sent, why):
+    from orion.common_ground.fence import FENCED_RUN_REQUEST_CHANNEL, NobodyRunsFencedTurns
+
+    monkeypatch.setattr(client_mod, "FENCED_NO_LISTENER_WAIT_SEC", 0.1)
+    bus = _TwoChannels(heard, others)
+    waits = asyncio.wait_for(client_mod.HarnessGovernorClient(bus)._publish_until_heard(FENCED_RUN_REQUEST_CHANNEL, _envelope(), "c6"), 2)
+    if why is None:
+        assert await waits is True
+    else:
+        with pytest.raises(NobodyRunsFencedTurns, match=why):
+            await waits
+    assert sent is None or bus.sent == sent

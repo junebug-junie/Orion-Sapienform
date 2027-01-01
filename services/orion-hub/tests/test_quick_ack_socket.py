@@ -278,7 +278,7 @@ def test_a_turn_that_ends_while_its_ack_is_handed_over_never_said_it(hub, small,
     async def scenario(page, model):
         asked, go = asyncio.Event(), asyncio.Event()
 
-        async def keep_ack(*_a):
+        async def keep_ack(*_a, **_kw):
             asked.set()
             await go.wait()
 

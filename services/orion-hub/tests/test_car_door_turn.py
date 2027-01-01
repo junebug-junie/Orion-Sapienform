@@ -62,7 +62,7 @@ async def test_a_name_said_in_the_message_counts_for_this_very_reply(monkeypatch
 
 @pytest.mark.asyncio
 async def test_a_known_name_reads_only_this_drives_lines(monkeypatch, drive):  # noqa: F811
-    await drive.door.choose(who="name", name="Sam")
+    await drive.choose(who="name", name="Sam")
     out, _ = await at_the_car(monkeypatch, drive)
     assert out.stance.listener == someone("car:sam") and [k["only_session"] for _ids, k in out.rows] == ["car-lease-1"]
 
@@ -74,18 +74,19 @@ async def test_a_name_that_is_not_in_the_transcript_is_not_taken(monkeypatch, dr
 
 
 @pytest.mark.asyncio
-async def test_i_am_juniper_is_stored_as_said_and_stays_fenced(monkeypatch, drive):  # noqa: F811
+async def test_i_am_juniper_said_out_loud_makes_nothing_hers(monkeypatch, drive):  # noqa: F811
+    """Anybody can say it. Memory, the clocks and the day letter take a row for hers by its speaker."""
     out, _ = await at_the_car(monkeypatch, drive, **words("Juniper"))
-    assert out.run.listener.kind == "unknown" and out.run.at_the_door.speaker == "juniper" and out.run.at_the_door.tell_not_hidden is False
+    assert out.run.listener.kind == "unknown" and (out.run.at_the_door.speaker, out.run.at_the_door.name) == ("unknown", "Juniper")
     assert mark("prime") not in out.text and out.run.recent_turns == []
     row = turn_row(out)
-    assert (row["speaker"], row["speaker_basis"], row["door"]) == ("juniper", "said_so", "car")
-    assert is_juniper_turn(row)
+    assert (row["speaker"], row["speaker_basis"], row["door"]) == ("unknown", "none", "car")
+    assert not is_juniper_turn(row) and somebody_elses_words(row)
 
 
 @pytest.mark.asyncio
 async def test_just_me_is_her_own_turn(monkeypatch, drive):  # noqa: F811
-    await drive.door.choose(who="just_me")
+    await drive.choose(who="just_me")
     out, _ = await at_the_car(monkeypatch, drive)
     assert out.stance.listener is None and out.run.listener is None and out.run.at_the_door is None
     assert {n for n in ("prime", "full_situation", "session_recent_lines", "recall") if mark(n) in out.text} == {
@@ -97,7 +98,7 @@ async def test_just_me_is_her_own_turn(monkeypatch, drive):  # noqa: F811
 
 @pytest.mark.asyncio
 async def test_somebody_who_walks_up_to_just_me_gets_a_turn_that_starts_again_from_nothing(monkeypatch, drive):  # noqa: F811
-    await drive.door.choose(who="just_me")
+    await drive.choose(who="just_me")
     out, _ = await at_the_car(monkeypatch, drive, **words("Sam"))
     first, second = out.stances
     assert first.listener is None and mark("recall") in first.model_dump_json()
@@ -107,13 +108,17 @@ async def test_somebody_who_walks_up_to_just_me_gets_a_turn_that_starts_again_fr
     assert "MARK" not in left.replace(mark("first_reply"), "").replace(mark("time_and_cabinet"), "")
     assert turn_row(out)["speaker"] == "car:sam"
     assert len(out.observed) == 1, "heard once"
+    # orion-sql-writer keeps the first line of each number. So the second start counts on, and its own lines are all there.
+    hops = rows(out)["orion:cockpit:hop"]
+    assert [h["seq"] for h in hops] == list(range(len(hops)))
+    assert [h["stage"] for h in hops].count("ingress") == 2
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("before", ["unknown", "just_me"])
 async def test_what_changed_while_it_waited_counts(monkeypatch, drive, before):  # noqa: F811
     """The message came in, then somebody else said who they are, then its turn started."""
-    await drive.door.choose(who=before)
+    await drive.choose(who=before)
     speaking, waiting = await drive.door.message("conn"), await drive.door.message("conn")
     await speaking.heard(claim("Sam"), "I'm Sam")
     out, _ = await at_the_car(monkeypatch, drive, door=waiting)
@@ -122,7 +127,7 @@ async def test_what_changed_while_it_waited_counts(monkeypatch, drive, before): 
 
 @pytest.mark.asyncio
 async def test_the_lease_ends_while_the_turn_runs(monkeypatch, drive):  # noqa: F811
-    await drive.door.choose(who="just_me")
+    await drive.choose(who="just_me")
     door = await drive.door.message("conn")
     drive.lease = "lease-2"
     next_drive = await drive.door.message("conn")
@@ -147,15 +152,41 @@ async def test_a_service_that_does_not_say_it_fenced_ends_the_turn(monkeypatch, 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("who", [None, "just_me"])
 async def test_do_not_keep_what_is_said_keeps_nothing(monkeypatch, drive, who):  # noqa: F811
-    await drive.door.choose(who=who, keep=False)
+    await drive.choose(who=who, keep=False)
     silent = await drive.door.message("conn")
-    await drive.door.choose(who=who, keep=True)
+    await drive.choose(who=who, keep=True)
     kept = await drive.door.message("conn")
     out, _ = await at_the_car(monkeypatch, drive, door=silent)
     assert out.frames[-1]["type"] == "final" and out.published == [] and out.observed == []
     assert out.stance.keep_nothing is True and out.run.keep_nothing is True and out.stance.background_metacog is False
     out, _ = await at_the_car(monkeypatch, drive, door=kept)
     assert out.stance.keep_nothing is False and turn_row(out)["prompt"].startswith("THE MESSAGE")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("who", ["unknown", "just_me"])
+@pytest.mark.parametrize("when", ["thought_says", "run_says"])
+async def test_do_not_keep_pressed_while_the_turn_runs_stops_what_is_not_stored_yet(monkeypatch, drive, who, when):  # noqa: F811
+    await drive.choose(who=who)
+    door = await drive.door.message("conn")
+
+    def press(request):
+        door.drive.no_write = True
+        return request.listener.kind if request.listener else None
+    out, _ = await at_the_car(monkeypatch, drive, door=door, **{when: press})
+    assert out.frames[-1]["type"] == "final"
+    assert not {"orion:chat:history:turn", "orion:chat:history:log"} & set(rows(out)) and "a reply" not in str(rows(out))
+    assert out.stance.keep_nothing is False and out.run.keep_nothing is (when == "thought_says"), "the motor's request is asked again too"
+
+
+@pytest.mark.asyncio
+async def test_a_turn_nobody_can_run_says_why(monkeypatch, drive):  # noqa: F811
+    from orion.common_ground.fence import NobodyRunsFencedTurns
+
+    def none(_request):
+        raise NobodyRunsFencedTurns("no governor listened")
+    out, _ = await at_the_car(monkeypatch, drive, run_says=none)
+    assert (out.frames[-1]["type"], out.frames[-1]["error"]) == ("turn_error", "no_governor_for_fenced_turn")
 
 
 @pytest.mark.asyncio

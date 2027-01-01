@@ -102,6 +102,7 @@ async def test_for_anybody_else_nothing_does(monkeypatch, kind):
     seen = await run(monkeypatch, ListenerV1(kind=kind, people=people))
     assert seen["beside"] == []
     assert "MARK" not in str(seen["motor"]) and "hello" in str(seen["motor"])
+    assert seen["finalize"]["promise_ledger"] is False, "the promise ledger is carried for Juniper"
     assert seen["finalize"]["allow_tools"] is False and seen["finalize"]["embodiment_relational"] is False
     assert "MARK" not in str({k: v for k, v in seen["finalize"].items() if k != "bus"})
     assert seen["finalize"]["cortex_client"].__qualname__.startswith("fenced_cortex_client")

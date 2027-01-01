@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -1080,14 +1081,16 @@ def at_the_car(monkeypatch):
 
     for name in ("_drives", "_shown"):
         monkeypatch.setattr(door, name, {})
+    monkeypatch.setattr(door, "_unsaid", deque())
     monkeypatch.setattr(door, "_save_lock", asyncio.Lock())
     monkeypatch.setattr(door, "_redis", lambda: Redis())
     monkeypatch.setattr(door, "on", lambda: world.on)
     monkeypatch.setattr(door, "_lease", lambda: world.lease)
     app = FastAPI()
     app.include_router(mod.router)
+    world.app = app
     world.hers, world.sandbox = caller(app, "192.168.1.5"), caller(app, "172.18.0.9")
-    world.press = lambda body, client=None, headers=PAGE: (client or world.hers).post("/api/embodiment/car-door", json=body, headers=headers)
+    world.press = lambda body, client=None, headers=PAGE: (client or world.hers).post("/api/embodiment/car-door", json={"drive": world.lease or "lease-1", **body}, headers=headers)
     return world
 
 
@@ -1112,6 +1115,27 @@ def test_only_her_page_says_who_is_there(at_the_car):
     assert at_the_car.press({"who": "just_me"}, headers={}).status_code == 403
     assert at_the_car.sandbox.get("/api/embodiment/car-door").status_code == 403
     assert at_the_car.saved == {}
+
+
+def test_a_stale_page_does_not_choose_for_the_next_drive(at_the_car):
+    """"Just me", pressed on a page that still shows the drive before, would open the new one to whoever is there."""
+    shown = at_the_car.hers.get("/api/embodiment/car-door").json()["drive"]
+    at_the_car.lease = "lease-2"
+    refused = at_the_car.press({"drive": shown, "who": "just_me"})
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "other_drive"
+    assert at_the_car.hers.get("/api/embodiment/car-door").json()["who"] == "unknown" and at_the_car.saved == {}
+    assert at_the_car.hers.post("/api/embodiment/car-door", json={"who": "just_me"}, headers=PAGE).status_code == 422, "a page from before this names none"
+
+
+def test_the_cars_own_computer_is_not_her_page(at_the_car, monkeypatch):
+    from scripts.settings import settings
+
+    monkeypatch.setattr(settings, "HUB_EXPLORE_TALK_CAR_IPS", "192.168.1.77, 100.64.0.9", raising=False)
+    for host in ("192.168.1.77", "100.64.0.9"):
+        car = caller(at_the_car.app, host)
+        assert at_the_car.press({"who": "just_me"}, client=car).status_code == 403
+        assert car.get("/api/embodiment/car-door").status_code == 403
+    assert at_the_car.saved == {} and at_the_car.press({"who": "just_me"}).status_code == 200
 
 
 def test_no_drive_and_the_switch_off_have_their_own_answers(at_the_car):

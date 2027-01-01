@@ -168,3 +168,15 @@ async def test_the_named_door_keeps_the_full_context(monkeypatch):
 async def test_orions_own_runs_are_not_fenced(monkeypatch, origin):
     out = await turn(monkeypatch, utterance_origin=origin)
     assert out.run.listener is None and mark("prime") in out.text
+
+
+def test_a_stored_car_row_without_a_decision_is_nobodys_while_the_switch_is_on(monkeypatch):
+    from scripts import chat_history
+
+    for on, speaker in ((False, "juniper"), (True, "unknown")):
+        monkeypatch.setattr(chat_history.settings, "HUB_LISTENER_FENCE_ENABLED", on, raising=False)
+        turn = chat_history.build_chat_turn_envelope(
+            prompt="hello", response="hi", session_id="s", correlation_id="11111111-1111-4111-8111-111111111111", user_id=None,
+            source_label="hub_orion", spark_meta=None, turn_origin="car_voice")
+        line = chat_history.build_chat_history_envelope(content="hello", role="user", session_id="s", correlation_id=None, speaker="user", turn_origin="car_voice")
+        assert (turn.payload.speaker, line.payload.said.speaker) == (speaker, speaker)

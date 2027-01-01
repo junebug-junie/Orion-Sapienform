@@ -5,13 +5,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import deque
 from types import SimpleNamespace
 
 import pytest
 
 from orion.common_ground.fence import turn_listener
-from orion.schemas.listener import ListenerV1, SpokenNameV1, juniper_alone
+from orion.schemas.listener import ListenerV1, juniper_alone
 
+from test_car_door import claim
 from test_durable_chat_delivery import _hers, _one_set_of_modules, durable  # noqa: F401 -- durable is a fixture, the other runs for every test
 from test_quick_ack_socket import motor, small  # noqa: F401 -- fixtures
 from test_turn_lanes import _item, _lines, _msg, _quiet, _until, hub, wh  # noqa: F401 -- hub is the fixture
@@ -37,6 +39,8 @@ def door(monkeypatch, on, car):  # noqa: F811
     world = SimpleNamespace(door=car_door, lease="lease-1", pages=car)
     for name in ("_drives", "_shown"):
         monkeypatch.setattr(car_door, name, {})
+    monkeypatch.setattr(car_door, "_unsaid", deque())
+    world.choose = lambda **kw: car_door.choose(drive_id=world.lease, **kw)    # a page that shows the drive that runs
     monkeypatch.setattr(car_door, "_save_lock", asyncio.Lock())
     monkeypatch.setattr(car_door, "_redis", lambda: redis)
     monkeypatch.setattr(car_door, "_lease", lambda: world.lease)
@@ -51,7 +55,7 @@ def hears(asked):
 
 async def says(name, asked):
     """The stance of a running turn hears a name."""
-    assert await asked["at_the_door"].heard(SpokenNameV1(name=name, words=f"I'm {name}"), f"I'm {name}")
+    assert await asked["at_the_door"].heard(claim(name), f"I'm {name}")
 
 
 async def another_socket(first):
@@ -104,7 +108,7 @@ def test_her_thread_and_the_cars_lines_do_not_cross(talk, door, who, monkeypatch
     monkeypatch.setattr(wh, "_rehydrate_connection_history", before)
 
     async def scenario(page, model):
-        await door.door.choose(who=who)
+        await door.choose(who=who)
         page.send({"type": "session_hello", "session_id": "sid-lanes"})
         await _until(lambda: wh.explore_talk.browser_connections("sid-lanes"))
         page.send(_msg("hers", no_write=False))
@@ -139,7 +143,7 @@ def test_her_thread_and_the_cars_lines_do_not_cross(talk, door, who, monkeypatch
 
 def test_somebody_who_walks_up_ends_her_lines_for_the_next_message(talk, door):  # noqa: F811
     async def scenario(page, model):
-        await door.door.choose(who="just_me")
+        await door.choose(who="just_me")
         page.send(CAR_CLIP)
         page.send({**CAR_CLIP, "audio": "again", "client_turn_id": "car-2"})
         await _until(lambda: model.started == ["words of car"])
@@ -174,7 +178,7 @@ def test_the_next_lease_knows_nobody(talk, door):  # noqa: F811
 
 def test_nothing_is_kept_when_the_panel_says_so(talk, door, small, motor):  # noqa: F811
     async def scenario(page, model):
-        await door.door.choose(who="just_me", keep=False)
+        await door.choose(who="just_me", keep=False)
         page.send(CAR_CLIP)
         await _until(lambda: model.started and small.acks)
         assert model.asked["words of car"]["at_the_door"].no_write is True and model.asked["words of car"]["payload"]["no_write"] is True
@@ -185,39 +189,203 @@ def test_nothing_is_kept_when_the_panel_says_so(talk, door, small, motor):  # no
 
 # ---- the quick reply, and words that join a running turn ----------------------------------------------------------------
 
-def test_the_quick_reply_is_fenced_like_the_reply(talk, door, small, motor):  # noqa: F811
+def test_the_quick_reply_at_the_car_is_always_for_somebody_unknown(talk, door, small, motor):  # noqa: F811
+    """It speaks before anybody has read whether a name was said. So it knows nothing of hers, also after Just me."""
+    small.doing = "looking for the tickets Juniper asked about"
+
     async def scenario(page, model):
         page.send(CAR_CLIP)
         await _until(lambda: model.started and small.acks)
         assert small.acks[0]["listener"] == UNKNOWN and small.kept == [] and small.mutters == []
-        await door.door.choose(who="just_me")
+        await door.choose(who="just_me")
         page.send({**CAR_CLIP, "audio": "again", "client_turn_id": "car-2"})
         await _until(lambda: len(small.acks) == 2)
-        assert small.acks[1]["listener"] is None
+        assert small.acks[1]["listener"] == UNKNOWN and {a["before"] + a["doing"] for a in small.acks} == {""}
     talk.run(scenario)
 
 
-@pytest.mark.parametrize("change,joins", [(None, True), ("sam", False), ("just_me", False), ("lease", False), ("silent", False)])
-def test_words_join_a_running_turn_only_from_the_same_person(talk, door, small, motor, change, joins):  # noqa: F811
+@pytest.mark.parametrize("change", [None, "sam", "just_me", "always_just_me", "lease", "silent"])
+def test_a_second_clip_waits_for_a_turn_of_its_own(talk, door, small, motor, change):  # noqa: F811
+    """Words that join a running turn are never read for a name. The next clip can be somebody else's."""
     async def scenario(page, model):
+        if change == "always_just_me":
+            await door.choose(who="just_me")
         page.send(CAR_CLIP)
         await _until(lambda: model.started == ["words of car"])
         if change == "sam":
             other = await door.door.message("x")
-            await other.heard(SpokenNameV1(name="Sam", words="I'm Sam"), "I'm Sam")
+            await other.heard(claim("Sam"), "I'm Sam")
         elif change == "just_me":
-            await door.door.choose(who="just_me")
+            await door.choose(who="just_me")
         elif change == "silent":
-            await door.door.choose(keep=False)
+            await door.choose(keep=False)
         elif change == "lease":
             door.lease = "lease-2"
         page.send({**CAR_CLIP, "audio": "again", "client_turn_id": "car-2"})
-        if joins:
-            await _until(lambda: motor.asked)
+        await _until(lambda: len(small.acks) == 2)
+        await _quiet()
+        assert motor.asked == [] and model.started == ["words of car"]
+        model.finish("words of car", "one")
+        await _until(lambda: len(model.started) == 2)
+    talk.run(scenario)
+
+
+# ---- who hears it is asked right before it is said ------------------------------------------------------------------------
+
+@pytest.mark.parametrize("change", [None, "unknown", "name", "lease", "clip", "sam"])
+@pytest.mark.parametrize("keep", [True, False])
+def test_a_reply_for_just_me_is_not_said_after_that_ended(talk, door, change, keep):  # noqa: F811
+    async def scenario(page, model):
+        await door.choose(who="just_me", keep=keep)
+        page.send(CAR_CLIP)
+        await _until(lambda: model.started)
+        if change in ("unknown", "name"):
+            await door.choose(who=change, name="Sam")
+        elif change == "lease":
+            door.lease = "lease-2"
+        elif change == "clip":
+            page.send({**CAR_CLIP, "audio": "again", "client_turn_id": "car-2"})
+            await _until(lambda: "words of again" in str(page.frames))
+        elif change == "sam":
+            await (await door.door.message("x")).heard(claim("Sam"), "I'm Sam")
+        model.finish("words of car", "PRIVATE")
+        await _until(lambda: "car-1" in page.closed())
+        await _quiet()
+        assert talk.voice.spoken == ([] if change else ["PRIVATE"])
+        assert [line["content"] for line in (await door.door.state())["unsaid"]] == (["PRIVATE"] if change else [])
+    talk.run(scenario)
+
+
+@pytest.mark.parametrize("after", ["before_the_first", "while_the_second_is_made", "while_it_waits_to_leave"])
+def test_the_parts_that_are_left_are_not_said_when_somebody_comes(monkeypatch, after):  # noqa: F811
+    holds = {"it": after != "before_the_first"}
+    made, sent = [], []
+
+    async def make(chunk, *_a, **_k):
+        made.append(chunk)
+        if after == "while_the_second_is_made" and len(made) == 2:
+            holds["it"] = False
+        return {"audio_response": f"audio of {chunk}"}
+    monkeypatch.setattr(wh, "synthesize_tts_reply", make)
+    monkeypatch.setattr(wh, "chunk_text_for_speech", lambda *_a, **_k: ["one", "two", "three"])
+
+    class Socket:
+        client_state = SimpleNamespace(name="CONNECTED")
+
+        async def send_json(self, frame):
+            sent.append(frame)
+
+    async def run():
+        queue = asyncio.Queue()
+        await wh.run_tts_remote("one two three", object(), queue, may_say=lambda: holds["it"])
+        if after == "while_it_waits_to_leave":
+            assert queue.qsize() == 3
+            holds["it"] = False
+        leaves = asyncio.create_task(wh.drain_queue(Socket(), queue, None))
+        await asyncio.wait_for(queue.join(), 5)
+        leaves.cancel()
+    asyncio.run(run())
+    assert sent == []
+    assert made == {"before_the_first": [], "while_the_second_is_made": ["one", "two"], "while_it_waits_to_leave": ["one", "two", "three"]}[after]
+
+
+def test_a_part_leaves_without_the_question_it_was_asked():
+    """It is a function, and a socket sends JSON."""
+    sent = []
+
+    class Socket:
+        client_state = SimpleNamespace(name="CONNECTED")
+
+        async def send_json(self, frame):
+            sent.append(frame)
+
+    async def run():
+        queue = asyncio.Queue()
+        queue.put_nowait({"audio_response": "x", "may_say": lambda: True})
+        leaves = asyncio.create_task(wh.drain_queue(Socket(), queue, None))
+        await asyncio.wait_for(queue.join(), 5)
+        leaves.cancel()
+    asyncio.run(run())
+    assert len(sent) == 1 and sent[0]["audio_response"] == "x" and "may_say" not in sent[0]
+
+
+@pytest.mark.parametrize("change", ["lease", "unknown"])
+def test_the_quick_reply_is_said_while_the_drive_is_the_same(talk, door, small, motor, change):  # noqa: F811
+    async def scenario(page, model):
+        small.hold = asyncio.Event()
+        await door.choose(who="just_me")
+        page.send(CAR_CLIP)
+        await _until(lambda: small.acks)
+        if change == "lease":
+            door.lease = "lease-2"
         else:
-            await _until(lambda: len(small.acks) == 2)
-            await _quiet()
-            assert motor.asked == []
+            await door.choose(who="unknown")
+        small.hold.set()
+        await _until(lambda: any(f.get("kind") == "quick_ack" for f in page.frames))
+        await _quiet()
+        assert talk.voice.spoken == ([] if change == "lease" else ["Mm, one sec."])
+    talk.run(scenario)
+
+
+def test_a_mutter_at_the_car_waits_for_the_stance_and_ends_when_somebody_else_speaks(talk, door, small, motor):  # noqa: F811
+    """It tells what Orion does for Juniper. The turn that a name starts again keeps its first task running."""
+    async def scenario(page, model):
+        await door.choose(who="just_me")
+        page.send(CAR_CLIP)
+        await _until(lambda: model.started and small.acks)
+        small.work = (1, ["reads her letter"])
+        await _quiet()
+        assert small.mutters == [], "nobody has read yet whether a name was said"
+        at = model.asked["words of car"]["at_the_door"]
+        await at.heard(None, "words of car")
+        await _until(lambda: "mutter 1" in talk.voice.spoken)
+        await says("Sam", {"at_the_door": await door.door.message("x")})
+        small.work = (2, ["reads her letter", "and the next"])
+        await _quiet()
+        assert "mutter 2" not in talk.voice.spoken and not any(f.get("text") == "mutter 2" for f in page.frames)
+        at.listener = UNKNOWN
+        small.work = (9, ["more"])
+        await _quiet()
+        asked = len(small.mutters)
+        small.work = (10, ["more"])
+        await _quiet()
+        assert len(small.mutters) == asked, "it has ended"
+    talk.run(scenario)
+
+
+def test_every_message_of_a_turn_that_is_not_kept_is_marked(talk, door, small, motor, monkeypatch):  # noqa: F811
+    """The clip, the words, the quick reply, the turn and the spoken reply. orion-bus-mirror records of a marked one only that it was."""
+    from orion.core.bus.not_kept import nothing_is_kept
+
+    seen = {}
+    for name in ("transcribe", "speak"):
+        real = getattr(talk.voice, name)
+
+        async def call(*a, _name=name, _real=real, **k):
+            seen.setdefault(_name, []).append(nothing_is_kept())
+            return await _real(*a, **k)
+        monkeypatch.setattr(talk.voice, name, call, raising=False)
+    real_ack = wh.quick_ack.ack_line
+
+    async def ack(**kw):
+        seen.setdefault("ack", []).append(nothing_is_kept())
+        return await real_ack(**kw)
+    monkeypatch.setattr(wh.quick_ack, "ack_line", ack)
+    real_turn = __import__("orion.hub.turn_orchestrator", fromlist=["x"]).run_unified_turn
+
+    async def the_turn(*a, **k):
+        seen.setdefault("turn", []).append(nothing_is_kept())
+        return await real_turn(*a, **k)
+    monkeypatch.setattr("orion.hub.turn_orchestrator.run_unified_turn", the_turn)
+
+    async def scenario(page, model):
+        for number, keep in enumerate((False, True)):
+            await door.choose(who="just_me", keep=keep)
+            page.send({**CAR_CLIP, "audio": f"clip{number}", "client_turn_id": f"car-{number}"})
+            await _until(lambda: f"words of clip{number}" in model.started and len(seen.get("ack", ())) == number + 1)
+            model.finish(f"words of clip{number}", "The answer.")
+            await _until(lambda: f"car-{number}" in page.closed() and talk.voice.spoken.count("The answer.") == number + 1)
+            assert {name: got[-1] for name, got in seen.items()} == dict.fromkeys(("transcribe", "ack", "turn", "speak"), not keep)
     talk.run(scenario)
 
 
@@ -292,7 +460,7 @@ def test_the_clocks_line_goes_to_whoever_is_there(talk, door, who):  # noqa: F81
     async def scenario(page, model):
         page.send(CAR_HELLO)
         await _until(lambda: page.closed() == [None])
-        await door.door.choose(who=who)
+        await door.choose(who=who)
         line = asyncio.create_task(wh.run_car_clock_line(
             connection_id=page.connection_id, session_id="car-lease-1", correlation_id="clock-1", lease_id="lease-1"))
         await _until(lambda: model.started)
@@ -303,6 +471,28 @@ def test_the_clocks_line_goes_to_whoever_is_there(talk, door, who):  # noqa: F81
         model.finish(prompt, "What next?")
         assert await line == "What next?"
         await _until(lambda: talk.voice.spoken == ["What next?"])
+    talk.run(scenario)
+
+
+@pytest.mark.parametrize("change", ["unknown", "lease", "clip"])
+def test_a_clock_line_for_her_alone_is_not_said_to_others(talk, door, change):  # noqa: F811
+    async def scenario(page, model):
+        page.send(CAR_HELLO)
+        await _until(lambda: page.closed() == [None])
+        await door.choose(who="just_me")
+        line = asyncio.create_task(wh.run_car_clock_line(
+            connection_id=page.connection_id, session_id="car-lease-1", correlation_id="clock-1", lease_id="lease-1"))
+        await _until(lambda: model.started)
+        if change == "unknown":
+            await door.choose(who="unknown")
+        elif change == "lease":
+            door.lease = "lease-2"
+        else:
+            await door.door.message("x")
+        model.finish(model.started[0], "PRIVATE")
+        await line
+        await _quiet()
+        assert talk.voice.spoken == [] and [line["content"] for line in (await door.door.state())["unsaid"]] == ["PRIVATE"]
     talk.run(scenario)
 
 

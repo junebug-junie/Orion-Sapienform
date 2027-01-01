@@ -90,6 +90,17 @@ def test_the_caller_reads_a_real_exec_reply(verb):
         assert got == {"dream_recombine": "one line", "hub_concept_relation_classify": "supports"}[verb]
 
 
+@pytest.mark.parametrize("verb, route", [
+    ("dream_recombine", "metacog_background"), ("memory_concept_relation", "metacog_background"),
+    ("hub_concept_relation_classify", "quick"), ("curiosity_finding_judge", "agent")])
+def test_the_gateway_serves_the_route_the_caller_named(verb, route):
+    """The gateway drops a call's route for metacog_background when exec says llm_lane=background. That put the judge on a
+    model that may not judge, so every finding would have been stored without a label, and with judge_route still 'agent'."""
+    sent, _read = _ask(CALLERS[verb][0], "x")
+    served, _payload = lane.gateway_payload(sent["req"].model_dump(mode="json"))
+    assert served == route
+
+
 @pytest.mark.parametrize("verb", CALLERS)
 def test_a_pool_refusal_is_named_not_read_as_nothing_to_say(verb, caplog):
     call, _good = CALLERS[verb]

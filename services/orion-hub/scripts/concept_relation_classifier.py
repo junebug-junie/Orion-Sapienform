@@ -154,6 +154,10 @@ async def _classify_pair_async(
                 "max_tokens": _DEFAULT_MAX_TOKENS,
                 "llm_route": route,
                 "execution_lane": "background",
+                # The gateway keeps the caller's route only on the chat lane; on the background lane it would
+                # swap ``quick`` for metacog_background. An operator waits on this call. Never falls back to chat.
+                "llm_lane": "chat",
+                "allow_chat_fallback": False,
                 "caller_messages_verbatim": True,
                 "skip_brain_reply_context": True,
                 "skip_unified_beliefs": True,

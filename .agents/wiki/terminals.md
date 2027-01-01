@@ -10,11 +10,13 @@ Each Claude session Juniper starts from her shell on athena runs in its own term
 | go back into one | `cc <part of its name>` |
 | use another number of days | `scripts/universe touched --days 2` |
 | find the ones she left behind | `scripts/universe touched --orphans --days 5` |
-| pick from a numbered list of running and ended sessions, and open or resume one | `claude-reopen` |
+| see which old ones are safe to close | `scripts/universe close-old` |
+| find a running or ended session by its title, name, folder or last prompt, and open or resume it | `claude-reopen <words>` |
+| pick from the 20 newest | `claude-reopen` |
 
 `cc` and `claude-reopen` are shell functions, so they work in her shell and not in an agent's. An agent runs `scripts/universe touched`. Outside the repo, use the full path: `/mnt/scripts/Orion-Sapienform/scripts/universe`.
 
-`claude-reopen` prints every running session and every one that ended in the last 3 days, then asks `Open which one?`. Enter alone picks nothing. The list was 324 entries long on 2026-12-31, so `cc <part of its name>` is quicker for a running one. Each entry has the state, the title and the name, and often a second line with the last prompt and open pull requests:
+`claude-reopen` covers every running session and every one that ended in the last 3 days. It says how many it left out, then asks `Open which one?`. Enter alone picks nothing. Each entry has the state, the title and the name, and often a second line with the last prompt and open pull requests:
 
 ```text
   12) waiting  Sky map  (cc-main-1a2b · main)
@@ -36,7 +38,11 @@ Left cc-main-1a2b (ended). Resume: cd <folder> && claude --resume <id>
 
 ## Before anyone closes a terminal
 
-The list only lists. Close a terminal only when Juniper says so, and never one that says `busy`.
+Close a terminal only when Juniper says so. For old ones, run `scripts/universe close-old`: it closes nothing, lists the ones that look safe, and gives the reason for each one that stays open. Show her that list. After her yes to it, run the line it prints (`close-old --yes <code>`). That closes only terminals on that list, and skips any that changed since. Her yes covers that one list, all of it, unless she says fewer. To try a few first, add their names: `close-old --yes <code> --only <name> <name>`. The same code still works for the rest, until someone makes a new list.
+
+It cannot see a prompt she typed but did not send. A closed session can be found with `claude-reopen <words>` for 3 days.
+
+The `touched` list only lists. When you go by that one, never close one that says `busy`.
 
 "Never typed in" does not mean safe to close:
 

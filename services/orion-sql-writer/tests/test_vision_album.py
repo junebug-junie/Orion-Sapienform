@@ -632,7 +632,7 @@ def test_an_album_directory_the_writer_invented_is_declined_loudly(tmp_path, cap
 
 def test_only_dwell_and_offhour_can_be_named_at_the_live_threshold():
     """Review 3/3 (2026-12-31): the live album will read ``dwell`` for
-    essentially every keep — 128 of 129 walkway ``attention_worthy`` rows in 7 d
+    essentially every keep — 115 of 116 walkway ``attention_worthy`` rows in the 7 d to 2027-01-01
     carry "they stayed … where … is already rare", and since
     ``long_dwell_component`` is ``min(1, dwell / (2*dwell_rare_sec))`` the 0.5
     gate here is exactly ``dwell >= dwell_rare_sec``, the same condition that

@@ -58,7 +58,7 @@ from orion.world_pulse_read.documents import (
 from orion.world_pulse_read.events import publish_lifecycle
 from orion.world_pulse_read.retry import is_refused_before_work
 from orion.world_pulse_read.run_cap_hold import hold_reason as run_cap_hold_reason
-from orion.world_pulse_read.reader_contract import fence_reader_contract
+from orion.world_pulse_read.reader_contract import defuse_fence_markers, fence_reader_contract
 from orion.reference_library.route import file_retained_fetch
 from orion.world_pulse_read.fetch_text import (
     WEBFETCH_LIMIT_NOTE,
@@ -272,7 +272,9 @@ class WorldPulseReadPipeline:
         step_relay_provider: Optional[Callable[[], Any]] = None,
         store_provider: Optional[Callable[[], Any]] = None,
         durable_url: str = "http://127.0.0.1:8124",
+        mind_list: Optional[Callable[[], Any]] = None,
     ) -> None:
+        self._mind_list = mind_list  # scripts/way_round_lists.py reading_list; None: the prompt has no list
         self.enabled = enabled
         self.durable_url = durable_url
         self.tick_interval_sec = tick_interval_sec
@@ -834,6 +836,8 @@ class WorldPulseReadPipeline:
             prompt = _build_document_stage1_prompt(
                 seed, trace_id, sha256=document[0], text=document[1]
             )
+        if (mind_list := getattr(self, "_mind_list", None)) is not None:
+            prompt += defuse_fence_markers(await mind_list())
         outcome = await self._generate(
             prompt, trace_id, seed_id=seed.seed_id,
             retrieval_query=reading_retrieval_query(seed),

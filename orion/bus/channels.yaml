@@ -197,7 +197,8 @@ channels:
     schema_id: "CortexExecRequestPayload"
     # orion-mind (issue #5158): a thought of Prime asks for skills.exploration.commission_look.v1 here, and for
     # skills.exploration.commission_work.v1 (issue #5159, step 7b; off by default).
-    producer_services: ["orion-cortex-orch", "orion-actions", "orion-harness-governor", "orion-hardware-watch", "orion-mind"]
+    # orion-durable-runs (WAY_ROUND_ANSWERS_ENABLED, off by default): a picture run opens the pursuit Orion asked for, skills.pursuit.v1.
+    producer_services: ["orion-cortex-orch", "orion-actions", "orion-harness-governor", "orion-hardware-watch", "orion-mind", "orion-durable-runs"]
     consumer_services: ["orion-cortex-exec"]
     single_consumer: true
     stability: "experimental"
@@ -362,6 +363,7 @@ channels:
       - orion-hub
       - orion-hardware-watch
       - orion-mind
+      - orion-durable-runs
       - "*"
     stability: "experimental"
     since: "2026-01-08"

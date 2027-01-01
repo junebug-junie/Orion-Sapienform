@@ -62,6 +62,8 @@ class OrionWantTouchMarkSQL(Base):
     # Only on a link Orion made to a record nothing had linked; touch_id is then the id of the touch it becomes.
     want_id = Column(String, nullable=True)
     record_ref = Column(String, nullable=True)
+    # Only on a mark on a seat in the now (The way round, part 6b): what the record is, or is not, about.
+    about_ref = Column(String, nullable=True)
     at = Column(DateTime(timezone=True), nullable=False)
     turn_corr = Column(String, nullable=False)
     # Postgres's clock at insert, never sent by the writer.
@@ -72,7 +74,7 @@ class OrionWantTouchMarkSQL(Base):
 
 def orion_want_touch_mark_row(mark) -> dict:
     return dict(mark_id=mark.mark_id, touch_id=mark.touch_id, about_this=mark.about_this, at=mark.at,
-                turn_corr=mark.turn_corr, want_id=mark.want_id, record_ref=mark.record_ref)
+                turn_corr=mark.turn_corr, want_id=mark.want_id, record_ref=mark.record_ref, about_ref=mark.about_ref)
 
 
 def orion_want_event_row(event) -> dict:

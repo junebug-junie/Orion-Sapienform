@@ -309,6 +309,12 @@ TemporalSourceKind = Literal[
     # only, no magnitude: salience NULL. No row while FEELING_NOTICED_ENABLED is off. ADDITIVE on TemporalNowItemV1 (forbid): an older
     # reader of the now drops the item and keeps the rest, and Prime's catch-up holds it back (ASKED_FOR_KINDS).
     "feeling_noticed",
+    # A belief, finding or concept of Orion's that got new words, was closed, or was opened again (table mind_change, written by orion-hub;
+    # docs/superpowers/plans/2026-12-31-way-round-build.md, part 6d). The label and the payload hold no words. Experience only, no
+    # magnitude: salience NULL. No row while WAY_ROUND_CHANGES_ENABLED is off. ADDITIVE on TemporalNowItemV1 (forbid): deploy
+    # orion-thought, orion-hub, orion-dream, orion-mind, orion-prediction and orion-sql-writer before orion-durable-runs writes one.
+    # Prime's catch-up holds it back from an older reader (ASKED_FOR_KINDS).
+    "mind_change",
     # Something Orion said about somebody they opened (dig someone; docs/superpowers/specs/2026-12-30-someone-else-is-here-design.md): opened,
     # matters, let_go or did_not_survive (orion_someone_event), in Orion's own words, with the turn it was said in. It can hold a private name.
     # Experience only (no arc folds it), no magnitude: salience NULL. ADDITIVE on TemporalNowItemV1 (forbid): an older reader of the now drops
@@ -828,6 +834,9 @@ class TemporalNowItemV1(_Forbid):
     # while empty, so a read without ``held`` (reverie, curiosity, the thought service, dream day) is byte-for-byte
     # the old body and an image built before this field still validates it.
     held_refs: list[str] = Field(default_factory=list, max_length=NOW_HELD_REFS_CAP)
+    # The way round, part 6b: what this row is about (``prior:``, ``want:``, ``understanding_claim:``, ``pursuit:`` and an id), when a
+    # stored link gave it its seat. Only in the body of a reader that sent ``about=``; left out while empty, like held_refs.
+    about_refs: list[str] = Field(default_factory=list, max_length=NOW_HELD_REFS_CAP)
 
     @classmethod
     def __get_pydantic_json_schema__(cls, core_schema: Any, handler: GetJsonSchemaHandler) -> Any:
@@ -838,8 +847,10 @@ class TemporalNowItemV1(_Forbid):
     @model_serializer(mode="wrap")
     def _omit_empty_held(self, handler: SerializerFunctionWrapHandler) -> Any:
         out = handler(self)
-        if isinstance(out, dict) and not out.get("held_refs"):
-            out.pop("held_refs", None)
+        if isinstance(out, dict):
+            for name in ("held_refs", "about_refs"):
+                if not out.get(name):
+                    out.pop(name, None)
         return out
 
 

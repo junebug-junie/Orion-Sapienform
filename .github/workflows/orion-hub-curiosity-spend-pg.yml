@@ -10,7 +10,21 @@ on:
     paths:
       - "services/orion-hub/scripts/curiosity_offer_decisions.py"
       - "services/orion-hub/tests/test_curiosity_self_inquiry_outcomes_pg.py"
+      - "services/orion-hub/scripts/curiosity_answers.py"
+      - "services/orion-hub/tests/test_curiosity_answers.py"
+      - "orion/curiosity/asked_back.py"
+      - "orion/curiosity/tests/test_asked_back.py"
+      - "orion/curiosity/worldview.py"
+      - "orion/mind_answer.py"
+      - "orion/schemas/mind_answer.py"
+      - "services/orion-sql-db/manual_migration_mind_answer_v1.sql"
       - "services/orion-hub/tests/test_wonder_sitting_pg.py"
+      - "services/orion-hub/tests/test_mind_changes_pg.py"
+      - "services/orion-hub/scripts/mind_change*.py"
+      - "orion/curiosity/last_words.py"
+      - "orion/curiosity/mind_change.py"
+      - "services/orion-sql-db/manual_migration_mind_change_v1.sql"
+      - "services/orion-sql-db/manual_migration_worldview_last_words_v1.sql"
       - "services/orion-hub/tests/test_wonder_rivals_pg.py"
       - "services/orion-hub/scripts/wonder_run.py"
       - "services/orion-hub/scripts/wonder_rivals.py"
@@ -25,6 +39,9 @@ on:
       - "config/curiosity/shown_settings.yaml"
       - "services/orion-hub/scripts/shown_desk.py"
       - "services/orion-hub/tests/test_shown_desk_pg.py"
+      - "orion/way_round/trips.py"
+      - "services/orion-hub/scripts/way_round_routes.py"
+      - "services/orion-hub/tests/test_way_round_card_pg.py"
       - "orion/self_tests/**"
       - "orion/dig/self_test.py"
       - "services/orion-hub/scripts/self_test_desk.py"
@@ -44,7 +61,21 @@ on:
     paths:
       - "services/orion-hub/scripts/curiosity_offer_decisions.py"
       - "services/orion-hub/tests/test_curiosity_self_inquiry_outcomes_pg.py"
+      - "services/orion-hub/scripts/curiosity_answers.py"
+      - "services/orion-hub/tests/test_curiosity_answers.py"
+      - "orion/curiosity/asked_back.py"
+      - "orion/curiosity/tests/test_asked_back.py"
+      - "orion/curiosity/worldview.py"
+      - "orion/mind_answer.py"
+      - "orion/schemas/mind_answer.py"
+      - "services/orion-sql-db/manual_migration_mind_answer_v1.sql"
       - "services/orion-hub/tests/test_wonder_sitting_pg.py"
+      - "services/orion-hub/tests/test_mind_changes_pg.py"
+      - "services/orion-hub/scripts/mind_change*.py"
+      - "orion/curiosity/last_words.py"
+      - "orion/curiosity/mind_change.py"
+      - "services/orion-sql-db/manual_migration_mind_change_v1.sql"
+      - "services/orion-sql-db/manual_migration_worldview_last_words_v1.sql"
       - "services/orion-hub/tests/test_wonder_rivals_pg.py"
       - "services/orion-hub/scripts/wonder_run.py"
       - "services/orion-hub/scripts/wonder_rivals.py"
@@ -59,6 +90,9 @@ on:
       - "config/curiosity/shown_settings.yaml"
       - "services/orion-hub/scripts/shown_desk.py"
       - "services/orion-hub/tests/test_shown_desk_pg.py"
+      - "orion/way_round/trips.py"
+      - "services/orion-hub/scripts/way_round_routes.py"
+      - "services/orion-hub/tests/test_way_round_card_pg.py"
       - "orion/self_tests/**"
       - "orion/dig/self_test.py"
       - "services/orion-hub/scripts/self_test_desk.py"
@@ -135,6 +169,15 @@ jobs:
           set -o pipefail
           python -m pytest -q -rs -p no:cacheprovider --timeout=180 tests/test_wonder_sitting_pg.py tests/test_wonder_rivals_pg.py | tee /tmp/wonder_pg.out
           if grep -q "SKIPPED" /tmp/wonder_pg.out; then echo "wonder sitting Postgres test skipped" >&2; exit 1; fi
+      - name: Last known words and changes of mind (must not skip)
+        working-directory: services/orion-hub
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/conjourney
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/services/orion-hub
+        run: |
+          set -o pipefail
+          python -m pytest -q -rs -p no:cacheprovider --timeout=180 tests/test_mind_changes_pg.py tests/test_mind_changes_runs.py | tee /tmp/mind_changes_pg.out
+          if grep -q "SKIPPED" /tmp/mind_changes_pg.out; then echo "changes of mind Postgres test skipped" >&2; exit 1; fi
       - name: What Orion sets for the start of their own runs (the prompts, then Postgres; must not skip)
         env:
           ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/conjourney
@@ -152,6 +195,23 @@ jobs:
           set -o pipefail
           (cd services/orion-hub && python -m pytest -q -rs -p no:cacheprovider --timeout=180 tests/test_self_test_desk_pg.py) | tee /tmp/self_tests.out
           if grep -q "SKIPPED" /tmp/self_tests.out; then echo "self test desk skipped" >&2; exit 1; fi
+      - name: What came back to a belief is asked about, twice at most (the prompts, then Postgres; must not skip)
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/conjourney
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/services/orion-hub
+        run: |
+          set -o pipefail
+          python -m pytest -q -rs -p no:cacheprovider --timeout=180 orion/curiosity/tests/test_asked_back.py orion/tests/test_mind_answer.py | tee /tmp/answers.out
+          (cd services/orion-hub && python -m pytest -q -rs -p no:cacheprovider --timeout=180 tests/test_curiosity_answers.py) | tee -a /tmp/answers.out
+          if grep -q "SKIPPED" /tmp/answers.out; then echo "curiosity answers tests skipped" >&2; exit 1; fi
+      - name: What came back and how far it went round (the card and dig round read the same tables; must not skip)
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/conjourney
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/services/orion-hub
+        run: |
+          set -o pipefail
+          (cd services/orion-hub && python -m pytest -q -rs -p no:cacheprovider --timeout=180 tests/test_way_round_card_pg.py) | tee /tmp/way_round_card.out
+          if grep -q "SKIPPED" /tmp/way_round_card.out; then echo "way round card tests skipped" >&2; exit 1; fi
       - name: Run the lived block definition count against Postgres (must not skip)
         env:
           ORION_TEST_PG_URI: postgresql+psycopg2://postgres:postgres@localhost:5432/conjourney

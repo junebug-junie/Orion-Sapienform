@@ -31,7 +31,8 @@ def ask(url, request, max_tokens):
     body.pop("thinking", None)
     body.update(stream=False, max_tokens=max_tokens)
     sent = urllib.request.Request(
-        url, json.dumps(body).encode(), {"content-type": "application/json", "anthropic-version": "2023-06-01"}
+        url, json.dumps(body).encode(), {"content-type": "application/json", "anthropic-version": "2023-06-01",
+                                         "X-Orion-Caller": "fcc-compaction-replay"}
     )
     with urllib.request.urlopen(sent, timeout=900) as response:
         out = json.load(response)

@@ -60,6 +60,7 @@ from datetime import datetime, timezone
 from typing import Any, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from orion.curiosity.asked_back import answer_section, handles_on
 from orion.curiosity.self_inquiry import (
     OpenLivedQuestion,
     lived_answer_merge_cypher,
@@ -1275,7 +1276,7 @@ def _write_section(*, own_graph: str, run_id: str, max_hops: int) -> list[str]:
 
 def _outcome_section(*, run_id: str, focus: bool = False, can_ask_juniper: bool = False,
                      can_guess: bool = False, can_take: bool = False,
-                     readable_tables: Sequence[str] = ()) -> list[str]:
+                     readable_tables: Sequence[str] = (), questions: Sequence[str] = ()) -> list[str]:
     """How a decision made inside the turn crosses back out of it.
 
     Absence is the safe default and is stated as such: a turn that ran out of
@@ -1284,6 +1285,7 @@ def _outcome_section(*, run_id: str, focus: bool = False, can_ask_juniper: bool 
 
     ``focus``: this run was shown a focus Orion queued (orion.curiosity.focus), so the node also
     carries ``focus_disposition``, and writing none is recorded as unknown, not explored.
+    ``questions``: the handles of what the list above asks about (orion.curiosity.asked_back). None: no word about answers.
     """
     from orion.curiosity.ask_juniper import ASKING, GUESS_LINES, GUESSING, OUTCOME_LINES, TAKING, TOOK_LINES
 
@@ -1343,7 +1345,7 @@ def _outcome_section(*, run_id: str, focus: bool = False, can_ask_juniper: bool 
         "may be in the middle of something. So say WHY it is worth an "
         "interruption, not what to say.",
         "",
-    ] + _finding_bet_section(run_id=run_id, readable_tables=readable_tables)
+    ] + _finding_bet_section(run_id=run_id, readable_tables=readable_tables) + answer_section(run_id, questions)
 
 
 def _finding_bet_section(*, run_id: str, readable_tables: Sequence[str] = ()) -> list[str]:
@@ -1768,7 +1770,7 @@ def build_kickoff_prompt(
         lines += _outcome_section(run_id=run_id, focus=writable and focus is not None,
                                   can_ask_juniper=can_ask_juniper, can_guess=can_ask_juniper and juniper_guess_enabled,
                                   can_take=juniper_guess_enabled and any(a.get("status") == "answered" for a in juniper_answers),
-                                  readable_tables=readable_tables)
+                                  readable_tables=readable_tables, questions=handles_on(view))
 
     lines += _prior_finding_bets_section(prior_finding_bets)
     lines.append(_INSTRUCTION)

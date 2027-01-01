@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
+from orion.curiosity.mind_change import TOLD_CHANGES_SQL, change_text
 from orion.schemas.carried import noted_reply
 from orion.curiosity.self_counts import _when
 from orion.curiosity.self_now import CHAT_CHARS_PER_DAY, LINE_CHARS, STORY_MAX_CHARS, SelfNowStory, StoryWriter, clean
@@ -263,6 +264,7 @@ SOURCE_WORDS = {
     "letter_corrections": "corrections to your letters", "lived": "which of your lived answers changed",
     "mine": "the positions you hold as yours",
     "charter": "the charter", "looked_back": "what you said when you looked back at what you had done",
+    "mind_changes": "what you changed your mind about",
     "felt": "what you said about changes in you", "unmade": "what you began and never finished",
     "felt_take_back": "whether you took back what you said about a change in you",
 }
@@ -578,7 +580,8 @@ def _letters(rows: Sequence[Mapping[str, Any]], first: date, today: date) -> tup
             holes[day] = "empty_letter"
         else:
             from orion.orion_day.ways_day import strip_ways_section_for_self_now
-            note_clean = strip_ways_section_for_self_now(clean(row["note_md"]))
+            from orion.orion_day.changes_day import strip_changes_section_for_self_now
+            note_clean = strip_changes_section_for_self_now(strip_ways_section_for_self_now(clean(row["note_md"])))
             told[day] = under_mark(note_clean, mark_of_row(row))
         day += timedelta(days=1)
     return told, holes
@@ -630,8 +633,14 @@ def _looked_back(row: Mapping[str, Any]) -> Told:
     return Told(datetime.fromisoformat(row["at"]), str(row["ref"]), str(row["label"]), " ".join(clean(row["text"]).split()), whole=True)
 
 
+def _mind_change(row: Mapping[str, Any]) -> Told:
+    return Told(_when(row["created_at"]), f"mind_change:{row['change_id']}",
+                "a change of mind" if row["made_by"] != "unknown" else "a change nobody saw made", change_text(row, who="You"))
+
+
 async def gather_self_now(
     fetch: Fetch, *, now: datetime, since: datetime, first_story: bool, charter_file: Path, looked_back: Optional[LookedBack] = None,
+    mind_changes: bool = False,
     felt: bool = False,
 ) -> tuple[SelfNowStory, Optional[str]]:
     """(the story, why no sitting may be held or None). Never raises for a source that cannot be read.
@@ -639,7 +648,8 @@ async def gather_self_now(
     ``looked_back``: None leaves the text exactly as it was before that source existed. Hub passes a reader only while
     LOOK_BACK_IN_STORY is on: only after this sitting's trial has closed and its step 9c is measured, on Juniper's own yes.
     ``felt`` (FELT_IN_STORY, Rev 13, the same rule): Orion's own words for a feeling, and what they began that came to nothing. The code's mood
-    lines go. False leaves the text exactly as it was."""
+    lines go. False leaves the text exactly as it was.
+    ``mind_changes`` (WAY_ROUND_IN_STORY_ENABLED): False reads nothing and leaves the text as it was. Off until issue #5679 closes."""
     unreadable: dict[str, str] = {}
     unnamed = 0
 
@@ -698,6 +708,8 @@ async def gather_self_now(
         except Exception as exc:  # noqa: BLE001 -- named in the text, never dropped
             logger.warning("self_now_source_unreadable source=looked_back", exc_info=exc)
             unreadable["looked_back"] = type(exc).__name__
+    if mind_changes:
+        events += build("mind_changes", await read("mind_changes", TOLD_CHANGES_SQL, since, now), _mind_change)
     felt_quoting, felt_silent = 0, False
     if felt:
         events += build("unmade", await read("unmade", UNMADE_SQL, since, now), _unmade)

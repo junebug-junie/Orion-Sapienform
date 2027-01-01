@@ -133,6 +133,7 @@
       "declared_consumers": [
         "*",
         "orion-cortex-orch",
+        "orion-durable-runs",
         "orion-hardware-watch",
         "orion-harness-governor",
         "orion-hub",
@@ -290,6 +291,7 @@
       "all_producers": [
         "orion-actions",
         "orion-cortex-orch",
+        "orion-durable-runs",
         "orion-hardware-watch",
         "orion-harness-governor",
         "orion-mind"

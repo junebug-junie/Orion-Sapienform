@@ -6,6 +6,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[3]
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO), str(SERVICE_ROOT)]
@@ -74,7 +76,26 @@ def test_the_life_migration_is_run_by_hand_and_says_so():
     assert refused and all("constraint" in r.lower() for r in refused), refused
     assert "RUN BY HAND" in sql
     for col in OrionWantTouchMarkSQL.__table__.columns:
-        assert col.name in sql
+        assert col.name in sql or col.name == "about_ref"  # the seats migration's, below
+
+
+def test_the_seats_migration_fits_the_pull_and_a_seats_mark_becomes_a_row():
+    """The way round, 6b. The first new writer names about_ref in every mark, so the file must be in before it starts."""
+    from orion import sql_migration_drift as drift
+
+    sql = (LIFE.parent / "manual_migration_way_round_seats_v1.sql").read_text(encoding="utf-8")
+    assert drift.auto_apply_refusals(sql, {"experience_shown", "orion_want_touch_mark"}) == []
+    rb = drift.parse_required_by(sql)
+    assert rb is not None and not rb.errors and set(rb.services) == {"orion-sql-writer", "orion-durable-runs"}
+    mark = OrionWantTouchMarkV1(touch_id="wanttouch_0123456789ab", about_this=False, at=datetime(2026, 12, 31, tzinfo=timezone.utc), turn_corr="t",
+                                about_ref="prior:self:a:b", record_ref="reading_turn:x")
+    assert orion_want_touch_mark_row(mark)["about_ref"] == "prior:self:a:b"
+    plain = OrionWantTouchMarkV1(touch_id="wanttouch_0123456789ab", about_this=False, at=mark.at, turn_corr="t")
+    assert "about_ref" not in plain.model_dump(mode="json"), "a writer from before the column still reads a mark on a touch"
+    assert orion_want_touch_mark_row(plain)["about_ref"] is None
+    for bad in ({"about_ref": "arc:1", "record_ref": "x:y"}, {"about_ref": "prior:a"}):
+        with pytest.raises(ValueError):
+            OrionWantTouchMarkV1(**{**plain.model_dump(), **bad})
 
 
 def test_migration_matches_the_model_and_fits_the_allowlist():

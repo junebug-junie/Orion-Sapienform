@@ -18,6 +18,7 @@ curl -fsS "${GATEWAY_URL}/health" >/dev/null || fail "gateway unreachable at ${G
 echo "== gateway NPC opener (quick_background -> fast llama.cpp) =="
 if ! CHAT="$(curl -fsS -X POST "${GATEWAY_URL}/v1/chat/completions" \
   -H 'Content-Type: application/json' \
+  -H 'X-Orion-Caller: ai-town-smoke' \
   -d '{"model":"quick_background","messages":[{"role":"system","content":"You are a friendly town resident. Give one short spoken greeting."},{"role":"user","content":"Greet your neighbor now."}],"max_tokens":120,"temperature":0}')"; then
   fail "NPC opener HTTP request"
 fi

@@ -121,13 +121,14 @@ test('buildExecutionStepsPanel returns collapsible section', () => {
 });
 
 test('buildExecutionStepsPanel links Grafana only for an http url', () => {
-  const url = 'http://127.0.0.1:3001/explore?orgId=1&left=abc';
+  const url = 'http://100.92.216.81:3001/explore?orgId=1&left=abc';
   const panel = thoughtProcess.buildExecutionStepsPanel({
     correlationId: 'corr-1',
-    trace: { grafana_explore_trace_url: url, steps: [] },
+    trace: { grafana_explore_trace_url: url, otel_trace_id: 'ab'.repeat(16), steps: [] },
   });
+  assert.ok(panel.includes('No execution steps cached for this turn.'));
   assert.ok(panel.includes('Open in Grafana'));
-  assert.ok(panel.includes('href="http://127.0.0.1:3001/explore?orgId=1&amp;left=abc"'));
+  assert.ok(panel.includes('href="http://100.92.216.81:3001/explore?orgId=1&amp;left=abc"'));
   assert.ok(panel.includes('target="_blank"'));
   assert.ok(panel.includes('rel="noopener noreferrer"'));
   assert.ok(!panel.includes('open-organ-signals'));

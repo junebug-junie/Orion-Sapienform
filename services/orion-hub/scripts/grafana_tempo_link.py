@@ -30,7 +30,11 @@ def build_grafana_tempo_trace_explore_url(
     left = {
         "datasource": datasource_uid,
         "queries": [{"query": tid, "queryType": "traceId"}],
-        "range": {"from": "now-15m", "to": "now"},
+        # Tempo keeps traces for 336h. A 15-minute window misses a finished turn
+        # once Hub's five-minute cache has dropped it. Live Grafana 2027-01-01:
+        # now-15m returned Not Found for a 24-minute-old id; now-14d found a
+        # 13-day-old id that Tempo still held.
+        "range": {"from": "now-14d", "to": "now"},
     }
     encoded = quote(json.dumps(left, separators=(",", ":")))
     return f"{base}/explore?orgId={int(grafana_org_id)}&left={encoded}"

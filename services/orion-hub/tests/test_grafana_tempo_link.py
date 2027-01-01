@@ -53,7 +53,7 @@ def test_build_grafana_tempo_trace_explore_url_shape() -> None:
     assert left["datasource"] == "tempo"
     assert left["queries"][0]["query"] == tid
     assert left["queries"][0]["queryType"] == "traceId"
-    assert left["range"]["from"] == "now-15m"
+    assert left["range"]["from"] == "now-14d"
     assert left["range"]["to"] == "now"
     assert build_grafana_tempo_trace_explore_url(
         grafana_base_url="",

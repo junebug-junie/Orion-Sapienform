@@ -33,6 +33,7 @@ from .docker_caller_guard import is_docker_network_caller
 from . import vision_affect_ambient
 from . import vision_frame_cache
 from . import vision_live_frame
+from .cognition_trace_otel import stored_otel_trace_id
 from .grafana_tempo_link import build_grafana_tempo_trace_explore_url
 from orion.observability.otel_ids import valid_trace_id
 from .otel_trace_id import is_valid_otel_trace_id, normalize_otel_trace_id
@@ -6766,7 +6767,14 @@ async def api_cognition_trace(correlation_id: str) -> Dict[str, Any]:
     debug = bool(getattr(settings, "COGNITION_TRACE_API_DEBUG", False))
     body = await cache.get_debug(correlation_id) if debug else await cache.get_redacted(correlation_id)
     if body is None:
-        raise HTTPException(status_code=404, detail="cognition_trace_not_cached")
+        stored = await stored_otel_trace_id(correlation_id)
+        if not stored:
+            raise HTTPException(status_code=404, detail="cognition_trace_not_cached")
+        body = {
+            "correlation_id": correlation_id,
+            "otel_trace_id": stored,
+            "steps": [],
+        }
     url = _cognition_trace_grafana_url(body)
     if url:
         body = {**body, "grafana_explore_trace_url": url}

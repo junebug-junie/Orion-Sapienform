@@ -662,7 +662,7 @@ class Settings(BaseSettings):
     HUB_OTEL_GRAFANA_BASE_URL: str = Field(
         default="",
         alias="HUB_OTEL_GRAFANA_BASE_URL",
-        description="Grafana base URL (e.g. http://127.0.0.1:3001) for Tempo Explore links from Hub.",
+        description="Grafana base URL (e.g. http://100.92.216.81:3001) for Tempo Explore links from Hub. Athena is headless, so this is the Tailscale address.",
     )
     HUB_OTEL_GRAFANA_DATASOURCE_UID: str = Field(
         default="tempo",

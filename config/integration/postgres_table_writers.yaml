@@ -1145,11 +1145,14 @@ services:
     #   scripts/check_integration_seam.py fails on one that is missing here.
     # - orion/sky_trail/hops.py source_row (inner_sky_routes.py /explain): the source table of every experience kind,
     #   so a red or amber card shows its row's own reason. orion/sky_trail/tests/test_coverage_and_relations.py checks it.
+    # - services/orion-hub/scripts/cognition_trace_otel.py: orion_scope.cognition_trace_otel, the Tempo id of a finished
+    #   chat turn after Hub's five-minute cache drops it. The view hides the rest of public.cognition_traces.
     reads:
     - orion_scope.act_downstream_use
     - orion_scope.act_links
     - orion_scope.attention_loop_outcome
     - orion_scope.cockpit_turn_sighting
+    - orion_scope.cognition_trace_otel
     - orion_scope.curiosity_question_ask
     - orion_scope.curiosity_run_outcomes
     - orion_scope.dream_day

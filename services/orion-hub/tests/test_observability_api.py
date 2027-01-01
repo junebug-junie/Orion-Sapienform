@@ -118,6 +118,151 @@ def test_cognition_trace_rejects_an_all_zero_trace_id() -> None:
     assert "grafana_explore_trace_url" not in body
 
 
+def test_cognition_trace_cache_miss_uses_stored_otel_id() -> None:
+    """A finished chat still opens Grafana after Hub's five-minute cache drops it."""
+    import asyncio
+
+    import scripts.main as hub_main
+    from fastapi import HTTPException
+    from scripts.api_routes import api_cognition_trace
+
+    tid = "b" * 32
+
+    class _Cache:
+        enabled = True
+
+        async def get_redacted(self, correlation_id: str):
+            return None
+
+        async def get_debug(self, correlation_id: str):
+            return None
+
+    fake = SimpleNamespace(
+        HUB_OTEL_GRAFANA_BASE_URL="http://100.92.216.81:3001",
+        HUB_OTEL_GRAFANA_DATASOURCE_UID="tempo",
+        HUB_OTEL_GRAFANA_ORG_ID=1,
+        COGNITION_TRACE_API_DEBUG=False,
+    )
+
+    async def _stored(correlation_id: str):
+        assert correlation_id == "corr-stored"
+        return tid
+
+    with patch.object(hub_main, "cognition_trace_cache", _Cache()), patch(
+        "scripts.api_routes.settings", fake
+    ), patch("scripts.api_routes.stored_otel_trace_id", _stored):
+        body = asyncio.run(api_cognition_trace("corr-stored"))
+    assert body["otel_trace_id"] == tid
+    assert body["grafana_explore_trace_url"].startswith("http://100.92.216.81:3001/explore?")
+    assert tid in body["grafana_explore_trace_url"]
+    assert "now-14d" in body["grafana_explore_trace_url"]
+
+    async def _missing(correlation_id: str):
+        return None
+
+    with patch.object(hub_main, "cognition_trace_cache", _Cache()), patch(
+        "scripts.api_routes.settings", fake
+    ), patch("scripts.api_routes.stored_otel_trace_id", _missing):
+        try:
+            asyncio.run(api_cognition_trace("corr-missing"))
+        except HTTPException as exc:
+            assert exc.status_code == 404
+            assert exc.detail == "cognition_trace_not_cached"
+        else:
+            raise AssertionError("cache miss with no stored id must stay 404")
+
+
+def test_hub_env_example_grafana_url_is_the_tailscale_address() -> None:
+    text = (HUB_ROOT / ".env_example").read_text(encoding="utf-8")
+    assert "HUB_OTEL_GRAFANA_BASE_URL=http://100.92.216.81:3001" in text
+    assert "HUB_OTEL_GRAFANA_BASE_URL=\n" not in text
+
+
+def test_stored_otel_trace_id_reads_the_narrow_view() -> None:
+    """Hub looks up a finished turn's Tempo id without reading the rest of the cognition row."""
+    import asyncio
+
+    from scripts.cognition_trace_otel import stored_otel_trace_id
+
+    tid = "c" * 32
+    seen: dict[str, str] = {}
+
+    class _Conn:
+        async def fetchrow(self, sql: str, correlation_id: str):
+            seen["sql"] = sql
+            seen["correlation_id"] = correlation_id
+            return {"otel_trace_id": tid}
+
+    class _Acquire:
+        async def __aenter__(self):
+            return _Conn()
+
+        async def __aexit__(self, *_args):
+            return None
+
+    class _Pool:
+        def acquire(self):
+            return _Acquire()
+
+    with patch("scripts.cognition_trace_otel._memory_pg_pool", lambda: _Pool()):
+        got = asyncio.run(stored_otel_trace_id("corr-1"))
+    assert got == tid
+    assert "orion_scope.cognition_trace_otel" in seen["sql"]
+    assert "public.cognition_traces" not in seen["sql"]
+    assert seen["correlation_id"] == "corr-1"
+
+
+def test_stored_otel_trace_id_returns_none_without_a_pool_or_a_real_id() -> None:
+    import asyncio
+
+    from scripts.cognition_trace_otel import stored_otel_trace_id
+
+    with patch("scripts.cognition_trace_otel._memory_pg_pool", lambda: None):
+        assert asyncio.run(stored_otel_trace_id("corr-1")) is None
+
+    class _Conn:
+        async def fetchrow(self, sql: str, correlation_id: str):
+            return {"otel_trace_id": "0" * 32}
+
+    class _Acquire:
+        async def __aenter__(self):
+            return _Conn()
+
+        async def __aexit__(self, *_args):
+            return None
+
+    class _Pool:
+        def acquire(self):
+            return _Acquire()
+
+    with patch("scripts.cognition_trace_otel._memory_pg_pool", lambda: _Pool()):
+        assert asyncio.run(stored_otel_trace_id("corr-1")) is None
+
+
+def test_cognition_trace_otel_view_sql_exposes_only_the_id() -> None:
+    text = (
+        REPO_ROOT / "scripts/sql/2026-12-31_orion_scope_cognition_trace_otel.sql"
+    ).read_text(encoding="utf-8")
+    assert "CREATE OR REPLACE VIEW orion_scope.cognition_trace_otel" in text
+    assert "WITH (security_barrier = true)" in text
+    assert "metadata->>'otel_trace_id'" in text
+    body = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("--"))
+    select = body.split("SELECT", 1)[1].split("FROM", 1)[0]
+    assert "correlation_id" in select
+    assert "otel_trace_id" in select
+    assert "final_text" not in select
+    assert "steps" not in select
+    assert "GRANT SELECT ON orion_scope.cognition_trace_otel TO orion_hub" in text
+    assert "GRANT SELECT ON public.cognition_traces" not in text
+    registry = (REPO_ROOT / "config/integration/postgres_table_writers.yaml").read_text(
+        encoding="utf-8"
+    )
+    assert "- orion_scope.cognition_trace_otel" in registry
+    from orion.sky_trail.relations import SCOPED_VIEWS
+
+    assert "cognition_trace_otel" in SCOPED_VIEWS
+
+
 def test_cognition_trace_omits_grafana_url_when_unconfigured() -> None:
     import asyncio
 

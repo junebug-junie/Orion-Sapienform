@@ -49,11 +49,13 @@ def test_physiology_rhythm_heavy_hours_leave_out_a_holds_own_calls():
 @pytest.mark.skipif(not os.getenv("ORION_ADMISSION_TEST_DSN"), reason="isolated ORION_ADMISSION_TEST_DSN required")
 def test_an_eval_that_names_its_calls_is_counted_once_on_postgres():
     """PR #6129: a held eval's calls now carry the hold's own ``operator:<eval>`` name. The hold's 60 s already
-    cover the 50 s its call ran, so both energy readers must say 60 s for the eval, not 110 s. A one-off call
-    with no hold, and a call that still comes in unnamed, keep their time."""
+    cover the 50 s its call ran, so every reader of held time must say 60 s for the eval, not 110 s. A one-off
+    call with no hold, and a call that still comes in unnamed, keep their time. The wait the report shows for
+    the eval is the wait for its seat, not its calls waiting for each other."""
     import psycopg
+    from psycopg.conninfo import make_conninfo
 
-    from app.physiology_report import HOSTS_HOLDERS_SQL
+    from app.physiology_report import HOSTS_HOLDERS_SQL, QUEUE_WAIT_SQL
     from orion.introspect.power_attribution import POOL_BUSY_SQL
 
     schema = f"t_{uuid4().hex[:10]}"
@@ -64,8 +66,10 @@ def test_an_eval_that_names_its_calls_is_counted_once_on_postgres():
             conn.execute(f'SET search_path TO "{schema}"')
             conn.execute("SET timezone = 'UTC'")
             conn.execute("CREATE TABLE durable_run_workflow (run_id text, workflow text)")
+            conn.execute("CREATE TABLE want_ledger (want_id text, family text, producer text, decided_at timestamptz)")
             conn.execute("CREATE TABLE gpu_pool_events (generated_at timestamptz, event text, lease_id text, holder text, "
-                         "priority text, cards json, held_ms double precision, reason text, detail json)")
+                         "priority text, cards json, held_ms double precision, reason text, detail json, event_id text, "
+                         "role text, work_class text, turn_correlation_id text, waited_ms double precision)")
             for lease, holder, hold, held_s in (("h1", "operator:x-eval", None, 60), ("c1", "operator:x-eval", "h1", 50),
                                                 ("c2", "http:openai", "h1", 5), ("o1", "operator:one-off", None, 7)):
                 detail = '{"hold_lease_id": "%s"}' % hold if hold else "{}"
@@ -79,6 +83,9 @@ def test_an_eval_that_names_its_calls_is_counted_once_on_postgres():
                              (hour + timedelta(minutes=30), lease, '{"hold_lease_id": "h2"}' if hold else "{}"))
                 conn.execute("INSERT INTO gpu_pool_events VALUES (%s, 'granted', %s, 'operator:open-eval', 'background', NULL, NULL, NULL, NULL)",
                              (hour + timedelta(minutes=30), lease))
+            # The open eval waited 47 min for its seat; its call waited 0.2 s for the eval's previous call.
+            conn.execute("UPDATE gpu_pool_events SET role = 'agent', waited_ms = CASE lease_id WHEN 'h2' THEN 2820000 ELSE 200 END "
+                         "WHERE event = 'granted'")
             want = {"operator:x-eval": 60.0, "http:openai": 5.0, "operator:one-off": 7.0}
             rows = conn.execute(HOSTS_HOLDERS_SQL, {"since": hour, "until": hour + timedelta(hours=1), "top": 9,
                                                     "events": ["released", "aborted", "expired"]}).fetchall()
@@ -87,5 +94,18 @@ def test_an_eval_that_names_its_calls_is_counted_once_on_postgres():
                 cur.execute(POOL_BUSY_SQL, (hour, hour + timedelta(hours=1)))
                 busy = {r[1]: float(r[4]) * 3600 for r in cur.fetchall()}
             assert busy == {k: pytest.approx(v) for k, v in {**want, "operator:open-eval": 1800.0}.items()}
+            waits = conn.execute(QUEUE_WAIT_SQL, {"since": hour, "until": hour + timedelta(hours=1), "family": None}).fetchall()
+            assert [(r[0], r[1], r[3], r[5]) for r in waits] == [("agent", "operator", pytest.approx(2820.0), 1)]
+
+            pytest.importorskip("psycopg2")
+            from orion.mind_atlas.contacts import contacts_from_gpu
+            from orion.mind_atlas.load import load_span
+
+            conn.execute("CREATE TABLE bus_traffic_rollup_5m (bucket_start timestamptz, hops json, publishes json, partial boolean)")
+            conn.execute("CREATE TABLE llm_call_usage (call_id text, recorded_at timestamptz, holder text, model text, "
+                         "correlation_id text, prompt_tokens int, completion_tokens int, duration_ms int)")
+            uri = make_conninfo(os.environ["ORION_ADMISSION_TEST_DSN"], options=f"-c search_path={schema}")
+            gpu = contacts_from_gpu(load_span(uri, hour, hour + timedelta(hours=1))["gpu_events"])
+            assert {c.src: c.work_gpu_sec for c in gpu} == {"operator:x-eval": 60.0, "operator:one-off": 7.0}
         finally:
             conn.execute(f'DROP SCHEMA "{schema}" CASCADE')

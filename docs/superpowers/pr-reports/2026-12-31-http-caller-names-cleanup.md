@@ -22,11 +22,19 @@ An in-repo eval or script that posts to the gateway HTTP door now sends `X-Orion
 
 Held leased calls also now send `X-Orion-Operator-Holder`. On an operator route that header wins, so those rows store `operator:<eval>` rather than `http:openai/<name>`. `X-Orion-Caller` on that path does not change the stored holder. One-off `gateway_call` already sent the operator holder on main; adding the caller header there does not change stored holder either.
 
+**The name `operator:<eval>` is typed by the caller.** The gateway checks its shape and that the route is an operator route, and nothing else. `operator:orion-hub` would be accepted. The `holder` inside the lease header is typed by the same client, and the pool does not compare it with the hold. `llm_call_usage` has no lease id. The pool's own record does: each held call's `admitted` row in `gpu_pool_events` carries `hold_lease_id`, which leads to the hold and the name given when the seat was taken. This lists any call whose name differs from its hold's name:
+
+```sql
+select c.holder call_says, h.holder hold_says, count(*) from gpu_pool_events c join gpu_pool_events h on h.lease_id = c.detail->>'hold_lease_id' and h.event = 'admitted' where c.event = 'admitted' and c.holder like 'operator:%' and c.holder <> h.holder and c.generated_at > now() - interval '7 days' group by 1, 2
+```
+
+Four readers of GPU time and waits would have counted a named eval wrongly, because its calls now carry the same name as its hold. They now leave out a call an eval made inside its own hold: the physiology report's card holders and queue waits, the power attribution tool, and Mind Atlas.
+
 Live rows are UNVERIFIED until those callers run again from this code. Nothing is deployed.
 
 ## What this does not do
 
-AI Town's live Convex client is still outside this repo. Unnamed `quick_background` traffic stays on `http:openai`. No allowlist. No second API key. Nothing is deployed. `config/integration/cortex_routing.yaml` is unchanged. Heat maps are unchanged. Issue #4260 stays open until a live named row exists after a deploy.
+AI Town's live Convex client is still outside this repo. Unnamed `quick_background` traffic stays on `http:openai`. No allowlist. No second API key. Nothing is deployed. `config/integration/cortex_routing.yaml` is unchanged. The heat map labels are unchanged, so `http:openai` still prints as "AI Town" (see Risks). Issue #4260 stays open until a live named row exists after a deploy.
 
 ## Summary
 
@@ -34,6 +42,8 @@ AI Town's live Convex client is still outside this repo. Unnamed `quick_backgrou
 - Model replay and the Graphiti trial send a caller name with the hold.
 - Direct gateway scripts and evals that used to omit the header now send one.
 - CI scans the leased-lane `GATEWAY_CALLERS` inventory, plus a short analysis list, and request-level tests already read the header off mocked calls.
+- Readers of `gpu_pool_events` count a named eval once: its hold, not its hold plus the calls inside it.
+- Power attribution now counts a lease that is still open at the end of the window. It had the start and end times swapped for those.
 
 ## Outcome moved
 
@@ -66,6 +76,10 @@ Held leased calls on main sent only the GPU lease header. Live `llm_call_usage` 
 - `orion/memory/episode/tests/test_supersede_pass_script.py`: retry path still sends the name
 - `orion/memory/pages/tests/test_juniper_facts_eval.py`, `orion/memory/pages/tests/test_origin_qa_eval.py`: helper callers pass their own name
 - `tests/test_http_gateway_callers_send_caller.py`: leased-lane inventory scan, helper callers, collision scan, `call_gateway` request header
+- `services/orion-durable-runs/app/physiology_report.py`: card holders and queue waits leave out an eval's calls inside its own hold
+- `orion/introspect/power_attribution.py`: the same, and the swapped start and end times of open leases
+- `orion/mind_atlas/load.py`: the same for GPU seconds per organ
+- `services/orion-durable-runs/tests/test_hold_calls_stay_out_of_background_readers.py`: runs all four queries on a real Postgres
 - `services/orion-llm-gateway/tests/test_operator_holder_header.py`: accepted operator holder ignores a colliding caller name
 - `.github/workflows/orion-static-gates.yml`: runs that check
 
@@ -74,7 +88,7 @@ Held leased calls on main sent only the GPU lease header. Live `llm_call_usage` 
 - Added: none
 - Removed: none
 - Renamed: none
-- Behavior changed: in-repo HTTP callers send `X-Orion-Caller`. Held leased calls also send `X-Orion-Operator-Holder`.
+- Behavior changed: in-repo HTTP callers send `X-Orion-Caller`. Held leased calls also send `X-Orion-Operator-Holder`. Four readers leave out an eval's calls inside its own hold.
 - Compatibility notes: unnamed calls still keep the door label. Operator holder still wins on operator routes.
 
 ## Env/config changes
@@ -92,7 +106,7 @@ Held leased calls on main sent only the GPU lease header. Live `llm_call_usage` 
 orion/evals/tests/test_leased_llm.py                                 41 passed
 orion/evals/model_replay/tests/test_runner.py::test_model_calls_go_to_the_gateway_under_the_tasks_hold  passed
 orion/memory/episode/tests/test_supersede_pass_script.py             18 passed
-tests/test_http_gateway_callers_send_caller.py                       5 passed
+tests/test_http_gateway_callers_send_caller.py                       7 passed
 orion/memory/pages/tests/test_juniper_facts_eval.py
   + orion/memory/pages/tests/test_origin_qa_eval.py                  21 passed
 services/orion-graphiti-adapter/tests/test_graphiti_trial.py         61 passed, 6 skipped
@@ -103,6 +117,21 @@ scripts/check_cortex_routing.py                                      ok
 
 break-the-code: drop X-Orion-Caller from scripts/memory_supersede_eval.py;
   test_direct_http_gateway_callers_send_x_orion_caller failed; restore passed
+```
+
+Added after Orion's review 2/3:
+
+```text
+services/orion-durable-runs/tests/test_hold_calls_stay_out_of_background_readers.py
+  + services/orion-durable-runs/tests/test_physiology_report.py        48 passed, on a throwaway Postgres 16
+orion/introspect/tests + orion/physiology/tests                        passed
+orion/mind_atlas                                                       22 passed
+services/orion-hub/tests/test_power_attribution_introspect_listener.py 7 passed
+
+break-the-code: without the new condition, card holders and power attribution say 110 s for a 60 s hold,
+  Mind Atlas says 110 s, and the queue wait median falls from 2,820 s to 1,410 s. Each failed the test.
+The whole orion-durable-runs suite was not completed here: with a test database set it ran past 10 minutes
+  and was stopped. CI runs it.
 ```
 
 ## Evals run
@@ -127,7 +156,23 @@ Orion approved the direction, not the completion. Answers:
 4. Yes: one row per named spelling is the intent. Both heat maps key on exact holder strings and already say any other named caller prints as its raw holder. This PR does not change those maps. Held leased rows will also leave the unnamed door groups and print as `operator:<eval>`.
 5. Yes. Issue #4260 stays open until a live named row exists after a deploy. Live hops are UNVERIFIED.
 
+## Orion review 2/3
+
+Orion approved the direction, on one condition: use the lease's own holder, or say plainly that the operator name is typed by the caller. The report now says it, under "What this changes". The lease header's holder is no safer, so it was not used. Answers are on session thread `dce3d51abca7`.
+
 ## Review findings fixed
+
+- Finding: the report said unnamed `agent`-route rows had no correlation id, without naming the door (Orion, 2/3).
+  - Fix: the risk line names the door and the counts.
+- Finding: importing `CALLER_HEADER`, or a comment, passed the source scan (Orion, 2/3).
+  - Fix: the scan reads the syntax tree and wants the header as a key of a headers mapping.
+  - Evidence: `test_naming_the_header_without_sending_it_does_not_count`.
+- Finding: a held eval would be counted twice, once as its hold and once as its calls (found while answering 2/3; the last two readers by code review).
+  - Fix: card holders, queue waits, power attribution and Mind Atlas leave those calls out.
+  - Evidence: `test_an_eval_that_names_its_calls_is_counted_once_on_postgres`.
+- Finding: power attribution never counted a lease still open at the end of the window, and could subtract time (older bug, found by the same test).
+  - Fix: both halves of the `union all` list start before end.
+  - Evidence: the same test. Live, a 48 h window ending 2027-01-01 05:00Z gains 0.09 h for one open run.
 
 - Finding: Graphiti hold-release test still expected empty headers.
   - Fix: assert the caller name remains after release.
@@ -148,21 +193,34 @@ Orion approved the direction, not the completion. Answers:
 ## Restart required
 
 ```text
-No restart required. These callers are host scripts and evals. Live named rows stay UNVERIFIED until a caller runs from this code.
+Yes, and the pull does it. This branch changes code that runs in orion-durable-runs and orion-hub. Against main, the deploy planner lists:
+orion-fcc, orion-graphiti-adapter, orion-harness-governor, orion-durable-runs, orion-hub.
+orion-llm-gateway is not in the list and needs no restart to store the names.
+
+Host scripts send their name as soon as they run from a checkout that has this code. The copies of run_reading_* and
+run_dream_day_eval inside the Hub and durable-runs images stay unnamed until those images are rebuilt.
 ```
 
 ## Risks / concerns
 
 - Severity: low
-- Concern: live unnamed `http:openai` traffic is still mostly AI Town `quick_background`, plus operator-route door labels until leased callers run from this branch. Issue #4260 stays open until live rows show the new names, and AI Town stays on issue #4616.
+- Concern: unnamed `http:openai` traffic is not only AI Town, but both heat maps label it "AI Town". In 7 days to 2027-01-01 05:00Z, outside operator routes, 2,932 of 4,677 rows were on `quick_background`, the only route the town should use. The other 1,745 (37%) were not the town's route. Some of the 2,932 may not be the town either. Changing the label, or naming those callers, is a later slice. Operator-route rows keep the door label until leased callers run from this branch. Issue #4260 stays open until live rows show the new names, and AI Town stays on issue #4616.
 - Mitigation: do not treat this merge as live proof.
 
 - Severity: low
-- Concern: unnamed `agent`-route rows in the last 7 days had no correlation id. This patch names in-repo scripts; it does not identify an external client.
-- Mitigation: leave those rows unnamed until a client sends a header.
+- Concern: on `http:openai`, 213 of 245 unnamed `agent`-route rows in the last 7 days had no correlation id. They date from 12-30 and 12-31, when the pool admitted 218 calls on that route inside holds named `operator:choice-graph-trial`. On `http:anthropic`, every unnamed `agent` row has one. No operator-route row has one, so after this change the typed name is the only trace those rows keep in `llm_call_usage`.
+- Mitigation: use `hold_lease_id` in `gpu_pool_events` to check a name (query above). `agent` is not an operator route, so a held call there is named only by `X-Orion-Caller`.
 
 - Severity: low
-- Concern: the source scan still looks for the header string. A file can mention it in a comment and pass.
+- Concern: a stored `operator:<eval>` name is the caller's word. The gateway could store the hold's own name only if the pool returned it on attach. That is a later slice.
+- Mitigation: the query under "What this changes" shows any mismatch.
+
+- Severity: low
+- Concern: no named row from this code exists yet.
+- Mitigation: the first proof should be cheap and write nothing to Orion's memory. Held: one short request through `python -m orion.evals.leased_llm chat --lane fast --holder operator:caller-name-proof`. Direct: `services/orion-ai-town/scripts/smoke_llm_rail.sh`, which stores `http:openai/ai-town-smoke`. Run both from the primary checkout after the merge and pull. Do not use `scripts/memory_supersede_pass.py` for this.
+
+- Severity: low
+- Concern: the source scan sees a headers mapping with the name in it, not that the mapping reaches the gateway call.
 - Mitigation: mock-transport tests read the header off the leased helper, model replay, memory_supersede_pass, and `call_gateway` requests.
 
 ## PR link

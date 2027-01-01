@@ -836,7 +836,7 @@ def test_hosts_say_what_spins_each_machine():
     assert gpu1.watts == 230.0 and gpu1.idle_w == 41.8 and "agent" in gpu1.roles and gpu1.temp_c == 71.0
     assert [(h.holder, h.label) for h in gpu1.top_holders] == [
         ("durable-runs:curiosity.investigate", "curiosity.investigate runs"), ("http:anthropic", "harness turns")]
-    assert next(x for x in c.cards if x.card == "gpu3").top_holders[1].label == "AI Town or another unnamed caller"
+    assert next(x for x in c.cards if x.card == "gpu3").top_holders[1].label == "AI Town"
     assert next(x for x in c.cards if x.card == "gpu0").watts == 0.0   # 0 W is a reading, kept
     assert [x.card for x in c.cards] == ["gpu0", "gpu1", "gpu3"]        # gpu2 reports nothing: not a 0 W card
     # container ids -> names from the census; an id it does not know stays an id, and is said
@@ -888,7 +888,7 @@ def test_hosts_holder_read_failure_keeps_the_machines():
 def test_named_http_callers_stay_visible_in_the_words():
     assert pr.holder_label("http:anthropic") == "harness turns"
     assert pr.holder_label("http:anthropic/fcc") == "harness turns (fcc)"
-    assert pr.holder_label("http:openai") == "AI Town or another unnamed caller"
+    assert pr.holder_label("http:openai") == "AI Town"
     assert pr.holder_label("http:openai/ai-town") == "AI Town (ai-town)"
     assert pr.holder_label("http:openai/expecting-replay") == "http:openai/expecting-replay"
 

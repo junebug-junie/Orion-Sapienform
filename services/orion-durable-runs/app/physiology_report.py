@@ -376,6 +376,8 @@ ORDER BY held_ms DESC
 LIMIT %(top)s
 """
 
+#: A call an operator eval made inside its own hold is left out (PR #6129): it waits only for the eval's own
+#: previous call, and hundreds of sub-second waits would hide how long the eval queued for its seat.
 QUEUE_WAIT_SQL = """
 WITH fam AS (
   SELECT DISTINCT ON (want_id) want_id, family FROM want_ledger
@@ -390,6 +392,7 @@ WITH fam AS (
   LEFT JOIN fam ON e.holder LIKE 'durable-runs:%%' AND fam.want_id = substr(e.holder, 14)
   WHERE e.generated_at >= %(since)s AND e.generated_at < %(until)s
     AND e.event = 'granted' AND e.waited_ms IS NOT NULL
+    AND (e.holder NOT LIKE 'operator:%%' OR """ + not_a_hold_child_sql("e") + """)
 )
 SELECT lane, family, family_source,
        percentile_cont(0.5) WITHIN GROUP (ORDER BY waited_ms) / 1000.0 AS p50_s,
@@ -1361,13 +1364,12 @@ def fold_holder(holder: Optional[str], workflow: Optional[str] = None) -> str:
 #: HOLDER_LABELS; orion-llm-gateway pool_placement.py names them). Exact keys only.
 #: Keep the bare door label for unnamed calls. FCC chat sends X-Orion-Caller: fcc. Its words carry the
 #: name, so its row reads apart from the unnamed row and a borrowed ``fcc`` can be seen.
-#: AI Town does not send its name yet (issue #4616); its words are ready for that day. Until then the bare
-#: OpenAI door is the town plus every other unnamed caller, and its words say so (Orion, PR #6129).
+#: AI Town does not send its name yet (issue #4616); its words are ready for that day.
 #: Any other named caller misses this map on purpose and prints as its raw holder, one row per spelling.
 HOLDER_WORDS = {
     "http:anthropic": "harness turns",
     "http:anthropic/fcc": "harness turns (fcc)",
-    "http:openai": "AI Town or another unnamed caller",
+    "http:openai": "AI Town",
     "http:openai/ai-town": "AI Town (ai-town)",
 }
 

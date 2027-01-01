@@ -76,51 +76,30 @@ See the commit. The writer is `services/orion-hub/scripts/with_you_store.py`. Th
 ## Tests run
 
 ```text
-PYTHONPATH=<worktree> pytest orion/dig/tests orion/with_you/tests orion/temporal_self/tests/test_with_you_ask_source.py orion/temporal_self/tests/test_now.py tests/test_orion_readonly_with_you_grant_sql.py tests/test_agents_wiki.py
-1418 passed, 5 skipped (working tree before the next merge of origin/main)
+After merge of origin/main 09165ece2a (head 12a6109602):
 
-Hub with-you tests after the merge, including PG on throwaway 55435:
-36 passed, 1 skipped (browser smoke skipped in the primary venv; the eval below ran with Playwright)
+PYTHONPATH=<worktree> pytest orion/dig/tests orion/dev_arcs/tests orion/wants/tests orion/with_you/tests orion/schemas/tests/test_orion_with_you_schema.py tests/test_orion_readonly_with_you_grant_sql.py
+1490 passed, 5 skipped
 
-Consult PG job tests including with-you store:
-23 passed
+Hub with-you tests (inject, real turn, JS, routes, try-open, lookup):
+39 passed
+throwaway Postgres 55435, test_with_you_store_pg.py:
+4 passed
 
 PYTHONPATH=<worktree> pytest orion/temporal_self/tests
-650 passed
-temporal evals: arc precision PASS, play cue PASS
-
-PYTHONPATH=<worktree> pytest orion/understanding orion/expecting ...
-620 passed
-
-PYTHONPATH=<worktree> pytest services/orion-durable-runs/tests
-2101 passed, 776 skipped
-
-sql-writer unit (grammar, db, writer tests, act ledger):
-1904 passed, 660 skipped
-
+654 passed
+orion/understanding: 114 passed
+orion/sky_trail/tests + choice sitting hold + feeling shadow isolation: 148 passed
 explorer service tests: 15 passed, 194 skipped (needs explorer Postgres)
-explorer planted eval: PASS
+catch-up: 12 passed
+node --test inner-sky-core.test.js: 22 pass
 
-sky_trail + physiology + body_atlas + integration rung + explorer rules + prime + mindloop + dig-kit extras:
-2853 passed, 9 skipped
-held-turn + agency: 87 passed
-orion-thought cue tests: 101 passed
-Hub turn-trace + ws frames + role-teach: 111 passed
-Hub full suite from repo root:
-1 failed, 8162 passed, 1079 skipped
-The fail is test_pdf_fills_fields_and_saves_nothing: 422, ModuleNotFoundError for pypdfium2 in the primary venv. Unrelated to this change.
+Always-on brief: 2153 characters, MAX_BRIEF_CHARS 2153.
+dig help: 10460 characters, cap 10500.
 
-Focused after the last review fixes:
-orion/dig/tests/test_with_you.py + orion/with_you/tests/test_store.py: 40 passed
-Hub routes + JS: 19 passed
+Earlier counts in this report (1418 passed; Hub 36 passed; Hub full suite 1 failed / 8162 passed) belong to heads before this merge. The Hub PDF fail was ModuleNotFoundError for pypdfium2 in the primary venv, unrelated.
 
-CI on PR #6143 then failed two jobs. `dig want <id>` reads `orion_with_you`, and those Postgres fixtures had not applied that migration. Prime's catch-up backlog SQL also missed kind `with_you_ask`. After those fixtures and the SQL were updated:
-ORION_TEST_PG_URI=throwaway pytest services/orion-sql-writer/tests/test_orion_want_pg.py
-4 passed
-ORION_ADMISSION_TEST_DSN=throwaway pytest the seven durable-runs tests that failed
-7 passed
-same DSN, blast radius: need_reach, need_refusal, whole_life, experience_graph, want_with_you_guard, catchup
-68 passed
+CI on the pushed head 00c7b1d994 was green, including Hub Postgres, Hub full suite, sql-writer Postgres, durable-runs, and the scheduled browser smoke that ran on that head. Live pin remains UNVERIFIED.
 ```
 
 ## Evals run
@@ -138,7 +117,7 @@ node --test services/orion-hub/static/js/inner-sky-core.test.js: 22 pass
 ## Docker/build/smoke checks
 
 ```text
-check_integration_seam.py --require-base OK (3 new exemptions a reviewer reads)
+check_integration_seam.py --require-base OK (4 new exemptions a reviewer reads: with_you_ask, feeling_rollup_lane_failed, organs.with_you.exempt_read, unproven_acts.orion.with_you)
 check_rhythm_registry.py OK
 check_env_template_parity.py PASS
 sync_local_env_from_example.py --check exits 0
@@ -235,7 +214,7 @@ No restart in this session.
 - Mitigation: additive migration; Hub refuses open when the tables cannot be read; want writes fail open if Hub is down, and dig prints `WITH_YOU_UNCHECKED`. That line is not stored on the want event.
 - Chat organ does not read the now. A chat turn hears the answer from the untold prompt block. Other now-readers can see `with_you_ask` after durable-runs rebuilds. Curiosity and play hold that kind. Prime catch-up holds it until orion-mind sends `knows=with_you_ask`.
 - A chat-born No does not bind the next chat turn. The design named that limit. `dig with-you open` prints the noes that stand.
-- Merge order: origin/main is at `09165ece2a` (PR #6142). This branch still has to merge that main. Help and the always-on brief both grew on main (`page` / `pages`, play rooms, guarded pages). After the merge the brief must keep both the with-you pointer and the guarded-page pointer, and the measured lengths must be raised. Open PRs that still share files include PR #6142 now on main, PR #6134, and draft PR #6036.
+- Merge order: origin/main `09165ece2a` (PR #6142) is merged. The always-on brief keeps both the with-you pointer and the guarded-page pointer (2153 characters). Help is 10460 characters, cap 10500. Open PRs that still share files include PR #6134 and draft PR #6036.
 
 ## PR link
 

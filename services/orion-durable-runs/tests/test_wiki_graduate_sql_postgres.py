@@ -38,7 +38,7 @@ def _setup(conn) -> None:
     conn.execute(
         """
         CREATE TABLE chat_history_log (
-            correlation_id text, source text, prompt text, created_at timestamptz,
+            correlation_id text, reply_turn_id text, source text, prompt text, created_at timestamptz,
             speaker text, speaker_basis text, door text
         );
         CREATE TABLE cockpit_turn_sighting (
@@ -64,16 +64,18 @@ def _spoke(
     speaker: str | None = None,
     speaker_basis: str | None = None,
     door: str | None = None,
+    reply_turn_id: str | None = None,
+    sighting_id: str | None = None,
 ) -> None:
     conn.execute(
-        "INSERT INTO chat_history_log (correlation_id, source, prompt, created_at, speaker, speaker_basis, door) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s)",
-        (corr, source, prompt, NOW - timedelta(days=1), speaker, speaker_basis, door),
+        "INSERT INTO chat_history_log (correlation_id, reply_turn_id, source, prompt, created_at, speaker, speaker_basis, door) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+        (corr, reply_turn_id, source, prompt, NOW - timedelta(days=1), speaker, speaker_basis, door),
     )
     if sighting:
         conn.execute(
             "INSERT INTO cockpit_turn_sighting (correlation_id, created_at) VALUES (%s, %s)",
-            (corr, NOW - timedelta(days=1)),
+            (sighting_id or reply_turn_id or corr, NOW - timedelta(days=1)),
         )
 
 
@@ -96,3 +98,20 @@ def test_spoke_sql_keeps_juniper_and_drops_a_stranger():
     assert ids == {"spoke-1", "spoke-2", "spoke-3"}
     assert totals["joined"] == 3
     assert totals["hub_orion_with_prompt"] == 4
+
+
+def test_spoke_sql_counts_an_open_id_stored_as_reply_turn_id():
+    """Wiki opens store the motor turn id. Live, that id is chat.reply_turn_id, not chat.correlation_id."""
+    with _connect() as conn:
+        _setup(conn)
+        _spoke(conn, "chat-1", reply_turn_id="motor-1", sighting_id="motor-1")
+        conn.commit()
+        ids = {
+            r["spoke_turn_id"]
+            for r in conn.execute(_psycopg_sql(SPOKE_TURN_IDS_SQL), (14,)).fetchall()
+        }
+        totals = conn.execute(_psycopg_sql(SPOKE_JOIN_TOTALS_SQL), (14,)).fetchone()
+        _drop(conn)
+    assert ids == {"chat-1", "motor-1"}
+    assert totals["joined"] == 1
+    assert totals["hub_orion_with_prompt"] == 1

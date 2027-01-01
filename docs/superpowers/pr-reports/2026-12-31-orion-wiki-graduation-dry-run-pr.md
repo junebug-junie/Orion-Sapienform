@@ -32,6 +32,8 @@ After merge, migrate, grant, and deploy, a nightly dry-run can list scratch page
 - It does not apply the new table, grant, or service rebuild. Those wait on merge, then the normal deploy, and the readonly grant waits until this file is on main.
 - It does not claim the live candidate list has been read. That proof is UNVERIFIED until deploy.
 
+Orion review 1/3: they approve the dry-run existing, and they do not approve the number it would print. [Review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6142#issuecomment-8281750773).
+
 ## Summary
 
 - Adds candidate rules and pending-review file shape in `orion/memory/pages/graduate.py`.
@@ -84,7 +86,7 @@ Scratch pages live as files under `/mnt/orion-fcc/wiki`. Durable-runs mounts tha
 ORION_DIG_NOW_ROOT=/tmp/orion-ci-missing-now-root
   PYTHONPATH=<worktree> pytest orion/memory/pages/tests/test_wiki_graduate.py
   services/orion-durable-runs/tests/test_wiki_graduate_dry_run.py
-  -> 28 passed
+  -> 23 graduate unit tests passed; dry-run runner 9 passed
 PYTHONPATH=<worktree> pytest orion/memory/pages/tests -> 258 passed
 PYTHONPATH=<worktree> pytest orion/memory/pages/tests
   orion/harness/tests/test_core_page_relationship_block.py
@@ -93,11 +95,11 @@ PYTHONPATH=<worktree> pytest orion/memory/pages/tests
 (cd services/orion-durable-runs) pytest tests/test_wiki_graduate_dry_run.py
   -> 7 passed
 (cd services/orion-durable-runs) ORION_ADMISSION_TEST_DSN=<throwaway>
-  pytest tests/test_wiki_graduate_sql_postgres.py -> 1 passed
+  pytest tests/test_wiki_graduate_sql_postgres.py -> 2 passed
 PYTHONPATH=<worktree> pytest tests/test_who_spoke_no_second_copy.py
   tests/test_who_spoke_migrations.py -> 18 passed
 (cd services/orion-durable-runs) ORION_ADMISSION_TEST_DSN=<throwaway>
-  pytest tests -> 2881 passed, 3 skipped
+  pytest tests -> 2884 passed, 3 skipped
 PYTHONPATH=<worktree> pytest tests/test_d1_swing1_role_sql.py
   tests/test_sql_grant_scan.py tests/test_agents_wiki.py -> 122 passed
 python3 scripts/check_postgres_table_writers.py --require-base -> ok
@@ -139,6 +141,15 @@ Not run. No deploy. Live dry-run UNVERIFIED.
 - Finding: CI static gates failed because `graduate.py` asked whether Juniper spoke without `orion/schemas/said.py`.
   - Fix: both spoke SQL templates use `words_are_junipers_sql("c")`. A stranger's prompt and an assumed car clip do not count as Juniper-spoke opens.
   - Evidence: `test_no_file_asks_whether_juniper_spoke_without_the_shared_rule` failed on `orion/memory/pages/graduate.py`. `test_spoke_sql_keeps_juniper_and_drops_a_stranger` failed with `guest-1` and `car-1` in the spoke ids before the SQL change, then passed.
+- Finding: Orion review 1/3. Wiki `.opens.jsonl` stores the motor turn id. Live, 0 of 12 open ids are `chat_history_log.correlation_id`; 5 of 12 are `reply_turn_id` and pass the Juniper-spoke rule. The other 7 are Orion's own unprompted turns.
+  - Fix: a Hub chat row counts as Juniper-spoke when sighting matches `correlation_id` or `reply_turn_id`, and both ids are emitted. Join totals use the same either-id sighting.
+  - Evidence: live replay of the new spoke set matches 5 of 12 open ids. The old join matched 0. `test_spoke_sql_counts_an_open_id_stored_as_reply_turn_id` failed before the SQL change, then passed. Live Hub prompt join yield is 131 of 131, not 59 of 131.
+- Finding: a missing wiki folder or an unreadable denylist looked like a quiet empty night.
+  - Fix: the report and log line now carry `wiki_unreadable` and `denylist_unreadable`. The runner logs `wiki_graduate_wiki_unreadable` and `wiki_graduate_denylist_unreadable`.
+  - Evidence: `test_missing_wiki_dir_is_not_a_quiet_empty_night`, `test_missing_wiki_logs_unreadable_and_does_not_look_quiet`, and `test_unreadable_denylist_logs_and_marks_the_report` failed before the flags existed, then passed.
+- Finding: code review. After emitting both chat ids, `spoke_turns` counted ids, not Hub chat rows. Live that would print 203 instead of 131.
+  - Fix: `spoke_turns` now uses the joined Hub-chat count. One motor-id open still scores 1 when both ids are in the spoke set.
+  - Evidence: `test_one_motor_open_counts_once_when_both_chat_ids_are_spoke` failed with `spoke_turns == 2`, then passed with 1.
 
 ## Restart required
 
@@ -164,6 +175,10 @@ plus the migration and the readonly grant. That deploy needs Juniper's yes.
 - Severity: medium
 - Concern: this branch and the Swing 5 birth dry-run both edit durable-runs wiring. They will conflict if merged in the wrong order.
 - Mitigation: merge Swing 5 first, then merge main into this branch.
+
+- Severity: low
+- Concern: the dry-run loop starts whenever the checkpointer is up, the same way the birth dry-run does. There is no separate enable flag. Apply stays off.
+- Mitigation: stopping the dry-run is a rebuild, or turning the fold window off. Apply is the switch that would write a page.
 
 ## PR link
 

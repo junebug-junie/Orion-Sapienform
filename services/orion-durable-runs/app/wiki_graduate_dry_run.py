@@ -56,6 +56,8 @@ class WikiGraduateDryRunner:
         apply = bool(getattr(self.settings, "orion_wiki_graduate_apply", False))
         if apply:
             logger.warning("orion_wiki_graduate_apply_ignored reason=swing6_dry_run_only")
+        if not self.wiki_root.is_dir() or self.wiki_root.is_symlink():
+            logger.warning("wiki_graduate_wiki_unreadable wiki=%s", self.wiki_root)
 
         spoke: set[str] = set()
         joined = 0
@@ -95,6 +97,8 @@ class WikiGraduateDryRunner:
                 joined=joined,
                 hub_orion_with_prompt=total,
             )
+            if report.denylist_unreadable:
+                logger.warning("wiki_graduate_denylist_unreadable")
             upsert = _psycopg_sql(DRY_RUN_UPSERT_SQL)
             for cand in report.candidates:
                 await conn.execute(upsert, (

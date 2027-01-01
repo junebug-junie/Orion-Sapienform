@@ -170,6 +170,18 @@ def test_unreadable_personal_terms_list_fails_lint(tmp_path: Path, monkeypatch) 
     )
     assert report.candidates[0].lint_ok is False
     assert report.candidates[0].eligible is False
+    assert report.denylist_unreadable is True
+    assert "denylist_unreadable=true" in report.summary_line()
+
+
+def test_missing_wiki_dir_is_not_a_quiet_empty_night(tmp_path: Path) -> None:
+    missing = tmp_path / "no-wiki"
+    report = evaluate_graduation_candidates(
+        missing, spoke_turn_ids=SPOKE, now=NOW,
+    )
+    assert report.candidate_count == 0
+    assert report.wiki_unreadable is True
+    assert "wiki_unreadable=true" in report.summary_line()
 
 
 def test_lint_reads_checkout_denylist_when_now_root_is_missing(tmp_path: Path) -> None:
@@ -302,13 +314,33 @@ def test_pending_file_holds_the_review_shape_and_writes_no_concept_page(tmp_path
 
 
 def test_spoke_join_totals_use_the_same_sighting_join_as_spoke_ids() -> None:
-    assert "JOIN cockpit_turn_sighting s ON s.correlation_id::text = c.correlation_id::text" in SPOKE_TURN_IDS_SQL
+    assert "c.reply_turn_id" in SPOKE_TURN_IDS_SQL
+    assert "s.correlation_id::text = c.reply_turn_id::text" in SPOKE_TURN_IDS_SQL
     assert "s.created_at" not in SPOKE_TURN_IDS_SQL
+    assert "c.reply_turn_id" in SPOKE_JOIN_TOTALS_SQL
+    assert "s.correlation_id::text = c.reply_turn_id::text" in SPOKE_JOIN_TOTALS_SQL
     assert "cockpit_turn_sighting" in SPOKE_JOIN_TOTALS_SQL
     assert "created_at >= since_ts AND correlation_id" not in SPOKE_JOIN_TOTALS_SQL
     assert "count(*)" in SPOKE_JOIN_TOTALS_SQL
     assert words_are_junipers_sql("c") in SPOKE_TURN_IDS_SQL
     assert words_are_junipers_sql("c") in SPOKE_JOIN_TOTALS_SQL
+
+
+def test_one_motor_open_counts_once_when_both_chat_ids_are_spoke(tmp_path: Path) -> None:
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    _page(wiki, "cats", "Cats", "The office cat sat on the sill.")
+    _open(wiki, "cats", "motor-1")
+    report = evaluate_graduation_candidates(
+        wiki,
+        spoke_turn_ids={"chat-1", "motor-1"},
+        now=NOW,
+        joined=1,
+        hub_orion_with_prompt=1,
+    )
+    assert report.candidates[0].spoke_opens == 1
+    assert report.spoke_turns == 1
+    assert "spoke_turns=1" in report.summary_line()
 
 
 def test_no_eligible_candidate_does_not_create_pending_dir(tmp_path: Path) -> None:

@@ -213,6 +213,46 @@ def test_missing_spoke_table_skips_without_writing_candidates(tmp_path):
     assert not (wiki / "pending" / "cats.md").exists()
 
 
+def test_missing_wiki_logs_unreadable_and_does_not_look_quiet(tmp_path, caplog):
+    missing = tmp_path / "no-wiki"
+    pool = FakePool()
+    settings = Settings.model_construct(
+        orion_wiki_graduate_apply=False,
+        postgres_uri="postgresql://unused",
+        emergence_projector_wiki_dir=str(missing),
+    )
+    runner = WikiGraduateDryRunner(settings=settings, pool=pool, wiki_root=missing)
+    with caplog.at_level("WARNING"):
+        report = asyncio.run(runner.run_once(now=NOW))
+    assert report.candidate_count == 0
+    assert report.wiki_unreadable is True
+    assert "wiki_graduate_wiki_unreadable" in caplog.text
+    assert "wiki_unreadable=true" in report.summary_line()
+
+
+def test_unreadable_denylist_logs_and_marks_the_report(tmp_path, monkeypatch, caplog):
+    wiki = _wiki(tmp_path)
+    pool = FakePool()
+    settings = Settings.model_construct(
+        orion_wiki_graduate_apply=False,
+        postgres_uri="postgresql://unused",
+        emergence_projector_wiki_dir=str(wiki),
+    )
+    missing = tmp_path / "no-checkout-denylist"
+    monkeypatch.setattr(
+        "orion.memory.pages.graduate._checkout_denylist_path",
+        lambda: missing,
+    )
+    monkeypatch.setenv("ORION_DIG_NOW_ROOT", str(tmp_path / "no-now-root"))
+    runner = WikiGraduateDryRunner(settings=settings, pool=pool, wiki_root=wiki)
+    with caplog.at_level("WARNING"):
+        report = asyncio.run(runner.run_once(now=NOW))
+    assert report.denylist_unreadable is True
+    assert report.candidate_count == 0
+    assert "wiki_graduate_denylist_unreadable" in caplog.text
+    assert "denylist_unreadable=true" in report.summary_line()
+
+
 def test_apply_true_is_still_refused_in_this_patch(tmp_path):
     wiki = _wiki(tmp_path)
     pool = FakePool()

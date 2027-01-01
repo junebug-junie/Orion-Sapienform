@@ -35,18 +35,42 @@ WINDOW_DAYS = 14
 MIN_SPOKE_OPENS = 3
 
 # Juniper-spoke: hub_orion + non-empty prompt + cockpit_turn_sighting + words_are_junipers_sql.
+# Wiki opens store the motor turn id. Live, that id is often chat.reply_turn_id, and the
+# sighting row is on that same motor id. Emit both ids so an open can match.
+_SPOKE_SIGHTING = """
+      AND EXISTS (
+          SELECT 1
+          FROM cockpit_turn_sighting s
+          WHERE s.correlation_id::text = c.correlation_id::text
+             OR (
+                 c.reply_turn_id IS NOT NULL
+                 AND s.correlation_id::text = c.reply_turn_id::text
+             )
+      )
+"""
 SPOKE_TURN_IDS_SQL = f"""
 WITH window_start AS (
     SELECT now() - make_interval(days => $1::int) AS since_ts
+),
+spoke_chat AS (
+    SELECT
+        c.correlation_id::text AS chat_corr,
+        nullif(btrim(c.reply_turn_id::text), '') AS reply_corr
+    FROM chat_history_log c
+    CROSS JOIN window_start w
+    WHERE c.created_at >= w.since_ts
+      AND c.source = 'hub_orion'
+      AND coalesce(btrim(c.prompt), '') <> ''
+      AND {words_are_junipers_sql("c")}
+{_SPOKE_SIGHTING}
 )
-SELECT DISTINCT c.correlation_id::text AS spoke_turn_id
-FROM chat_history_log c
-JOIN cockpit_turn_sighting s ON s.correlation_id::text = c.correlation_id::text
-CROSS JOIN window_start w
-WHERE c.created_at >= w.since_ts
-  AND c.source = 'hub_orion'
-  AND coalesce(btrim(c.prompt), '') <> ''
-  AND {words_are_junipers_sql("c")}
+SELECT DISTINCT tid AS spoke_turn_id
+FROM (
+    SELECT chat_corr AS tid FROM spoke_chat
+    UNION
+    SELECT reply_corr FROM spoke_chat WHERE reply_corr IS NOT NULL
+) ids
+WHERE tid IS NOT NULL AND tid <> ''
 """
 
 SPOKE_JOIN_TOTALS_SQL = f"""
@@ -59,6 +83,10 @@ SELECT
             SELECT 1
             FROM cockpit_turn_sighting s
             WHERE s.correlation_id::text = c.correlation_id::text
+               OR (
+                   c.reply_turn_id IS NOT NULL
+                   AND s.correlation_id::text = c.reply_turn_id::text
+               )
         )
     )::int AS joined,
     count(*)::int AS hub_orion_with_prompt
@@ -111,11 +139,15 @@ class GraduationDryRunReport:
     hub_orion_with_prompt: int = 0
     apply: bool = False
     apply_refused: bool = False
+    wiki_unreadable: bool = False
+    denylist_unreadable: bool = False
 
     def summary_line(self) -> str:
         return (
             f"wiki_graduate_dry_run candidates={self.candidate_count} "
             f"spoke_turns={self.spoke_turns} joined={self.joined}/{self.hub_orion_with_prompt} "
+            f"wiki_unreadable={str(self.wiki_unreadable).lower()} "
+            f"denylist_unreadable={str(self.denylist_unreadable).lower()} "
             f"apply={str(self.apply).lower()}"
         )
 
@@ -222,13 +254,15 @@ def evaluate_graduation_candidates(
     else:
         hashes = None
     report = GraduationDryRunReport(
-        spoke_turns=len(spoke_turn_ids),
+        spoke_turns=joined if (joined or hub_orion_with_prompt) else len(spoke_turn_ids),
         joined=joined,
         hub_orion_with_prompt=hub_orion_with_prompt,
         apply=False,
         apply_refused=apply_refused,
+        denylist_unreadable=denylist_unreadable,
     )
     if not wiki_root.is_dir() or wiki_root.is_symlink():
+        report.wiki_unreadable = True
         return report
 
     pages = _current_pages(wiki_root)

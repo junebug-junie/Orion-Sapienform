@@ -358,9 +358,10 @@ async def lived_know_endpoint(body: LivedKnowRequestBody):
     )
     # The row is written off the reply path: a slow insert must not turn a finished lookup into
     # "could not run" on Orion's side.
-    task = asyncio.ensure_future(persist_decision_async(decision))
-    _know_writes.add(task)
-    task.add_done_callback(_know_writes.discard)
+    if body.keep:
+        task = asyncio.ensure_future(persist_decision_async(decision))
+        _know_writes.add(task)
+        task.add_done_callback(_know_writes.discard)
     logger.info(
         "lived_know corr_id=%s status=%s strong=%s weak=%s unverified=%s backend=%s latency_ms=%s",
         corr, result.status, len(result.strong), len(result.weak), result.unverified,

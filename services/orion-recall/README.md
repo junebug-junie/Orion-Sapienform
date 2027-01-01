@@ -32,7 +32,7 @@ It then **fuses** candidates into a prompt-ready `MemoryBundleV1` with per-sourc
 
 - `POST /recall` — runs recall for a query and returns `MemoryBundleV1`
 - `GET /health` / `GET /ready` — liveness/readiness
-- `POST /lived/know` — `{"words", "turn_id"?, "max_hits"?}`. A deliberate lived-memory lookup:
+- `POST /lived/know` — `{"words", "turn_id"?, "max_hits"?, "keep"?}`. A deliberate lived-memory lookup:
   the same retriever a chat turn uses, on Orion's own words (no 5-word floor, no rewrite). Hits are
   `strong` (cleared the bar) or `weak` (below it, but share a word with the search), each re-checked
   by the serving gate. Returns `status` (below, plus `busy` when another lookup is running and
@@ -43,7 +43,8 @@ It then **fuses** candidates into a prompt-ready `MemoryBundleV1` with per-sourc
   demand), weak ids in `lived_trace.weak_ids`. A call with no turn id gets `corr_id` `adhoc:<uuid>`
   and profile `lived_memory.know.adhoc`, so operator runs can be left out of read demand. Reached at `RECALL_SERVICE_URL` from Hub (host
   network) and at `http://orion-athena-recall:8260` from the harness governor (`app-net`);
-  `ORION_DIG_RECALL_URL` overrides both.
+  `ORION_DIG_RECALL_URL` overrides both. `keep: false` writes no row: the harness sets `ORION_TURN_NOT_KEPT=1` for a turn that is not kept.
+  A `recall.query.v1` of such a turn writes no row and sends no `recall.decision.v1` either (log: `recall_decision_not_kept`).
 
 **Lived-recall status per call** (`recall_telemetry.lived_status`, issue #3628;
 migration `services/orion-sql-db/manual_migration_recall_telemetry_lived_status_v1.sql`):

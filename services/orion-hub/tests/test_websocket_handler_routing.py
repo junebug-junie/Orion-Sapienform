@@ -49,7 +49,7 @@ def test_turn_orchestrator_import_is_guarded_and_reports_a_client_facing_error()
     assert "logger.error" in following
     assert '"phase": "import"' in following
     assert "_safe_ws_send_json" in following
-    assert "_drop_history_item(history, her_item)" in following
+    assert "_drop_history_item(thread, her_item)" in following
 
 
 def test_unified_path_emits_turn_started_after_correlation_id() -> None:
@@ -98,6 +98,6 @@ def test_reply_stamp_is_computed_before_the_lane_split_and_reaches_both_lanes() 
     assert run_call < unified < source.index("continue", unified)
     # Gated the same way the history publish is, so a no_write turn never
     # spends a lookup it cannot use.
-    assert "if bus and not no_write:\n                reply_stamp = rest_note_meta(data) or await reply_stamp_for_session(session_id)" in source
+    assert "if bus and not no_write and not fenced:\n                reply_stamp = rest_note_meta(data) or await reply_stamp_for_session(session_id)" in source
     # Exactly one legacy dict is stamped and every later publish derives from it.
     assert source.count("enriched_client_meta = dict(turn_client_meta)") == 1

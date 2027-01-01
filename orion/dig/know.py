@@ -22,6 +22,8 @@ from orion.dig.look import turn_id
 #: the harness governor (app-net) reaches the container by name.
 RECALL_URL_ENV = "ORION_DIG_RECALL_URL"
 FALLBACK_URL_ENV = "RECALL_SERVICE_URL"
+#: Set by the harness on a turn that is not kept (orion/harness/fcc_motor.py).
+NOT_KEPT_ENV = "ORION_TURN_NOT_KEPT"
 DEFAULT_RECALL_URL = "http://orion-athena-recall:8260"
 HTTP_TIMEOUT_SEC = 15.0
 LINE_CHARS = 240
@@ -56,6 +58,8 @@ def lookup(words: str, *, post: Optional[Post] = None, environ: Optional[dict] =
     tid = turn_id(environ)
     if tid:
         payload["turn_id"] = tid
+    if (os.environ if environ is None else environ).get(NOT_KEPT_ENV) == "1":
+        payload["keep"] = False
     url = recall_url(environ) + "/lived/know"
     try:
         data = (post or _post_json)(url, payload)

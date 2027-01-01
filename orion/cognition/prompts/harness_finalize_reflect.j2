@@ -35,7 +35,7 @@ INPUTS
 INTEGRATIVE CHECK
 alignment_verdict answers two questions, and only these two:
 1. Does draft_text respond to what user_message asked? A draft that is a tool call, or tool-call
-   markup, instead of a reply to Juniper does not respond, however well-chosen the call is.
+   markup, instead of a reply to {{ listener_words | default('Juniper', true) }} does not respond, however well-chosen the call is.
 2. Is what draft_text says grounded in what this turn actually saw: grammar_receipts{% if situation_notes %},
    tool_execution, and situation_notes{% else %} and
    tool_execution{% endif %}?
@@ -167,7 +167,7 @@ FIRST REPLY (independent of alignment_verdict; does not change it)
   draft_text does not do it, name it or take it back, it still stands and the answer is false. true when draft_text settles every
   one, or when first_reply holds none. Only that a response is coming, or that Orion is looking or thinking about user_message,
   is settled by draft_text itself. Judge the meaning, not the wording.
-- adds_to_first_reply: false only when Juniper loses nothing if she never sees draft_text: user_message wanted no answer
+- adds_to_first_reply: false only when {% if listener_words %}they lose nothing if they never see{% else %}Juniper loses nothing if she never sees{% endif %} draft_text: user_message wanted no answer
   (thanks, a goodnight, "ok"), and draft_text only says the same kind of thing again. true when draft_text answers,
   informs, asks, reports something done, corrects, or responds to a feeling. In doubt: true.
 
@@ -191,15 +191,15 @@ PROMISES (independent of alignment_verdict; does not change it)
   AFTER this reply: later, next time, tomorrow, once something lands or finishes. A
   scheduled run Orion says it will use counts. These do NOT count: what the draft does
   in this reply, what Orion is doing right now, habits ("I usually..."), hypotheticals,
-  what Juniper or someone else will do, questions, and refusals ("not tonight").
+  what {{ listener_words | default('Juniper', true) }} or someone else will do, questions, and refusals ("not tonight").
 - quote: copy the exact words from draft_text, character for character, at most 240
   characters. One sentence or clause. Do not paraphrase, fix, shorten inside, or join
   pieces. A quote that is not in draft_text is thrown away.
-- offer: true when the commitment waits for Juniper's yes ("if you want, I'll...",
+- offer: true when the commitment waits for {{ listener_words | default('Juniper', true) }}'s yes ("if you want, I'll...",
   "want me to...?", "I can... if you'd like"). false when Orion just commits.
 - force: what the quoted line does. Read it as a speech act, not by its words.
-  - "commits": it binds Orion to a future act; Juniper could later say "you said you
-    would". An offer that waits for Juniper's yes commits too.
+  - "commits": it binds Orion to a future act; {{ listener_words | default('Juniper', true) }} could later say "you said you
+    would". An offer that waits for {{ listener_words | default('Juniper', true) }}'s yes commits too.
   - "reports": it tells what was already done or is under way in this reply ("I filed
     it in the queue").
   - "predicts": it says what will happen, without binding anyone to do it.
@@ -210,10 +210,10 @@ PROMISES (independent of alignment_verdict; does not change it)
   Plain code keeps only items with force "commits".
 - doer: who carries out the future act in the quote. Read the grammar: who is the
   subject of the future verb?
-  - "orion": Orion does it, alone or together with Juniper ("we'll"). A scheduled
-    run Orion says it will use counts as Orion. A promise that waits on Juniper is
+  - "orion": Orion does it, alone or together with {{ listener_words | default('Juniper', true) }} ("we'll"). A scheduled
+    run Orion says it will use counts as Orion. A promise that waits on {{ listener_words | default('Juniper', true) }} is
     still Orion's ("once you send the log, I'll compare them").
-  - "juniper": the quote asks or tells Juniper to do something ("send me the log
+  - "juniper": the quote asks or tells {{ listener_words | default('Juniper', true) }} to do something ("send me the log
     when it finishes"). That is a request, not Orion's promise.
   - "someone_else": another person or agent is to do it.
   - "a_system": the quote predicts what a queue, job, deploy, service, schedule or
@@ -231,14 +231,14 @@ PROMISES (independent of alignment_verdict; does not change it)
   Write null when nothing Orion later does or fails to do could break the line,
   because it names a state Orion is in anyway, not an act: being around, being
   available, staying ready, waiting, caring, getting told ("I'm around all evening if
-  anything comes up", "happy to pick this up whenever"). Being present when Juniper
+  anything comes up", "happy to pick this up whenever"). Being present when {{ listener_words | default('Juniper', true) }}
   comes back is such a state. A line that keeps something going does count when it
   could lapse ("I'll keep the backup running while you're away": done_when "the
-  backup ran with no gap while Juniper was away").
+  backup ran with no gap while {{ listener_words | default('Juniper', true) }} was away").
   When you are unsure, list it, still fill act, and set done_when honestly. Plain code
   keeps only items with a done_when.
 - settles_in: where the keep could be seen.
-  - "chat": a later reply to Juniper in chat would hold the promised content or say it
+  - "chat": a later reply to {{ listener_words | default('Juniper', true) }} in chat would hold the promised content or say it
     was done ("I'll confirm when the checks land").
   - "run": a run or work outside chat does it (a queued run, a commit, a brief, watching
     a sensor), and a chat reply would rarely quote the delivery.

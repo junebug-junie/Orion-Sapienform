@@ -128,7 +128,7 @@ python3 scripts/check_postgres_table_writers.py --require-base -> ok
 python3 scripts/check_migration_required_by.py --base origin/main -> ok
 python3 scripts/check_env_template_parity.py -> PASS
 python3 scripts/sync_local_env_from_example.py --check -> exit 0
-  (ok for HEAD 86ba397375)
+  (ok for HEAD 24ca7d3156)
 
 Live read: episode_memory_referent.memory_id is uuid. The uncast join fails with
 "operator does not exist: uuid = text". The patched join uses memory_id::text.

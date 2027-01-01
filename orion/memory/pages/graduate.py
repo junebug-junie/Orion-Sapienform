@@ -28,13 +28,14 @@ from orion.dig.wiki import (
     _statuses,
 )
 from orion.privacy.personal_terms import DENYLIST_REL, load_denylist
+from orion.schemas.said import words_are_junipers_sql
 
 APPLY_ENV = "ORION_WIKI_GRADUATE_APPLY"
 WINDOW_DAYS = 14
 MIN_SPOKE_OPENS = 3
 
-# Juniper-spoke: hub_orion + non-empty prompt + cockpit_turn_sighting.
-SPOKE_TURN_IDS_SQL = """
+# Juniper-spoke: hub_orion + non-empty prompt + cockpit_turn_sighting + words_are_junipers_sql.
+SPOKE_TURN_IDS_SQL = f"""
 WITH window_start AS (
     SELECT now() - make_interval(days => $1::int) AS since_ts
 )
@@ -45,9 +46,10 @@ CROSS JOIN window_start w
 WHERE c.created_at >= w.since_ts
   AND c.source = 'hub_orion'
   AND coalesce(btrim(c.prompt), '') <> ''
+  AND {words_are_junipers_sql("c")}
 """
 
-SPOKE_JOIN_TOTALS_SQL = """
+SPOKE_JOIN_TOTALS_SQL = f"""
 WITH window_start AS (
     SELECT now() - make_interval(days => $1::int) AS since_ts
 )
@@ -65,6 +67,7 @@ CROSS JOIN window_start w
 WHERE c.created_at >= w.since_ts
   AND c.source = 'hub_orion'
   AND coalesce(btrim(c.prompt), '') <> ''
+  AND {words_are_junipers_sql("c")}
 """
 
 DRY_RUN_UPSERT_SQL = """

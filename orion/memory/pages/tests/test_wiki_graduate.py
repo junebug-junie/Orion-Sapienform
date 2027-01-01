@@ -12,6 +12,7 @@ from orion.memory.pages.graduate import (
     evaluate_graduation_candidates,
     write_pending_reviews,
 )
+from orion.schemas.said import words_are_junipers_sql
 
 NOW = datetime(2026, 12, 31, 8, 0, tzinfo=timezone.utc)
 SPOKE = {"turn-a", "turn-b", "turn-c", "turn-d"}
@@ -306,6 +307,8 @@ def test_spoke_join_totals_use_the_same_sighting_join_as_spoke_ids() -> None:
     assert "cockpit_turn_sighting" in SPOKE_JOIN_TOTALS_SQL
     assert "created_at >= since_ts AND correlation_id" not in SPOKE_JOIN_TOTALS_SQL
     assert "count(*)" in SPOKE_JOIN_TOTALS_SQL
+    assert words_are_junipers_sql("c") in SPOKE_TURN_IDS_SQL
+    assert words_are_junipers_sql("c") in SPOKE_JOIN_TOTALS_SQL
 
 
 def test_no_eligible_candidate_does_not_create_pending_dir(tmp_path: Path) -> None:

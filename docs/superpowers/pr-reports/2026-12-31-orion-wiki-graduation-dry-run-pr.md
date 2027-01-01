@@ -92,7 +92,12 @@ PYTHONPATH=<worktree> pytest orion/memory/pages/tests
   orion/memory/tests/test_mesh_edge.py -> 328 passed
 (cd services/orion-durable-runs) pytest tests/test_wiki_graduate_dry_run.py
   -> 7 passed
-(cd services/orion-durable-runs) pytest tests -> 2107 passed, 776 skipped
+(cd services/orion-durable-runs) ORION_ADMISSION_TEST_DSN=<throwaway>
+  pytest tests/test_wiki_graduate_sql_postgres.py -> 1 passed
+PYTHONPATH=<worktree> pytest tests/test_who_spoke_no_second_copy.py
+  tests/test_who_spoke_migrations.py -> 18 passed
+(cd services/orion-durable-runs) ORION_ADMISSION_TEST_DSN=<throwaway>
+  pytest tests -> 2881 passed, 3 skipped
 PYTHONPATH=<worktree> pytest tests/test_d1_swing1_role_sql.py
   tests/test_sql_grant_scan.py tests/test_agents_wiki.py -> 122 passed
 python3 scripts/check_postgres_table_writers.py --require-base -> ok
@@ -131,6 +136,9 @@ Not run. No deploy. Live dry-run UNVERIFIED.
 - Finding: an empty night still created `wiki/pending/`, which fails on the read-only mount.
   - Fix: create `pending/` only when there is an eligible candidate.
   - Evidence: `test_no_eligible_candidate_does_not_create_pending_dir` failed before the change.
+- Finding: CI static gates failed because `graduate.py` asked whether Juniper spoke without `orion/schemas/said.py`.
+  - Fix: both spoke SQL templates use `words_are_junipers_sql("c")`. A stranger's prompt and an assumed car clip do not count as Juniper-spoke opens.
+  - Evidence: `test_no_file_asks_whether_juniper_spoke_without_the_shared_rule` failed on `orion/memory/pages/graduate.py`. `test_spoke_sql_keeps_juniper_and_drops_a_stranger` failed with `guest-1` and `car-1` in the spoke ids before the SQL change, then passed.
 
 ## Restart required
 

@@ -418,11 +418,8 @@
       "all_producers": [
         "orion-agent-council",
         "orion-cortex-exec",
-        "orion-dream",
-        "orion-durable-runs",
         "orion-hub",
         "orion-juniper-affective-state",
-        "orion-memory-consolidation",
         "orion-mind",
         "orion-recall",
         "orion-vision-council"
@@ -1245,6 +1242,7 @@
         "orion-dream",
         "orion-durable-runs",
         "orion-hub",
+        "orion-memory-consolidation",
         "orion-vision-council"
       ],
       "notes": "kind=result stability=experimental",
@@ -3055,10 +3053,7 @@
       ],
       "declared_consumers": [
         "orion-cortex-exec",
-        "orion-dream",
-        "orion-durable-runs",
         "orion-hub",
-        "orion-memory-consolidation",
         "orion-recall"
       ],
       "notes": "kind=result stability=experimental",

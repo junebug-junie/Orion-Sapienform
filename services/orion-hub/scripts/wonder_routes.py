@@ -69,6 +69,7 @@ def _pool(request: Request):
 
 
 def _bus_and_source(request: Request):
+    # Hub never set app.state.curiosity, so living-it hands saw no bus and stamped a want that never landed.
     hub = getattr(request.app.state, "curiosity", None) or getattr(request.app.state, "hub", None)
     return getattr(hub, "_bus", None), getattr(hub, "_source_ref", None)
 

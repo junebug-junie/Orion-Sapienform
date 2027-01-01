@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from orion.durable_runs.turn_identity import wonder_turn_correlation_id
+from orion.durable_runs.turn_identity import durable_turn_correlation_id, wonder_turn_correlation_id
 from scripts import check_wonder_traces as check
 
 MODELS = Path(__file__).resolve().parents[1] / "services/orion-sql-writer/app/models"
@@ -99,7 +99,54 @@ def test_every_closing_is_checked_and_one_finding_fails_them_all(monkeypatch, ca
 def test_a_kept_reply_of_a_sitting_fails_the_check(store, monkeypatch, capsys):
     url, asked, held, _ = store
     monkeypatch.setattr(check, "fetch_sitting_from_hub", lambda *_a: {"turns": [{"reply": "words that are long enough to look for"}]})
-    argv = ["--sitting-id", "wonder-1", "--dsn", "", "--main-store", url]
+    turn_corr = durable_turn_correlation_id("wonder-1", "wonder-1", "lease-a", 1)
+    real = wonder_turn_correlation_id(turn_corr, 2)
+    monkeypatch.setattr(check, "scan_postgres", lambda *_a: ({"harness_turn_trace": {"rows": 1, "rows_with_a_word": 0}}, [real], 1))
+    argv = ["--sitting-id", "wonder-1", "--dsn", "x", "--main-store", url]
     assert check.main(argv) == 0
-    held.add(wonder_turn_correlation_id("wonder-1", 2))
+    held.add(real)
     assert check.main(argv) == 1 and "long enough" not in capsys.readouterr().out
+    held.clear()
+    held.add(wonder_turn_correlation_id("wonder-1", 2))
+    assert check.main(argv) == 0, "hashing the sitting id is the wrong turn id"
+
+
+def test_live_turn_ids_hash_the_durable_run_turn_not_the_sitting_id():
+    sitting = "wonder-20261231T212248"
+    lease_id, generation = "lease-live", 3
+    turn_corr = durable_turn_correlation_id(sitting, sitting, lease_id, generation)
+    ids = check.turn_ids_from_run(sitting, sitting, [(lease_id, generation)])
+    assert wonder_turn_correlation_id(turn_corr, 1) in ids
+    assert wonder_turn_correlation_id(sitting, 1) not in ids
+    assert turn_corr in ids
+
+
+def test_lookup_turn_ids_reads_the_sittings_gpu_hold():
+    sitting = "wonder-1"
+    lease_id, generation = "lease-a", 2
+
+    class _Conn:
+        def execute(self, sql, params=None):
+            class _R:
+                def __init__(self, rows):
+                    self._rows = rows
+
+                def fetchall(self):
+                    return self._rows
+
+            if "substrate_durable_run_state" in sql and "correlation_id" in sql:
+                return _R([("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",)])
+            if "gpu_pool_leases" in sql:
+                return _R([(lease_id, generation)])
+            if "turn_fence" in sql:
+                return _R([])
+            if "llm_call_usage" in sql:
+                return _R([])
+            raise AssertionError(sql)
+
+    ids = check.lookup_turn_ids(_Conn(), sitting)
+    turn_corr = durable_turn_correlation_id(sitting, sitting, lease_id, generation)
+    stored_uuid_turn = durable_turn_correlation_id(sitting, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", lease_id, generation)
+    assert wonder_turn_correlation_id(turn_corr, 2) in ids
+    assert wonder_turn_correlation_id(sitting, 2) not in ids
+    assert wonder_turn_correlation_id(stored_uuid_turn, 2) in ids, "stored UUID is tried too, sitting id is required"

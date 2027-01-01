@@ -198,6 +198,156 @@ def test_run_wonder_grounded_turn_and_hand_concern_schema_contracts(monkeypatch)
     assert res2.refused is True
 
 
+def test_make_want_does_not_stamp_the_sitting_when_the_bus_is_missing():
+    """Live 2026-12-31: Hub never attached the bus, stamped made_want_id, and orion_want_event stayed empty."""
+    import asyncio
+    from orion.schemas.wonder import WonderHandRequestV1
+    from scripts.wonder_hands_backend import execute_wonder_hand
+
+    class _WantPool(_FakePool):
+        def __init__(self):
+            self.made = None
+
+        async def fetchval(self, sql, *args):
+            if "made_want_id" in sql and "unreadable" not in sql:
+                return self.made
+            return await super().fetchval(sql, *args)
+
+        async def execute(self, sql, *args):
+            if "SET made_want_id" in sql:
+                self.made = args[1]
+            return "OK"
+
+    pool = _WantPool()
+    req = WonderHandRequestV1(sitting_id="s1", turn_id="turn-42", token="tok", hand="make_want",
+                              args={"words": "keep the want", "because": "the sitting asked"})
+    res = asyncio.run(execute_wonder_hand(req, pool=pool, bus=None, source_ref=None, now=T0))
+    assert res.refused is True
+    assert pool.made is None
+
+
+def test_make_want_publishes_then_stamps_only_after_the_row_lands():
+    import asyncio
+    from orion.core.bus.bus_schemas import ServiceRef
+    from orion.schemas.orion_want import ORION_WANT_CHANNEL
+    from orion.schemas.wonder import WonderHandRequestV1
+    from scripts.wonder_hands_backend import execute_wonder_hand
+
+    published = []
+
+    class _FakeBus:
+        async def publish(self, channel, env):
+            published.append((channel, env.payload["want_id"]))
+
+    class _WantPool(_FakePool):
+        def __init__(self):
+            self.made = None
+            self.landed = set()
+
+        async def fetchval(self, sql, *args):
+            if "made_want_id" in sql and "unreadable" not in sql:
+                return self.made
+            if "FROM orion_want_event" in sql:
+                return 1 if args[0] in self.landed else None
+            if "unreadable" in sql:
+                return {}
+            return await super().fetchval(sql, *args)
+
+        async def execute(self, sql, *args):
+            if "SET made_want_id" in sql:
+                self.made = args[1]
+            return "OK"
+
+    pool = _WantPool()
+    bus = _FakeBus()
+
+    async def publish_and_land(channel, env):
+        published.append((channel, env.payload["want_id"]))
+        pool.landed.add(env.payload["want_id"])
+
+    bus.publish = publish_and_land
+    req = WonderHandRequestV1(sitting_id="s1", turn_id="turn-42", token="tok", hand="make_want",
+                              args={"words": "keep the want", "because": "the sitting asked"})
+    res = asyncio.run(execute_wonder_hand(
+        req, pool=pool, bus=bus, source_ref=ServiceRef(name="orion-hub", version="1", node="athena"), now=T0,
+    ))
+    assert not res.refused
+    assert published and published[0][0] == ORION_WANT_CHANNEL
+    assert pool.made == published[0][1]
+
+
+def test_make_want_does_not_stamp_when_the_want_row_never_lands(monkeypatch):
+    import asyncio
+    from orion.core.bus.bus_schemas import ServiceRef
+    from orion.schemas.wonder import WonderHandRequestV1
+    from scripts import wonder_hands_backend
+    from scripts.wonder_hands_backend import execute_wonder_hand
+
+    published = []
+
+    class _FakeBus:
+        async def publish(self, channel, env):
+            published.append(env.payload["want_id"])
+
+    class _WantPool(_FakePool):
+        def __init__(self):
+            self.made = None
+            self.pending = None
+
+        async def fetchval(self, sql, *args):
+            if "made_want_id" in sql and "unreadable" not in sql:
+                return self.made
+            if "FROM orion_want_event" in sql:
+                return None
+            if "unreadable" in sql:
+                return {"pending_want_id": self.pending} if self.pending else {}
+            return await super().fetchval(sql, *args)
+
+        async def execute(self, sql, *args):
+            if "pending_want_id" in sql and "made_want_id" not in sql:
+                self.pending = args[1]
+            if "SET made_want_id" in sql:
+                self.made = args[1]
+            return "OK"
+
+    async def _never(*_a, **_k):
+        return False
+
+    monkeypatch.setattr(wonder_hands_backend, "_want_landed", _never)
+    pool = _WantPool()
+    req = WonderHandRequestV1(sitting_id="s1", turn_id="turn-42", token="tok", hand="make_want",
+                              args={"words": "keep the want", "because": "the sitting asked"})
+    res = asyncio.run(execute_wonder_hand(
+        req, pool=pool, bus=_FakeBus(), source_ref=ServiceRef(name="orion-hub", version="1", node="athena"), now=T0,
+    ))
+    assert res.refused is True
+    assert pool.made is None
+    assert pool.pending == published[0]
+
+
+def test_hub_startup_puts_curiosity_on_app_state():
+    from pathlib import Path
+    text = (Path(__file__).resolve().parents[1] / "scripts" / "main.py").read_text(encoding="utf-8")
+    assert "app.state.curiosity = curiosity_investigation" in text
+
+
+def test_internal_hand_reads_the_bus_from_curiosity_on_app_state():
+    from fastapi import FastAPI
+    from scripts.wonder_routes import _bus_and_source
+
+    class _Loop:
+        _bus = object()
+        _source_ref = object()
+
+    app = FastAPI()
+    app.state.memory_pg_pool = _FakePool()
+    request = type("R", (), {"app": app})()
+    assert _bus_and_source(request) == (None, None)
+    app.state.curiosity = _Loop()
+    bus, source = _bus_and_source(request)
+    assert bus is _Loop._bus and source is _Loop._source_ref
+
+
 def test_no_sitting_starts_on_a_governor_that_would_drop_a_field_in_silence(monkeypatch):
     from orion.schemas.wonder import WonderBindingV1
     from scripts import wonder_run

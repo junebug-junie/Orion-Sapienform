@@ -452,7 +452,14 @@ async def _handle_make_want(
     because = " ".join(str(req.args.get("because") or "").split())[:500]
     if not words or not because:
         return WonderHandResponseV1(words="A want needs both words and a reason.", day=_day(now), refused=True)
-    want_id = new_want_id()
+    if bus is None or source_ref is None:
+        return WonderHandResponseV1(
+            words="The want could not be kept just now.",
+            day=_day(now),
+            refused=True,
+        )
+    pending = await _pending_want_id(pool, req.sitting_id)
+    want_id = pending or new_want_id()
     event = OrionWantEventV1(
         want_id=want_id,
         action="spoke",
@@ -462,10 +469,16 @@ async def _handle_make_want(
         at=now,
         turn_corr=req.turn_id,
     )
-    if bus is not None and source_ref is not None:
-        from uuid import uuid4
-        from orion.core.bus.bus_schemas import BaseEnvelope
+    from uuid import uuid4
+    from orion.core.bus.bus_schemas import BaseEnvelope
 
+    if not pending:
+        await pool.execute(
+            "UPDATE wonder_sitting SET unreadable = coalesce(unreadable, '{}'::jsonb) || jsonb_build_object('pending_want_id', $2::text) "
+            "WHERE sitting_id = $1",
+            req.sitting_id,
+            want_id,
+        )
         await bus.publish(
             ORION_WANT_CHANNEL,
             BaseEnvelope(
@@ -475,8 +488,18 @@ async def _handle_make_want(
                 payload=event.model_dump(mode="json"),
             ),
         )
+    landed = await _want_landed(pool, want_id)
+    if not landed:
+        logger.warning("wonder_want_not_landed sitting=%s want=%s", req.sitting_id, want_id)
+        return WonderHandResponseV1(
+            words="The want could not be kept just now.",
+            day=_day(now),
+            refused=True,
+        )
     await pool.execute(
-        "UPDATE wonder_sitting SET made_want_id = $2 WHERE sitting_id = $1",
+        "UPDATE wonder_sitting SET made_want_id = $2, "
+        "unreadable = coalesce(unreadable, '{}'::jsonb) - 'pending_want_id' "
+        "WHERE sitting_id = $1 AND made_want_id IS NULL",
         req.sitting_id,
         want_id,
     )
@@ -485,6 +508,31 @@ async def _handle_make_want(
         day=_day(now),
         source=f"want:{want_id}",
     )
+
+
+async def _pending_want_id(pool: Any, sitting_id: str) -> Optional[str]:
+    raw = await pool.fetchval("SELECT unreadable FROM wonder_sitting WHERE sitting_id = $1", sitting_id)
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return None
+    if isinstance(raw, dict):
+        pending = str(raw.get("pending_want_id") or "").strip()
+        return pending or None
+    return None
+
+
+async def _want_landed(pool: Any, want_id: str, *, wait_s: float = 5.0) -> bool:
+    """True only when sql-writer has appended the want. A stamp without that row is the 2026-12-31 miss."""
+    deadline = asyncio.get_running_loop().time() + wait_s
+    while True:
+        found = await pool.fetchval("SELECT 1 FROM orion_want_event WHERE want_id = $1 LIMIT 1", want_id)
+        if found:
+            return True
+        if asyncio.get_running_loop().time() >= deadline:
+            return False
+        await asyncio.sleep(0.1)
 
 
 async def _handle_hand_concern(
@@ -514,54 +562,59 @@ async def _handle_hand_concern(
     concern_id = turn_concern_id(corr)
     # Hand back through the existing Prime handback channel (orion:cockpit:hop) with schema-valid CockpitHopV1
     # payloads carrying promises_made=[{"quote": words, "offer": False}] so handback.py opens the exact concern id.
-    if bus is not None and source_ref is not None:
-        from orion.core.bus.bus_schemas import BaseEnvelope
+    if bus is None or source_ref is None:
+        return WonderHandResponseV1(
+            words="The concern could not be handed to Prime just now.",
+            day=_day(now),
+            refused=True,
+        )
+    from orion.core.bus.bus_schemas import BaseEnvelope
 
-        hops = (
-            CockpitHopV1(
-                correlation_id=corr,
-                seq=0,
-                ts=now,
-                stage="ingress",
-                visor_line="wonder concern handed to Prime",
-                status="ok",
-                summary={"source": "curiosity_wonder"},
-                raw={
-                    "session_id": CURIOSITY_SESSION_ID,
-                    "user_message": f"Concern from wonder: {words}",
-                    "source": "curiosity_wonder",
+    hops = (
+        CockpitHopV1(
+            correlation_id=corr,
+            seq=0,
+            ts=now,
+            stage="ingress",
+            visor_line="wonder concern handed to Prime",
+            status="ok",
+            summary={"source": "curiosity_wonder"},
+            raw={
+                "session_id": CURIOSITY_SESSION_ID,
+                "user_message": f"Concern from wonder: {words}",
+                "source": "curiosity_wonder",
+            },
+            producer="orion-hub",
+        ),
+        CockpitHopV1(
+            correlation_id=corr,
+            seq=1,
+            ts=now,
+            stage="finalize",
+            visor_line="wonder concern finalized",
+            status="ok",
+            summary={"source": "curiosity_wonder"},
+            raw={
+                "final_text": words,
+                "compliance_verdict": "completed",
+                "reflection": {
+                    "promises_made": [{"quote": words, "offer": False, "settles_in": "later"}],
+                    "promises_kept": [],
                 },
-                producer="orion-hub",
-            ),
-            CockpitHopV1(
-                correlation_id=corr,
-                seq=1,
-                ts=now,
-                stage="finalize",
-                visor_line="wonder concern finalized",
-                status="ok",
-                summary={"source": "curiosity_wonder"},
-                raw={
-                    "final_text": words,
-                    "compliance_verdict": "completed",
-                    "reflection": {
-                        "promises_made": [{"quote": words, "offer": False, "settles_in": "later"}],
-                        "promises_kept": [],
-                    },
-                },
-                producer="orion-hub",
+            },
+            producer="orion-hub",
+        ),
+    )
+    for hop in hops:
+        await bus.publish(
+            HANDBACK_CHANNEL,
+            BaseEnvelope(
+                kind="cockpit.hop.v1",
+                source=source_ref,
+                correlation_id=uuid4(),
+                payload=hop.model_dump(mode="json"),
             ),
         )
-        for hop in hops:
-            await bus.publish(
-                HANDBACK_CHANNEL,
-                BaseEnvelope(
-                    kind="cockpit.hop.v1",
-                    source=source_ref,
-                    correlation_id=uuid4(),
-                    payload=hop.model_dump(mode="json"),
-                ),
-            )
     await pool.execute(
         "UPDATE wonder_sitting SET made_concern_id = $2 WHERE sitting_id = $1",
         req.sitting_id,

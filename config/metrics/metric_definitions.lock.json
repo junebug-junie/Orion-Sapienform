@@ -2,12 +2,10 @@
   "_comment": "Definition lock for scripts/check_definition_drift.py. Generated, never hand-edited. Regenerate with --update; the resulting diff IS the definition-change alert. Unlike the *_baseline.json ratchets this tracks current truth in both directions -- a definition change is an event, not a defect.",
   "metric_count": 795,
   "_last_change": {
-    "change_count": 3,
-    "high_severity_count": 3,
+    "change_count": 1,
+    "high_severity_count": 1,
     "changes": [
-      "high   routing_changed metric://bus_channel/orion-agent-council/orion:exec:request:LLMGatewayService (all_producers: \u2026ec', 'orion-dream', 'orion-durable-runs', 'orion-hub', 'ori\u2026\u2026 -> \u2026ec', 'orion-hub', 'orion-juniper-affective-state', 'orion-mi\u2026)",
-      "high   routing_changed metric://bus_channel/orion-cortex-orch/orion:cortex:result* (declared_consumers: \u2026ub', 'orion-vision-counc\u2026 -> \u2026ub', 'orion-memory-consolidation', 'orion-vision-counc\u2026)",
-      "high   routing_changed metric://bus_channel/orion-llm-gateway/orion:exec:result:LLMGatewayService:* (declared_consumers: \u2026ec', 'orion-dream', 'orion-durable-runs', 'orion-hub', 'ori\u2026\u2026 -> \u2026ec', 'orion-hub', 'orion-re\u2026)"
+      "high   routing_changed metric://bus_channel/orion-harness-governor/orion:dig:want (all_producers: ['orion-harness-governor'] -> ['orion-harness-governor', 'orion-hub'])"
     ]
   },
   "definitions": {
@@ -420,8 +418,11 @@
       "all_producers": [
         "orion-agent-council",
         "orion-cortex-exec",
+        "orion-dream",
+        "orion-durable-runs",
         "orion-hub",
         "orion-juniper-affective-state",
+        "orion-memory-consolidation",
         "orion-mind",
         "orion-recall",
         "orion-vision-council"
@@ -1244,7 +1245,6 @@
         "orion-dream",
         "orion-durable-runs",
         "orion-hub",
-        "orion-memory-consolidation",
         "orion-vision-council"
       ],
       "notes": "kind=result stability=experimental",
@@ -2186,7 +2186,8 @@
     "metric://bus_channel/orion-harness-governor/orion:dig:want": {
       "schema_id": "OrionWantEventV1",
       "all_producers": [
-        "orion-harness-governor"
+        "orion-harness-governor",
+        "orion-hub"
       ],
       "declared_consumers": [
         "orion-sql-writer"
@@ -3054,7 +3055,10 @@
       ],
       "declared_consumers": [
         "orion-cortex-exec",
+        "orion-dream",
+        "orion-durable-runs",
         "orion-hub",
+        "orion-memory-consolidation",
         "orion-recall"
       ],
       "notes": "kind=result stability=experimental",

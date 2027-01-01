@@ -5,8 +5,8 @@ Made-up page and a fake model client only: no gateway, no DB.
 from __future__ import annotations
 
 from orion.memory.pages.evals.origin_qa import (
-    _PUBLIC_SUMMARY, ARMS, QUESTIONS, aggregates, ask_prompt, page_header, run_eval, score_answer, self_blocks,
-    states_loss, summarize,
+    _PUBLIC_SUMMARY, ARMS, QUESTIONS, _gateway_ask, aggregates, ask_prompt, page_header, run_eval, score_answer,
+    self_blocks, states_loss, summarize,
 )
 from orion.schemas.thought import CorePageV1
 
@@ -143,3 +143,15 @@ def test_aggregates_hold_only_allowlisted_strings():
     assert set(_strings(pub)) <= allowed
     assert pub["arms"]["with"]["grounded"] == len(QUESTIONS) and pub["arms"]["without"]["errors"] == 0
     assert summarize([])["answered"] == 0
+
+
+def test_gateway_ask_names_the_origin_qa_eval():
+    seen = {}
+
+    def fake_call(url, route, prompt, **kwargs):
+        seen.update(kwargs)
+        return {"text": "ok", "finish_reason": "stop"}
+
+    ask = _gateway_ask(fake_call, "http://gw", "chat", temperature=0.0)
+    assert ask("q") == ("ok", "stop")
+    assert seen["headers"]["X-Orion-Caller"] == "origin-qa-eval"

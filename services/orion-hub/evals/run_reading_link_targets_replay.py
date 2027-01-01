@@ -336,7 +336,8 @@ async def main() -> int:
                                 resp = await client.post(args.llm_url, timeout=600.0, json={
                                     "model": args.llm_model, "max_tokens": args.llm_max_tokens, "temperature": 0.2,
                                     "messages": [{"role": "user", "content": prompt}],
-                                    "chat_template_kwargs": {"enable_thinking": False}})
+                                    "chat_template_kwargs": {"enable_thinking": False}},
+                                    headers={"X-Orion-Caller": "reading-link-targets-replay"})
                                 resp.raise_for_status()
                                 raw_out = resp.json()["choices"][0]["message"]["content"]
                                 cache.write_text(json.dumps({"raw": raw_out,

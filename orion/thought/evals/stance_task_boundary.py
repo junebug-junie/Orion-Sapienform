@@ -92,7 +92,8 @@ async def evaluate(args: argparse.Namespace, task: str | None = None) -> dict:
     async def collect():
         async with httpx.AsyncClient(timeout=args.timeout) as client:
             async with client.stream('POST', args.gateway_url.rstrip('/') + '/v1/chat/completions',
-                                     json=body, headers={'X-Request-ID': correlation}) as response:
+                                     json=body, headers={'X-Request-ID': correlation,
+                                                         'X-Orion-Caller': 'stance-task-boundary'}) as response:
                 response.raise_for_status()
                 async for line in response.aiter_lines():
                     if not line.startswith('data: ') or line == 'data: [DONE]':

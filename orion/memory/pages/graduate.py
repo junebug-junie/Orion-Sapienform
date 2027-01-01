@@ -12,16 +12,21 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from orion.dig.wiki import (
+    CORE_PAGE_SLUGS,
     LINK_RE,
     WikiError,
     _current_pages,
-    _denylist,
+    _hand_move_aliases,
     _hit_lines,
+    _kind,
+    _moves,
     _parse_page_full,
+    _resolve_slug_alias,
     _slug_from_path,
     _slug_hits,
     _statuses,
 )
+from orion.privacy.personal_terms import DENYLIST_REL, load_denylist
 
 APPLY_ENV = "ORION_WIKI_GRADUATE_APPLY"
 WINDOW_DAYS = 14
@@ -44,25 +49,21 @@ WHERE c.created_at >= w.since_ts
 SPOKE_JOIN_TOTALS_SQL = """
 WITH window_start AS (
     SELECT now() - make_interval(days => $1::int) AS since_ts
-),
-prompted AS (
-    SELECT DISTINCT c.correlation_id::text AS corr_id
-    FROM chat_history_log c, window_start w
-    WHERE c.created_at >= w.since_ts
-      AND c.source = 'hub_orion'
-      AND coalesce(btrim(c.prompt), '') <> ''
-      AND c.correlation_id IS NOT NULL
-),
-sighting AS (
-    SELECT DISTINCT correlation_id::text AS corr_id
-    FROM cockpit_turn_sighting, window_start
-    WHERE created_at >= since_ts AND correlation_id IS NOT NULL
 )
 SELECT
-    count(*) FILTER (WHERE s.corr_id IS NOT NULL)::int AS joined,
+    count(*) FILTER (
+        WHERE EXISTS (
+            SELECT 1
+            FROM cockpit_turn_sighting s
+            WHERE s.correlation_id::text = c.correlation_id::text
+        )
+    )::int AS joined,
     count(*)::int AS hub_orion_with_prompt
-FROM prompted p
-LEFT JOIN sighting s ON s.corr_id = p.corr_id
+FROM chat_history_log c
+CROSS JOIN window_start w
+WHERE c.created_at >= w.since_ts
+  AND c.source = 'hub_orion'
+  AND coalesce(btrim(c.prompt), '') <> ''
 """
 
 DRY_RUN_UPSERT_SQL = """
@@ -120,12 +121,50 @@ def _apply_requested(environ: dict | None = None) -> bool:
     return str(env.get(APPLY_ENV, "false")).strip().lower() in {"1", "true", "yes", "on"}
 
 
-def _opens_in_window(root: Path, *, now: datetime, days: int) -> dict[str, list[tuple[str, datetime]]]:
+def _checkout_denylist_path() -> Path:
+    """Image or checkout copy beside ``orion/``, same fallback fold uses."""
+    return Path(__file__).resolve().parents[3] / DENYLIST_REL
+
+
+def _graduate_denylist(environ: dict | None = None) -> set[str] | None:
+    """Hashed personal-terms list. Prefer ``ORION_DIG_NOW_ROOT``, then the checkout copy.
+
+    Fail closed (None) only when neither file can be read.
+    """
+    env = os.environ if environ is None else environ
+    candidates: list[Path] = []
+    env_root = str(env.get("ORION_DIG_NOW_ROOT") or "").strip()
+    if env_root:
+        candidates.append(Path(env_root) / DENYLIST_REL)
+    candidates.append(_checkout_denylist_path())
+    for path in candidates:
+        try:
+            hashes = load_denylist(path)[0]
+        except (OSError, ValueError):
+            continue
+        if hashes:
+            return hashes
+    return None
+
+
+def _pending_stem(slug: str) -> str:
+    """Filename stem that cannot collide: ``a/b`` and ``a--b`` stay distinct."""
+    return slug.replace("%", "%25").replace("/", "%2F")
+
+
+def _opens_in_window(
+    root: Path,
+    *,
+    now: datetime,
+    days: int,
+    pages: list[Path] | None = None,
+) -> dict[str, list[tuple[str, datetime]]]:
     path = root / ".opens.jsonl"
     out: dict[str, list[tuple[str, datetime]]] = {}
     if not path.is_file() or path.is_symlink():
         return out
     cutoff = now - timedelta(days=days)
+    moves, hand = _moves(root), _hand_move_aliases(root, pages)
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
         if not line.strip():
             continue
@@ -135,10 +174,10 @@ def _opens_in_window(root: Path, *, now: datetime, days: int) -> dict[str, list[
             continue
         if not isinstance(row, dict):
             continue
-        slug = str(row.get("slug") or "").strip()
+        raw_slug = str(row.get("slug") or "").strip()
         tid = row.get("turn_id")
         opened = str(row.get("opened_at") or "").strip()
-        if not slug or not tid or not opened:
+        if not raw_slug or not tid or not opened:
             continue
         if opened.endswith("Z"):
             opened = opened[:-1] + "+00:00"
@@ -150,6 +189,7 @@ def _opens_in_window(root: Path, *, now: datetime, days: int) -> dict[str, list[
             when = when.replace(tzinfo=timezone.utc)
         if when < cutoff:
             continue
+        slug = _resolve_slug_alias(raw_slug, when, moves, hand)
         out.setdefault(slug, []).append((str(tid), when))
     return out
 
@@ -169,7 +209,7 @@ def evaluate_graduation_candidates(
     hits = set(personal_hit_slugs) if personal_hit_slugs is not None else None
     denylist_unreadable = False
     if hits is None:
-        hashes = _denylist(environ)
+        hashes = _graduate_denylist(environ)
         if hashes is None:
             denylist_unreadable = True
             hits = set()
@@ -189,18 +229,25 @@ def evaluate_graduation_candidates(
 
     pages = _current_pages(wiki_root)
     statuses = _statuses(wiki_root, pages)
-    opens = _opens_in_window(wiki_root, now=at, days=WINDOW_DAYS)
+    opens = _opens_in_window(wiki_root, now=at, days=WINDOW_DAYS, pages=pages)
     present = {_slug_from_path(wiki_root, path) for path in pages}
     present.discard(None)
+    present.update(CORE_PAGE_SLUGS)
 
     for path in pages:
         slug = _slug_from_path(wiki_root, path)
         if not slug:
             continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            text = ""
+        if _kind(text) != "page":
+            continue
         status = str((statuses.get(slug) or {}).get("status") or "draft")
         try:
-            _s, _v, _t, _w, title, body = _parse_page_full(path.read_text(encoding="utf-8"))
-        except (OSError, WikiError):
+            _s, _v, _t, _w, title, body = _parse_page_full(text)
+        except WikiError:
             title, body = "", ""
         spoke_ids: list[str] = []
         seen: set[str] = set()
@@ -251,7 +298,7 @@ def write_pending_reviews(wiki_root: Path, report: GraduationDryRunReport) -> li
     for cand in report.candidates:
         if not cand.eligible:
             continue
-        dest = pending / f"{cand.slug.replace('/', '--')}.md"
+        dest = pending / f"{_pending_stem(cand.slug)}.md"
         dest.parent.mkdir(parents=True, exist_ok=True)
         lines = [
             f"target: {cand.slug}",

@@ -74,7 +74,11 @@ class WikiGraduateDryRunner:
                     row = dict(tot)
                     joined = int(row.get("joined") or 0)
                     total = int(row.get("hub_orion_with_prompt") or 0)
-            except Exception as exc:  # noqa: BLE001 -- missing tables or wiki before deploy
+            except Exception as exc:
+                from psycopg.errors import InsufficientPrivilege, UndefinedColumn, UndefinedTable
+
+                if not isinstance(exc, (UndefinedTable, UndefinedColumn, InsufficientPrivilege)):
+                    raise
                 logger.warning("wiki_graduate_dry_run_unreadable err=%s", type(exc).__name__)
                 try:
                     await conn.rollback()

@@ -7,6 +7,8 @@ from pathlib import Path
 
 from orion.memory.pages.graduate import (
     APPLY_ENV,
+    SPOKE_JOIN_TOTALS_SQL,
+    SPOKE_TURN_IDS_SQL,
     evaluate_graduation_candidates,
     write_pending_reviews,
 )
@@ -15,11 +17,13 @@ NOW = datetime(2026, 12, 31, 8, 0, tzinfo=timezone.utc)
 SPOKE = {"turn-a", "turn-b", "turn-c", "turn-d"}
 
 
-def _page(root: Path, slug: str, title: str, body: str) -> None:
+def _page(root: Path, slug: str, title: str, body: str, *, kind: str | None = None, header_slug: str | None = None) -> None:
     path = root / f"{slug}.md"
     path.parent.mkdir(parents=True, exist_ok=True)
+    extra = f" kind:{kind}" if kind else ""
+    hdr = header_slug or slug
     path.write_text(
-        f"wiki:{slug} v1 turn:turn-a written:2026-12-20T00:00:00Z\n{title}\n{body}\n",
+        f"wiki:{hdr} v1 turn:turn-a written:2026-12-20T00:00:00Z{extra}\n{title}\n{body}\n",
         encoding="utf-8",
     )
 
@@ -147,7 +151,7 @@ def test_personal_terms_in_the_body_fail_lint_without_a_passed_slug_set(tmp_path
     assert report.candidates[0].eligible is False
 
 
-def test_unreadable_personal_terms_list_fails_lint(tmp_path: Path) -> None:
+def test_unreadable_personal_terms_list_fails_lint(tmp_path: Path, monkeypatch) -> None:
     wiki = tmp_path / "wiki"
     wiki.mkdir()
     _page(wiki, "cats", "Cats", "The office cat sat on the sill.")
@@ -155,11 +159,84 @@ def test_unreadable_personal_terms_list_fails_lint(tmp_path: Path) -> None:
         _open(wiki, "cats", tid)
     repo = tmp_path / "repo"
     repo.mkdir()
+    missing = tmp_path / "no-checkout-denylist"
+    monkeypatch.setattr(
+        "orion.memory.pages.graduate._checkout_denylist_path",
+        lambda: missing,
+    )
     report = evaluate_graduation_candidates(
         wiki, spoke_turn_ids=SPOKE, now=NOW, environ={"ORION_DIG_NOW_ROOT": str(repo)},
     )
     assert report.candidates[0].lint_ok is False
     assert report.candidates[0].eligible is False
+
+
+def test_lint_reads_checkout_denylist_when_now_root_is_missing(tmp_path: Path) -> None:
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    _page(wiki, "cats", "Cats", "The office cat sat on the sill.")
+    for tid in ("turn-a", "turn-b", "turn-c"):
+        _open(wiki, "cats", tid)
+    missing = tmp_path / "no-host-now-root"
+    report = evaluate_graduation_candidates(
+        wiki, spoke_turn_ids=SPOKE, now=NOW, environ={"ORION_DIG_NOW_ROOT": str(missing)},
+    )
+    assert report.candidates[0].lint_ok is True
+    assert report.candidates[0].eligible is True
+
+
+def test_opens_after_a_move_still_count(tmp_path: Path) -> None:
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    _page(wiki, "pets/cats", "Cats", "The office cat sat on the sill.", header_slug="cats")
+    for tid in ("turn-a", "turn-b", "turn-c"):
+        _open(wiki, "cats", tid)
+    moved = (NOW - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    (wiki / ".moves.jsonl").write_text(
+        json.dumps({"from": "cats", "to": "pets/cats", "moved_at": moved}) + "\n",
+        encoding="utf-8",
+    )
+    report = evaluate_graduation_candidates(wiki, spoke_turn_ids=SPOKE, now=NOW)
+    by_slug = {c.slug: c for c in report.candidates}
+    assert by_slug["pets/cats"].spoke_opens == 3
+    assert by_slug["pets/cats"].eligible is True
+
+
+def test_skill_pages_are_not_graduation_candidates(tmp_path: Path) -> None:
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    _page(wiki, "note", "Note", "A skill note.", kind="skill")
+    for tid in ("turn-a", "turn-b", "turn-c"):
+        _open(wiki, "note", tid)
+    report = evaluate_graduation_candidates(wiki, spoke_turn_ids=SPOKE, now=NOW)
+    assert report.candidate_count == 0
+    assert all(c.slug != "note" or c.eligible is False for c in report.candidates)
+
+
+def test_core_page_links_are_not_listed_missing(tmp_path: Path) -> None:
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    _page(wiki, "cats", "Cats", "See [[juniper]] and the sill.")
+    for tid in ("turn-a", "turn-b", "turn-c"):
+        _open(wiki, "cats", tid)
+    report = evaluate_graduation_candidates(wiki, spoke_turn_ids=SPOKE, now=NOW)
+    assert report.candidates[0].missing_links == []
+    assert report.candidates[0].eligible is True
+
+
+def test_pending_stems_do_not_collide_for_slash_and_double_hyphen(tmp_path: Path) -> None:
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    _page(wiki, "a/b", "Nested", "The nested page sat on the sill.")
+    _page(wiki, "a--b", "Dashed", "The dashed page sat on the sill.")
+    for slug in ("a/b", "a--b"):
+        for tid in ("turn-a", "turn-b", "turn-c"):
+            _open(wiki, slug, tid)
+    report = evaluate_graduation_candidates(wiki, spoke_turn_ids=SPOKE, now=NOW)
+    written = write_pending_reviews(wiki, report)
+    assert set(written) == {"a/b", "a--b"}
+    pending = list((wiki / "pending").glob("*.md"))
+    assert len(pending) == 2
 
 
 def test_missing_links_are_listed_and_do_not_block_dry_run(tmp_path: Path) -> None:
@@ -190,6 +267,14 @@ def test_pending_file_holds_the_review_shape_and_writes_no_concept_page(tmp_path
     assert "turn-a" in text and "turn-b" in text and "turn-c" in text
     assert body in text
     assert not (tmp_path / "self_concept_history").exists()
+
+
+def test_spoke_join_totals_use_the_same_sighting_join_as_spoke_ids() -> None:
+    assert "JOIN cockpit_turn_sighting s ON s.correlation_id::text = c.correlation_id::text" in SPOKE_TURN_IDS_SQL
+    assert "s.created_at" not in SPOKE_TURN_IDS_SQL
+    assert "cockpit_turn_sighting" in SPOKE_JOIN_TOTALS_SQL
+    assert "created_at >= since_ts AND correlation_id" not in SPOKE_JOIN_TOTALS_SQL
+    assert "count(*)" in SPOKE_JOIN_TOTALS_SQL
 
 
 def test_apply_flag_cannot_write_a_concept_page(tmp_path: Path, monkeypatch) -> None:

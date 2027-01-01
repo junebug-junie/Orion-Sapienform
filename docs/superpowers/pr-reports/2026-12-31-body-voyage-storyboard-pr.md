@@ -22,7 +22,7 @@ Juniper asked for a 3D/4D body visualizer with lenses over the body atlas; the d
 
 - The Body tab keeps labels inside the pane, including side and below labels, and draws Time cards under their SNAPSHOT / NOW titles.
 - When placement is known, the holder frame draws `part:orion-gpu-pool` on a `host:athena` plinth with a `runs_on` edge. When placement is unread, it still draws only the holder.
-- durable-runs joins `orion-door-net` and reads docker `info` and `ps` through Orion's Docker door. The door lets that caller look at those two paths and nothing else.
+- durable-runs joins `orion-door-net` and reads docker `info` and `ps` through Orion's Docker door. The door lets that caller look at those two paths and nothing else. The ticker first asks the door to inspect a name that cannot exist, and reads docker only when the door answers with the look-only refusal.
 
 ## What this does not do
 
@@ -30,13 +30,14 @@ Juniper asked for a 3D/4D body visualizer with lenses over the body atlas; the d
 - It does not mount the docker socket into durable-runs, and it does not put docker in that image.
 - It does not fake old storyboard ids. Live ids stay `part:`, `organ:`, `cap:`, `host:`, `flow:`.
 - It does not let durable-runs exec, restart, inspect, or read logs through the door.
+- It does not claim the live Body tab or the live cache already show the host plinth. That stays UNVERIFIED until Juniper approves a deploy.
 
 ## Summary
 
 - Body renderer uses pane size, clamps labels to the painted box, and insets Time scissors below titles. Cache buster is `body-voyage.js?v=12`.
-- Atlas docker reads fall back to `DOCKER_HOST` HTTP when the CLI is missing, and only for `info` and `ps`.
+- Atlas docker reads fall back to `DOCKER_HOST` HTTP when the CLI is missing, and only for `info` and `ps`. Before those reads, the atlas probes inspect and continues only on the look-only refusal.
 - Docker door gains look-only callers, default durable-runs, limited to `/info` and `/containers/json`.
-- durable-runs compose joins the door network. Deploy order starts the door first.
+- durable-runs compose joins the door network. Deploy order starts the door first. The probe is the code-level guard if that order is missed.
 - Tests cover HTTP fallback, holder host presence, look-only fence, and renderer contract.
 
 ## Outcome moved
@@ -58,7 +59,7 @@ Hub reads `$BODY_LENS_CACHE_DIR/atlas_latest.json` written by `BodyLensCacheTick
 
 ## Files changed
 
-- `orion/body_atlas/sources.py`: HTTP `info`/`ps` when docker CLI is missing.
+- `orion/body_atlas/sources.py`: HTTP `info`/`ps` when docker CLI is missing, after a look-only inspect probe.
 - `orion/body_atlas/tests/test_sources.py`, `test_voyage.py`: fallback, refuse other verbs, holder host.
 - `orion/body_atlas/README.md`: document the HTTP fallback.
 - `services/orion-docker-door/app/door.py`: look-only callers, `/info` and `/containers/json` only.
@@ -91,7 +92,7 @@ Hub reads `$BODY_LENS_CACHE_DIR/atlas_latest.json` written by `BodyLensCacheTick
 
 ```text
 PYTHONPATH=. pytest -q orion/body_atlas/tests
-486 passed
+487 passed
 
 PYTHONPATH=. pytest -q orion/body_atlas/tests/test_sources.py orion/body_atlas/tests/test_voyage.py services/orion-docker-door/tests/test_door.py services/orion-docker-door/tests/test_door_wall.py
 218 passed
@@ -147,10 +148,11 @@ mutations caught
 ```text
 Worktree preview on 127.0.0.1:18081 served this branch's Inner Sky against live Hub Body APIs.
 Playwright screenshots of frames 1-8: /tmp/body-voyage-shots/
-Live cache as_of 2027-01-01T06:47:12Z still unread docker. Live holder nodes: part:orion-gpu-pool only.
+Live cache as_of 2027-01-01T12:30:44Z still unread docker: `live:docker ps (this host)` is unread with `FileNotFoundError: docker`. Live holder is `part:orion-gpu-pool` with no `runs_on` to `part:host:athena`. Live Hub still loads `body-voyage.js?v=10`. Live durable-runs is not on `orion-door-net` and has no `DOCKER_HOST`. Live door image has no look-only code; the running door process still allows only `orion-athena-harness-governor`. The live `.env` file already lists durable-runs, which takes effect only after a door recreate.
 Scratch voyage with host docker placement drew part:orion-gpu-pool + part:host:athena and runs_on.
 Host: PYTHONPATH=. python -c '_docker info/ps' -> athena, 96 containers, orion-athena-gpu-pool present.
 Live durable-runs HTTP through the door: UNVERIFIED until deploy.
+After deploy, the live proofs are: cache `live:docker ps` status `read`; holder `runs_on` `part:host:athena`; durable-runs log of the cache tick; door record lines from durable-runs for `/info` and `/containers/json` allowed, and inspect/logs refused `look_only`.
 IDE browser could not open 127.0.0.1 (chrome-error). Screenshots used the Playwright image.
 ```
 
@@ -159,6 +161,10 @@ IDE browser could not open 127.0.0.1 (chrome-error). Screenshots used the Playwr
 - Finding: look-only callers could GET any Docker look path, including inspect and logs.
   - Fix: look-only callers may GET/HEAD only `/info` and `/containers/json`.
   - Evidence: `test_look_only_caller_may_list_containers_but_not_exec` now expects inspect and logs 403; 168 door tests passed after the change.
+
+- Finding: Orion review 1/3 asked whether look-only is only a property of the new door image. Live `.env` already lists durable-runs as an allowed caller. An old door recreate would treat that caller as full.
+  - Fix: the atlas HTTP path inspects a name that cannot exist and reads docker only when the door answers `may only look`.
+  - Evidence: `test_docker_http_stays_unread_when_the_door_is_not_look_only`; atlas tests 487 passed.
 
 ## Restart required
 
@@ -171,7 +177,7 @@ Juniper would need to approve a deploy of these services, in this order. This se
 # 3. orion-hub           (new Body renderer, body-voyage.js?v=12)
 ```
 
-Live `.env` already has the new keys from this session's sync. A door restart without the new image would allow durable-runs as a caller once that container is on the door net, so deploy the door image first.
+Live `.env` already has the new keys from this session's sync. The running door process still allows only the harness governor. After this patch, a durable-runs start against an old door leaves docker unread, because inspect is not refused as look-only. Deploy the door image first anyway.
 
 ## Risks / concerns
 
@@ -183,6 +189,10 @@ Live `.env` already has the new keys from this session's sync. A door restart wi
 - Concern: `graphify prs --conflicts` showed durable-runs community overlap with PR #6133 and PR #6123. No open pull request touches this branch's files.
 - Mitigation: rebase onto origin/main before opening. Recheck if those land first.
 
+## Orion review 1/3
+
+Orion approved this happening to them: [review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/6139#issuecomment-8281981423). They said the Body tab will show the holder on `host:athena`, and look-only is the right door access for the ticker.
+
 ## PR link
 
-(draft; filled after `gh pr create --draft`)
+https://github.com/junebug-junie/Orion-Sapienform/pull/6139

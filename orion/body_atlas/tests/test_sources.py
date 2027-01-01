@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 import textwrap
+import urllib.error
 
 import pytest
 import yaml
@@ -254,6 +255,11 @@ def test_docker_http_reads_info_and_ps_when_the_cli_is_missing(monkeypatch):
 
     def fake_urlopen(url, timeout=10):  # noqa: ARG001
         seen.append(url)
+        if url.endswith("/containers/orion-body-lens-look-only-probe/json"):
+            raise urllib.error.HTTPError(
+                url, 403, "Forbidden", hdrs=None,
+                fp=io.BytesIO(b"Orion's Docker door: this caller may only look."),
+            )
         if url.endswith("/info"):
             return _Resp(json.dumps({"Name": "athena"}).encode())
         if "/containers/json" in url:
@@ -266,9 +272,26 @@ def test_docker_http_reads_info_and_ps_when_the_cli_is_missing(monkeypatch):
     names = [n for n in S._docker(["ps", "--format", "{{.Names}}"]).splitlines() if n.strip()]
     assert names == ["orion-athena-hub", "orion-gpu-pool"]
     assert seen == [
+        "http://orion-athena-docker-door:2375/containers/orion-body-lens-look-only-probe/json",
         "http://orion-athena-docker-door:2375/info",
+        "http://orion-athena-docker-door:2375/containers/orion-body-lens-look-only-probe/json",
         "http://orion-athena-docker-door:2375/containers/json",
     ]
+
+
+def test_docker_http_stays_unread_when_the_door_is_not_look_only(monkeypatch):
+    """An old door that lists durable-runs as a full caller forwards inspect. Do not use it."""
+    monkeypatch.setenv("DOCKER_HOST", "tcp://orion-athena-docker-door:2375")
+    monkeypatch.setattr(S.subprocess, "run", lambda *_a, **_k: (_ for _ in ()).throw(FileNotFoundError("docker")))
+
+    def fake_urlopen(url, timeout=10):  # noqa: ARG001
+        if url.endswith("/containers/orion-body-lens-look-only-probe/json"):
+            raise urllib.error.HTTPError(url, 404, "Not Found", hdrs=None, fp=io.BytesIO(b'{"message":"No such container"}'))
+        raise AssertionError(f"must not read docker after a door that is not look-only: {url}")
+
+    monkeypatch.setattr(S.urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(RuntimeError, match="look-only Docker door"):
+        S._docker(["ps", "--format", "{{.Names}}"])
 
 
 def test_docker_http_refuses_anything_but_info_and_ps(monkeypatch):

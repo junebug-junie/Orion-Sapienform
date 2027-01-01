@@ -106,7 +106,10 @@ writes to any DB, graph or bus.
 Docker on this host is `docker info` and `docker ps`. When the CLI is missing, the same two
 reads go to `DOCKER_HOST` over HTTP (`tcp://…` only), so a container with no docker binary can
 still see placement through Orion's Docker door. Any other docker verb on that HTTP path is
-refused. If the CLI is missing and `DOCKER_HOST` is unset, the read stays `UNREAD`.
+refused. Before those two reads, the atlas asks the door to inspect a name that cannot exist.
+Only the door's look-only refusal (`may only look`) counts as proof. An old door that forwards
+inspect is not used, and the read stays `UNREAD`. If the CLI is missing and `DOCKER_HOST` is
+unset, the read stays `UNREAD`.
 
 Gates:
 

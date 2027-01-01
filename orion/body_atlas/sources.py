@@ -50,6 +50,7 @@ import json
 import os
 import re
 import subprocess
+import urllib.error
 import urllib.request
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
@@ -649,11 +650,36 @@ def _docker_http_base() -> str:
     return "http://" + host[len("tcp://"):].rstrip("/")
 
 
+# A name Docker will not have. The new door refuses this inspect for a look-only caller
+# before it asks the daemon. An old door that treats the caller as full forwards it and
+# Docker answers 404. Only the look-only refusal is proof the fence is in the running image.
+_LOOK_ONLY_PROBE = "/containers/orion-body-lens-look-only-probe/json"
+_LOOK_ONLY_REFUSAL = "may only look"
+
+
+def _require_door_look_only(base: str) -> None:
+    """Refuse to read docker through the door unless this caller is look-only."""
+    url = base + _LOOK_ONLY_PROBE
+    try:
+        with urllib.request.urlopen(url, timeout=10) as resp:  # noqa: S310 - door is a fixed internal GET
+            resp.read()
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", "replace")
+        if exc.code == 403 and _LOOK_ONLY_REFUSAL in body:
+            return
+        raise RuntimeError(
+            "atlas Docker HTTP path needs a look-only Docker door "
+            f"(inspect probe HTTP {exc.code})"
+        ) from exc
+    raise RuntimeError("atlas Docker HTTP path needs a look-only Docker door (inspect probe allowed)")
+
+
 def _docker_http(argv: list[str]) -> str:
     """Read-only Docker Engine HTTP for ``info`` and ``ps`` when the CLI is absent (durable-runs).
 
     Talks to ``DOCKER_HOST`` (Orion's Docker door). Any other docker verb is refused here so this
-    fallback cannot exec, copy, or change a container.
+    fallback cannot exec, copy, or change a container. The door must refuse inspect: an old door
+    image that lists durable-runs as a full caller is not used.
     """
     base = _docker_http_base()
     if not base:
@@ -663,6 +689,8 @@ def _docker_http(argv: list[str]) -> str:
         with urllib.request.urlopen(base + path, timeout=10) as resp:  # noqa: S310 - door is a fixed internal GET
             return json.loads(resp.read().decode("utf-8"))
 
+    if argv and argv[0] in ("info", "ps"):
+        _require_door_look_only(base)
     if argv and argv[0] == "info":
         info = get("/info")
         return str((info or {}).get("Name") or "") + "\n"

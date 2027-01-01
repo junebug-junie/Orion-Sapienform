@@ -1232,6 +1232,8 @@ async def _reply_and_artifact(
         run.listener_applied = request.listener.kind
     if request is not None and run.earlier_lines_told is None:
         run.earlier_lines_told = len(getattr(request, "earlier_lines", None) or [])
+    if request is not None:
+        run.heard_message_read = getattr(request, "heard_message", None) is not None
     # Which chat message a durable attempt answered (issue #5655), failed and refused attempts included.
     if request is not None and run.chat_correlation_id is None:
         run.chat_correlation_id = getattr(request, "chat_correlation_id", None)

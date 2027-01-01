@@ -46,6 +46,7 @@ OTHER = "00000000-0000-4000-8000-0000000000bb"
 WORDS = "How should I fire this pot?"
 MORE = """
 ALTER TABLE chat_history_log ADD COLUMN client_meta jsonb, ADD COLUMN spark_meta jsonb, ADD COLUMN reply_turn_id text;
+CREATE TABLE external_room_messages (event_id varchar PRIMARY KEY, correlation_id varchar, delivery_ok boolean, skip_reason varchar);
 CREATE TABLE chat_turn_path (chat_correlation_id text, claimed_at timestamptz);
 CREATE TABLE cockpit_turn_sighting (correlation_id text, stage text, seq int, created_at timestamp, raw jsonb);
 CREATE TABLE harness_turn_trace (correlation_id text, chat_correlation_id text, created_at timestamptz, run_artifact jsonb);
@@ -217,3 +218,38 @@ def test_the_day_letter_keeps_a_talk_at_the_car_and_leaves_out_somebody_else_at_
         asker[kind] = [(t.asker, t.prompt) for t in asyncio.run(gather_juniper_chat(Reader(), LO, HI))]
     assert asker == {"not recorded": [("Juniper", WORDS)], "juniper": [("Juniper", WORDS)], "unknown": [("Someone at the car", WORDS)],
                      "car, assumed": [("Someone at the car", WORDS)], "car clock": [("Orion", "")], "unknown, at the hub": []}
+
+
+def test_a_reply_to_a_message_that_brought_other_peoples_words_says_it_may_repeat_them(conn):
+    """The day letter and the dream night show Orion's reply beside "Juniper:", without the parts."""
+    from orion.memory.dream_day import RESOLVE_SQL
+
+    note = "What this reply repeats from them is theirs, not hers."
+    parts = ('{"carried": {"carrier": "juniper", "parts": [{"n": 1, "speaker": "unknown", "speaker_basis": "none", "words": "own", '
+             '"text": "Pears rot."}]}}')
+
+    class Reader:
+        async def fetch(self, sql, start, end, sources):
+            return conn.execute(_marks(sql), {"p1": start, "p2": end, "p3": list(sources)}).fetchall()
+
+    put(conn, "juniper")
+    for meta, noted in (("{}", False), (parts, True)):
+        conn.execute("UPDATE chat_history_log SET client_meta = %s", (meta,))
+        [turn] = asyncio.run(gather_juniper_chat(Reader(), LO, HI))
+        [night, _by_correlation] = conn.execute(RESOLVE_SQL["chat_turn"], (["chat-" + TURN], [])).fetchall()
+        for text in (turn.response, night["text"], night["detail"]):
+            assert (note in text) is noted and text.endswith("Slowly.")
+
+
+def test_a_part_has_its_own_id_and_its_message_is_still_found(conn):
+    from orion.refs import canonical_ref
+
+    assert canonical_ref("chat_carried:turn-1#2") == "chat_turn:turn-1" and canonical_ref("chat_prompt:turn-1") == "chat_turn:turn-1"
+    conn.execute("CREATE TEMP TABLE episode_memory (memory_id text, created_at timestamptz); "
+                 "CREATE TEMP TABLE episode_memory_evidence (memory_id text, source_kind text, source_id text, verified boolean)")
+    conn.execute("INSERT INTO episode_memory VALUES ('m', %s)", (NOW,))
+    conn.execute("INSERT INTO episode_memory_evidence VALUES ('m', 'chat_carried', 'turn-1#2', true), ('m', 'chat_prompt', 'turn-0', true)")
+    [writer] = [w for w in experience_graph.WRITERS if w.name == "chat"]
+    rows = conn.execute(writer.sql, {"lo": LO, "hi": HI}).fetchall()
+    assert {(r["to_ref"], r["evidence_ref"]) for r in rows} == {
+        ("chat_turn:turn-1", "episode_memory_evidence:m:chat_carried:turn-1#2"), ("chat_turn:turn-0", "episode_memory_evidence:m:chat_prompt:turn-0")}

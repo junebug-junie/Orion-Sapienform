@@ -3254,7 +3254,15 @@ async def handle_chat_request(
             return {"type": "turn_error", "phase": "config", "correlation_id": corr_id, "error": "listener_fence_needs_the_unified_turn"}
         if _chat_mode not in ("orion", "agent"):
             _chat_mode, payload = "orion", {**payload, "mode": "orion"}
-    if _chat_mode in ("orion", "agent") and not not_hers:    # a stranger's words run no command
+    from . import carried_words
+
+    try:
+        carried = await carried_words.bring(
+            payload, user_prompt, settings=settings,
+            to_orion=_chat_mode in ("orion", "agent") and settings.ORION_UNIFIED_TURN_ENABLED and not not_hers)
+    except ValueError as exc:
+        return {"error": str(exc)}
+    if _chat_mode in ("orion", "agent") and not carried and not not_hers:    # a stranger's words run no command
         from .pr_review_claim_chat import handle_pr_review_claim_chat
 
         claim_reply = await handle_pr_review_claim_chat(
@@ -3335,7 +3343,7 @@ async def handle_chat_request(
             harness_step_relay=harness_step_relay,
             # A relayed external social-room message is a third party, not Juniper.
             utterance_origin=None if not_hers else "juniper",
-            client_meta=client_meta,
+            client_meta={**(client_meta or {}), **carried} or None,
             user_sent_at=user_sent_at,
             # Orion's sandbox reaches /api/chat from a Docker network: never her browser (issue #4932).
             caller_outside_docker=http_request is not None and not is_docker_network_caller(

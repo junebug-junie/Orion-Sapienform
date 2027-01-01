@@ -37,6 +37,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
+from orion.schemas.carried import CARRIED_KEY
 from orion.schemas.said import SPEAKER_ORION, speaker_is_juniper_sql
 
 logger = logging.getLogger("orion-hub.history_rehydrate")
@@ -92,7 +93,7 @@ def rows_to_history_messages(
         # not Juniper. Keep the reply. Drop the instruction.
         origin = str(row.get("turn_origin") or "").strip()
         if prompt and origin != "car_clock":
-            messages.append({"role": "user", "content": prompt, **extra})
+            messages.append({"role": "user", "content": prompt, **extra, **_carried(row)})
         if response and not _is_error_shaped(response):
             messages.append({"role": "assistant", "content": response, **extra})
 
@@ -178,6 +179,11 @@ def trim_history_window(history: List[Dict[str, Any]], max_turns: Any) -> None:
         history[head:] = history[-keep:]
 
 
+def _carried(row: Mapping[str, Any]) -> Dict[str, Any]:
+    """Other people's words she brought with this message (orion/schemas/carried.py). build_continuity_messages shows them."""
+    return {CARRIED_KEY: row[CARRIED_KEY]} if row.get(CARRIED_KEY) else {}
+
+
 def _row_ts(value: Any) -> Optional[str]:
     """ISO-8601 UTC string for a chat_history_log.created_at value."""
     if isinstance(value, datetime):
@@ -230,7 +236,7 @@ def fetch_recent_rows(
     # Before the migration the column is absent: retry without it, and every
     # prompt is still a user line (no clock rows exist yet).
     sql_with_origin = f"""
-                        SELECT prompt, response, created_at, turn_origin, correlation_id FROM chat_history_log
+                        SELECT prompt, response, created_at, turn_origin, correlation_id, client_meta->'carried' AS carried FROM chat_history_log
                         WHERE session_id = :sid
                           AND created_at >= now() - make_interval(secs => :max_age_secs)
                           AND coalesce(client_meta->>'unsolicited', '') <> 'true'
@@ -241,7 +247,7 @@ def fetch_recent_rows(
                         LIMIT :lim
                         """
     sql_without_origin = f"""
-                        SELECT prompt, response, created_at, correlation_id FROM chat_history_log
+                        SELECT prompt, response, created_at, correlation_id, client_meta->'carried' AS carried FROM chat_history_log
                         WHERE session_id = :sid
                           -- secs, not hours: make_interval's hours arg is int,
                           -- so a float max_age_hours raises UndefinedFunction.
@@ -540,7 +546,7 @@ def fetch_other_chat_rows(
             conn.execute(
                 text(
                     f"""
-                    SELECT prompt, response, created_at, session_id FROM chat_history_log
+                    SELECT prompt, response, created_at, session_id, client_meta->'carried' AS carried FROM chat_history_log
                     WHERE session_id <> :sid
                       -- uuid shape only: her other browsers. Named sessions
                       -- (orion_outreach, consult-, retro-guest-page-*) stay out.
@@ -631,7 +637,7 @@ def blend_other_chats(
         ts = _row_ts(row.get("created_at"))
         extra = {"ts": ts} if ts else {}
         for msg in (
-            {"role": "user", "content": str(row.get("prompt") or "").strip(), **extra},
+            {"role": "user", "content": str(row.get("prompt") or "").strip(), **extra, **_carried(row)},
             {
                 "role": "assistant",
                 "content": str(row.get("response") or "").strip(),

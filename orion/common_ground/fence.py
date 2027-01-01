@@ -11,6 +11,7 @@ from collections import Counter
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional, Sequence
 
 from orion.common_ground.producers import FULL_CONTEXT_DOORS, MECHANICS, PRODUCER_OF_SLOT
+from orion.schemas.carried import is_carried_line
 from orion.schemas.context_exec import ContextExecPermissionV1
 from orion.schemas.harness_finalize import HarnessRunRequestV1
 from orion.schemas.listener import ListenerV1, is_fenced
@@ -133,7 +134,11 @@ def fence_run_request(request: HarnessRunRequestV1, listener: ListenerV1, *, gat
     fence = Fence(listener, gate, request.correlation_id)
     out = _fence_model(fence, "run_request", request, {"permissions": ContextExecPermissionV1(
         read_memory=False, read_graph=False, read_recall=False, read_repo=False, read_runtime_logs=False, read_redis_traces=False)})
-    out = out.model_copy(update={"thought_event": fence_thought(fence, request.thought_event), "listener": listener})
+    # A history line with words that Juniper brought has a role of its own. It sits in a slot somebody else may have, so it is looked for.
+    theirs = [t for t in out.recent_turns if not is_carried_line(t)]
+    for _ in range(len(out.recent_turns) - len(theirs)):
+        fence.drop("stance_inputs:words_juniper_brought")
+    out = out.model_copy(update={"thought_event": fence_thought(fence, request.thought_event), "listener": listener, "recent_turns": theirs})
     fence.log()
     return out
 

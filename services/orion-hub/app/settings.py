@@ -2012,6 +2012,8 @@ class Settings(BaseSettings):
     HUB_INTERJECT_ENABLED: bool = Field(default=True, alias="HUB_INTERJECT_ENABLED")
     # A turn anybody but Juniper hears loads only what orion/common_ground/producers.py lists for them, and has no tools.
     HUB_LISTENER_FENCE_ENABLED: bool = Field(default=False, alias="HUB_LISTENER_FENCE_ENABLED")
+    # "Bring someone's words" beside the chat box (scripts/carried_words.py). Off: no button, and Hub refuses such a message.
+    HUB_CARRIED_WORDS_ENABLED: bool = Field(default=False, alias="HUB_CARRIED_WORDS_ENABLED")
 
     # --- Hub Prompt Context (UI-side rolling history) ---
     # Number of *turns* (user+assistant pairs) to include as inline context

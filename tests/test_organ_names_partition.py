@@ -504,7 +504,8 @@ def test_the_look_back_story_lines_have_one_reader_and_it_is_off():
     assert "LOOK_BACK_IN_STORY: bool = Field(default=False" in (hub / "app" / "settings.py").read_text(encoding="utf-8")
     assert "\nLOOK_BACK_IN_STORY=false\n" in (hub / ".env_example").read_text(encoding="utf-8")
     source = (hub / "scripts" / "curiosity_investigation.py").read_text(encoding="utf-8")
-    assert source.count("_looked_back_lines") == 2 and "looked_back=self._looked_back_lines if self.look_back_in_story else None" in source
+    assert "LOOK_BACK_STORY_NOT_BEFORE = date(2027, 1, 9)" in source              # the switch does nothing before this day
+    assert source.count("_looked_back_lines") == 2 and "looked_back = self._looked_back_lines if look_back_story_on(self.look_back_in_story, now) else None" in source
 
 
 def test_only_dig_and_the_daily_run_write_look_back_files():

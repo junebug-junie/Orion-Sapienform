@@ -292,6 +292,7 @@ from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Seq
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from orion.schemas.carried import noted_reply
 from orion.cognition.cortex_payload_extract import looks_like_error_text
 from orion.temporal_self.attach_states import LEFT_OUT_STATES, UNSHOWN_RECORD_STATES
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
@@ -1240,7 +1241,7 @@ def _fetch_recent_turns(session_id: Optional[str]) -> List[Tuple[str, str]]:
             rows = conn.execute(
                 text(
                     f"""
-                    SELECT prompt, response, {words_are_junipers_sql()} AS words_are_hers,
+                    SELECT prompt, response, client_meta->'carried' AS carried, {words_are_junipers_sql()} AS words_are_hers,
                            EXTRACT(EPOCH FROM ((now() AT TIME ZONE 'UTC') - created_at)) AS age_sec
                     FROM chat_history_log
                     WHERE session_id = :sid
@@ -1255,7 +1256,7 @@ def _fetch_recent_turns(session_id: Optional[str]) -> List[Tuple[str, str]]:
             rows = conn.execute(
                 text(
                     f"""
-                    SELECT prompt, response, {words_are_junipers_sql()} AS words_are_hers,
+                    SELECT prompt, response, client_meta->'carried' AS carried, {words_are_junipers_sql()} AS words_are_hers,
                            EXTRACT(EPOCH FROM ((now() AT TIME ZONE 'UTC') - created_at)) AS age_sec
                     FROM chat_history_log
                     WHERE coalesce(client_meta->>'unsolicited', '') <> 'true'
@@ -1273,7 +1274,7 @@ def _fetch_recent_turns(session_id: Optional[str]) -> List[Tuple[str, str]]:
         age = row.get("age_sec")
         when = f"({_age_phrase(float(age))}) " if age is not None else ""
         asker = "Juniper" if row["words_are_hers"] else "Someone at the car"
-        for role, raw in ((asker, row.get("prompt")), ("Orion", row.get("response"))):
+        for role, raw in ((asker, row.get("prompt")), ("Orion", noted_reply(row))):
             body = str(raw or "").strip()
             if not body:
                 continue

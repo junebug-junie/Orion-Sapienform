@@ -330,8 +330,10 @@ async def test_the_listener_fence_leaves_a_callsyne_turn_whole(fence, monkeypatc
     import scripts.api_routes as api
 
     monkeypatch.setattr(api.settings, "HUB_LISTENER_FENCE_ENABLED", fence)
-    answer, seen = await turn(monkeypatch)
+    brought = {"carrier": "juniper", "parts": [{"n": 1, "speaker": "reddit:pear_fan", "speaker_basis": "carrier_said", "text": "Pears rot."}]}
+    answer, seen = await turn(monkeypatch, body=payload(carried=brought))
     assert answer["outgoing"]["verdict"] == "post"
+    assert "Pears rot" not in f"{seen.stance} {seen.harness} {seen.turns} {seen.rows}", "a room cannot bring words in Juniper's name"
     assert seen.stance.listener is None and seen.harness.listener is None
     assert seen.harness.permissions.read_memory and seen.harness.thought_event.strain_refs == ["n-1"]
     assert (seen.turns[0].payload.speaker, seen.turns[0].payload.door) == ("callsyne:u-7", "other"), "the row still names who wrote"

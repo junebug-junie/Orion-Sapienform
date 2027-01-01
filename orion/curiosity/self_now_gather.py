@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
+from orion.schemas.carried import noted_reply
 from orion.curiosity.self_counts import _when
 from orion.curiosity.self_now import CHAT_CHARS_PER_DAY, LINE_CHARS, STORY_MAX_CHARS, SelfNowStory, StoryWriter, clean
 from orion.curiosity.wonder_mine import MEETINGS_SQL, STANDS_SQL, Mine, mine_from_rows, positions_open
@@ -325,7 +326,7 @@ def _painting(row: Mapping[str, Any]) -> Optional[Told]:
 
 
 def _chat(row: Mapping[str, Any]) -> Optional[Told]:
-    asked, yours = clean(row["prompt"]), clean(row["response"])
+    asked, yours = clean(row["prompt"]), clean(noted_reply(row))
     asker = chat_asker(row)
     parts = []
     if asked and not row["unsolicited"] and asker != ORION:

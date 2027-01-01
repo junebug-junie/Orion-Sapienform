@@ -34,6 +34,7 @@ import json
 from datetime import datetime, timedelta
 from typing import Any, Optional, Union
 
+from orion.schemas.carried import noted_reply
 from orion.prime.handback import CONSULT_SESSION_PREFIX, WHO_WORDS, classify_who, concern_turn_who
 from orion.prime.letter_reply import CHECK_DONE, DIG, REPLY_FOR_LETTER, cut as _cut
 from orion.prime.letter_reply import ROUTE as LETTER_ROUTE
@@ -54,7 +55,7 @@ FETCH_SQL = """
 SELECT t.correlation_id AS turn_id, t.created_at AS promised_at,
        t.run_artifact -> 'reflection' -> 'promises_made' AS promises_made,
        coalesce(c.session_id, p.session_id) AS session_id, coalesce(c.prompt, p.message) AS prompt,
-       coalesce(p.shown_text, c.response) AS response, c.speaker, c.speaker_basis, c.door, t.workflow, t.run_artifact ->> 'final_text' AS final_text,
+       coalesce(p.shown_text, c.response) AS response, c.speaker, c.speaker_basis, c.door, c.client_meta -> 'carried' AS carried, t.workflow, t.run_artifact ->> 'final_text' AS final_text,
        s.raw ->> 'session_id' AS ingress_session_id, s.raw ->> 'source' AS ingress_source,
        s.raw ->> 'chat_history_source' AS ingress_chat_source, s.raw -> 'surface_context' AS surface_context
 FROM harness_turn_trace t
@@ -205,7 +206,7 @@ def adapt(event_ref: str, row: Optional[dict[str, Any]], *, why: str,
         f"Why I took it on now: {_cut(why, 600)}\n\n"
         "The exchange it came from (the only part of that chat I need):\n"
         f"{asked}\n"
-        f"Me: {_cut(row.get('response'), REPLY_CAP) or '(no text)'}\n\n"
+        f"Me: {_cut(noted_reply(row), REPLY_CAP) or '(no text)'}\n\n"
         "Do what I said I would do, now, as well as I honestly can. Times in what I said are relative to when I "
         "said it. Then write the reply I will leave in that chat for Juniper: what I did and what I found, "
         "plainly, as myself. If I could not do it, I say so and why. I make no new promise in this reply."

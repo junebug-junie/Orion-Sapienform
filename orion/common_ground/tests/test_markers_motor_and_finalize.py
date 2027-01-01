@@ -115,6 +115,15 @@ async def test_for_anybody_else_only_what_the_list_allows_arrives_at_the_motor(p
     assert SOMEONE not in seen["prompt"] and "ORION_CURIOSITY_PG_DSN" not in seen["prompt"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("listener", [None, *LISTENERS], ids=lambda v: v.kind if v else "juniper")
+async def test_a_history_line_with_words_she_brought_is_for_her_alone(plant, listener):
+    """It has a role of its own in a slot that somebody known may have."""
+    brought = {"role": "brought", "content": mark("words_juniper_brought")}
+    seen = await motor_sees(request(listener=listener, recent_turns=[{"role": "user", "content": "before"}, brought]))
+    assert (mark("words_juniper_brought") in str(seen)) is (listener is None)
+
+
 def judge_reply(**more) -> str:
     return json.dumps(make_reflection(**more).model_dump(mode="json"))
 

@@ -979,6 +979,7 @@ from orion.schemas.harness_step_run import HarnessEchoSmokeBriefV1
 from orion.schemas.consult_turn_run import ConsultOrionTurnBriefV1
 from orion.schemas.session_roundup_run import SessionRoundupBriefV1
 from orion.schemas.orion_pr_fix_run import OrionPrFixBriefV1
+from orion.schemas.carried import CarriedBundleV1
 from orion.schemas.chat_turn_run import ChatOrionTurnBriefV1
 from orion.schemas.prime_gate import (
     PrimeGateAnswerV1, PrimeGateCuriosityV1, PrimeGateNoticeV1, PrimeGateQuestionV1, PrimeGateRequestV1, PrimeGateResultV1, PrimeGateRunNowAskV1,
@@ -1162,6 +1163,7 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "AgentTraceSummaryV1": AgentTraceSummaryV1,
     "CortexExecRequestPayload": CortexExecRequestPayload,
     "CortexExecResultPayload": CortexExecResultPayload,
+    "CarriedBundleV1": CarriedBundleV1,
     "PreTurnAppraisalRequestV1": PreTurnAppraisalRequestV1,
     "TurnAppraisalBundleV1": TurnAppraisalBundleV1,
     "TurnAppraisalParadigmSliceV1": TurnAppraisalParadigmSliceV1,

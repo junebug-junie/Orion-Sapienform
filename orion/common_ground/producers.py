@@ -46,6 +46,8 @@ PRODUCERS: tuple[Producer, ...] = (
        "hub:continuity_messages", "quick:before"),
     _p("full_situation", NOBODY, "Home, weather, who is home, cameras, street, the car, how Juniper seems, the machines.",
        "hub:situation"),
+    _p("words_juniper_brought", NOBODY, "Other people's words that she brought with a message (orion/schemas/carried.py). Said to her, not to Orion.",
+       "stance_inputs:words_juniper_brought"),
     _p("outreach_provenance", NOBODY, "Why Orion last wrote to her unasked.", "hub:outreach_provenance"),
     _p("game_sitting", NOBODY, "The open game sitting.", "hub:game_sitting"),
     _p("prime", NOBODY, "What Prime holds, asks and tends.",

@@ -34,6 +34,7 @@ from scripts.chat_history import (
     publish_chat_turn,
     select_reasoning_trace_for_history,
 )
+from scripts import carried_words
 from scripts.chat_history_rehydrate import (
     append_live_assistant_reply,
     blend_history_with_other_chats,
@@ -84,6 +85,7 @@ from scripts.continuer import continuers, speech_end_of, spoken_surface
 from scripts.substrate_effect_pipeline import run_substrate_effect_pipeline
 from scripts.repair_pressure_wiring import attach_repair_pressure_contract
 from scripts.warm_start import mini_personality_summary
+from orion.schemas.carried import CARRIED_KEY
 from orion.schemas.cortex.contracts import CortexChatRequest, CortexChatResult
 from orion.schemas.listener import ListenerV1, juniper_alone
 from orion.schemas.metacognitive_trace import MetacognitiveTraceV1
@@ -1208,6 +1210,8 @@ async def websocket_endpoint(websocket: WebSocket):
          "longest_turn_sec": longest_live_turn_sec(),
          # "session_hello" is answered with "turns_resumed" (_resume_messages).
          "turns_resumed_frames": True,
+         # The page shows its "Bring someone's words" button only when this process and the governor can keep them apart.
+         "carried_words": await carried_words.can_bring(settings),
          # The places a message may say it came from. A page newer than this Hub names only these: an unknown one fails
          # the turn's situation brief.
          "surfaces": list(get_args(SurfaceContextV1.model_fields["surface"].annotation))}
@@ -1300,7 +1304,8 @@ async def websocket_endpoint(websocket: WebSocket):
         await _safe_ws_send_json(websocket, {
             "kind": "turns_resumed",
             "turns": [{"correlation_id": b.chat_correlation_id, "message": b.message, "sent_at": b.sent_at.isoformat(),
-                       "mode": b.mode, "attachments": [a.model_dump(mode="json") for a in b.attachments]} for b in briefs],
+                       "mode": b.mode, "attachments": [a.model_dump(mode="json") for a in b.attachments],
+                       "carried": (b.client_meta or {}).get(CARRIED_KEY)} for b in briefs],
             # They had no run of their own yet, so they are not in "turns". They are not lost either: sent again, each would
             # be answered twice.
             "maybe_read": [item for other, there in list(_ACTIVE_TURNS_BY_CONNECTION.items())
@@ -1322,7 +1327,7 @@ async def websocket_endpoint(websocket: WebSocket):
         restored = her_item is not None
         if her_item is None:
             her_item = {"role": "user", "content": brief.message, "ts": brief.sent_at.isoformat(), "turn_id": chat_id,
-                        STILL_ANSWERING_KEY: True}
+                        STILL_ANSWERING_KEY: True, CARRIED_KEY: (brief.client_meta or {}).get(CARRIED_KEY)}
             history.append(her_item)
             message.history_item = her_item
         page = TurnSocket(websocket, correlation_id=chat_id)
@@ -1382,7 +1387,8 @@ async def websocket_endpoint(websocket: WebSocket):
         if settings.HUB_QUICK_ACK_ENABLED:
             message.ack = _keep_task(asyncio.create_task(_quick_ack(message, words, spoken=spoken)))
         # At the car a second clip waits for its own turn: only that turn hears whether somebody else says a name in it.
-        if settings.HUB_INTERJECT_ENABLED and message.door is None and not message.data.get("attachments") and match_pr_review_claim(words) is None:
+        if settings.HUB_INTERJECT_ENABLED and message.door is None and not message.data.get("attachments") and message.data.get("carried") is None \
+                and match_pr_review_claim(words) is None:    # a joined message is words alone: what it carries would be lost
             async def outreach() -> Optional[str]:
                 await _settle_game_player(message)    # asked once, before the message is offered to a running turn
                 if not bus or bool(message.data.get("no_write", settings.HUB_DEFAULT_NO_WRITE)):
@@ -1707,6 +1713,11 @@ async def websocket_endpoint(websocket: WebSocket):
                 transcript = await message.hearing
             if not transcript:
                 continue
+            try:
+                carried = await carried_words.bring(data, transcript, settings=settings, to_orion=_is_orion_chat(data) and _fenced_for(message) is None)
+            except ValueError as exc:
+                await page.send_json(await _with_biometrics({"error": str(exc), "state": "idle"}, cache=biometrics_cache))
+                continue
 
             # Game company patch 3 (scripts/retro_commentary.py): a person spoke. A running game line yields
             # first (its row is marked before it is killed; in the background, never in front of this turn). A
@@ -1800,6 +1811,7 @@ async def websocket_endpoint(websocket: WebSocket):
             merge_live_lines(history_now, elsewhere)
             history_now.append(dict(her_item))
             thread.append(her_item)
+            her_item.update(carried)    # for the turns after this one: this turn gets the words from client_meta
             # The mark other lanes' turns see on her message until this turn is
             # over (turn_lanes._finish removes it, whatever way the turn ends).
             her_item[STILL_ANSWERING_KEY] = True
@@ -1853,10 +1865,11 @@ async def websocket_endpoint(websocket: WebSocket):
             if bus and not no_write and not fenced:
                 reply_stamp = rest_note_meta(data) or await reply_stamp_for_session(session_id)
                 reply_stamp = lanes.first_to_answer(message, reply_stamp)
+            reply_stamp.update(carried)
             # Deterministic chat claim for a named PR: do not enter the unified FCC turn.
             # A stopped message claims nothing (the stop check below ends it), and once the claim is being
             # made there is nothing left to stop.
-            if client_mode in ("orion", "agent") and not message.stopped and not fenced and retro_origin == "juniper" and not is_third_party_room(data):
+            if client_mode in ("orion", "agent") and not message.stopped and not fenced and not carried and retro_origin == "juniper" and not is_third_party_room(data):
                 from scripts.pr_review_claim_chat import handle_pr_review_claim_chat
 
                 could_stop, message.can_stop = message.can_stop, False

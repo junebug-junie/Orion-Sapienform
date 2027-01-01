@@ -43,7 +43,8 @@ def request(listener=None, **more) -> StanceReactRequestV1:
             "metadata_attachments": {"repair_pressure_contract": {"mode": "repair_concrete", "rules": [mark("pre_turn_appraisal")]}}}),
         "retrieval_query": mark("recall"),
         "stance_inputs": {"user_message": "THE MESSAGE", "recent_conversation": [mark("their_exchanges")],
-                          "harness_user_message": mark("curiosity_run"), "surface_context": {"surface": mark("surface_context")}}, **more})
+                          "harness_user_message": mark("curiosity_run"), "surface_context": {"surface": mark("surface_context")},
+                          "words_juniper_brought": mark("words_juniper_brought")}, **more})
 
 
 def broadcast() -> dict:

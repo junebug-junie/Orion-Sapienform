@@ -58,7 +58,7 @@ class MemoryEpisodeClosedV1(BaseModel):
 # --- Stage 1 PR 2: the shadow distiller (memory.episode_distill) ---------------------------
 
 MEMORY_EPISODE_DISTILL_WORKFLOW = "memory.episode_distill"
-MEMORY_EPISODE_DISTILL_PROMPT_VERSION = "memory_episode_distill.v8"  # v8: a reply that never reached its room says so (2026-12-31)
+MEMORY_EPISODE_DISTILL_PROMPT_VERSION = "memory_episode_distill.v9"  # v8: a reply that never reached its room says so. v9: words Juniper brought from other people are turns of their own (2026-12-31)
 
 Purpose = Literal["happened", "about_juniper", "orion_view", "follow_up"]
 # someone_said: words that are not known to be Juniper's. Who said them is ``episode_memory.said_by``.

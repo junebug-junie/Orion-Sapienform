@@ -187,6 +187,43 @@ def test_nothing_is_kept_when_the_panel_says_so(talk, door, small, motor):  # no
     talk.run(scenario)
 
 
+def test_words_she_brought_stay_in_her_thread(talk, door, small, motor, monkeypatch):  # noqa: F811
+    """orion/schemas/carried.py. Just me hears them as part of her thread. The quick reply never knows of them, and the car brings none."""
+    from test_carried_words import PAGE, PEAR, STORED
+
+    async def before(history, *, session_id):
+        history[1:] = [{"role": "user", "content": "in her thread", "ts": "2026-12-30T10:00:00+00:00", "turn_id": "t", "carried": STORED}]
+        return 1
+    monkeypatch.setattr(wh, "_rehydrate_connection_history", before)
+    monkeypatch.setattr(wh.settings, "HUB_CARRIED_WORDS_ENABLED", True, raising=False)
+
+    async def scenario(page, model):
+        page.send({"type": "session_hello", "session_id": "sid-lanes"})
+        await _until(lambda: wh.explore_talk.browser_connections("sid-lanes"))
+        pi, socket = await another_socket(page)
+        try:
+            pi.send(CAR_CLIP)
+            await _until(lambda: model.started == ["words of car"] and small.acks)
+            assert PEAR not in str(model.saw["words of car"]) and PEAR not in str(model.asked["words of car"])
+            model.finish("words of car", "to the car")
+            await _until(lambda: "car-1" in pi.closed())
+            pi.send({**CAR_CLIP, "audio": "theirs", "client_turn_id": "car-2", "carried": PAGE})
+            await _until(lambda: len(model.started) == 2)
+            assert PEAR not in str(model.asked["words of theirs"]) and PEAR not in str(model.saw["words of theirs"])
+            model.finish("words of theirs", "to the car")
+            await _until(lambda: "car-2" in pi.closed())
+            await door.choose(who="just_me")
+            pi.send({**CAR_CLIP, "audio": "again", "client_turn_id": "car-3"})
+            await _until(lambda: "words of again" in model.started and len(small.acks) == 3)
+            assert PEAR in str(model.saw["words of again"]) and PEAR not in str(small.acks)
+            model.finish("words of again", "to her")
+            await _until(lambda: "car-3" in pi.closed())
+        finally:
+            pi.leave()
+            await asyncio.wait_for(socket, 5)
+    talk.run(scenario)
+
+
 # ---- the quick reply, and words that join a running turn ----------------------------------------------------------------
 
 def test_the_quick_reply_at_the_car_is_always_for_somebody_unknown(talk, door, small, motor):  # noqa: F811
@@ -555,6 +592,24 @@ def test_a_relayed_room_gets_the_full_turn_in_every_mode(hub, on, mode, monkeypa
         assert claimed == ["hers"], "a guest claims nothing"
         assert hears(model.asked["review PR 12"]) == UNKNOWN and _lines(model.saw["review PR 12"]) == [("user", "review PR 12")]
         assert model.asked["review PR 12"]["payload"]["mode"] in ("orion", "agent")
+    hub(scenario)
+
+
+def test_a_relayed_room_brings_no_words_of_others_in_her_name(hub, on, monkeypatch):  # noqa: F811
+    from test_carried_words import PAGE
+
+    monkeypatch.setattr(wh.settings, "HUB_CARRIED_WORDS_ENABLED", True, raising=False)
+
+    async def ready(_settings):
+        return True
+    monkeypatch.setattr(wh.carried_words, "governor_reads_them", ready)
+
+    async def scenario(page, model):
+        page.send(_msg("look at this", carried=PAGE, **ROOM))
+        await _until(lambda: any("Only a message to Orion" in str(f.get("error")) for f in page.frames))
+        assert model.started == []
+        page.send(_msg("look at this too", carried=PAGE))
+        await _until(lambda: model.started == ["look at this too"])    # hers, as ever
     hub(scenario)
 
 

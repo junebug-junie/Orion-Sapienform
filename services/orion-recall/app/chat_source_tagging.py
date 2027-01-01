@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 from typing import Any, Optional, Sequence
 
+from orion.schemas.carried import carried_of, noted_reply
 from orion.schemas.said import SPEAKER_ORION, words_are_junipers
 
 AITOWN_TAG = "aitown"
@@ -85,6 +86,11 @@ def chat_source_platform(client_meta: Any) -> tuple[Optional[str], Optional[str]
     return platform, participant_name
 
 
+def _noted(response: str, client_meta: Any) -> str:
+    """A reply to a message that brought other people's words says so, because it can repeat them."""
+    return noted_reply({"response": response, "carried": carried_of(client_meta)})
+
+
 def render_labeled_chat_text(prompt: str, response: str, client_meta: Any) -> str:
     """"User: {prompt}\\nOrion: {response}" style, used by sql_adapter.py and
     sql_timeline.py's three chat-branch functions."""
@@ -94,7 +100,7 @@ def render_labeled_chat_text(prompt: str, response: str, client_meta: Any) -> st
         return f"{AITOWN_MARKER} {who}: {prompt}\nOrion (in ai-town): {response}".strip()
     if is_someones(client_meta):
         return _someones_text(prompt, response)
-    return f"User: {prompt}\nOrion: {response}".strip()
+    return f"User: {prompt}\nOrion: {_noted(response, client_meta)}".strip()
 
 
 def render_quoted_chat_text(prompt: str, response: str, client_meta: Any) -> str:
@@ -107,7 +113,7 @@ def render_quoted_chat_text(prompt: str, response: str, client_meta: Any) -> str
         return f'{AITOWN_MARKER} {who}: "{prompt}"\nOrion (in ai-town): "{response}"'.strip()
     if is_someones(client_meta):
         return _someones_text(prompt, response)
-    return f'ExactUserText: "{prompt}"\nOrionResponse: "{response}"'.strip()
+    return f'ExactUserText: "{prompt}"\nOrionResponse: "{_noted(response, client_meta)}"'.strip()
 
 
 def chat_source_tags(client_meta: Any, base_tags: list[str]) -> list[str]:

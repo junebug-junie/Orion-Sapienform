@@ -57,6 +57,8 @@ from orion.schemas.memory_episode import (
     DistillEvidenceV1,
     EpisodeDistillationV1,
 )
+from orion.memory.episode.brought import QUESTION, credits_another_name, puts_their_words_in_her_mouth
+from orion.schemas.carried import BROUGHT_UNKNOWN, part_id
 from orion.schemas.said import SPEAKER_ORION, SPEAKER_UNKNOWN, speaker_is_juniper, words_are_junipers, words_are_junipers_sql
 
 # Juniper's timezone: the prompt asks for datetimes "in her timezone", so a value the model
@@ -127,6 +129,16 @@ class EpisodeTurn:
     speaker_basis: Optional[str] = None
     door: Optional[str] = None
     room_note: str = ""                    # the reply never reached its room, or nobody knows. Never part of ``response``, so never quotable
+    # Other people's words that Juniper brought with a message (orion/schemas/carried.py): each part is a turn of its own here,
+    # with the message's correlation_id and no response. How the part is described; None = an ordinary turn.
+    carried: Optional[str] = None
+    # Whom the part is from, also when its words may not be kept as theirs: the name she gave, or the part itself without one.
+    carried_from: Optional[str] = None
+
+    @property
+    def evidence_id(self) -> str:
+        """What a quote of this turn is stored under. A part has its own id (orion/schemas/carried.py)."""
+        return part_id(self.correlation_id, self.label.rpartition(".")[2]) if self.carried else self.correlation_id
 
     @property
     def said_by(self) -> Optional[str]:
@@ -138,8 +150,8 @@ class EpisodeTurn:
 
 @dataclass
 class VerifiedEvidence:
-    source_kind: str      # chat_prompt | chat_response
-    source_id: str        # the turn's correlation_id
+    source_kind: str      # chat_prompt | chat_response | chat_carried (words Juniper brought from somebody else)
+    source_id: str        # EpisodeTurn.evidence_id
     quote: str
     verified: bool
     said_by: Optional[str] = None   # a prompt quote that is not Juniper's: whose it is
@@ -266,6 +278,14 @@ def quote_in_text(quote: str, text: str) -> bool:
     return bool(q) and quote_long_enough(q) and fold_text(q) in fold_text(text)
 
 
+# The "> " before each line of a part (distill.py shows it so). A quote over several lines brings it along.
+_LINE_MARK = re.compile(r"(?:(?<=\s)|^)(?:>\s?)+")
+
+
+def _without_line_marks(text: str) -> str:
+    return normalize_ws(_LINE_MARK.sub("", str(text or "")))
+
+
 def normalize_referent_key(raw: str) -> Optional[str]:
     """``kind:slug`` with a known kind, or None. "Service: orion durable runs" -> "service:orion-durable-runs"."""
     if ":" not in str(raw or ""):
@@ -347,16 +367,20 @@ def memory_id_for(episode_id: str, purpose: str, statement: str) -> str:
 
 def _verify(evidence: list[DistillEvidenceV1], by_label: dict[str, EpisodeTurn]) -> list[tuple[VerifiedEvidence, Optional[EpisodeTurn], str]]:
     out = []
+    marked = {t.correlation_id for t in by_label.values() if t.carried}
     for ev in evidence:
         turn = by_label.get(str(ev.turn).strip())
         text = "" if turn is None else (turn.prompt if ev.field == "prompt" else turn.response)
-        verified = turn is not None and quote_in_text(ev.quote, text)
+        said = ev.quote
+        if turn is not None and turn.correlation_id in marked and not quote_in_text(said, text):
+            said, text = _without_line_marks(said), _without_line_marks(text)
+        verified = turn is not None and quote_in_text(said, text)
         out.append(
             (
                 VerifiedEvidence(
-                    source_kind=f"chat_{ev.field}",
-                    source_id=turn.correlation_id if turn else f"unknown:{ev.turn}",
-                    quote=_clean_quote(ev.quote),
+                    source_kind="chat_carried" if turn is not None and turn.carried else f"chat_{ev.field}",
+                    source_id=turn.evidence_id if turn else f"unknown:{ev.turn}",
+                    quote=_clean_quote(said),
                     verified=verified,
                     said_by=turn.said_by if turn is not None and ev.field == "prompt" else None,
                 ),
@@ -387,9 +411,11 @@ def _supported_voice(voice: str, has_prompt: bool, has_response: bool) -> Option
 
 
 def _voice_and_speaker(voice: str, speakers: set[Optional[str]], has_response: bool, *, replied_to: Iterable[Optional[str]] = (),
-                       cited: Iterable[Optional[str]] = (), names_juniper: bool = False) -> tuple[Optional[str], Optional[str], str]:
+                       cited: Iterable[Optional[str]] = (), names_juniper: bool = False, brought: bool = False,
+                       ) -> tuple[Optional[str], Optional[str], str]:
     """(voice, said_by, reject reason). ``speakers``: whose prompts the verified quotes are from, None = Juniper.
     ``replied_to``: whose messages the quoted replies answer. ``cited``: who opened any cited turn, its quote found or not.
+    ``brought``: a quoted reply answers a message in which Juniper brought other people's words, so it may repeat theirs.
 
     One voice over quotes from two people would be wrong about one of them. "Juniper told me" or "I think" over
     somebody else's words would be wrong in the statement itself, which a new voice does not rewrite. Both are
@@ -408,7 +434,7 @@ def _voice_and_speaker(voice: str, speakers: set[Optional[str]], has_response: b
         return voice, next(iter(others)), ""
     if others and (voice in JUNIPER_VOICES or (voice == OWN_THOUGHT_VOICE and not has_response and None not in speakers)):
         return None, None, "somebody_elses_words_labelled_as_" + ("orions" if voice == OWN_THOUGHT_VOICE else "junipers")
-    if None not in speakers and ((voice in JUNIPER_VOICES and set(cited) - {None}) or (met and names_juniper)):
+    if None not in speakers and ((voice in JUNIPER_VOICES and set(cited) - {None}) or ((met or brought) and names_juniper)):
         return None, None, "somebody_elses_words_labelled_as_junipers"
     return _supported_voice(voice, None in speakers, has_response), None, "voice_unsupported_by_evidence"
 
@@ -486,6 +512,9 @@ def validate_distillation(
     for c in list(distillation.memories) + list(distillation.questions):
         known_keys.update(k for k in (normalize_referent_key(r.key) for r in c.referents) if k)
     juniper_prompts = [t.prompt for t in turns if not t.is_command and t.said_by is None]
+    with_carried = {t.correlation_id for t in turns if t.carried}
+    parts = [t.prompt for t in turns if t.carried]
+    brought_by = {t.carried_from for t in turns if t.carried_from}
     episode_start = min((t.created_at for t in turns if t.created_at), default=None)
     category_required = stakes_category_required(prompt_version)
     memories: list[ValidatedMemory] = []
@@ -527,9 +556,25 @@ def validate_distillation(
         has_response = any(fld == "response" or ev.said_by == SPEAKER_ORION for ev, _, fld in verified)
         replied_to = {turn.said_by for _, turn, fld in verified if turn is not None and fld == "response"} - {SPEAKER_ORION}
         cited = {turn.said_by for _, turn, _ in checked if turn is not None} - {SPEAKER_ORION}
+        brought = any(turn is not None and fld == "response" and turn.correlation_id in with_carried for _, turn, fld in verified)
         voice, said_by, why_not = _voice_and_speaker(cand.voice, speakers, has_response, replied_to=replied_to, cited=cited,
-                                                     names_juniper=_contains_word(fold_text(statement), "juniper"))
+                                                     names_juniper=_contains_word(fold_text(statement), "juniper"), brought=brought)
+        # Two people whose words are not marked exact are both "unknown", and still two people.
+        people = {turn.carried_from for _, turn, _ in verified if turn is not None and turn.carried_from}
+        if voice in HEARD_VOICES and len(people) > 1:
+            voice, why_not = None, "quotes_from_two_speakers"
+        elif voice is not None and puts_their_words_in_her_mouth(
+                statement, voice=voice, her_prompts=juniper_prompts, parts=parts,
+                reply_quotes=[ev.quote for ev, _, fld in verified if fld == "response"],
+                replies=[turn.response for _, turn, fld in verified if turn is not None and fld == "response"],
+                speakers=brought_by):
+            voice, why_not = None, "brought_words_labelled_as_junipers"
+        elif voice == SOMEONE_VOICE and people and credits_another_name(statement, rests_on=people, speakers=brought_by):
+            voice, why_not = None, "brought_words_credited_to_another_name"
         if voice is None:
+            if brought or any(turn is not None and turn.carried for _, turn, _ in checked):
+                # Its own name in episode_memory_event, so it is not counted with somebody who spoke to Orion directly.
+                why_not = why_not.replace("somebody_elses_words", "brought_words")
             rejections.append(Rejection("memory", idx, why_not, raw))
             continue
         channel = cand.channel  # never rewritten: an internal channel stays internal
@@ -574,7 +619,8 @@ def validate_distillation(
         # A memory in Orion's voice may also name what Orion said in their quoted reply. Somebody else's
         # claim is grounded only by what they wrote.
         if said_by:
-            grounds = [t.prompt for t in turns if not t.is_command and t.said_by == said_by]
+            # Who said a brought part is Juniper's word, so its label grounds that name too.
+            grounds = [x for t in turns if not t.is_command and t.said_by == said_by for x in (t.prompt, t.carried) if x]
         else:
             grounds = juniper_prompts + ([] if voice in JUNIPER_VOICES else
                                          [ev.quote for ev, _, fld in verified if fld == "response" or ev.said_by])
@@ -620,7 +666,7 @@ def validate_distillation(
                 events=events,
                 referent_aliases={k: v for k, v in referent_aliases.items() if v},
                 referent_name_kinds=referent_name_kinds,
-                said_by=said_by,
+                said_by=BROUGHT_UNKNOWN if people and said_by == SPEAKER_UNKNOWN else said_by,
             )
         )
 
@@ -630,6 +676,9 @@ def validate_distillation(
         checked = _verify(q.evidence, by_label)
         if not text or not any(ev.verified for ev, _, _ in checked):
             rejections.append(Rejection("question", idx, "no_verified_quote" if text else "empty_question", raw))
+            continue
+        if puts_their_words_in_her_mouth(text, voice=QUESTION, her_prompts=juniper_prompts, parts=parts, speakers=brought_by):
+            rejections.append(Rejection("question", idx, "brought_words_labelled_as_junipers", raw))
             continue
         keys = [k for k in (normalize_referent_key(r.key) for r in q.referents) if k]
         questions.append(
@@ -648,9 +697,9 @@ def validate_distillation(
 
 
 def quote_is_junipers_sql(evidence: str) -> str:
-    """SQL: this episode_memory_evidence row does not quote a chat row that somebody else spoke. ``evidence``: the
-    table's name or alias in the query."""
-    return (f"NOT EXISTS (SELECT 1 FROM chat_history_log said WHERE said.correlation_id = {evidence}.source_id "
+    """SQL: this episode_memory_evidence row does not quote a chat row that somebody else spoke, nor words she brought.
+    ``evidence``: the table's name or alias in the query."""
+    return (f"{evidence}.source_kind <> 'chat_carried' AND NOT EXISTS (SELECT 1 FROM chat_history_log said WHERE said.correlation_id = {evidence}.source_id "
             f"AND NOT {words_are_junipers_sql('said')})")
 
 
@@ -658,7 +707,7 @@ def coverage(result: ValidationResult, turns: list[EpisodeTurn]) -> dict[str, An
     """Stage 1 acceptance 6: share of Juniper's non-command turns cited by some kept memory.
     Turns Orion wrote on their own (no prompt) or somebody else wrote are context, not Juniper turns to cover."""
     content = [t for t in turns if not t.is_command and t.prompt.strip() and t.said_by is None]
-    cited = {ev.source_id for m in result.memories for ev in m.evidence if ev.verified}
+    cited = {ev.source_id for m in result.memories for ev in m.evidence if ev.verified and ev.source_kind != "chat_carried"}
     hit = [t for t in content if t.correlation_id in cited]
     return {
         "content_turns": len(content),

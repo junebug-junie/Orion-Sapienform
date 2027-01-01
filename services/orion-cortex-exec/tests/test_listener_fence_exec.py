@@ -57,7 +57,8 @@ def run(monkeypatch, listener):
 
     async def recall(*a, **k):
         a_ctx = next(x for x in [*a, *k.values()] if isinstance(x, dict) and "raw_user_text" in x)
-        a_ctx["memory_digest"] = mark("recall")
+        # One of them is a memory of words that Juniper brought (orion/schemas/carried.py). It comes by recall, as any other.
+        a_ctx["memory_digest"] = mark("recall") + " Juniper showed me a comment by reddit:pear_fan, who says " + mark("words_juniper_brought")
         return _result("recall", {"RecallService": {"count": 1}}), {"count": 1}, mark("recall")
 
     async def model(*a, **k):
@@ -88,13 +89,13 @@ EXECS = {"brain_context", "recall", "grounding_capsule", "mind_reading"}
 @pytest.mark.parametrize("listener", [None, juniper_alone()])
 def test_for_juniper_every_marker_arrives(monkeypatch, listener):
     text = run(monkeypatch, listener)
-    assert {n for n in EXECS if mark(n) in text} == EXECS
+    assert {n for n in EXECS if mark(n) in text} == EXECS and mark("words_juniper_brought") in text
 
 
 @pytest.mark.parametrize("listener", LISTENERS, ids=lambda v: v.kind)
 def test_for_anybody_else_none_does(monkeypatch, listener):
     text = run(monkeypatch, listener)
-    assert not {n for n in EXECS if mark(n) in text} and "how are you?" in text
+    assert not {n for n in EXECS if mark(n) in text} and "how are you?" in text and "pear_fan" not in text
     assert f"'listener_applied': '{listener.kind}'" in text.split(" CAME BACK: ")[1], "orion-thought ends the turn without it"
 
 

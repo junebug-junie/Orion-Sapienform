@@ -701,6 +701,7 @@ def build_finalize_reflect_context(
     allow_thinking: bool = True,
     first_reply: str | None = None,
     earlier_lines: Sequence[HarnessEarlierLineV1] = (),
+    heard_message: str | None = None,
 ) -> dict[str, Any]:
     promise_ledger = promise_ledger_enabled() if promise_ledger is None else promise_ledger
     route, lane, judge_lease = resolve_finalize_judge_placement(
@@ -750,7 +751,8 @@ def build_finalize_reflect_context(
         # it, so the last turn asks for a grade instead of leaving the draft last.
         "messages": [{"role": "user", "content": finalize_reflect_user_turn(promise_ledger, first_reply=bool(first_reply), earlier_lines=bool(earlier_lines))}],
         # Keeps spark/raw_user_text on the turn's real request, not the grade ask.
-        "raw_user_text": user_message,
+        # And only her part of it: cortex-exec reads this as the request, and she may have brought other people's words.
+        "raw_user_text": user_message if heard_message is None else heard_message,
         # Forwarded by cortex-exec to the gateway (executor.py _fwd_key loop).
         "structured_output_schema": finalize_reflect_json_schema(promise_ledger, first_reply=bool(first_reply), earlier_lines=bool(earlier_lines)),
         "structured_output_schema_name": FINALIZE_REFLECT_SCHEMA_NAME,
@@ -791,6 +793,7 @@ def build_finalize_reflect_plan_request(
     allow_thinking: bool = True,
     first_reply: str | None = None,
     earlier_lines: Sequence[HarnessEarlierLineV1] = (),
+    heard_message: str | None = None,
 ) -> PlanExecutionRequest:
     plan = build_plan_for_verb("harness_finalize_reflect", mode="brain")
     return PlanExecutionRequest(
@@ -817,6 +820,7 @@ def build_finalize_reflect_plan_request(
             allow_thinking=allow_thinking,
             first_reply=first_reply,
             earlier_lines=earlier_lines,
+            heard_message=heard_message,
         ),
     )
 
@@ -916,6 +920,7 @@ async def run_finalize_reflection(
             allow_thinking=allow_thinking,
             first_reply=first_reply,
             earlier_lines=earlier_lines,
+            heard_message=heard_message,
         )
 
     async def ask(

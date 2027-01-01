@@ -36,6 +36,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
 
+from orion.schemas.carried import reply_note_sql
 from orion.memory.episode.validate import (
     MEMORY_ID_NAMESPACE, EpisodeTurn, ValidationResult, VerifiedEvidence, validate_distillation,
 )
@@ -101,6 +102,7 @@ _DENVER_AT = "to_char({col} AT TIME ZONE 'America/Denver', 'YYYY-MM-DD HH24:MI')
 # Who a chat turn's prompt is from. A turn Orion started has no one's words in it.
 _WHO = (f"CASE WHEN {words_are_junipers_sql('c')} THEN 'Juniper' WHEN c.speaker = '{SPEAKER_ORION}' THEN 'No one' "
         "ELSE 'Someone, not known to be Juniper' END || ': '")
+_NOTE = reply_note_sql("c")     # Orion's reply may repeat what other people said
 # Before Orion's words, so that no cut at the end of a stored quote (EVIDENCE_CHARS) takes it away.
 _ROOM_GOT_IT = room_got_it_sql("c")
 RESOLVE_SQL: dict[str, str] = {
@@ -116,7 +118,7 @@ RESOLVE_SQL: dict[str, str] = {
         "ELSE coalesce(v.stream_id, '?') END || ' saw: ' || coalesce(v.narrative, '') "
         "FROM vision_events v WHERE v.event_id = e.source_ref) "
         "WHEN 'chat_turn' THEN (SELECT 'the turn: ' || " + _WHO + " || left(coalesce(c.prompt, ''), 1000) || ' / Orion' || " + _ROOM_GOT_IT +
-        " || ': ' || left(coalesce(c.response, ''), 1000) FROM chat_history_log c WHERE c.id = e.source_ref) END), "
+        " || ': ' || " + _NOTE + " || left(coalesce(c.response, ''), 1000) FROM chat_history_log c WHERE c.id = e.source_ref) END), "
         f"{EXPERIENCE_DETAIL_CHARS}) AS detail FROM temporal_self_event e WHERE e.event_id = ANY(%s)"),
     "act": "SELECT act_id AS id, actor || ' ' || verb || ' ' || coalesce(object_ref, '') "
            "|| coalesce(': ' || split_part(outcome_note, ' | wake_data: ', 1), '') AS text, '' AS detail FROM grammar_acts WHERE act_id = ANY(%s)",
@@ -140,8 +142,8 @@ RESOLVE_SQL: dict[str, str] = {
                           "AS detail FROM harness_turn_trace WHERE correlation_id = ANY(%s)",
     "chat_turn": "SELECT x.id, x.text, x.detail FROM (SELECT unnest(ARRAY[c.id, c.correlation_id]) AS id, "
                  + _WHO + " || left(coalesce(c.prompt, ''), 300) || ' / Orion' || " + _ROOM_GOT_IT
-                 + " || ': ' || left(coalesce(c.response, ''), 300) AS text, 'full turn: ' || " + _WHO + " || left(coalesce(c.prompt, ''), 1000) || ' / Orion' || "
-                 + _ROOM_GOT_IT + " || ': ' || left(coalesce(c.response, ''), 1000) AS detail "
+                 + " || ': ' || " + _NOTE + " || left(coalesce(c.response, ''), 300) AS text, 'full turn: ' || " + _WHO + " || left(coalesce(c.prompt, ''), 1000) || ' / Orion' || "
+                 + _ROOM_GOT_IT + " || ': ' || " + _NOTE + " || left(coalesce(c.response, ''), 1000) AS detail "
                  "FROM chat_history_log c WHERE c.id = ANY(%s) OR c.correlation_id = ANY(%s)) x",
     # A stored night only (the row's ``read`` carries the totals since PR dream-day-citable-facts). The run itself
     # resolves its own night from its checkpoint (``totals_resolved``): its row does not exist yet.

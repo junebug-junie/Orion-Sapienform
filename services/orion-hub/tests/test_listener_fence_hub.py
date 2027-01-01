@@ -180,3 +180,44 @@ def test_a_stored_car_row_without_a_decision_is_nobodys_while_the_switch_is_on(m
             source_label="hub_orion", spark_meta=None, turn_origin="car_voice")
         line = chat_history.build_chat_history_envelope(content="hello", role="user", session_id="s", correlation_id=None, speaker="user", turn_origin="car_voice")
         assert (turn.payload.speaker, line.payload.said.speaker) == (speaker, speaker)
+
+
+# ---- other people's words that Juniper brought (orion/schemas/carried.py) ------------------------------------------------
+
+BROUGHT = {"carrier": "juniper", "parts": [
+    {"n": 1, "speaker": "reddit:pear_fan", "speaker_basis": "carrier_said", "words": "own", "text": mark("words_juniper_brought")}]}
+
+
+def with_brought_words(monkeypatch, **more):
+    """They come with the message itself, and with an earlier message of her thread."""
+    from scripts.cortex_request_builder import build_continuity_messages
+
+    class Governor:    # its /health. By the library: turn() loads Hub's own modules anew
+        __init__ = lambda self, **_kw: None
+        __aenter__ = AsyncMock(return_value=SimpleNamespace(get=AsyncMock(
+            return_value=SimpleNamespace(status_code=200, json=lambda: {"carried_words": True}))))
+        __aexit__ = AsyncMock(return_value=None)
+    monkeypatch.setattr("httpx.AsyncClient", Governor)
+    history = [{"role": "user", "content": "an earlier one", "carried": BROUGHT}, {"role": "user", "content": "THE MESSAGE"}]
+    return turn(monkeypatch, client_meta={"carried": BROUGHT}, **{
+        "continuity_messages": build_continuity_messages(history=history, latest_user_prompt="THE MESSAGE", turns=10, keep_timestamps=True), **more})
+
+
+@pytest.mark.asyncio
+async def test_juniper_reads_the_words_she_brought(monkeypatch):
+    out = await with_brought_words(monkeypatch)
+    words = mark("words_juniper_brought")
+    assert words in out.run.user_message and words in out.stance.stance_inputs["words_juniper_brought"]
+    assert [words in t.content for t in out.run.recent_turns if t.role == "brought"] == [True] and words in str(out.published)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("listener", LISTENERS, ids=lambda v: v.kind)
+async def test_nobody_else_hears_the_words_she_brought(monkeypatch, caplog, listener):
+    with caplog.at_level("INFO", logger="orion.common_ground.fence"):
+        out = await with_brought_words(monkeypatch, listener=listener)
+    for where in (out.text, str(out.published), str(out.frames)):
+        assert mark("words_juniper_brought") not in where and "pear_fan" not in where
+    assert out.run.user_message == "THE MESSAGE" and "words_juniper_brought:1" in next(
+        r.getMessage() for r in caplog.records if " gate=hub " in r.getMessage())
+

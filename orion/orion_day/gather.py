@@ -61,6 +61,7 @@ import logging
 from datetime import date, datetime, timezone
 from typing import Any, Awaitable, Callable
 
+from orion.schemas.carried import noted_reply
 from orion.cognition.chat_history_compactor.digest import stable_chat_compactor_journal_entry_id
 from orion.cognition.compactor.index import build_compactor_index
 from orion.cognition.github_compactor.digest import stable_github_compactor_journal_entry_id
@@ -568,7 +569,7 @@ async def gather_juniper_chat(conn: Any, start: datetime, end: datetime) -> list
         asker = JUNIPER if r["unsolicited"] else chat_asker(r)
         out.append(JuniperChatTurnV1(
             turn_id=str(r["id"]), correlation_id=r["correlation_id"], at=_aware(r["created_at"]), asker=asker,
-            prompt="" if asker == ORION else (r["prompt"] or "").strip(), response=(r["response"] or "").strip(),
+            prompt="" if asker == ORION else (r["prompt"] or "").strip(), response=noted_reply(r).strip(),
             unsolicited=bool(r["unsolicited"])))
     return out
 

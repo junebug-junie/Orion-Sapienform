@@ -113,11 +113,12 @@ WHERE r.node_id IS NOT NULL AND m.created_at > %(lo)s AND m.created_at <= %(hi)s
     # A memory quotes the turn (or the dream's record) it rests on. Only a quote the writer verified.
     LinkWriter("chat", """
 SELECT 'memory_episode:' || v.memory_id AS from_ref,
-  CASE WHEN v.source_kind = 'dream_ref' THEN v.source_id ELSE 'chat_turn:' || v.source_id END AS to_ref, 'cites' AS kind,
+  CASE WHEN v.source_kind = 'dream_ref' THEN v.source_id WHEN v.source_kind = 'chat_carried' THEN 'chat_turn:' || split_part(v.source_id, '#', 1)
+    ELSE 'chat_turn:' || v.source_id END AS to_ref, 'cites' AS kind,
   'episode_memory_evidence:' || v.memory_id || ':' || v.source_kind || ':' || v.source_id AS evidence_ref,
   m.created_at AS observed_at
 FROM episode_memory_evidence v JOIN episode_memory m USING (memory_id)
-WHERE v.verified AND v.source_kind IN ('chat_prompt', 'chat_response', 'dream_ref')
+WHERE v.verified AND v.source_kind IN ('chat_prompt', 'chat_response', 'chat_carried', 'dream_ref')
   AND m.created_at > %(lo)s AND m.created_at <= %(hi)s
 """),
     LinkWriter("reading", f"""

@@ -8,7 +8,8 @@ Why (2026-12-31, walkway-album proj_4269e590371d): the shared ring under
 browse later therefore has to be written at the moment the event is decided.
 Polling cannot do it: 307 s against ~1 turn/81 min is ~16x too sparse. So the
 writer, which already bind-mounts the ring (``docker inspect orion-athena-sql-writer``),
-copies the frame here, at insert time, and the window becomes ~0 s.
+copies the frame here when the event is decided, after that insert commits,
+and the window becomes ~0 s.
 
 Dark by default (``VISION_ALBUM_ENABLED=false``, and no mount in the compose
 file — Juniper adds the mount and the env block; an Orion-authored PR may not
@@ -53,15 +54,27 @@ instead of rolls"): a frame older than ``retention_days`` is deleted, and past
 ``max_frames`` the oldest keeps go first. Every deletion is appended to
 ``album_prune.jsonl``, so the index is honest about what is no longer on disk.
 
+The album dir itself is never created here. If ``VISION_ALBUM_ENABLED`` is on
+and the mount is missing, the keep is declined with ``album_dir_absent``
+instead of writing into the container's writable layer.
+
+Live walkway ``attention_worthy`` rows almost always fire because the stay
+was already rare, so the filename qualifier is expected to read ``dwell``
+for nearly every keep. The ``individual_id`` tail and the frame stamp are
+what make one keep findable from another.
+
 Idempotent by ``event_id``: the index is read before writing, so a re-run, a
 retried batch, or two writers never keep the same frame twice. A failure here
 never fails the batch — the event row is the durable record; a kept frame is
-the souvenir. If the surrounding transaction later rolls back, the album row is
-an orphan (same sighting, same moment), not a lie.
+the souvenir. The live batch queues the copy and runs it after
+``engine.begin()`` commits, so a later rollback in that batch cannot leave an
+album row with no event behind it. A crash between commit and copy can still
+leave an event with no keep; the next score of that sighting will not retry,
+because the insert is ``ON CONFLICT DO NOTHING``.
 
 Cost, measured live 2026-12-31 on a real ring frame (654,507 bytes, machine at
 load average 20.8): sha256 of the source 1.77 ms, copy 0.86 ms, sha256 of the
-copy 1.73 ms — ~4.4 ms inside the insert transaction.
+copy 1.73 ms — ~4.4 ms per keep, now after the insert transaction.
 
 Ported from the standalone writer ``proj_4269e590371d/capture.py`` (tested
 2026-12-30: join deltas 64 ms / 185 ms / 217 ms, dedupe-by-event_id verified).
@@ -438,6 +451,13 @@ def capture_event_frame(
 
     if any(is_person_subject(e) for e in ents_l):
         logger.info("album_declined_person_subject event=%s entities=%s", event_id, ents_l)
+        return None
+
+    if not os.path.isdir(album_dir):
+        # Do not create the album dir. If the flag is on and the mount is
+        # missing, makedirs would write into the container layer, log
+        # album_kept, and leave bytes nobody outside the container can read.
+        logger.warning("album_dir_absent event=%s dir=%s", event_id, album_dir)
         return None
 
     album_path = os.path.join(album_dir, ALBUM_INDEX)

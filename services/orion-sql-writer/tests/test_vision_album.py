@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import logging
 import os
 import re
 from datetime import datetime, timedelta, timezone
@@ -205,11 +206,15 @@ def test_the_call_site_hands_the_hook_the_sightings_own_clock():
     from app import vision_individuals
 
     src = inspect.getsource(vision_individuals)
-    block = src[src.index("capture_event_frame("):][:1200]
-    assert "event_at=s.ended_at" in block, "the join must be on the sighting, not now()"
-    assert "individual_id=ind.individual_id" in block
-    assert "components=result.components" in block, "the slug must use the score components, not the narrative"
-    assert not re.search(r"\blabel\s*=", block), "Juniper's typed name must not reach the album"
+    assert "event_at=s.ended_at" in src, "the join must be on the sighting, not now()"
+    score_src = inspect.getsource(vision_individuals._score_and_maybe_event)
+    assert "individual_id=ind.individual_id" in score_src
+    assert "components=result.components" in src, "the slug must use the score components, not the narrative"
+    assert "pending_album.append(job)" in src
+    one_src = inspect.getsource(vision_individuals._one_stream)
+    assert one_src.index("with engine.begin()") < one_src.index("for job in pending_album:"), (
+        "the keep must run after the batch commits")
+    assert not re.search(r"\blabel\s*=", score_src), "Juniper's typed name must not reach the album"
 
 
 @pytest.mark.parametrize("kind", ["person", "man", "woman", "child", "kid", "stroller", "bicycle"])
@@ -306,6 +311,22 @@ def test_retention_drops_old_keeps_and_leaves_foreign_files_alone(tmp_path):
     assert _files(album) == ["hand-copied.jpg", "van-stopped-20261231T145958Z.jpg"]
     assert _rows(album, "album_prune.jsonl")[0]["reason"] == "retention"
     assert prune_album(frames, NOW, max_frames=2, retention_days=1) == []
+
+
+def test_missing_album_dir_is_declined_and_not_created(tmp_path, caplog):
+    """If the flag is on and the mount is missing, creating the dir would write
+    into the container layer and log album_kept for bytes nobody can read."""
+    ring = _ring(tmp_path, offsets_ms=[2000])
+    missing = str(tmp_path / "album-not-mounted")
+    assert not os.path.exists(missing)
+    with caplog.at_level(logging.WARNING, logger="sql-writer.vision_album"):
+        assert capture_event_frame(
+            album_dir=missing, stream_id="walkway", event_id="attention-nomount",
+            event_type="attention_worthy", narrative="a truck passed",
+            entities=["vehicle"], ring_dir=ring,
+            event_at=NOW - timedelta(milliseconds=2000), now=NOW) is None
+    assert not os.path.exists(missing)
+    assert "album_dir_absent" in caplog.text
 
 
 def test_capture_reports_frame_gone(tmp_path):
@@ -503,6 +524,79 @@ def test_score_and_maybe_event_keeps_nothing_when_the_album_is_dark(tmp_path, mo
         _FakeConn(), sighting, ind, {"walkway": 120.0}, ZoneInfo("UTC"), cfg)
     assert fired is True
     assert _rows(album) == [] and _files(album) == []
+
+
+def test_score_queues_the_keep_until_the_batch_commits(tmp_path, monkeypatch):
+    """The live batch passes pending_album, so a keep is not written while the
+    event insert can still roll back."""
+    from zoneinfo import ZoneInfo
+    from app import vision_album, vision_individuals
+
+    ring = _ring(tmp_path, offsets_ms=[7000])
+    album = _album(tmp_path)
+    monkeypatch.setattr(vision_album, "RING_DIR", ring)
+
+    class _FakeRes:
+        def __init__(self, rowcount=1, rows=()):
+            self.rowcount = rowcount
+            self._rows = list(rows)
+
+        def fetchall(self):
+            return list(self._rows)
+
+    class _FakeConn:
+        def execute(self, stmt, params=None):
+            sql = str(stmt)
+            if "SELECT" in sql:
+                return _FakeRes(rowcount=0, rows=[])
+            return _FakeRes(rowcount=1)
+
+    sighting = vision_individuals.Sighting(
+        sighting_id="sig_queue_1",
+        individual_id="ind_7f2ad84f38",
+        stream_id="walkway",
+        started_at=NOW - timedelta(seconds=247),
+        ended_at=NOW - timedelta(milliseconds=6800),
+        observation_count=10,
+        zone_counts={"walkway": 10},
+        stationary=False,
+    )
+    ind = vision_individuals.Individual(
+        individual_id="ind_7f2ad84f38",
+        stream_id="walkway",
+        kind="vehicle",
+        centroid=[0.0],
+        centroid_n=1,
+        sighting_count=1,
+        first_seen_at=sighting.started_at,
+        last_seen_at=sighting.ended_at,
+        label=None,
+    )
+    cfg = vision_individuals.IndividualsConfig(
+        attention_threshold=0.2,
+        album_enabled=True,
+        album_dir=album,
+        album_streams=("walkway",),
+    )
+    pending = []
+    fired = vision_individuals._score_and_maybe_event(
+        _FakeConn(), sighting, ind, {"walkway": 120.0}, ZoneInfo("UTC"), cfg,
+        pending_album=pending)
+    assert fired is True
+    assert len(pending) == 1
+    assert pending[0]["event_at"] == sighting.ended_at
+    assert _rows(album) == [] and _files(album) == []
+
+    class _FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW if tz is not None else NOW.replace(tzinfo=None)
+
+    monkeypatch.setattr(vision_album, "datetime", _FixedDatetime)
+    kept = vision_album.capture_event_frame(**pending[0])
+    assert kept is not None
+    assert kept["event_id"] == "attention-sig_queue_1"
+    assert _files(album) == ["vehicle-dwell-d84f38-20261231T145953Z.jpg"]
 
 
 def test_the_roll_knobs_reach_the_config_from_the_env(monkeypatch):

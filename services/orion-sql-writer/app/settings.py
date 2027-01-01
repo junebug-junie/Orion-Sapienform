@@ -688,8 +688,9 @@ class Settings(BaseSettings):
     # this writes one vision_events row event_type='attention_worthy'.
     vision_attention_threshold: float = Field(0.70, alias="VISION_ATTENTION_THRESHOLD")
     # Walkway album (app/vision_album.py): when enabled, each attention_worthy
-    # insert also copies its ring frame (the ring only holds ~307 s) into
-    # VISION_ALBUM_DIR/frames and indexes it in album.jsonl. Dark by default.
+    # insert queues a copy of its ring frame (the ring only holds ~307 s);
+    # the batch writes VISION_ALBUM_DIR/frames and album.jsonl after commit.
+    # Dark by default. A missing album dir is declined, not created.
     vision_album_enabled: bool = Field(False, alias="VISION_ALBUM_ENABLED")
     vision_album_dir: str = Field("/mnt/telemetry/vision/album", alias="VISION_ALBUM_DIR")
     # Outdoor streams only — app/vision_album.OUTDOOR_STREAMS enforces this in code.

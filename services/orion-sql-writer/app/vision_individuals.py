@@ -1217,10 +1217,11 @@ class IndividualsConfig:
     split_follow_margin: float = 0.10
     split_max_move_fraction: float = 0.5
     cannot_link_margin: float = 0.10
-    # Walkway album (app/vision_album.py): at fire time, copy the ring frame
-    # behind an attention_worthy event into an album folder and index it. Off
-    # by default: the ring holds a frame only ~307 s (measured 2026-12-30), so
-    # insert time is the one moment both the decision and the image are in hand.
+    # Walkway album (app/vision_album.py): when an attention_worthy event
+    # fires, queue a copy of the ring frame; the batch writes it after commit.
+    # Off by default: the ring holds a frame only ~307 s (measured 2026-12-30),
+    # so the moment the event is decided is the one time both the decision
+    # and the image are in hand.
     album_enabled: bool = False
     album_dir: str = "/mnt/telemetry/vision/album"
     # Streams the album keeps (VISION_ALBUM_STREAMS). Indoor streams are
@@ -1529,6 +1530,7 @@ def _one_stream(engine, stream_id: str, now: datetime, tz: ZoneInfo, cfg: Indivi
 
     forbidden = {z.name for z in zones if not z.embed}
     head_count_zones = {z.name for z in zones if z.counts_presence}
+    pending_album: List[Dict[str, Any]] = []
     with engine.begin() as conn:
         cur = conn.execute(text(
             "SELECT last_created_at FROM vision_individuals_cursor WHERE stream_id=:s"), {"s": stream_id}).fetchone()
@@ -1658,7 +1660,8 @@ def _one_stream(engine, stream_id: str, now: datetime, tz: ZoneInfo, cfg: Indivi
                     {"c": json.dumps({"_basis": "stationary"}), "i": iid, "since": since})
             zone_rare = {z.name: z.dwell_rare_sec for z in zones}
             for s in batch.sightings.values():
-                if _score_and_maybe_event(conn, s, batch.individuals[s.individual_id], zone_rare, tz, cfg):
+                if _score_and_maybe_event(conn, s, batch.individuals[s.individual_id], zone_rare, tz, cfg,
+                                          pending_album=pending_album):
                     summary["attention_events"] += 1
 
         # Everything that landed up to `upto` has been read (unless the batch
@@ -1692,6 +1695,18 @@ def _one_stream(engine, stream_id: str, now: datetime, tz: ZoneInfo, cfg: Indivi
                 logger.warning("no_embed_presence_write_failed stream=%s zone=%s error=%s "
                                "(substrate_embodied_presence: manual_migration_embodied_presence_v1.sql)",
                                stream_id, zone_name, exc)
+
+    # Copy after the event rows commit. A later statement in the same batch
+    # can still roll the insert back; a keep written inside the transaction
+    # would then be an album row with no event behind it.
+    for job in pending_album:
+        try:
+            from app.vision_album import capture_event_frame
+
+            capture_event_frame(**job)
+        except Exception as exc:  # noqa: BLE001 — album is a souvenir, not a dependency
+            logger.warning("album_capture_failed stream=%s sighting=%s error=%s",
+                           job.get("stream_id"), job.get("event_id"), exc)
 
 
 def _upsert_individual(conn, ind: Individual) -> None:
@@ -1783,7 +1798,8 @@ def _history(conn, sql: str, params: dict, tz: ZoneInfo, basis: str):
 
 
 def _score_and_maybe_event(conn, s: Sighting, ind: Individual, zone_rare: Dict[str, Optional[float]],
-                           tz: ZoneInfo, cfg: IndividualsConfig) -> bool:
+                           tz: ZoneInfo, cfg: IndividualsConfig,
+                           pending_album: Optional[List[Dict[str, Any]]] = None) -> bool:
     from sqlalchemy import text
 
     from app.vision_attention_score import attention_narrative, score_sighting
@@ -1829,31 +1845,30 @@ def _score_and_maybe_event(conn, s: Sighting, ind: Individual, zone_rare: Dict[s
          "t": json.dumps(tags), "sc": result.score,
          "ev": json.dumps([f"sighting:{s.sighting_id}", f"individual:{ind.individual_id}"])})
     if res.rowcount and cfg.album_enabled and (cfg.album_streams is None or s.stream_id in cfg.album_streams):
-        # The frame is only in the ring ~307 s, and this is the moment both it
-        # and the decision are certainly in hand: copy it now (app/vision_album).
-        # Best-effort by construction — the event row is the durable record; an
-        # album failure must never fail the batch or the cycle.
-        try:
-            from app.vision_album import capture_event_frame
+        # The frame is only in the ring ~307 s. Queue the copy; the batch
+        # runs it after the event insert commits, so a later rollback cannot
+        # leave an album row with no event behind it. Direct callers (tests)
+        # pass no queue and copy here.
+        job = dict(
+            album_dir=cfg.album_dir, stream_id=s.stream_id,
+            event_id=f"attention-{s.sighting_id}", event_type="attention_worthy",
+            narrative=narrative, entities=[ind.kind],
+            event_at=s.ended_at, individual_id=ind.individual_id,
+            components=result.components,
+            confidence=result.score, salience=result.score,
+            evidence_refs=[f"sighting:{s.sighting_id}", f"individual:{ind.individual_id}"],
+            tolerance_ms=cfg.album_tolerance_ms, max_frames=cfg.album_max_frames,
+            retention_days=cfg.album_retention_days)
+        if pending_album is not None:
+            pending_album.append(job)
+        else:
+            try:
+                from app.vision_album import capture_event_frame
 
-            capture_event_frame(
-                album_dir=cfg.album_dir, stream_id=s.stream_id,
-                event_id=f"attention-{s.sighting_id}", event_type="attention_worthy",
-                narrative=narrative, entities=[ind.kind],
-                # The join is on the SIGHTING's own time, not on this moment: the
-                # loop scores seconds after the frame was captured, and joining on
-                # fire time would index a frame of an empty street under this
-                # event. The individual-id tail goes in the filename; ind.label
-                # (Juniper's typed name) never does, and is never read here.
-                event_at=s.ended_at, individual_id=ind.individual_id,
-                components=result.components,
-                confidence=result.score, salience=result.score,
-                evidence_refs=[f"sighting:{s.sighting_id}", f"individual:{ind.individual_id}"],
-                tolerance_ms=cfg.album_tolerance_ms, max_frames=cfg.album_max_frames,
-                retention_days=cfg.album_retention_days)
-        except Exception as exc:  # noqa: BLE001 — album is a souvenir, not a dependency
-            logger.warning("album_capture_failed stream=%s sighting=%s error=%s",
-                           s.stream_id, s.sighting_id, exc)
+                capture_event_frame(**job)
+            except Exception as exc:  # noqa: BLE001 — album is a souvenir, not a dependency
+                logger.warning("album_capture_failed stream=%s sighting=%s error=%s",
+                               s.stream_id, s.sighting_id, exc)
     return bool(res.rowcount)
 
 

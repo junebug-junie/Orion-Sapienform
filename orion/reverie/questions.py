@@ -72,8 +72,8 @@ def is_accepted(row: Mapping[str, Any]) -> bool:
 
 # reverie_question.offer_status (Patch 3, services/orion-thought/app/reverie_threads.py), in words.
 OFFER_WORDS = {
-    "waiting": "waiting for the focus slot",
-    "lapsed": "waited for the focus slot, lapsed",
+    "waiting": "waiting to be offered again",
+    "lapsed": "waited to be offered again, lapsed",
     "dropped": "not sent: repeated an open question",
 }
 

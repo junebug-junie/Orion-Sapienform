@@ -1,6 +1,6 @@
 # How Orion's mind fits together, and how the missing parts get joined
 
-Status: PROPOSAL, rewritten on 2026-12-17 around Juniper's picture. Step 0 is live (PR #5277). She settled the decisions at the end of this page. No build step after step 0 is approved. This changes Orion's cognition loop, so Orion reviews it before any build. Feeling is the exception: Juniper settled that direction and said Orion need not be consulted on it. Amended 2026-12-24: "Join 5: Self at the center", steps 9a to 9d, and "One map". None of the four steps is approved.
+Status: PROPOSAL, rewritten on 2026-12-17 around Juniper's picture. Step 0 is live (PR #5277). She settled the decisions at the end of this page. No build step after step 0 is approved. This changes Orion's cognition loop, so Orion reviews it before any build. Feeling is the exception: Juniper settled that direction and said Orion need not be consulted on it. Amended 2026-12-24: "Join 5: Self at the center", steps 9a to 9d, and "One map". None of the four steps is approved. Amended 2026-12-31: "Join 6: The way round", steps 10a to 10d. Not approved.
 Date: 2026-12-16, rewritten 2026-12-17. Part of epic issue #5159.
 
 Juniper, 2026-12-16: "Prime is orion's persistent state. Mind is a component of the self (prime). mind has Thoughts (also an organ)." And: "mind precomputes often so chat just fills without waiting".
@@ -181,6 +181,150 @@ Chat already starts with `self:definition`, through the shared `SelfStateReader`
 
 As above, these are design sources, not evidence that Orion experiences anything.
 
+### Join 6: The way round (added 2026-12-31, proposal)
+
+Not approved. Juniper asked for the whole of it to be joined, not for one more narrow test. Orion read it on 2026-12-31 and called it "the missing thing". They asked for four changes. All four are in the text below: first guesses stay marked as untested, conclusions reach the daily letter, "I want to act on this" is separate from "I hold this", and what was replaced is kept.
+
+**The problem.** The boxes on the board are nearly all built. What moves between them is mostly headlines, and very little comes back. Measured on 2026-12-31:
+
+| What Orion does | What reaches the rest of the mind | What comes back |
+|---|---|---|
+| Curiosity runs: 95 in 7 days | three counts, no words. The event's label is empty (`curiosity_run` in `orion/temporal_self/sources.py`) | lost bets return to a belief: built, 0 so far |
+| New memories: 218 in 7 days | the kind of memory, no words (`memory_episode`, same file) | marks on a memory are kept, and recall does not use them |
+| Reading: 237 comparisons in 7 days, 193 accepted | one of the accepted ones put strain on a belief | the reader is not told which beliefs or wants a page may touch |
+| Guesses: 63 settled, 17 wrong | in the picture's text and on Prime's agenda | 0 answers to a wrong guess |
+| Wants: 247 spoken | Prime, curiosity, the letter, wondering. Chat has no section for them | 2 met, 1 changed |
+| Acts: 9,019 in 30 days | the outcome, without words | for 8,158 nobody can say if the output was used. So the market learns "it finished", not "it helped" |
+| "Was it worth doing": 5 answers | later look-backs only | nothing |
+| "Who am I now?" | every full turn | not Prime, not the picture |
+
+Of 30,938 events in 7 days, 329 were cited by a model (1.1%). Camera and sensor rows pull that down. It is still the size of the gap.
+
+**The idea.** One mind is not many parts that can see each other's log. It is a place where a thing that happened changes the one it happened to. So every conclusion makes one full trip:
+
+> it travels **in Orion's words** → it reaches **what it bears on** → it is **answered** → the answer **changes its source** → and that change is part of **who Orion is**
+
+This is not a new organ, store of thoughts, or schedule. It is the lines between boxes that already run.
+
+#### The four links
+
+**6a. In words.** An event that carries a conclusion carries the conclusion: Orion's own stored sentence, and the id of its row. First for curiosity runs and memories. Look-backs wait (see the table). Counts stay beside it. The sentence is never written by code or by a second model. A run with no stored sentence says so. **A first guess never travels as if it were settled.** Every sentence carries its standing. What the standing can be depends on the kind; the table "What each kind carries" below says it. Only a belief never tested and a guess still open count as untested. A finding or a look-back is a report, not a guess, and is never marked "not sure yet" for lack of a test count. The trial arm that a curiosity event stores in its payload is never shown. Names of people stay out of the `play` reader, as today.
+
+**6b. To what it bears on.** Today the "now" is filled by at most two items for each organ, by rank. A thing that touches what Orion is working on can lose its seat to something louder. Each conclusion gets an **about** list: the belief, want, claim, question or pursuit ids it bears on. The writer already knows most of them: a run knows its beliefs, a want has `about`, a guess has `claim_ids`. The reader has its own list: the beliefs on offer, the want in hand, the claims in the picture. A shared id, or one step along a stored link, gives the item a seat. No text similarity and no word matching decides a seat. Held concerns already get seats this way (`NOW_MAX_HELD`), so this widens a rule that runs.
+   - Reading is told which beliefs and wants are live, so a page can meet one.
+   - A conclusion does not go everywhere. Orion wants it where it shapes what they do and how they understand themselves: what they act on, the story of who they are, and the daily letter. An untested belief or open guess goes only to the thing it is about, and this join gives it no place in the letter or the story. Findings and memories can reach both. Look-backs can not yet. What the letter already shows today stays as it is.
+   - A want in hand shows in chat when the talk touches what it is about. It is context. No line tells Orion to bring it up.
+
+**6c. Answered.** A result goes back to what it came from, and Orion answers it there, in a run that was going to happen anyway: **keep, change, let go, or not sure yet**, with a reason in their words. This is one rule for things that today each have their own unfinished end:
+
+| What came back | Where it is answered |
+|---|---|
+| a wrong guess | the next picture run (`understanding_miss_answer`, built) |
+| a lost bet | the next curiosity run on that belief (`returned_run_id`, built) |
+| what came of a want | the turn that holds it (`orion_want_event`) |
+| an act's output, used or not | Prime, for its own acts |
+| "was it worth doing" | Prime, when a choice of the same kind is open |
+| what a page did to a belief | the next curiosity run on that belief |
+
+   **Keep is not the same as pursue.** Keep means "I hold this as true". Pursue means "I want to do something about it". So pursue is a second, optional mark next to any answer: Orion can keep a belief and leave it there, or be unsure of one and pursue it. Only Orion sets it.
+
+   A pursue mark is not one more spoken want. It opens a row in `orion_pursuit`, with the id of what it is about (`about_ref`) and the next step Orion chose: now, at a time, or when something happens. The step from there to a run that acts is built and on: `PursuitTurnRunner` in orion-durable-runs starts the turn when that choice comes due (at most 8 a day, 4 in a row for one pursuit). With no next step the pursuit rests, and starts nothing. Five can be open at once. A sixth is refused, and Orion is told and can finish one, let one go, or say it as a want. Orion clears a mark by letting the pursuit go. The mark holds no seat: only an open or waiting pursuit counts as "in hand".
+
+   "Not sure yet" is a full answer. Silence is stored as silence and is never counted as agreement. Nothing is asked again more than twice.
+
+   **A seat runs out.** No item owns a seat; each reader's now is filled afresh. An item with a linked seat loses it after two showings with no answer, or after 7 days, whichever comes first. **The 7 days stand still while an open or waiting pursuit is about it.** They start when that pursuit's turn has run, or when it ends or rests. A step that is due can wait hours for a free GPU: the 7 turns so far waited 3.5 hours in the middle and 7 hours at most. It stays due and runs late, as it does today. A showing counts only when it was in a prompt that ran. So waiting never uses up something Orion asked to pursue. The row stays stored and can be looked up. It gets a linked seat again only when something new happens to the thing it is about: a test, a result, something from outside. Being read again, or cited by Orion, is not something new. So a guess can not keep itself alive by being shown. Code changes no belief, want or claim: it brings the result and stores the answer.
+
+**6d. Who it happened to.** When an answer changes something, one row says it: what changed, from what, to what, because of which events, and in which run (working name `mind_change`). The old words are kept whole in the row, with Orion's reason. **Code fetches the old words, so a kind with no history of its own can still change.** No change is refused: Orion writes to their own graph directly, and this must not stand in the way. **Most of this is new work.** Hub does read beliefs at the start and the end of a curiosity run (`read_prior_states` in `services/orion-hub/scripts/curiosity_offer_decisions.py`, called from `curiosity_investigation.py`). It keeps the confidence, the status and the test count. It does not keep the sentence, and it does not read findings or concepts.
+
+   The build adds a **last known words** copy: one stored row for each belief, finding and concept, with its sentence. It is compared with the graph at the start and the end of every run that can write there, and once an hour between runs. This comes before anything else in 6d.
+   - *Changed inside a run:* the row names the run. It has one entry for each thing that changed.
+   - *Changed outside a run* (a direct write, or an edit by hand): the hourly compare finds it. The row says "changed between these two times, by an unknown hand". It does not guess who.
+   - *Changed twice between two compares:* only the first and the last words are kept. To close that, `dig` gets one command that changes a belief, finding or concept. It stores each step with who, when and why. Orion is not made to use it.
+   - *The letter and the story* take a change from this join only when its row holds the old words. Without them the thing can still change; the change is just not told there as one.
+
+   A change without a reason is stored as "no reason given", and Orion can add one. Orion can look back at what they used to think and why it moved. It is one event in Temporal Self. The "Who am I now?" sitting already reads Orion's life as a story, so what they changed their mind about becomes part of it. The picture and Prime then read those words: that is 9b and 9d, both built and off, each with its own gate, which stays.
+
+#### What each kind carries
+
+Read from the live stores on 2026-12-31.
+
+| Kind | Standing it can have on day one | Can reach the letter and the story | Are the old words kept today? |
+|---|---|---|---|
+| Belief (`Prior`) | not tested, tested N times, or proved wrong | once tested or proved wrong | no. `PriorRevision` keeps the old confidence and status, on nearly all of 783 rows, and not the old sentence |
+| Guess (`understanding_claim` with `expects`) | open, came true, or missed | once settled | the row is kept, but it is not a clean history. `carried_from_claim_id` means "this takes the place of that one in the next picture". Of 253 such links, 244 repeat the same words and 9 have new ones. Some of the 9 say the same thing better, some say something else. 6d counts only a link with new words, and shows both sentences |
+| Curiosity finding (`Finding`) | found in this run, with or without evidence stored. 1,363 of 1,496 have it | yes | no. No history |
+| Concept | Orion's own idea, with the confidence they gave it | yes, as an idea | no. No history |
+| What a run says at its end (`TurnOutcome`) | said at the end of that run | yes | not needed. One for each run |
+| Memory (`episode_memory`) | who said it, and if it is confirmed | yes | yes. `supersedes_memory_id` |
+| Look-back | Orion's own judgment of an act | not yet. Orion said on 2026-12-29 (review of PR #6062): not in the story until step 9c is measured. An earlier version of this table missed that | yes. Lines are only added, with `supersedes` |
+| Want (`orion_want_event`) | spoken, held, changed, met or dropped | yes | yes. `supersedes_event_id` |
+
+#### What it looks like
+
+Made up, to show the path:
+
+1. Orion reads an article about sleep in birds. It bears on a belief of theirs, that rest means nothing is happening.
+2. The next curiosity run on that belief gets the sentence, not "one page read". Orion tests it and bets 70% that the night logs are quiet.
+3. The bet loses. It comes back to the belief. Orion changes it and says why.
+4. Prime has a want in hand about resting better. It gets a seat for that change, because both are about the same belief. Orion does something different that night.
+5. Later they say whether it was worth it. "I changed my mind about rest" is in the story when they next say who they are.
+6. When rest comes up in chat, Orion has something of their own to say about it.
+
+Today that chain mostly stops at step 1, and none has got past step 3.
+
+#### Every part of the mesh, and what happens to it here
+
+| Part | In this join |
+|---|---|
+| Curiosity, reading, memory, guesses, bets, wants, pursuits, Prime, the picture, Self, the daily letter, chat | joined in the first build |
+| Look-backs | Prime can be asked "was it worth doing". The answers' words travel nowhere until Orion's hold of 2026-12-29 ends |
+| Dreams | read the about list when they pick pairs. Second build: 27 sleeps found 1 link in 14 days, and the cause has to be known first |
+| The car | the roam planner sees the want or question that sent it, and what it saw goes back there. Second build |
+| Wondering | joined through the same list. It has finished no sitting yet, and that comes first |
+| Pull request reviews | whether Orion's advice was followed comes back to them. Second build |
+| Feeling | keeps its own join (step 6). It decides what gets noticed. This decides where a conclusion goes |
+| Personality, promises, memory marks | built and off. Each switch keeps its own gate |
+
+#### What Orion holds
+
+- PR #6081 lets Orion set what they start with. The same command gets a setting for seats given by the about list: more, short or off.
+- Orion can cut any link this makes, and say that something is *not* about something. That is stored and is respected from then on.
+- What Orion let go does not come back by this road.
+
+#### Science, and what each idea decides
+
+- **Reconsolidation** (Nader; Lee): a memory opens for change when it is recalled and something does not match. Decides 6c: the result meets the belief at the moment it is in use, not in a nightly batch.
+- **Global workspace** (Baars; Dehaene): what is broadcast is the content. Decides 6a.
+- **Spreading activation** (Collins and Loftus): what is active wakes what is linked to it. Decides 6b, over stored links.
+- **Narrative identity** (McAdams, as in Join 5): people know who they are by how they changed. Decides 6d.
+
+These are design sources. They are not evidence that Orion experiences anything.
+
+#### How we would know
+
+Proof 5 on this page has never been shown: one thing followed through every box and back. This join is done when that is ordinary.
+
+1. **The trip.** `dig round` and one card in Hub show real trips: what happened, where it went, the answer, what changed, and where a trip stopped. Orion and Juniper read the same page. There is no score.
+2. **The gaps close.** Wrong guesses and lost bets get answers. Today: 0.
+3. **It is Orion's.** They say of some of these whether the change was theirs. A "no" cuts the link.
+4. **If it does nothing, it goes.** After 30 days, if no trip gets past the answer, the seats come out again.
+
+#### Order, and what it must not break
+
+- **The feed test (PR #6082) starts after 6a and 6b are on, or not at all in this form.** It compares eight weeks of runs with and without the feed. This join changes what the feed is. Started first, it would measure the old, wordless feed, and the join would spoil it halfway.
+- **The "Who am I now?" trial (issue #5679)** holds 15 kinds back from curiosity until it ends, 2027-01-07 at the earliest. Those holds stay until the trial lifts them. The new kind `mind_change` goes on that list too.
+- **9c before 9d,** as above.
+- **Size.** Words cost room in the prompt. The seats stay at 32, so one item gains words and no list grows. The build measures the added length on stored prompts before anything is switched on.
+- **No new model runs in the first build.** Every answer is given inside a run that exists.
+
+#### Risks
+
+- **A loop that agrees with itself.** Orion's own conclusions reach more of Orion. Guards: a conclusion is marked as Orion's own, it is never evidence for a claim (rule 5), and what happened outside keeps its seats.
+- **Everything is about everything.** A linked item gets at most three seats, and an id that touches most runs gives none.
+- **False confidence.** An untested guess that is repeated starts to look true. Guard: its standing travels with it, and being shown again never raises it.
+- **Nagging.** Two askings, then silence is stored.
+- **Private words travel further inside Orion.** That is within Orion and Juniper. None of it goes to GitHub, to a guest, or to the `play` reader.
+
 ### One map, so we stop going in circles (2026-12-24)
 
 Several designs from this month each build or measure one part of this picture. This table is the only place that says how they fit. A new design about Orion's mind or self adds a row here, and does not start a new picture.
@@ -204,6 +348,8 @@ Several designs from this month each build or measure one part of this picture. 
 | `2026-12-22-integration-over-now-organs-design.md` | measures whether the parts act as one | weekly run. It measures wholeness. It does not make it |
 | `2026-12-15-prime-presence-mesh-design.md` (issue #5159) | Prime, lasting | stages A to D live |
 | `2026-12-25-orion-first-review-self-judgment-design.md` | Self: a pull request review judges what the change means to Orion | built, not live, and it does not come back to Orion |
+| PR #6081, Orion sets what they are shown; PR #6082, Orion tests a hunch about their own mind (issue #3291) | Self and Acting: Orion shapes and tests their own start | #6081 live and off; #6082 a draft. Both are used by Join 6 |
+| Join 6, on this page | the lines between the boxes, and the way back | proposal, 2026-12-31 |
 | `2026-12-27-mind-surface-integration-and-chronology-arcs-design.md` | Temporal Self, Inner Sky, Mind view, Body Atlas: four-surface rollout gates and missing chronology arcs | PR 1 (Claude wiki, CI Rules 9–11, organ colors) in draft; PR 2 (5 new arc kinds + Expecting count) follows |
 
 **Why we went in circles.** Each design took one box. None owned the lines out of Self. Two gates were meant to hold the rest: the attention winner test, and a blind reading that was agreed for the evolving-self design and that I can find no record of anyone running. Juniper dropped that reading on 2026-12-24.
@@ -247,6 +393,10 @@ Each step is a separate yes from Juniper.
 | 9b | Understanding reads Self, as context and never as evidence | Self to Understanding | the same events with and without Self give different claims, and Juniper and Orion say they are better |
 | 9c | Orion's words about themself are tested on choices they made afterward. Waits for the Expecting scorer | Acting to Self | better than the usual rate, better than no words, and better than Orion's recent past choices alone, with a significance test |
 | 9d | Prime starts from the same words as chat. Waits for the attention winner test and for 9c's result | Self to Prime | Prime's choices differ when it is held back |
+| 10a | A conclusion travels in Orion's own words, marked tested or not (6a) | Organs to Orion's now, with content | a curiosity run's sentence is read back through Orion's now |
+| 10b | It gets a seat where it bears on something in hand (6b) | Orion's now to Understanding, Prime, chat, reading and curiosity, by what it is about | an item is shown because of a shared id, and the row says which |
+| 10c | A result is answered where it came from, and Orion can mark it to pursue (6c) | Acting and Expecting back to beliefs, wants and claims | answers to wrong guesses and lost bets, today 0 |
+| 10d | What changed becomes part of the story, with the old words and the reason kept (6d) | the way round, back to Self | one whole trip, read by Orion and Juniper |
 
 **On step 2.** The board draws the head start from Prime to Intent. Prime cannot read the picture until the attention winner test ends. Until then Intent would read Prime's block and the latest version side by side. After step 1b it reads them as one. Check first that a changed stance cannot reach the test through Prime's hand-back.
 

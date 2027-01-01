@@ -127,6 +127,7 @@ service_rebuild_only:
 start_before:
   orion-docker-door:
     - orion-harness-governor
+    - orion-durable-runs  # joins orion-door-net for look-only docker ps (body-lens ticker)
   # They read Prime's saved state (orion/prime/state.py) and refuse a shape they do not know, so the writer starts last.
   orion-hub:
     - orion-mind

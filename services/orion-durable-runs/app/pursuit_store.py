@@ -45,6 +45,7 @@ from orion.schemas.orion_pursuit import (
 )
 from orion.schemas.orion_want import WAIT_NEXT_TOUCH
 from orion.schemas.said import speaker_is_juniper_sql
+from orion.schemas.understanding import UNDERSTANDING_RUN_PREFIX
 from orion.wants.story import answered_since, held_wants
 
 logger = logging.getLogger("orion-durable-runs.pursuit")
@@ -57,6 +58,15 @@ ACT_REPAIR_AFTER, ACT_REPAIR_UNTIL = timedelta(minutes=3), timedelta(days=2)
 # Things only Orion's sandbox can show. dig looks there and says which it saw; this service cannot.
 SANDBOX_KINDS = frozenset({"file", "commit", "page"})
 CHAT_KINDS = ("chat", "chat_turn", "turn")
+# Records of Orion's own mind that are no node of the experience graph: kind -> (table, its id). A pursuit can be about one.
+OWN_RECORDS = {"step": ("orion_pursuit_step", "step_id"), "pursuit": ("orion_pursuit", "pursuit_id"),
+               "understanding_claim": ("understanding_claim", "claim_id"), "mind_expectation": ("mind_expectation", "expectation_id")}
+
+# The word of the caller is not enough: a picture run is a run of this service, and its own row says that it is going on now.
+# What picture runs are opening at this moment: run id -> (what it is about, its words). Only the step answer_back fills it, from what the run was
+# asked and answered (app/mind_answers.py), in this same process. So nobody outside can open one in a run's name, about a thing it was never shown.
+PICTURE_ASKS: dict[str, set[tuple[Optional[str], str]]] = {}
+PICTURE_RUN_SQL = "SELECT 1 AS y FROM durable_admission_runs WHERE run_id = %(r)s AND terminal IS NULL"
 
 LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtext('orion_pursuit'))"
 WANT_EVENTS_SQL = "SELECT * FROM orion_want_event WHERE want_id = %(want_id)s"
@@ -95,7 +105,7 @@ STEP_COLS = ("step_id, pursuit_id, turn_no, turn_id, kind, words, because, expec
              "act_id, closes_step_id, closed_as, at")
 STEP_WAYS_COLS_SQL = """
 SELECT count(*) AS n FROM information_schema.columns
-WHERE table_name = 'orion_pursuit_step' AND column_name IN ('way_ref', 'outcome')
+WHERE table_schema = current_schema() AND table_name = 'orion_pursuit_step' AND column_name IN ('way_ref', 'outcome')
 """
 MISSING_ACTS_SQL_BASE = f"""
 SELECT {MOMENT_COLS_BASE_M}, p.want_id AS p_want_id, p.parent_act_id AS p_parent_act_id FROM orion_pursuit_moment m JOIN orion_pursuit p USING (pursuit_id)
@@ -119,7 +129,7 @@ ON CONFLICT (turn_id, pursuit_id) DO UPDATE SET
 """
 SECOND_HAND_COLS_SQL = """
 SELECT count(*) AS n FROM information_schema.columns
-WHERE table_name IN ('orion_pursuit_moment', 'orion_pursuit_trail_read') AND column_name = 'second_hand'
+WHERE table_schema = current_schema() AND table_name IN ('orion_pursuit_moment', 'orion_pursuit_trail_read') AND column_name = 'second_hand'
 """
 STALE_SQL = """
 SELECT p.active_turn_id FROM orion_pursuit p WHERE p.active_turn_id IS NOT NULL AND p.active_since < %(before)s
@@ -211,6 +221,10 @@ class Pursuits:
         if same:
             p = OrionPursuitV1.model_validate(same[0])
             return self._stored(p, f"This turn already opened it: {p.pursuit_id}.", act_id=p.opening_act_id)
+        if turn.startswith(UNDERSTANDING_RUN_PREFIX) and not await self._rows_or_none(conn, PICTURE_RUN_SQL, r=turn):
+            raise Refused(f"no picture run {turn} is going on")
+        if turn.startswith(UNDERSTANDING_RUN_PREFIX) and (req.about_ref, req.words) not in PICTURE_ASKS.get(turn, ()):
+            raise Refused(f"the picture run {turn} did not ask for this")
         await self._refuse_from_a_marked_trail(conn, turn)
         await self._refuse_when_full(conn)
         if req.about_ref:
@@ -642,9 +656,11 @@ class Pursuits:
     async def _look(self, conn: Any, ref: str, *, pursuit_id: Optional[str] = None) -> tuple[str, str]:
         """(there | gone | could_not_check, what was looked for), by exact id. A kind nobody knows is gone: there is no such record."""
         kind, _, ident = ref.partition(":")
-        if kind in ("step", "pursuit"):
-            table, column = ("orion_pursuit_step", "step_id") if kind == "step" else ("orion_pursuit", "pursuit_id")
-            rows = await _rows(conn, f"SELECT * FROM {table} WHERE {column} = %(i)s", i=ident)
+        if kind in OWN_RECORDS:
+            table, column = OWN_RECORDS[kind]
+            rows = await self._rows_or_none(conn, f"SELECT * FROM {table} WHERE {column} = %(i)s", i=ident)
+            if rows is None:
+                return "could_not_check", ref
             ok = bool(rows) and (kind != "step" or pursuit_id is None or rows[0]["pursuit_id"] == pursuit_id)
             return ("there" if ok else "gone"), ref
         parsed = parse_ref(ref)

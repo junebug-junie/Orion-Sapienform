@@ -23,6 +23,7 @@ REPO = Path(__file__).resolve().parents[3]
 
 CURIOSITY_LANE = (
     "services/orion-hub/scripts/curiosity_*.py",
+    "services/orion-hub/scripts/mind_change*.py",
     "services/orion-hub/scripts/self_question_door.py",
     "orion/curiosity/**/*.py",
     "services/orion-curiosity-peer/app/**/*.py",

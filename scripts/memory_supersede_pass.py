@@ -143,7 +143,8 @@ async def gateway_ask(client: Any, url: str, route: str, prompt: str, *, timeout
             resp = await client.post(f"{url.rstrip('/')}/v1/chat/completions", timeout=timeout, json={
                 "model": route, "messages": [{"role": "user", "content": prompt}], "max_tokens": CHECK_MAX_TOKENS,
                 "temperature": float(temperature), "response_format": {"type": "json_object"},
-                "chat_template_kwargs": {"enable_thinking": False}})
+                "chat_template_kwargs": {"enable_thinking": False}},
+                headers={"X-Orion-Caller": "memory-supersede-pass"})
         except httpx.TimeoutException:
             raise
         except httpx.TransportError:

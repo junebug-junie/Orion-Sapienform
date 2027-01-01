@@ -545,7 +545,7 @@ async def _replay(args: argparse.Namespace, conn: Any, fk: "Falkor", out: Path) 
                             "model": args.judge_model, "max_tokens": args.judge_max_tokens, "temperature": 0.2,
                             "messages": [{"role": "user", "content": prompt}],
                             "chat_template_kwargs": {"enable_thinking": False},
-                        })
+                        }, headers={"X-Orion-Caller": "reading-resonance-eval"})
                         resp.raise_for_status()
                         raw = resp.json()["choices"][0]["message"]["content"]
                         lease_sec = round(time.perf_counter() - started, 1)

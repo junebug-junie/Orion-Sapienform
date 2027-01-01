@@ -82,7 +82,8 @@ class HeaderBox:
     """Mutable per-call headers: the pool hold ref changes when a hold is recalled and re-taken."""
 
     def __init__(self) -> None:
-        self.headers: dict[str, str] = {}
+        # Names this trial on the gateway HTTP door (issue #4260). The hold header is added per call.
+        self.headers: dict[str, str] = {"X-Orion-Caller": "graphiti-trial"}
 
     def set_hold(self, encoded_ref: str | None) -> None:
         from orion.llm.resource_lease import GPU_LEASE_HEADER  # noqa: PLC0415

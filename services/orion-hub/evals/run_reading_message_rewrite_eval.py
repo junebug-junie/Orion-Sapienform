@@ -97,7 +97,8 @@ async def _generate(llm_url: str, model: str, prompt: str) -> str:
     async with httpx.AsyncClient(timeout=180.0) as client:
         r = await client.post(f"{llm_url.rstrip('/')}/chat/completions", json={
             "model": model, "messages": [{"role": "user", "content": prompt}], "max_tokens": 1200,
-            "chat_template_kwargs": {"enable_thinking": False}})
+            "chat_template_kwargs": {"enable_thinking": False}},
+            headers={"X-Orion-Caller": "reading-message-rewrite-eval"})
         r.raise_for_status()
         return str(r.json()["choices"][0]["message"]["content"] or "").strip()
 

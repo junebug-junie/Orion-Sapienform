@@ -120,3 +120,40 @@ def test_a_second_try_with_the_outside_mark_is_still_the_same_turn():
     assert unmarked_tag("pursuit-marked:pursuit_a") == unmarked_tag("pursuit:pursuit_a") == "pursuit:pursuit_a"
     assert unmarked_tag("curiosity_seed") == "curiosity_seed"
 
+
+PICTURE = {"trigger_source": "orion-durable-runs.understanding"}
+PICTURE_OPEN = {"op": "open", "turn_id": "mind-understanding-1", "words": "find out why it stayed off", "about": "question", "because": "it surprised me",
+                "about_ref": "mind_expectation:me_1"}
+
+
+def test_a_picture_run_opens_what_orion_asked_for_and_says_what_is_next_and_nothing_else():
+    for act in (PICTURE_OPEN, {**PICTURE_OPEN, "about_ref": "understanding_claim:uc_1"},
+                {"op": "next", "turn_id": "mind-understanding-1", "pursuit_id": PID, "because": "x", "next": "now"},
+                {"op": "next", "turn_id": "mind-understanding-1", "pursuit_id": PID, "because": "x", "next": "wait", "wait_ref": "juniper_chat"}):
+        assert ask(act, Runs(STORED), PICTURE)["status"] == "stored", act
+    for act in (OPEN, {**PICTURE_OPEN, "turn_id": "a-chat-turn"}, {**PICTURE_OPEN, "about_ref": "project:p1"}, {**PICTURE_OPEN, "want_id": "want_0123456789ab"}, STOP, PRIME_STOP,
+                {"op": "pick_up", "turn_id": "mind-understanding-1", "pursuit_id": PID, "because": "x"},
+                {"op": "next", "turn_id": "mind-understanding-1", "because": "x", "next": "now"},
+                {"op": "next", "turn_id": "mind-understanding-1", "pursuit_id": PID, "because": "x", "next": "finish"},
+                {"op": "next", "turn_id": "mind-understanding-1", "pursuit_id": PID, "because": "x", "next": "let_go"}):
+        runs = Runs(STORED)
+        assert ask(act, runs, PICTURE)["reason"].startswith("origin_not_allowed") and not runs.sent, act
+
+
+@pytest.mark.parametrize("who", [
+    {**PICTURE, "capability_bridge": True}, {**PICTURE, "workflow_subverb": True}, {**PICTURE, "policy_dispatch_only": True},
+    {**PICTURE, "options_source": "x"}, {**PICTURE, "utterance_origin": "orion"}])
+def test_nobody_else_opens_in_a_picture_runs_name(who):
+    runs = Runs(STORED)
+    assert ask(PICTURE_OPEN, runs, who)["reason"].startswith("origin_not_allowed") and not runs.sent
+
+
+def test_the_picture_runs_request_names_its_origin_and_the_reply_names_the_pursuit():
+    from orion.schemas.orion_pursuit import PursuitActRequestV1
+
+    req = verb.picture_request(PursuitActRequestV1.model_validate(PICTURE_OPEN), request_id="r1").model_dump(mode="json")
+    out = verb.forward(args=req["context"]["skill_args"], origin={"trigger_source": req["args"]["trigger_source"]}, runs_url="http://r", timeout_sec=1,
+                       post=Runs(STORED))
+    reply = {"result": {"steps": [{"result": {verb.PURSUIT_SKILL: {"metadata": {"skill_result": out}}}}]}}
+    assert (verb.result_of(reply)[0], verb.pursuit_of(reply)) == ("stored", PID)
+    assert verb.pursuit_of({"result": {"steps": []}}) is None and verb.pursuit_of(None) is None

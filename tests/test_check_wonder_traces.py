@@ -189,6 +189,7 @@ def test_empty_surface_is_a_read_not_a_failure(store, monkeypatch, capsys):
     assert check.main(argv) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["empty_reads"] >= 1
+    assert out["turn_ids_used"] == 1
     assert out["surfaces"]["cockpit_turn_sighting"]["rows"] == 0
     assert out["surfaces"]["grammar_events"]["scope"] == "window"
     assert out["total_rows_with_a_word"] == 0

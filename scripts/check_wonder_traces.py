@@ -374,6 +374,8 @@ def check_sitting(sitting_id: str, args: argparse.Namespace) -> int:
             {
                 "sitting_id": sitting_id,
                 "needles_checked": checked,
+                "turn_ids_used": len(ids),
+                "id_sources": "GPU hold hashed with the sitting id as the run correlation; stored durable-run UUID also tried; llm_call_usage holder ids",
                 "surfaces": surfaces,
                 "surface_errors": errors,
                 "empty_reads": empty_reads,

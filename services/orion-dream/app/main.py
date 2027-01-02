@@ -290,6 +290,17 @@ def build_cycle_deps():
         load_arc_rows=cycle_store.load_arc_rows if settings.DREAM_REPLAY_ARC_CANDIDATES_ENABLED else None,
         load_walkway_rows=cycle_store.load_walkway_rows if settings.DREAM_REPLAY_WALKWAY_ENABLED else None,
         walkway_timezone=settings.DREAM_WALKWAY_TIMEZONE,
+        load_life_rows=(
+            cycle_store.load_life_rows
+            if (
+                settings.DREAM_REPLAY_WANT_ENABLED
+                or settings.DREAM_REPLAY_PROJECT_ENABLED
+                or settings.DREAM_REPLAY_PAINTING_ENABLED
+                or settings.DREAM_REPLAY_REVERIE_ENABLED
+                or settings.DREAM_REPLAY_PLAY_ENABLED
+            )
+            else None
+        ),
         publish_act=_publish_act if settings.DREAM_ACT_EMIT_ENABLED else None,
         # Body economy Patch D: the sleep obeys its bid (app/physiology_bind.py). One binder per process,
         # shared by the loop and the manual endpoint. shadow -> None: the C3b shadow bid as before.
@@ -455,6 +466,8 @@ async def cycle_pressure_endpoint():
         "rest_drive": drive.model_dump(mode="json"),
         "enabled": settings.ORION_DREAM_CYCLE_ENABLED,
         "pressure": pressure.model_dump(mode="json"),
+        # Beside pressure, not inside SleepPressureV1 (extra=forbid). Hub reads this live cap.
+        "metacog_cap": settings.DREAM_METACOG_REPLAY_CAP,
         "is_idle": pressure.is_idle,
         "should_sleep": pressure.should_sleep,
         "too_soon": too_soon(now, last_end),

@@ -55,12 +55,35 @@ def time_gap_minutes(a: ReplayItemV1, b: ReplayItemV1, *, max_span_minutes: Opti
     return max(0.0, gap.total_seconds() / 60.0)
 
 
+def _seeded_from(item: ReplayItemV1) -> Optional[str]:
+    for tag in item.tags:
+        if str(tag).startswith("seeded_from:"):
+            return str(tag)[len("seeded_from:"):]
+    return None
+
+
+def painting_question_self_echo(a: ReplayItemV1, b: ReplayItemV1) -> bool:
+    """A painting and the reverie question that seeded it are one lived moment.
+
+    Pairing them would score a self-echo as a dream link (issue #4331). Both
+    items may still sit in the tray. The refusal applies to both arms.
+    """
+    seed_a, seed_b = _seeded_from(a), _seeded_from(b)
+    if a.source_kind == "painting" and seed_a and b.ref_id == seed_a:
+        return True
+    if b.source_kind == "painting" and seed_b and a.ref_id == seed_b:
+        return True
+    return False
+
+
 def dream_pairs(replay: Sequence[ReplayItemV1], n: int, *, window_minutes: float) -> list[Pair]:
     scored = []
     for i in range(len(replay)):
         for j in range(i + 1, len(replay)):
             a, b = replay[i], replay[j]
             if a.source_kind == b.source_kind:
+                continue
+            if painting_question_self_echo(a, b):
                 continue
             gap = time_gap_minutes(a, b, max_span_minutes=window_minutes)
             if gap is None or gap > window_minutes:
@@ -92,6 +115,9 @@ def control_pairs(pool: Sequence[ReplayItemV1], n: int, *, seed: str, exclude: S
         a, b = rng.sample(ordered, 2)
         key = frozenset((a.ref_id, b.ref_id))
         if key in taken:
+            continue
+        if painting_question_self_echo(a, b):
+            taken.add(key)
             continue
         taken.add(key)
         out.append(Pair(a, b, "control"))

@@ -3,6 +3,9 @@ on:
   pull_request:
     paths:
       - 'services/orion-dream/**'
+      - 'scripts/sql/2027-01-01_grant_orion_dream_life_replay.sql'
+      - 'scripts/sql/2026-12-11_create_role_orion_dream.sql'
+      - 'config/integration/postgres_table_writers.yaml'
       - 'services/orion-sql-writer/**'
       - 'services/orion-sql-db/manual_migration_regulation_history.sql'
       - 'services/orion-sql-db/manual_migration_regulation_gpu_shed_held_v1.sql'
@@ -70,6 +73,8 @@ jobs:
           python -m pytest -q services/orion-dream/tests/test_pressure_history.py
           services/orion-dream/tests/test_dream_cycle_v2.py
           services/orion-dream/tests/test_idle_counts_only_juniper.py
+          services/orion-dream/tests/test_replay_life_sources.py
+          services/orion-dream/tests/test_replay_life_sources_postgres.py
       - name: Curiosity calendar compaction, restart and delivery
         run: >-
           python -m pytest -q services/orion-dream/tests/test_curiosity_compaction.py

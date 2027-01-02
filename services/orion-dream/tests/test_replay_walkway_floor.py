@@ -111,8 +111,12 @@ def _full_rows():
     }
 
 
-def test_cycle_replays_one_walkway_item_when_the_replay_is_full():
+def test_cycle_replays_one_walkway_item_when_the_replay_is_full(monkeypatch):
     from app.cycle import CycleDeps, run_cycle_once
+    from app.settings import settings
+
+    # Cap 6 restores today's half tray, so this fixture can fill all 12 slots.
+    monkeypatch.setattr(settings, "DREAM_METACOG_REPLAY_CAP", 6)
 
     def walkway(_since, until):
         scored = until - timedelta(minutes=30)
@@ -139,6 +143,7 @@ def test_cycle_replays_one_walkway_item_when_the_replay_is_full():
     assert len(off.replay) == len(on.replay) == 12
     assert all(r.weight >= 0.5 for r in off.replay)
     assert [r.source_kind for r in on.replay].count("walkway") == 1
+    assert [r.source_kind for r in off.replay].count("walkway") == 0
 
 
 def test_small_replay_reserves_no_walkway_floor():

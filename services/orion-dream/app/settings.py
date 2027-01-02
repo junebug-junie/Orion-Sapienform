@@ -85,6 +85,14 @@ class Settings(BaseSettings):
     DREAM_REPLAY_WALKWAY_ENABLED: bool = Field(default=True)
     DREAM_WALKWAY_STREAM_IDS: str = Field(default="walkway")
     DREAM_WALKWAY_TIMEZONE: str = Field(default="America/Denver")
+    # Night ideation Patch 1: lived-day replay. Flags ship on; off restores
+    # today's source kinds. Metacog cap default 3; 6 restores today's half tray.
+    DREAM_REPLAY_WANT_ENABLED: bool = Field(default=True)
+    DREAM_REPLAY_PROJECT_ENABLED: bool = Field(default=True)
+    DREAM_REPLAY_PAINTING_ENABLED: bool = Field(default=True)
+    DREAM_REPLAY_REVERIE_ENABLED: bool = Field(default=True)
+    DREAM_REPLAY_PLAY_ENABLED: bool = Field(default=True)
+    DREAM_METACOG_REPLAY_CAP: int = Field(default=3, ge=0, le=24)
 
     # Act ledger (body economy A5): each sleep that starts replay publishes one `make` act
     # (actor dream.cycle) on orion:grammar:event, opened at the start and closed when the cycle

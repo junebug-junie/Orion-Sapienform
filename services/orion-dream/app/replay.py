@@ -499,3 +499,262 @@ def walkway_candidates(
         ))
     items.sort(key=lambda t: (-t[0].weight, -t[1].timestamp(), t[0].ref_id))
     return [item for item, _ in items[: max(0, int(cap))]]
+
+
+# --- lived-day sources (night ideation Patch 1, 2027-01-01) -------------------
+#
+# Wants, closed project steps, finished paintings, reverie questions, and
+# Orion's own play. Replay material ONLY: loaded after the pressure read
+# (app/cycle.py), so a busy day of wants and play never makes Orion tired.
+# Weights sit below a critical metacog (1.0) and at or above a missed walkway
+# grade (0.5). Floors reserve one want, one project step, and one of
+# painting / reverie_question / play, because weight alone would lose to alarms.
+
+WANT_WEIGHT = 0.70
+PROJECT_STEP_WEIGHT = 0.70
+PAINTING_WEIGHT = 0.65
+REVERIE_QUESTION_WEIGHT = 0.65
+PLAY_WEIGHT = 0.60
+LIFE_SOURCE_KINDS = ("want", "project_step", "painting", "reverie_question", "play")
+LIFE_GROUP_KINDS = ("painting", "reverie_question", "play")
+LIFE_CANDIDATES_MAX = 20
+SEEDED_FROM_PREFIX = "seeded_from:"
+
+
+def _in_window(value: Any, since: datetime, until: datetime) -> bool:
+    at = _as_utc(value)
+    if at is None:
+        return False
+    try:
+        return since <= at < until
+    except TypeError:
+        return False
+
+
+def _chain_json(row: dict[str, Any]) -> dict[str, Any]:
+    raw = row.get("chain_json")
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        import json
+
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+def painting_seed_ref(row: dict[str, Any]) -> Optional[str]:
+    """The reverie question that seeded this painting, or None.
+
+    Spec path: chain_json->context_selection->reverie->thought_id. A value
+    `reverie_question:<id>` is the same lived moment as that question.
+    """
+    selection = _chain_json(row).get("context_selection") or {}
+    if not isinstance(selection, dict):
+        return None
+    reverie = selection.get("reverie") or {}
+    if not isinstance(reverie, dict):
+        return None
+    thought = str(reverie.get("thought_id") or "").strip()
+    return thought if thought.startswith("reverie_question:") else None
+
+
+def candidate_from_want(row: dict[str, Any]) -> Optional[ReplayItemV1]:
+    want_id = str(row.get("want_id") or "").strip()
+    action = str(row.get("action") or "").strip().lower()
+    words = _clip(row.get("words"))
+    status = str(row.get("status") or "").strip().lower()
+    at = _as_utc(row.get("at") or row.get("occurred_at"))
+    head = str(row.get("head_status") or status).strip().lower()
+    if (
+        not want_id or action not in ("spoke", "changed") or status != "active"
+        or head != "active" or not words or at is None
+    ):
+        return None
+    return ReplayItemV1(
+        ref_id=f"want:{want_id}",
+        source_kind="want",
+        text=_clip(f"{_when(at)}{words}"),
+        weight=WANT_WEIGHT,
+        reason=f"active want {action} since last sleep",
+        tags=["want"],
+        occurred_at=at,
+    )
+
+
+def candidate_from_project_step(row: dict[str, Any]) -> Optional[ReplayItemV1]:
+    step_id = str(row.get("step_id") or "").strip()
+    title = _clip(row.get("title"), 160)
+    note = _clip(row.get("note"), 440)
+    at = _as_utc(row.get("closed_at") or row.get("occurred_at"))
+    text = f"{title}: {note}" if title and note else (title or note)
+    if not step_id or not text or at is None:
+        return None
+    return ReplayItemV1(
+        ref_id=f"project_step:{step_id}",
+        source_kind="project_step",
+        text=_clip(f"{_when(at)}{text}"),
+        weight=PROJECT_STEP_WEIGHT,
+        reason="project step closed since last sleep",
+        tags=["project_step"],
+        occurred_at=at,
+    )
+
+
+def candidate_from_painting(row: dict[str, Any]) -> Optional[ReplayItemV1]:
+    chain_id = str(row.get("chain_id") or "").strip()
+    reason = str(row.get("terminal_reason") or "").strip()
+    text = _clip(row.get("prior_description"))
+    at = _as_utc(row.get("created_at") or row.get("occurred_at"))
+    # Dream hops write no chain row. An attempt-shaped row has no chain_id /
+    # max_steps painting, so it never becomes painting:<id>.
+    if not chain_id or reason != "max_steps" or not text or at is None:
+        return None
+    tags = ["painting"]
+    seed = painting_seed_ref(row)
+    if seed:
+        tags.append(f"{SEEDED_FROM_PREFIX}{seed}")
+    return ReplayItemV1(
+        ref_id=f"painting:{chain_id}",
+        source_kind="painting",
+        text=_clip(f"{_when(at)}{text}"),
+        weight=PAINTING_WEIGHT,
+        reason="painting finished at max_steps since last sleep",
+        tags=tags,
+        occurred_at=at,
+    )
+
+
+def candidate_from_reverie_question(row: dict[str, Any]) -> Optional[ReplayItemV1]:
+    qid = str(row.get("question_id") or "").strip()
+    question = _clip(row.get("question"))
+    none_reason = str(row.get("none_reason") or "").strip()
+    refused = str(row.get("refused_reason") or "").strip()
+    at = _as_utc(row.get("created_at") or row.get("occurred_at"))
+    if not qid or not question or none_reason or refused or at is None:
+        return None
+    return ReplayItemV1(
+        ref_id=f"reverie_question:{qid}",
+        source_kind="reverie_question",
+        text=_clip(f"{_when(at)}{question}"),
+        weight=REVERIE_QUESTION_WEIGHT,
+        reason="reverie question asked since last sleep",
+        tags=["reverie_question"],
+        occurred_at=at,
+    )
+
+
+def candidate_from_play(row: dict[str, Any]) -> Optional[ReplayItemV1]:
+    sid = str(row.get("session_id") or "").strip()
+    kind = str(row.get("kind") or "").strip().lower()
+    title = _clip(row.get("game_title"), 200)
+    at = _as_utc(row.get("ended_at") or row.get("occurred_at"))
+    if not sid or kind not in ("leisure", "co_play") or not title or at is None:
+        return None
+    return ReplayItemV1(
+        ref_id=f"play:{sid}",
+        source_kind="play",
+        text=_clip(f"{_when(at)}{title} ({kind})"),
+        weight=PLAY_WEIGHT,
+        reason=f"{kind} play finished since last sleep",
+        tags=["play", kind],
+        occurred_at=at,
+    )
+
+
+_LIFE_BUILDERS = {
+    "want": candidate_from_want,
+    "project_step": candidate_from_project_step,
+    "painting": candidate_from_painting,
+    "reverie_question": candidate_from_reverie_question,
+    "play": candidate_from_play,
+}
+
+_LIFE_TIMES = {
+    "want": "at",
+    "project_step": "closed_at",
+    "painting": "created_at",
+    "reverie_question": "created_at",
+    "play": "ended_at",
+}
+
+
+def _life_candidates(
+    kind: str, rows: Iterable[dict[str, Any]], since: datetime, until: datetime, *,
+    cap: int = LIFE_CANDIDATES_MAX,
+) -> list[ReplayItemV1]:
+    builder = _LIFE_BUILDERS[kind]
+    time_key = _LIFE_TIMES[kind]
+    out: list[ReplayItemV1] = []
+    seen: set[str] = set()
+    for row in rows or ():
+        if not _in_window(row.get(time_key) or row.get("occurred_at"), since, until):
+            continue
+        item = builder(row)
+        if item is None or item.ref_id in seen:
+            continue
+        seen.add(item.ref_id)
+        out.append(item)
+    out.sort(key=lambda c: (-c.weight, -(c.occurred_at.timestamp() if c.occurred_at else 0.0), c.ref_id))
+    return out[: max(0, int(cap))]
+
+
+def want_candidates(rows: Iterable[dict[str, Any]], since: datetime, until: datetime, **kw) -> list[ReplayItemV1]:
+    return _life_candidates("want", rows, since, until, **kw)
+
+
+def project_step_candidates(rows: Iterable[dict[str, Any]], since: datetime, until: datetime, **kw) -> list[ReplayItemV1]:
+    return _life_candidates("project_step", rows, since, until, **kw)
+
+
+def painting_candidates(rows: Iterable[dict[str, Any]], since: datetime, until: datetime, **kw) -> list[ReplayItemV1]:
+    return _life_candidates("painting", rows, since, until, **kw)
+
+
+def reverie_question_candidates(rows: Iterable[dict[str, Any]], since: datetime, until: datetime, **kw) -> list[ReplayItemV1]:
+    return _life_candidates("reverie_question", rows, since, until, **kw)
+
+
+def play_candidates(rows: Iterable[dict[str, Any]], since: datetime, until: datetime, **kw) -> list[ReplayItemV1]:
+    return _life_candidates("play", rows, since, until, **kw)
+
+
+def life_candidates(
+    rows: dict[str, Iterable[dict[str, Any]]], since: datetime, until: datetime,
+) -> list[ReplayItemV1]:
+    out: list[ReplayItemV1] = []
+    for kind in LIFE_SOURCE_KINDS:
+        out.extend(_life_candidates(kind, rows.get(kind) or [], since, until))
+    return out
+
+
+def life_replay_floors(candidates: Iterable[ReplayItemV1]) -> dict[str, int]:
+    """1 want, 1 project_step, and 1 from painting / reverie_question / play."""
+    items = list(candidates)
+    floors: dict[str, int] = {}
+    if any(c.source_kind == "want" for c in items):
+        floors["want"] = 1
+    if any(c.source_kind == "project_step" for c in items):
+        floors["project_step"] = 1
+    group = [c for c in items if c.source_kind in LIFE_GROUP_KINDS]
+    if group:
+        heaviest = max(group, key=lambda c: (c.weight, c.occurred_at.timestamp() if c.occurred_at else 0.0, c.ref_id))
+        floors[heaviest.source_kind] = 1
+    return floors
+
+
+def cap_life_pool(candidates: Iterable[ReplayItemV1], per_source: int) -> list[ReplayItemV1]:
+    """Same per-source ceiling the tray uses, so the control pool is not flooded."""
+    kept: list[ReplayItemV1] = []
+    used: dict[str, int] = {}
+    ranked = sorted(candidates, key=lambda c: (-c.weight, c.ref_id))
+    for item in ranked:
+        n = used.get(item.source_kind, 0)
+        if n >= max(0, int(per_source)):
+            continue
+        used[item.source_kind] = n + 1
+        kept.append(item)
+    return kept

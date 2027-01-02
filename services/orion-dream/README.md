@@ -161,6 +161,21 @@ records `walkway candidates=N`. Empty for the camera's first week: the reducer o
 emits an expectation with >= 5 days of support. Off switch:
 `DREAM_REPLAY_WALKWAY_ENABLED=false` (or empty `DREAM_WALKWAY_STREAM_IDS`).
 
+### Replay draws on a lived day (2027-01-01)
+
+Night ideation Patch 1. After the pressure read, sleep also reads wants
+(`orion_want_event`), closed project steps, paintings that finished at
+`max_steps`, reverie questions, and Orion's own play (`leisure` / `co_play`).
+Each is replay material only: never sleep pressure, never a reason to sleep.
+Floors keep 1 want, 1 project step, and 1 of painting / reverie question / play
+when those candidates exist. Metacog is capped at `DREAM_METACOG_REPLAY_CAP`
+(default 3; 6 restores today's half tray). A painting is not paired with the
+reverie question that seeded it, on either arm. Dream hops write no chain row,
+so they never become `painting:` items. Off switches:
+`DREAM_REPLAY_WANT_ENABLED`, `DREAM_REPLAY_PROJECT_ENABLED`,
+`DREAM_REPLAY_PAINTING_ENABLED`, `DREAM_REPLAY_REVERIE_ENABLED`,
+`DREAM_REPLAY_PLAY_ENABLED`. `orion_dream` needs `SELECT` on those six tables.
+
 ### Reverie sources retired (2026-11-24)
 
 Compaction requests and resonance alerts came only from orion-thought's reverie narration chain. That

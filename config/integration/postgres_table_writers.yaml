@@ -432,6 +432,8 @@ services:
     - public.orion_project_step
     - public.orion_someone_event
     - public.orion_want_event
+    - public.orion_with_you
+    - public.orion_with_you_event
     - public.orion_want_touch_mark
     - public.person
     - public.person_fact
@@ -1297,6 +1299,8 @@ services:
     - public.orion_turn_step
     - public.orion_someone_event
     - public.orion_want_event
+    - public.orion_with_you
+    - public.orion_with_you_event
     - public.orion_want_offer
     - public.orion_want_touch
     - public.orion_want_touch_mark
@@ -1574,6 +1578,12 @@ services:
     - name: public.orion_consult_turn
       privileges: [INSERT, SELECT]
       ref: services/orion-hub/scripts/consult_loop.py
+    - name: public.orion_with_you
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/with_you_store.py
+    - name: public.orion_with_you_event
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/with_you_store.py
     - name: public.orion_day_correction
       privileges: [INSERT, UPDATE, SELECT]
       ref: orion/orion_day/corrections.py

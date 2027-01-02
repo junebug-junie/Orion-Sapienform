@@ -115,7 +115,10 @@ on:
       # the life of a want (tests/test_want_life_postgres.py, tests/test_want_whole_life_postgres.py): every lane's own code
       - "orion/wants/**"
       - "orion/someone/**"   # tests/test_someone_life_postgres.py
+      - "orion/with_you/**"
       - "orion/schemas/orion_someone.py"
+      - "orion/schemas/orion_with_you.py"
+      - "services/orion-sql-db/manual_migration_orion_with_you_v1.sql"
       - "orion/schemas/carried.py"   # the same: words Juniper brought
       - "services/orion-sql-db/manual_migration_orion_someone_v1.sql"
       - "orion/dig/wants.py"
@@ -467,7 +470,10 @@ on:
       # the life of a want (tests/test_want_life_postgres.py, tests/test_want_whole_life_postgres.py): every lane's own code
       - "orion/wants/**"
       - "orion/someone/**"   # tests/test_someone_life_postgres.py
+      - "orion/with_you/**"
       - "orion/schemas/orion_someone.py"
+      - "orion/schemas/orion_with_you.py"
+      - "services/orion-sql-db/manual_migration_orion_with_you_v1.sql"
       - "orion/schemas/carried.py"   # the same: words Juniper brought
       - "services/orion-sql-db/manual_migration_orion_someone_v1.sql"
       - "orion/dig/wants.py"

@@ -124,6 +124,11 @@ jobs:
           set -o pipefail
           pytest -q -rs services/orion-hub/tests/test_consult_fold_browser_smoke.py | tee consult_fold_smoke.out
           if grep -q "SKIPPED" consult_fold_smoke.out; then echo "consult fold smoke skipped -- playwright missing" >&2; exit 1; fi
+      - name: Run with-you pin browser smoke (red pin, Reply/Yes/No, consult stays amber)
+        run: |
+          set -o pipefail
+          pytest -q -rs services/orion-hub/tests/test_with_you_pin_browser_smoke.py | tee with_you_pin_smoke.out
+          if grep -q "SKIPPED" with_you_pin_smoke.out; then echo "with-you pin smoke skipped -- playwright missing" >&2; exit 1; fi
       - name: Run live harness card browser smoke (open a step, Agent children, lost steps, Harness button)
         run: |
           set -o pipefail

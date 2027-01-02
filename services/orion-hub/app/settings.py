@@ -251,6 +251,8 @@ class Settings(BaseSettings):
     # HUB_ROOM_CLAUDE_ENABLED: Claude's turns ride the room relay.
     # Design: docs/superpowers/specs/2026-11-11-consult-claude-before-juniper-design.md.
     HUB_CONSULT_ENABLED: bool = Field(default=True)
+    # With-you asks: one red pin for something Orion wants to do with Juniper. Rollback switch, shipped on.
+    ORION_WITH_YOU_ENABLED: bool = Field(default=True)
     HUB_CONSULT_TICK_SEC: float = Field(default=120.0)
     # 3 turns from Orion, 3 from Claude.
     HUB_CONSULT_MAX_TURNS: int = Field(default=6)

@@ -98,6 +98,13 @@ families:
       Orion saying who somebody is to them, from inside a turn (`dig someone open|matters|let-go|...`, orion/dig/someone.py, 2026-12-31).
       A choice made inside a turn that already won its slot, like orion.memory_hold: never bids. The act row (verb infer) names the person's id
       and the turn, never a name or a reason.
+  orion.with_you:
+    tier: 0
+    priority: perception
+    note: >-
+      Orion asking Juniper to do something with them, from inside a turn (`dig with-you open|withdraw`, orion/dig/with_you.py, 2026-12-31).
+      A choice made inside a turn that already won its slot, like orion.someone: never bids. The act row (verb infer) names the ask id
+      and the turn, never her words.
   orion.look_check:
     tier: 0
     priority: perception

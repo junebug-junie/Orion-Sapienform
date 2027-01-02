@@ -822,6 +822,13 @@ FROM orion_someone_event e LEFT JOIN person p ON p.person_id = e.person_id
 WHERE e.stored_at >= %(lo)s AND e.stored_at < %(hi)s AND e.refused IS NULL
   AND e.action IN ('open', 'matters', 'let_go', 'did_not_survive')
 """, optional_table="orion_someone_event", also_requires=("person",), waits_for_grant=True),
+    # One event of a with-you ask. waits_for_grant: without the migration or the grant only this kind is skipped.
+    SourceQuery("with_you_ask", """
+SELECT e.event_id, e.ask_id, e.act, e.decision, e.words, e.at, e.told_at, e.told_corr,
+  a.want_id, a.try_event_id, a.source_kind, a.source_ref, a.status
+FROM orion_with_you_event e JOIN orion_with_you a ON a.ask_id = e.ask_id
+WHERE e.at >= %(lo)s AND e.at < %(hi)s
+""", optional_table="orion_with_you_event", also_requires=("orion_with_you",), waits_for_grant=True),
     # Pursuits: one experience per moment (app/pursuit_store.py, this service, insert-only), so the window is exact. The end of a turn
     # counts only for a turn that started by itself: a chat turn is in the diary already, and one chat would make three moments.
     SourceQuery("pursuit_moment", """

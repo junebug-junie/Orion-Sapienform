@@ -47,6 +47,8 @@ FACT_CONVERSATION_PHASE = "conversation_phase"
 FACT_SHOWN_PICTURES = "shown_pictures"
 # What Orion said first to a message, kept under that message's own id for the turn that answers it.
 FACT_FIRST_REPLY = "first_reply"
+# Untold with-you event ids this message's turn was shown, so recovery can mark them after a stored reply.
+FACT_WITH_YOU_UNTOLD = "with_you_untold"
 
 _LOCAL_BY_OWNER: WeakKeyDictionary[Any, OrderedDict[tuple[str, str], float]] = WeakKeyDictionary()
 

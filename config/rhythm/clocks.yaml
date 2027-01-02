@@ -1034,5 +1034,6 @@ exemptions:
   temporal_kind:way_moment: "one moment when a way is born, rewritten, or rested (not one per use); written when it happens, not on a period"
   temporal_kind:orion_want: "one act on one of Orion's wants (said, changed, dropped with dig want); written when Orion chooses, not on a period (issue #4693)"
   temporal_kind:someone_moment: "one act of Orion's on somebody they opened (opened, matters, let go, did not survive); written when Orion chooses, not on a period"
+  temporal_kind:with_you_ask: "one event of a with-you ask (opened, replied, answered, pin lost, pin stale, withdrawn); written when it happens, not on a period"
   temporal_kind:look_back_day: "one a day at most: Orion looked back at a few of their own acts; written when that day's look_back.daily run ends, or after its window"
   temporal_kind:wonder_sitting: "one finished wonder sitting (opening or closing); rides the curiosity tick when idle and tension exists, up to 3/day, not its own fixed period loop (docs/superpowers/specs/2026-12-25-orion-wonders-design.md)"

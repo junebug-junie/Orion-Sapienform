@@ -38,6 +38,7 @@ class Store:
         self.ready = True  # False: the live tables from before the migration
         self.needs_ready = True  # False: the life of a want is live, the needs of a want are not
         self.records: set[str] = set()
+        self.with_you: list[dict] = []
 
     def publish(self, ev, *_channel) -> None:
         if isinstance(ev, OrionWantTouchMarkV1):
@@ -64,6 +65,12 @@ class Store:
                 if other in self.denied:
                     return f'ERROR:  relation "{other}" does not exist', 1
                 return "".join(json.dumps(r) + "\n" for r in getattr(self, f"_{other}")(sql)), 0
+        if "FROM orion_with_you" in sql:
+            if "orion_with_you" in self.denied:
+                return 'ERROR:  relation "orion_with_you" does not exist', 1
+            named = re.search(r"want_id = '([^']+)'", sql)
+            rows = [r for r in self.with_you if not named or r.get("want_id") == named.group(1)]
+            return "".join(json.dumps(r) + "\n" for r in rows), 0
         table = re.search(r"FROM (orion_want_touch_mark|orion_want_touch|orion_want_offer|orion_need_reach|grammar_acts|orion_project|orion_pursuit)\b", sql)
         if table and table.group(1) in self.denied:
             return f'ERROR:  relation "{table.group(1)}" does not exist', 1
@@ -165,7 +172,7 @@ def test_write_change_drop_lifecycle_keeps_history_and_turns():
     later = T + timedelta(hours=1)
     lines, ch = W.cmd_change(wid, "build the senses tool, with sound", "sound matters", s, **_kw(s, RUN_TURN, later))
     assert ch["supersedes_event_id"] == body["event_id"] and ch["turn_corr"] == RUN_TURN
-    assert "was: \"build the senses tool\"" in lines[1]
+    assert any("was: \"build the senses tool\"" in line for line in lines)
     with pytest.raises(W.WantError, match="already says that"):
         W.cmd_change(wid, "build the senses tool, with sound", "same", s, **_kw(s, at=later))
 

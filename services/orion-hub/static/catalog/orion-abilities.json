@@ -658,6 +658,16 @@
           "source": "orion/dig/__main__.py:cmd_wants; orion/dig/wants.py"
         },
         {
+          "id": "dig-with-you",
+          "title": "Ask Juniper to do something with you",
+          "description": "When Orion wants to do one thing with Juniper, they can open a with-you ask. Hub pins one red card above the chat box. She can reply, say yes, or say no. Reply is not yes. A no stays refused for that same ask.",
+          "message": "Is there something you want to do with me that you would like to ask me about?",
+          "hint": "(dig: `python -P -m orion.dig with-you list` / `with-you open \"<words>\" --why \"<why>\" --source want:<id>` / `with-you <id>` / `with-you withdraw <id>`)",
+          "keywords": ["with you", "play", "together", "ask", "pin", "yes", "no"],
+          "covers": {"dig": ["with-you"]},
+          "source": "orion/dig/__main__.py:cmd_with_you; orion/dig/with_you.py"
+        },
+        {
 "id": "dig-someone",
 "title": "Somebody else Orion met",
 "description": "Orion can open somebody they met, say what that person is to them and why, and say what is open between the two. Each reason cites stored words. Orion chooses; nobody has to matter, there is no score, and a camera match never joins two people. dig someone <who> shows what is between them, from the records.",

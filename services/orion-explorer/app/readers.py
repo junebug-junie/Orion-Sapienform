@@ -42,11 +42,13 @@ HISTORY = timedelta(days=28)
 # feeling_noticed: what Orion said of a feeling is not a thing to look into.
 # mind_change: that Orion changed their mind is no thing to look into, and following it would lead the explorers in a circle.
 # someone_moment: who matters to Orion is not a thing to look into.
+# with_you_ask: her words on a with-you ask are not a thing to look into.
 # understanding_version: what Orion made of events, not a thing that happened. Its claims cite the events themselves.
 # feeling_rollup_lane_failed: a diagnostic that the daily rollup write failed, not a thing that happened to Orion.
 SKIP_KINDS = frozenset({"dream_hypothesis", "attention_row", "metacog_observation", "field_dominance_run", "hub_browse",
                         "exploration_finding", "understanding_version", "wonder_sitting", "look_back_day",
-                        "feeling_noticed", "mind_change", "someone_moment", "feeling_rollup_lane_failed"})
+                        "feeling_noticed", "mind_change", "someone_moment", "with_you_ask",
+                        "feeling_rollup_lane_failed"})
 # A thing Prime's answer rules out comes back when a newer record names it. Prime's own next thought about it is not news, and nor is a finding.
 NO_NEWS = SKIP_KINDS | {"prime_thought"}
 CHRONICLE_KINDS = frozenset(get_args(TemporalSourceKind)) - SKIP_KINDS

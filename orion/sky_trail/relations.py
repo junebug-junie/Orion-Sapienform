@@ -49,6 +49,7 @@ SCOPED_VIEWS = frozenset({
     "act_downstream_use",  # was an act used later: covered while Orion looks back at it (scripts/sql/2026-12-29_orion_scope_marks_covered_while_looking_back.sql)
     "curiosity_run_outcomes",  # a run's score: covered while Orion looks back at it (same file)
     "want_act_reach",  # consult f020d6796ee3: which want reached which act, and by which key (scripts/sql/2026-12-25_orion_scope_want_act_reach.sql)
+    "cognition_trace_otel",  # Hub opens a finished chat in Grafana after its cache drops the turn (scripts/sql/2026-12-31_orion_scope_cognition_trace_otel.sql)
 })
 _IDENT_RE = re.compile(r"[a-z_][a-z0-9_]{0,62}")
 _VIEW_RE = re.compile(r"CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\s+orion_scope\.(\w+)", re.IGNORECASE)

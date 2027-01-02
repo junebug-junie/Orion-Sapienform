@@ -77,7 +77,7 @@ When you run `docker compose up` in this directory, the following optional servi
 
 **Gateway app OTLP:** Compose passes **`OTEL_EXPORTER_OTLP_ENDPOINT`** (default `http://otel-collector:4317`), **`OTEL_CONSOLE_EXPORT`**, and **`OTEL_DIMENSION_ALLOWLIST`** into **`orion-signal-gateway`** so spans export to the collector without extra shell wiring. Override values via `.env` next to this compose file.
 
-**Hub deep links:** Configure Hub with **`HUB_OTEL_GRAFANA_BASE_URL`** (e.g. `http://127.0.0.1:3001`) and, if needed, **`HUB_OTEL_GRAFANA_ORG_ID`** (default `1` for single-org Grafana) so `/api/signals/trace/{trace_id}` and `/api/observability/grafana-tempo-trace/{trace_id}` return Grafana Explore URLs for the **32-character lowercase hex** `otel_trace_id`. See `services/orion-hub/.env_example`.
+**Hub deep links:** Configure Hub with **`HUB_OTEL_GRAFANA_BASE_URL`** (e.g. `http://100.92.216.81:3001`) and, if needed, **`HUB_OTEL_GRAFANA_ORG_ID`** (default `1` for single-org Grafana) so `/api/signals/trace/{trace_id}` and `/api/observability/grafana-tempo-trace/{trace_id}` return Grafana Explore URLs for the **32-character lowercase hex** `otel_trace_id`. Athena is headless, so the browser link uses the Tailscale address. See `services/orion-hub/.env_example`.
 
 **Metrics:** this compose file does **not** run a Prometheus server. Scrape the collector on the host at **`http://127.0.0.1:8889/metrics`** from your own Prometheus (or add a `prometheus` service in a follow-up).
 

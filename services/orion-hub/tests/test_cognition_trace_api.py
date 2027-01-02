@@ -78,6 +78,7 @@ def test_cognition_trace_cache_api_redacted_default() -> None:
     assert body["metadata"]["repair_pressure_contract"]["mode"] == "concrete_bias"
     assert body["metadata"]["substrate_effect_attached"] is True
     assert body["steps"][0]["error_present"] is False
+    assert isinstance(body["timestamp"], float)
 
 
 def test_cache_stores_otel_trace_id_from_metadata() -> None:

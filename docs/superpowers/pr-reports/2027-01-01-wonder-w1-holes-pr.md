@@ -82,7 +82,7 @@ Wonder hands run in Hub. `make_want` was meant to publish `OrionWantEventV1` on 
 
 ```text
 cd services/orion-hub && PYTHONPATH=<worktree> pytest tests/test_wonder_routes.py -q
-35 passed
+36 passed
 
 PYTHONPATH=<worktree> pytest tests/test_check_wonder_traces.py -q
 15 passed
@@ -159,11 +159,14 @@ total_rows_with_a_word 0
 - Finding: concern land-wait counted any seq 0/1 hops for the turn.
   - Fix: wait only for hops marked `curiosity_wonder`
   - Evidence: `test_concern_land_wait_requires_the_wonder_mark`
+- Finding: a want retry minted a new `event_id`, so sql-writer could store two spoke rows for one want.
+  - Fix: keep `pending_want_event_id` with `pending_want_id` and republish that same event
+  - Evidence: `test_make_want_retry_reuses_the_same_event_id` failed before the fix (`wantev_41fc2dbdc5c4` vs `wantev_4bd63db0d3b2`) and passed after
 
 ## Restart required
 
 ```text
-After merge, a pull rebuilds Hub, bus-mirror (channels.yaml), and orion-durable-runs (chronology join). That is a deploy and needs Juniper's yes. This pull request does not deploy.
+After merge, a pull would rebuild orion-hub, orion-bus-mirror, orion-durable-runs, orion-harness-governor, orion-explorer, and orion-prediction. That is a deploy and needs Juniper's yes. This pull request does not deploy.
 ```
 
 ## Risks / concerns

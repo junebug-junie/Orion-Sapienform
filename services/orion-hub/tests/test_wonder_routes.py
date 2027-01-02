@@ -486,6 +486,63 @@ def test_make_want_retry_republishes_the_same_pending_id(monkeypatch):
     assert pool.made is None
 
 
+def test_make_want_retry_reuses_the_same_event_id(monkeypatch):
+    """sql-writer keys orion_want_event on event_id. A retry must republish that same event."""
+    import asyncio
+    from orion.core.bus.bus_schemas import ServiceRef
+    from orion.schemas.wonder import WonderHandRequestV1
+    from scripts import wonder_hands_backend
+    from scripts.wonder_hands_backend import execute_wonder_hand
+
+    published = []
+
+    class _FakeBus:
+        async def publish(self, channel, env):
+            published.append(env.payload["event_id"])
+
+    class _WantPool(_FakePool):
+        def __init__(self):
+            self.made = None
+            self.pending = {}
+
+        async def fetchval(self, sql, *args):
+            if "made_want_id" in sql and "unreadable" not in sql:
+                return self.made
+            if "FROM orion_want_event" in sql:
+                return None
+            if "unreadable" in sql:
+                return dict(self.pending)
+            return await super().fetchval(sql, *args)
+
+        async def execute(self, sql, *args):
+            if "pending_want_id" in sql and "made_want_id" not in sql:
+                self.pending["pending_want_id"] = args[1]
+                if len(args) > 2:
+                    self.pending["pending_want_event_id"] = args[2]
+            if "SET made_want_id" in sql:
+                self.made = args[1]
+            return "OK"
+
+    async def _never(*_a, **_k):
+        return False
+
+    monkeypatch.setattr(wonder_hands_backend, "_want_landed", _never)
+    pool = _WantPool()
+    req = WonderHandRequestV1(sitting_id="s1", turn_id="turn-42", token="tok", hand="make_want",
+                              args={"words": "keep the want", "because": "the sitting asked"})
+    first = asyncio.run(execute_wonder_hand(
+        req, pool=pool, bus=_FakeBus(), source_ref=ServiceRef(name="hub", version="1", node="athena"), now=T0,
+    ))
+    second = asyncio.run(execute_wonder_hand(
+        req, pool=pool, bus=_FakeBus(), source_ref=ServiceRef(name="hub", version="1", node="athena"), now=T0,
+    ))
+    assert first.refused is True and second.refused is True
+    assert len(published) == 2
+    assert published[0] == published[1]
+    assert published[0].startswith("wantev_")
+    assert pool.pending.get("pending_want_event_id") == published[0]
+
+
 def test_concern_land_wait_requires_the_wonder_mark():
     import asyncio
     from scripts.wonder_hands_backend import _concern_hops_present

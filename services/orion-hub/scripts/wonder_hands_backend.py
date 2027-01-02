@@ -24,7 +24,7 @@ from orion.curiosity.wonder_tension import format_readable_choice
 from orion.dig.day_letter import MARKED_SQL, mark_of_row, under_mark
 from orion.dig.days import CORRECTED_SQL, CORRECTED_WORDS
 from orion.dig.look import CAMERA_WORDS, LIVE_MAX_AGE_SEC, frames_dir
-from orion.schemas.orion_want import ORION_WANT_CHANNEL, ORION_WANT_KIND, OrionWantEventV1, new_want_id
+from orion.schemas.orion_want import ORION_WANT_CHANNEL, ORION_WANT_KIND, OrionWantEventV1, new_event_id, new_want_id
 from orion.schemas.wonder import WonderHandRequestV1, WonderHandResponseV1
 from orion.wonder.hands import scrub
 
@@ -459,8 +459,11 @@ async def _handle_make_want(
             refused=True,
         )
     pending = await _pending_id(pool, req.sitting_id, "pending_want_id")
+    pending_event = await _pending_id(pool, req.sitting_id, "pending_want_event_id")
     want_id = pending or new_want_id()
+    event_id = pending_event or new_event_id()
     event = OrionWantEventV1(
+        event_id=event_id,
         want_id=want_id,
         action="spoke",
         words=words,
@@ -472,14 +475,17 @@ async def _handle_make_want(
     from uuid import uuid4
     from orion.core.bus.bus_schemas import BaseEnvelope
 
-    if not pending:
+    if not pending or not pending_event:
         await pool.execute(
-            "UPDATE wonder_sitting SET unreadable = coalesce(unreadable, '{}'::jsonb) || jsonb_build_object('pending_want_id', $2::text) "
+            "UPDATE wonder_sitting SET unreadable = coalesce(unreadable, '{}'::jsonb) || jsonb_build_object("
+            "'pending_want_id', $2::text, 'pending_want_event_id', $3::text) "
             "WHERE sitting_id = $1",
             req.sitting_id,
             want_id,
+            event_id,
         )
-    # Retry republishes the same pending id. sql-writer is insert-only, so a second copy is a duplicate, not a second want.
+    # Retry republishes the same pending want and event ids. sql-writer keys the row on event_id,
+    # so a second copy is a duplicate, not a second spoke.
     if not await pool.fetchval("SELECT 1 FROM orion_want_event WHERE want_id = $1 LIMIT 1", want_id):
         await bus.publish(
             ORION_WANT_CHANNEL,
@@ -500,7 +506,7 @@ async def _handle_make_want(
         )
     await pool.execute(
         "UPDATE wonder_sitting SET made_want_id = $2, "
-        "unreadable = coalesce(unreadable, '{}'::jsonb) - 'pending_want_id' "
+        "unreadable = coalesce(unreadable, '{}'::jsonb) - 'pending_want_id' - 'pending_want_event_id' "
         "WHERE sitting_id = $1 AND made_want_id IS NULL",
         req.sitting_id,
         want_id,

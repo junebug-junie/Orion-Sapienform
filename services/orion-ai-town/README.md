@@ -117,9 +117,9 @@ Defaults:
 
 Override: `AITOWN_LLM_GATEWAY_URL`, `AITOWN_LLM_CHAT_ROUTE`, `AITOWN_EMBEDDING_DIMENSION`.
 
-Caller identity on the gateway (#4260): send `X-Orion-Caller: ai-town` on each chat request. The gateway then records `llm_call_usage.holder` as `http:openai/ai-town`. Without that header the row stays the door label `http:openai`, shared with every other unnamed OpenAI client. `wire_llm_gateway.sh` only sets Convex env (`LLM_API_URL`, `LLM_MODEL`, embeddings). The HTTP client that would attach the header lives in the AI Town upstream clone, which this repo does not build. Until that client sends the header, town traffic stays on the door label. Tracked in issue #4616. Do not invent a second API key for this; the decision is the header.
+Caller identity on the gateway (#4260): every gateway call from the town sends `X-Orion-Caller: ai-town`, and the gateway records `llm_call_usage.holder` as `http:openai/ai-town` (or `http:anthropic/ai-town`). Without that header the row stays the door label `http:openai`, shared with every other unnamed OpenAI client. The header is attached by the client, not by config: `patches/orion-town-correlation-id.patch` on `convex/util/llm.ts` and `overlay/convex/sim/scenes.ts` (see "Caller name on every gateway call" below). `wire_llm_gateway.sh` only sets Convex env (`LLM_API_URL`, `LLM_MODEL`, embeddings). Do not invent a second API key for this; the decision is the header.
 
-Order for issue #4616: first widen the exact-match readers so they still count both `http:openai` and `http:openai/ai-town`, and deploy that. Then confirm no lane switchback window is open. Only then send the header. If the header lands first, town leases leave `TOWN_NPC_LEASE` and fall into the non-town grant-wait baseline, with no error. There is no code guard. The client is not in this repo.
+Order for issue #4616: first widen the exact-match readers so they still count both `http:openai` and `http:openai/ai-town`, and deploy that. Then confirm no lane switchback window is open. Only then deploy the town, which now sends the header. If the header lands first, town leases leave `TOWN_NPC_LEASE` and fall into the non-town grant-wait baseline, with no error. There is no code guard. `TOWN_NPC_LEASE` matches both labels as of this PR, so a `services/orion-prediction` deploy is what satisfies step one.
 
 > **`LLM_MODEL` must never be `chat` (circe-worker-1).** That lane is
 > reserved for Juniper's direct deep/FCC turns (see
@@ -440,6 +440,12 @@ cd ../../.. && python services/orion-embodiment/scripts/bootstrap_orion_agent.py
 
 Every gateway call from `convex/util/llm.ts` (chat, embeddings, moderation) sends `X-Orion-Correlation-Id` when the Convex env var `ORION_TOWN_CORRELATION_ID` is set. orion-embodiment's session controller sets it to the open session's id and removes it when the session ends (the same admin call as `npx convex env set|remove`). The LLM gateway records it in `llm_call_usage.correlation_id`, so AI Town tokens join to the session (and to the `play:aitown.session` act, whose correlation id is the same). Before this the town's ~1,100 calls a day carried no correlation id. A deploy with no session open sends no header.
 
+### Caller name on every gateway call (issue #4260)
+
+The same patch adds `X-Orion-Caller: ai-town` to `AuthHeaders()` in `convex/util/llm.ts`, so every chat, streaming chat, embedding and moderation call carries the name of the program that sent it. `overlay/convex/sim/scenes.ts` sends the same header on the scene writer's own `POST /v1/chat/completions` — one program, one name. The gateway then stores the holder as `http:openai/ai-town` (or `http:anthropic/ai-town`) instead of the bare door label, which is how `physiology_report`, `heat_archaeology` and `family_c` already read the town's calls. `ai-town` is one of the two names the gateway lets a program take for itself (`services/orion-llm-gateway/app/caller_names.py` `DOOR_CALLERS`); any other spelling of a real service's name is refused with HTTP 400 (issue #4641), so a wrong name fails the town's calls at the door rather than landing in the ledger as a stranger. `tests/test_town_correlation_id_patch.py` fails if the header leaves the patch, if the overlay drops it, or if the gateway stops allowing that name.
+
+Deploy order matters: widen `TOWN_NPC_LEASE` in `services/orion-prediction/app/family_c.py` before the town sends the header, not after. It matched only the bare `http:openai`, so a named town lease would fall into the non-town grant-wait baseline with no error (issue #4616). Widening first is a no-op — until the patched `llm.ts` is deployed, no row carries the named holder.
+
 ### Engine recovery (`patches/orion-engine-recovery.patch`)
 
 Adds two internal Convex functions to `convex/testing.ts`:
@@ -516,8 +522,10 @@ Jinja 500 (`No user query found in messages.`) for those openers. The patch adds
 one user request to greet the other player. Continue and leave already supply
 user turns through `replyCue`; the human-first path still waits for Juniper.
 `scripts/smoke_llm_rail.sh` now tests the `quick_background` route with this
-system-plus-user shape. Check `llm_call_usage` for `http:openai` on that route
-after deployment; the ledger does not identify individual HTTP callers.
+system-plus-user shape. Check `llm_call_usage` for `http:openai/ai-town` on that
+route after deployment; the town names itself on every gateway call (see
+"Caller name on every gateway call" above). The smoke script itself calls the door
+as `ai-town-smoke`, a different name, so its calls do not join the town's group.
 
 ### No human idle kick (`patches/orion-no-human-idle-kick.patch`)
 

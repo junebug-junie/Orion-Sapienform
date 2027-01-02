@@ -518,12 +518,14 @@ class EffectTable:
 
 EVENT_KIND = "event_switchback"
 TIER1_LEASE = ("cortex-exec", "metacog", "system")       # holder, work class, priority: tier-1-class calls on fast
-# Exact match on the bare door label. A client that sends X-Orion-Caller stores
-# http:openai/ai-town and leaves this tuple. lane_outcomes then counts that lease in the
-# non-town grant-wait baseline, with no error. Widen this match to both strings, and deploy
-# that, before the client sends the header. Do not do it during an open lane switchback
-# window. Issue #4616.
-TOWN_NPC_LEASE = ("http:openai", "background")          # holder, priority: the town's NPC dialogue
+# The town's NPC dialogue holds either door label: bare `http:openai`, or `http:openai/ai-town`
+# once the client names itself with X-Orion-Caller (issue #4260). Matching only the bare label let
+# a named town lease fall into the non-town grant-wait baseline with no error, which is why this
+# widened match is deployed BEFORE the town sends the header (issue #4616). Widening first is a
+# no-op: until the town's patched convex/util/llm.ts is deployed, no row carries the named holder.
+# Do not change this during an open lane switchback window.
+TOWN_NPC_LEASE = ("http:openai", "http:openai/ai-town")   # holder: the town's NPC dialogue
+TOWN_NPC_PRIORITY = "background"                          # both doors are background on fast
 LANE_TARGETS: dict[str, str] = {
     "lane.fast.tier1_hold_s": "s",       # primary lane cost: mean hold of tier-1-class leases started in the window
     "lane.fast.grant_wait_s": "s",       # mean grant wait of every non-town lease on fast
@@ -592,7 +594,8 @@ def lane_outcomes(leases: Sequence[Mapping[str, Any]], kev: Sequence[tuple[datet
              if (r["holder"], r["work_class"], r["priority"]) == TIER1_LEASE and r.get("status") == "released"
              and within(r.get("granted_at")) and r.get("updated_at") is not None]
     waits = [(pd.Timestamp(r["granted_at"]) - pd.Timestamp(r["queued_since"])).total_seconds() for r in leases
-             if (r["holder"], r["priority"]) != TOWN_NPC_LEASE and r.get("granted_at") is not None
+             if not (r["holder"] in TOWN_NPC_LEASE and r["priority"] == TOWN_NPC_PRIORITY)
+             and r.get("granted_at") is not None
              and r.get("queued_since") is not None and within(r.get("queued_since"))]
     lat = [v for t, v in kev if within(t) and v is not None and math.isfinite(v)]
     return {"lane.fast.tier1_hold_s": float(np.mean(holds)) if holds else None,
@@ -612,7 +615,7 @@ def manipulation_block(acts: Sequence[Mapping[str, Any]], leases: Sequence[Mappi
         c = pd.Timestamp(a["closed_at"]) if a.get("closed_at") is not None else w1
         secs += max(0.0, (min(c, w1) - max(o, w0)).total_seconds())
         started += start <= o < hold_end
-    npc = sum(1 for r in leases if (r["holder"], r["priority"]) == TOWN_NPC_LEASE
+    npc = sum(1 for r in leases if r["holder"] in TOWN_NPC_LEASE and r["priority"] == TOWN_NPC_PRIORITY
               and r.get("granted_at") is not None and w0 <= pd.Timestamp(r["granted_at"]) < w1)
     return {"session_s": secs, "sessions_started_in_hold": started, "npc_leases": npc}
 

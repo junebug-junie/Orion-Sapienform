@@ -665,6 +665,11 @@ def test_lane_outcomes_measure_tier1_hold_and_non_town_wait_only():
          "queued_since": t, "granted_at": t + pd.Timedelta(seconds=1), "updated_at": t + pd.Timedelta(seconds=11)},
         {"holder": "http:openai", "work_class": "fast", "priority": "background", "status": "released",
          "queued_since": t, "granted_at": t + pd.Timedelta(seconds=9), "updated_at": t + pd.Timedelta(seconds=20)},
+        # The town names itself at the door (issue #4260): the holder becomes http:openai/ai-town.
+        # It is still the town's lease, so it stays out of the non-town grant-wait baseline. If this
+        # row were counted, grant_wait_s would read (1 + 40) / 2 = 20.5 instead of 1.0.
+        {"holder": "http:openai/ai-town", "work_class": "fast", "priority": "background", "status": "released",
+         "queued_since": t, "granted_at": t + pd.Timedelta(seconds=40), "updated_at": t + pd.Timedelta(seconds=51)},
         {"holder": "cortex-exec", "work_class": "metacog", "priority": "system", "status": "released",
          "queued_since": w1, "granted_at": w1, "updated_at": w1 + pd.Timedelta(seconds=99)},   # outside
     ]

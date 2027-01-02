@@ -390,7 +390,14 @@ async function callSceneLlm(prompt: string, seed: number): Promise<string> {
   }
   const url = (config?.url || process.env.LLM_API_URL || '').replace(/\/$/, '');
   if (!url) throw new SimError('no LLM URL configured for scene writer');
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  // The gateway records llm_call_usage.holder as "http:openai/<caller>" when the client names
+  // itself (issue #4260); without this the scene writer's calls sit in the bare `http:openai` door
+  // label, mixed in with any other unnamed HTTP client. Same name as convex/util/llm.ts: one
+  // program, one group in the ledger and in physiology_report / family_c.
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'X-Orion-Caller': 'ai-town',
+  };
   const key = config?.apiKey || process.env.LLM_API_KEY;
   if (key) headers.Authorization = `Bearer ${key}`;
   const controller = new AbortController();

@@ -86,14 +86,14 @@ The tray can hold lived material instead of only alarms. Whether that produces k
 - Removed keys: none
 - Renamed keys: none
 - `.env_example` updated: yes, flags true, cap 3
-- local `.env` synced with `python3 scripts/sync_local_env_from_example.py --all-keys orion-dream`, and `--check` exits 0: yes after commit
+- local `.env` synced with `python3 scripts/sync_local_env_from_example.py --all-keys orion-dream`, and `--check` exits 0: yes
 - skipped keys requiring operator action: none
 
 ## Tests run
 
 ```text
 cd services/orion-dream && PYTHONPATH=<worktree> .venv/bin/python -m pytest -q -p no:cacheprovider tests evals
-366 passed, 9 skipped
+367 passed, 9 skipped
 
 PYTHONPATH=<worktree> .venv/bin/python -m pytest -q -p no:cacheprovider \
   tests/test_d1_swing3_role_sql.py tests/test_sql_grant_scan.py tests/test_check_postgres_table_writers.py

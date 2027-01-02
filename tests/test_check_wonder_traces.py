@@ -194,3 +194,18 @@ def test_empty_surface_is_a_read_not_a_failure(store, monkeypatch, capsys):
     assert out["surfaces"]["grammar_events"]["scope"] == "window"
     assert out["total_rows_with_a_word"] == 0
     assert "intended" in out["claim"]
+
+
+def test_a_miscounted_concern_road_fails_the_check(store, monkeypatch, capsys):
+    url, _, _, _ = store
+    monkeypatch.setattr(check, "fetch_sitting_from_hub", lambda *_a: {"turns": [{"reply": "words that are long enough to look for"}]})
+    monkeypatch.setattr(check, "scan_postgres", lambda *_a: ({
+        "harness_turn_trace": {"rows": 1, "rows_with_a_word": 0, "scope": "id"},
+        "cockpit_turn_sighting": {"rows": 0, "rows_with_a_word": 0, "scope": "id", "intended_concern_rows": 1},
+        "intended_want_road": {"rows": 0, "rows_with_a_word": 0, "scope": "intended"},
+    }, ["turn-1"], 1))
+    argv = ["--sitting-id", "wonder-1", "--dsn", "x", "--main-store", url]
+    assert check.main(argv) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["surfaces"]["cockpit_turn_sighting"]["intended_concern_rows"] == 1
+    assert out["surface_errors"] >= 1

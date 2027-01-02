@@ -529,7 +529,7 @@ async def _pending_want_id(pool: Any, sitting_id: str) -> Optional[str]:
     return await _pending_id(pool, sitting_id, "pending_want_id")
 
 
-async def _want_landed(pool: Any, want_id: str, *, wait_s: float = 5.0) -> bool:
+async def _want_landed(pool: Any, want_id: str, *, wait_s: float = 12.0) -> bool:
     """True only when sql-writer has appended the want. A stamp without that row is the 2026-12-31 miss."""
     deadline = asyncio.get_running_loop().time() + wait_s
     while True:
@@ -665,7 +665,7 @@ async def _concern_hops_present(pool: Any, corr: str) -> bool:
     return int(found or 0) >= 2
 
 
-async def _concern_hops_landed(pool: Any, corr: str, *, wait_s: float = 5.0) -> bool:
+async def _concern_hops_landed(pool: Any, corr: str, *, wait_s: float = 12.0) -> bool:
     """True only when sql-writer has mirrored both concern hops. A stamp without those rows is the same miss as the want."""
     deadline = asyncio.get_running_loop().time() + wait_s
     while True:

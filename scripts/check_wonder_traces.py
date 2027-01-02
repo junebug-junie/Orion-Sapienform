@@ -369,6 +369,9 @@ def check_sitting(sitting_id: str, args: argparse.Namespace) -> int:
         surfaces[n]["rows_with_a_word"] for n in leak_names if surfaces[n]["rows_with_a_word"] > 0
     )
     empty_reads = sum(1 for n in leak_names if surfaces[n].get("rows") == 0)
+    concern_rows = surfaces.get("cockpit_turn_sighting", {}).get("intended_concern_rows")
+    if concern_rows not in (None, 0, 2):
+        errors += 1
     print(
         json.dumps(
             {

@@ -168,11 +168,14 @@ total_rows_with_a_word 0
 - Finding: test 2 excluded a pending want and did not show a pending concern.
   - Fix: the same replay test now also excludes `pending_concern_id`
   - Evidence: `test_what_a_sitting_made_is_never_scored` passed
+- Finding: a change to `orion/wonder/mcp_server.py` rebuilt no service, so the 25s timeout would not go live.
+  - Fix: map the wonder package to `orion-harness-governor`, the same way dig CLIs are mapped
+  - Evidence: `test_cli_packages_orion_runs_in_the_harness_rebuild_it[orion/wonder/mcp_server.py]` failed with services `[]` and passed after the map
 
 ## Restart required
 
 ```text
-After merge, a pull would rebuild orion-hub, orion-bus-mirror, orion-durable-runs, orion-harness-governor, orion-explorer, and orion-prediction. That is a deploy and needs Juniper's yes. This pull request does not deploy.
+After merge, a pull of this change rebuilds orion-hub, orion-bus-mirror, orion-durable-runs, and orion-harness-governor. The next pull from the live deployed head also rebuilds other services already on main and not live yet. That is a deploy and needs Juniper's yes. This pull request does not deploy.
 ```
 
 ## Risks / concerns

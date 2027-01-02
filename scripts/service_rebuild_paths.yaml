@@ -230,6 +230,9 @@ orion_package_extra_services:
   # person.py builds Orion's own pronouns line in WHO YOU ARE (issue #4211). Its path into the images is
   # orion.harness.prefix and then one package further, which is past orion_import_hops.
   person_model: [orion-harness-governor, orion-hub]
+  # Wonder sittings start `python3 -P -m orion.wonder.mcp_server` in the harness.
+  # No service imports that module, so a timeout change would otherwise rebuild nothing.
+  wonder: [orion-harness-governor]
 
 # Per-host positive allowlists live beside exclude_services.txt:
 #   mesh-utilities/common/include_services_<host>.txt

@@ -2,7 +2,7 @@ diff --git a/convex/util/llm.ts b/convex/util/llm.ts
 index c4fc2f9..456a22a 100644
 --- a/convex/util/llm.ts
 +++ b/convex/util/llm.ts
-@@ -110,12 +110,22 @@ export function getLLMConfig(): LLMConfig {
+@@ -110,12 +110,30 @@ export function getLLMConfig(): LLMConfig {
    };
  }
 
@@ -16,7 +16,15 @@ index c4fc2f9..456a22a 100644
 +  return id ? { 'X-Orion-Correlation-Id': id } : {};
 +};
 +
++// Orion: which program is calling, so the gateway records it instead of the bare door label
++// (issue #4260). The town posts to one OpenAI-style base URL, so llm_call_usage.holder becomes
++// "http:openai/ai-town" for these calls; a client on the anthropic door would read
++// "http:anthropic/ai-town", but no town client posts there today. family_c and
++// physiology_report both read the named spelling. "ai-town" is one of the two names the
++// gateway lets a program take for itself (app/caller_names.py DOOR_CALLERS); any other
++// spelling of a real service's name is refused with HTTP 400 (issue #4641), at the door.
 +const AuthHeaders = (): Record<string, string> => ({
++  'X-Orion-Caller': 'ai-town',
 +  ...OrionCorrelationHeaders(),
 +  ...(getLLMConfig().apiKey
      ? {

@@ -162,6 +162,12 @@ total_rows_with_a_word 0
 - Finding: a want retry minted a new `event_id`, so sql-writer could store two spoke rows for one want.
   - Fix: keep `pending_want_event_id` with `pending_want_id` and republish that same event
   - Evidence: `test_make_want_retry_reuses_the_same_event_id` failed before the fix (`wantev_41fc2dbdc5c4` vs `wantev_4bd63db0d3b2`) and passed after
+- Finding: the 12s land-wait sat under the MCP hand timeout of 15s, so a late land could stamp after the sitting already saw a Hub miss.
+  - Fix: raise `HAND_HTTP_TIMEOUT_SEC` from 15s to 25s
+  - Evidence: `test_mcp_hand_timeout_covers_the_land_wait` failed with `assert 15.0 >= (12.0 + 8.0)` and passed after the raise. Hub wonder routes: 37 passed.
+- Finding: test 2 excluded a pending want and did not show a pending concern.
+  - Fix: the same replay test now also excludes `pending_concern_id`
+  - Evidence: `test_what_a_sitting_made_is_never_scored` passed
 
 ## Restart required
 

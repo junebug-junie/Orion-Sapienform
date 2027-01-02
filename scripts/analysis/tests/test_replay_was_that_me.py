@@ -115,6 +115,8 @@ def test_what_a_sitting_made_is_never_scored():
     assert ids(m.prepare_test(live(rows, [stand()], pair(), (), offers), CFG)) == [f"c{i}" for i in range(6)]
     pending = [{"made_want_id": None, "made_concern_id": None, "unreadable": {"pending_want_id": "want_aaaaaaaaaaaa"}}]
     assert ids(m.prepare_test(live(rows, [stand()], pair(), pending, offers), CFG)) == ["c0", "c1", "c3", "c5"]
+    pending_concern = [{"made_want_id": None, "made_concern_id": None, "unreadable": {"pending_concern_id": "c-made"}}]
+    assert ids(m.prepare_test(live(rows, [stand()], pair(), pending_concern, offers), CFG)) == ["c2", "c3", "c4", "c5"]
 
 
 def test_hidden_words_repeats_and_the_day_it_was_read_are_left_out():

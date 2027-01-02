@@ -876,6 +876,21 @@ def test_wonder_addresses_resolve_from_where_they_are_used(monkeypatch):
     assert urlparse(seen["hub_url"]).hostname == "host.docker.internal"
 
 
+def test_mcp_hand_timeout_covers_the_land_wait():
+    """A 12s land-wait plus publish must finish before the MCP client gives up on Hub."""
+    import inspect
+    from pathlib import Path
+    from scripts.wonder_hands_backend import _concern_hops_landed, _want_landed
+
+    wait = max(
+        inspect.signature(_want_landed).parameters["wait_s"].default,
+        inspect.signature(_concern_hops_landed).parameters["wait_s"].default,
+    )
+    source = (Path(__file__).resolve().parents[1].parents[1] / "orion/wonder/mcp_server.py").read_text()
+    timeout = float(next(ln.split("=", 1)[1] for ln in source.splitlines() if ln.startswith("HAND_HTTP_TIMEOUT_SEC")))
+    assert timeout >= wait + 8.0
+
+
 def test_hub_image_holds_what_a_sitting_reads():
     """config/curiosity was not in the image: seeding the threads raised inside curiosity's tick, ending it for the other lines too."""
     from pathlib import Path

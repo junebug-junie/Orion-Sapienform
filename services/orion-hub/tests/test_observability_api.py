@@ -144,18 +144,24 @@ def test_cognition_trace_cache_miss_uses_stored_otel_id() -> None:
         COGNITION_TRACE_API_DEBUG=False,
     )
 
+    turn_time = "2026-12-18T16:56:31+00:00"
+
     async def _stored(correlation_id: str):
         assert correlation_id == "corr-stored"
-        return tid
+        return {"otel_trace_id": tid, "timestamp": turn_time}
 
     with patch.object(hub_main, "cognition_trace_cache", _Cache()), patch(
         "scripts.api_routes.settings", fake
     ), patch("scripts.api_routes.stored_otel_trace_id", _stored):
         body = asyncio.run(api_cognition_trace("corr-stored"))
     assert body["otel_trace_id"] == tid
+    assert body["from_stored_lookup"] is True
+    assert body["steps"] == []
     assert body["grafana_explore_trace_url"].startswith("http://100.92.216.81:3001/explore?")
     assert tid in body["grafana_explore_trace_url"]
-    assert "now-14d" in body["grafana_explore_trace_url"]
+    left = json.loads(unquote(parse_qs(urlparse(body["grafana_explore_trace_url"]).query)["left"][0]))
+    assert left["range"]["from"] != "now-14d"
+    assert left["range"]["to"] != "now"
 
     async def _missing(correlation_id: str):
         return None
@@ -170,6 +176,22 @@ def test_cognition_trace_cache_miss_uses_stored_otel_id() -> None:
             assert exc.detail == "cognition_trace_not_cached"
         else:
             raise AssertionError("cache miss with no stored id must stay 404")
+
+    from scripts.cognition_trace_otel import StoredLookupFailed
+
+    async def _failed(correlation_id: str):
+        raise StoredLookupFailed("view missing")
+
+    with patch.object(hub_main, "cognition_trace_cache", _Cache()), patch(
+        "scripts.api_routes.settings", fake
+    ), patch("scripts.api_routes.stored_otel_trace_id", _failed):
+        try:
+            asyncio.run(api_cognition_trace("corr-failed"))
+        except HTTPException as exc:
+            assert exc.status_code == 503
+            assert exc.detail == "cognition_trace_otel_lookup_failed"
+        else:
+            raise AssertionError("a failed stored lookup must not look like a missing id")
 
 
 def test_hub_env_example_grafana_url_is_the_tailscale_address() -> None:
@@ -197,7 +219,7 @@ def test_stored_otel_trace_id_reads_the_narrow_view() -> None:
         async def fetchrow(self, sql: str, correlation_id: str):
             seen["sql"] = sql
             seen["correlation_id"] = correlation_id
-            return {"otel_trace_id": tid}
+            return {"otel_trace_id": tid, "timestamp": "2026-12-18T16:56:31+00:00"}
 
     class _Acquire:
         async def __aenter__(self):
@@ -212,8 +234,9 @@ def test_stored_otel_trace_id_reads_the_narrow_view() -> None:
 
     with patch("scripts.cognition_trace_otel._memory_pg_pool", lambda: _Pool()):
         got = asyncio.run(stored_otel_trace_id("corr-1"))
-    assert got == tid
+    assert got == {"otel_trace_id": tid, "timestamp": "2026-12-18T16:56:31+00:00"}
     assert "orion_scope.cognition_trace_otel" in seen["sql"]
+    assert "timestamp" in seen["sql"]
     assert "public.cognition_traces" not in seen["sql"]
     assert seen["correlation_id"] == "corr-1"
 
@@ -223,8 +246,15 @@ def test_stored_otel_trace_id_returns_none_without_a_pool_or_a_real_id() -> None
 
     from scripts.cognition_trace_otel import stored_otel_trace_id
 
+    from scripts.cognition_trace_otel import StoredLookupFailed
+
     with patch("scripts.cognition_trace_otel._memory_pg_pool", lambda: None):
-        assert asyncio.run(stored_otel_trace_id("corr-1")) is None
+        try:
+            asyncio.run(stored_otel_trace_id("corr-1"))
+        except StoredLookupFailed:
+            pass
+        else:
+            raise AssertionError("a missing pool is a lookup failure, not a missing id")
 
     class _Conn:
         async def fetchrow(self, sql: str, correlation_id: str):
@@ -244,6 +274,29 @@ def test_stored_otel_trace_id_returns_none_without_a_pool_or_a_real_id() -> None
     with patch("scripts.cognition_trace_otel._memory_pg_pool", lambda: _Pool()):
         assert asyncio.run(stored_otel_trace_id("corr-1")) is None
 
+    class _BrokenConn:
+        async def fetchrow(self, sql: str, correlation_id: str):
+            raise RuntimeError("permission denied for view orion_scope.cognition_trace_otel")
+
+    class _BrokenAcquire:
+        async def __aenter__(self):
+            return _BrokenConn()
+
+        async def __aexit__(self, *_args):
+            return None
+
+    class _BrokenPool:
+        def acquire(self):
+            return _BrokenAcquire()
+
+    with patch("scripts.cognition_trace_otel._memory_pg_pool", lambda: _BrokenPool()):
+        try:
+            asyncio.run(stored_otel_trace_id("corr-1"))
+        except StoredLookupFailed:
+            pass
+        else:
+            raise AssertionError("a refused lookup must not look like a missing id")
+
 
 def test_cognition_trace_otel_view_sql_exposes_only_the_id() -> None:
     text = (
@@ -256,6 +309,7 @@ def test_cognition_trace_otel_view_sql_exposes_only_the_id() -> None:
     select = body.split("SELECT", 1)[1].split("FROM", 1)[0]
     assert "correlation_id" in select
     assert "otel_trace_id" in select
+    assert "timestamp" in select
     assert "final_text" not in select
     assert "steps" not in select
     assert "GRANT SELECT ON orion_scope.cognition_trace_otel TO orion_hub" in text

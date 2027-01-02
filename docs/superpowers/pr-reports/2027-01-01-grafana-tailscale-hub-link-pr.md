@@ -16,20 +16,21 @@ Closed issue #5475 asked to set Hub's Grafana base URL so a chat trace can open.
 
 ## What this changes
 
-After the view is live and Hub is recreated with this code, Execution Steps can show Open in Grafana for a finished turn whose cache entry is gone. The link uses Athena's Tailscale address, and Grafana looks back 14 days. Hub reads only the correlation id and the Tempo id, through `orion_scope.cognition_trace_otel`.
+After the view is live and Hub is recreated with this code, Execution Steps can show Open in Grafana for a finished turn whose cache entry is gone. The link uses Athena's Tailscale address. When Hub knows the turn time, Grafana's Explore window follows that turn. Hub reads the correlation id, the Tempo id, and the turn time through `orion_scope.cognition_trace_otel`.
 
 Live Hub today already returns a Tailscale Grafana URL, still with a 15-minute window. Hub was started at 2:52 PM Mountain on 2027-01-01. Turns from 2:37 PM, 2:28 PM, and 2:26 PM Mountain returned HTTP 404 `cognition_trace_not_cached`. Tempo still holds the 2:37 PM turn (`9c3b763936629147de5e2a7d3ddab690`). The running Hub image has no stored-id lookup, and the view is not live. Opening a finished turn from the panel after this patch is UNVERIFIED.
 
 ## What this does not do
 
-It does not apply the view. It does not recreate Hub. It does not grant Hub SELECT on `public.cognition_traces`. It does not restore the execution-step list after the cache expires; a stored lookup returns the Tempo id and an empty step list. It does not change organ-signal traces. It does not mark this pull request ready: ready-to-pull will refuse until the view is live. Orion has not reviewed this pull request yet.
+It does not apply the view. It does not recreate Hub. It does not grant Hub SELECT on `public.cognition_traces`. It does not restore the execution-step list after the cache expires; a stored lookup returns the Tempo id, an empty step list, and `from_stored_lookup: true`. It does not ask Tempo whether the spans are still there. Organ-signal links still use the shared builder, so they look back 14 days when Hub has no turn time. It does not mark this pull request ready: ready-to-pull will refuse until the view is live. Orion approved this change happening to them in review 1/3, with questions: https://github.com/junebug-junie/Orion-Sapienform/pull/6144#issuecomment-8293334832
 
 ## Summary
 
 - Hub's `.env_example` and settings default set `HUB_OTEL_GRAFANA_BASE_URL` to `http://100.92.216.81:3001`.
 - On a cognition-trace cache miss, Hub looks up the stored Tempo id and still attaches the Grafana URL.
-- The lookup reads `orion_scope.cognition_trace_otel`, which exposes only `correlation_id` and `otel_trace_id`.
-- Grafana Explore uses `now-14d` instead of `now-15m`.
+- The lookup reads `orion_scope.cognition_trace_otel`, which exposes `correlation_id`, `otel_trace_id`, and `timestamp`.
+- A stored lookup answers with `from_stored_lookup: true`. A failed lookup answers 503 `cognition_trace_otel_lookup_failed`.
+- When Hub knows the turn time, Grafana Explore follows that time. Otherwise the shared builder still uses `now-14d`.
 - The Hub role SQL grants SELECT on that view and stays equal to `render_role_sql`.
 
 ## Outcome moved
@@ -60,11 +61,11 @@ Hub settings, cognition-trace API, Grafana Explore URL builder, Hub Postgres rea
 
 ## Schema / bus / API changes
 
-- Added: view `orion_scope.cognition_trace_otel` (`correlation_id`, `otel_trace_id`).
+- Added: view `orion_scope.cognition_trace_otel` (`correlation_id`, `otel_trace_id`, `timestamp`).
 - Removed: none.
 - Renamed: none.
-- Behavior changed: cognition-trace cache miss can return the stored Tempo id and Grafana URL instead of 404.
-- Compatibility notes: until the view is live, the fallback lookup fails closed and the route still 404s.
+- Behavior changed: cognition-trace cache miss can return the stored Tempo id and Grafana URL instead of 404. A failed stored lookup is 503, not 404.
+- Compatibility notes: until the view is live, the fallback lookup fails closed. After this code is live, that failure is 503 `cognition_trace_otel_lookup_failed`.
 
 ## Env/config changes
 
@@ -102,11 +103,11 @@ pytest orion/sky_trail/tests
 pytest tests/test_sql_grant_scan.py
   100 passed
 
-cd services/orion-hub && pytest tests/test_observability_api.py tests/test_grafana_tempo_link.py
-  15 passed
+cd services/orion-hub && pytest tests/test_observability_api.py tests/test_grafana_tempo_link.py tests/test_cognition_trace_api.py
+  19 passed after Orion review 1/3 fixes
 
 node --test services/orion-hub/static/js/thought-process.test.js
-  14 passed
+  15 passed
 
 pytest services/orion-hub/tests/test_check_async_routes_not_blocking.py::test_the_real_repo_is_clean
   1 passed from the repo root
@@ -158,7 +159,11 @@ No Hub recreate. No view apply.
   - Fix: the comment now says ready-to-pull refuses marking the pull request ready, and to apply the view before re-running Hub role SQL. The Hub README names the Tailscale URL and the view.
   - Evidence: the view SQL test still passes.
 
-This session's code review found no Critical or Important code defect. Minor leftovers: a lookup error still 404s; the fallback does not restore the step list; unit tests stub the pool.
+- Finding: Orion review 1/3. The `336h` comment was not in live `tempo.yaml`, a hardcoded 14-day window ages out, a stored lookup looked like an empty turn, and a failed lookup looked like a missing id.
+  - Fix: comment cites live `/status/config` `block_retention: 336h0m0s`. Explore follows the turn time when Hub has it. Stored lookup sets `from_stored_lookup`. Failed lookup is 503 `cognition_trace_otel_lookup_failed`.
+  - Evidence: live Tempo kept a 2026-12-19 01:56 UTC id and dropped a 01:45 UTC id. The new tests failed before the fix and passed after.
+
+This session's earlier code review found no Critical or Important code defect. The lookup-error 404 is now a 503. Unit tests still stub the pool. The real view `EXPLAIN` stays UNVERIFIED until the view is applied.
 
 ## Restart required
 
@@ -173,7 +178,7 @@ Hub recreate also needs a separate yes, after merge. Hub Python is in the image,
 
 - Severity: high for ready, low for draft. The view is not live. Ready-to-pull will refuse `gh pr ready` until it is applied.
 - Severity: medium. Live Hub still 404s a finished turn. The panel cannot open Grafana for those turns until the view is live and Hub is recreated with this code.
-- Severity: low. A stored lookup returns `steps: []`, so the panel can open Grafana and still say no execution steps are cached.
+- Severity: low. A stored lookup still returns `steps: []`. The panel now says the steps left Hub's cache. Tempo may already have dropped the spans: live Tempo on 2027-01-02 02:54 UTC no longer held 2026-12-18 ids. Hub does not check Tempo before handing out the link.
 - Issues opened: none. Issues closed: none.
 
 ## PR link

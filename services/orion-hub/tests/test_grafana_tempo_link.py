@@ -61,6 +61,29 @@ def test_build_grafana_tempo_trace_explore_url_shape() -> None:
     ) is None
 
 
+def test_build_grafana_tempo_trace_explore_url_anchors_to_the_turn_time() -> None:
+    """A finished turn's Explore window follows that turn, not a clock from now."""
+    from datetime import datetime, timedelta, timezone
+
+    from scripts.grafana_tempo_link import build_grafana_tempo_trace_explore_url
+
+    tid = "c" * 32
+    around = datetime(2026, 12, 18, 16, 56, 31, tzinfo=timezone.utc)
+    url = build_grafana_tempo_trace_explore_url(
+        grafana_base_url="http://100.92.216.81:3001/",
+        trace_id=tid,
+        datasource_uid="tempo",
+        around=around,
+    )
+    assert url
+    left = json.loads(unquote(parse_qs(urlparse(url).query)["left"][0]))
+    start_ms = int((around - timedelta(hours=2)).timestamp() * 1000)
+    end_ms = int((around + timedelta(hours=6)).timestamp() * 1000)
+    assert left["range"]["from"] == str(start_ms)
+    assert left["range"]["to"] == str(end_ms)
+    assert "now-14d" not in url
+
+
 def test_build_grafana_tempo_trace_explore_url_org_override() -> None:
     from scripts.grafana_tempo_link import build_grafana_tempo_trace_explore_url
 

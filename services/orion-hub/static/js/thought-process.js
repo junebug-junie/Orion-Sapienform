@@ -159,7 +159,17 @@
     const base = String(apiBaseUrl || '').replace(/\/$/, '');
     const res = await fetch(`${base}/api/cognition/trace/${encodeURIComponent(corr)}`);
     if (res.status === 404) return { error: 'trace_not_cached' };
-    if (!res.ok) return { error: `http_${res.status}` };
+    if (!res.ok) {
+      try {
+        const failed = await res.json();
+        if (failed && typeof failed.detail === 'string' && failed.detail.trim()) {
+          return { error: failed.detail.trim() };
+        }
+      } catch (_err) {
+        /* keep the status code when the body is not JSON */
+      }
+      return { error: `http_${res.status}` };
+    }
     return { body: await res.json() };
   }
 
@@ -198,6 +208,8 @@
       body = '<div class="text-[11px] text-gray-400">Loading execution trace…</div>';
     } else if (error) {
       body = `<div class="text-[11px] text-amber-200">Trace unavailable (${escapeHtml(error)}).</div>`;
+    } else if (traceObj.from_stored_lookup) {
+      body = '<div class="text-[11px] text-gray-400">Execution steps are gone from Hub\'s cache. The stored Tempo id is still here.</div>';
     } else if (!steps.length) {
       body = '<div class="text-[11px] text-gray-400">No execution steps cached for this turn.</div>';
     } else {

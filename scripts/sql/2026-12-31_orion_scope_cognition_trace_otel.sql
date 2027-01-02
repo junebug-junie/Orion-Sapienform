@@ -1,5 +1,5 @@
 -- Let Hub open a finished chat turn in Grafana after its five-minute cognition-trace cache drops the turn.
--- The view shows only the correlation id and the Tempo id. Hub does not read the rest of public.cognition_traces.
+-- The view shows only the correlation id, the Tempo id, and the turn time. Hub does not read the rest of public.cognition_traces.
 -- Not a migration. Idempotent. Needs Juniper's yes before it is applied.
 -- Apply BEFORE marking the pull request ready, and before the next orion-hub deploy that reads this view.
 -- ready-to-pull refuses gh pr ready until the view is live. Apply this file before re-running the Hub role SQL,
@@ -12,7 +12,8 @@ CREATE SCHEMA IF NOT EXISTS orion_scope;
 CREATE OR REPLACE VIEW orion_scope.cognition_trace_otel
   WITH (security_barrier = true) AS
   SELECT correlation_id,
-         metadata->>'otel_trace_id' AS otel_trace_id
+         metadata->>'otel_trace_id' AS otel_trace_id,
+         "timestamp"
     FROM public.cognition_traces;
 GRANT SELECT ON orion_scope.cognition_trace_otel TO orion_hub;
 COMMIT;

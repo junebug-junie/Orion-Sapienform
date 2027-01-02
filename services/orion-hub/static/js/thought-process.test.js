@@ -141,6 +141,21 @@ test('buildExecutionStepsPanel links Grafana only for an http url', () => {
   assert.ok(!blocked.includes('javascript:'));
 });
 
+test('buildExecutionStepsPanel names a stored lookup instead of an empty turn', () => {
+  const panel = thoughtProcess.buildExecutionStepsPanel({
+    correlationId: 'corr-1',
+    trace: {
+      grafana_explore_trace_url: 'http://100.92.216.81:3001/explore?orgId=1&left=abc',
+      otel_trace_id: 'ab'.repeat(16),
+      steps: [],
+      from_stored_lookup: true,
+    },
+  });
+  assert.ok(panel.includes('Execution steps are gone from Hub'));
+  assert.ok(!panel.includes('No execution steps cached for this turn.'));
+  assert.ok(panel.includes('Open in Grafana'));
+});
+
 test('buildExecutionStepsPanel prints a real trace id and skips zeros', () => {
   const tid = 'ab'.repeat(16);
   const panel = thoughtProcess.buildExecutionStepsPanel({

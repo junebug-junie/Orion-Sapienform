@@ -3,7 +3,7 @@
 **Version:** 0.4.x  
 **Stack:** Python · FastAPI · WebSocket · Tailwind · Orion Bus (Async/Redis)
 
-Grafana links for a chat turn use `HUB_OTEL_GRAFANA_BASE_URL`. Athena is headless, so that value is the Tailscale address `http://100.92.216.81:3001`, not `127.0.0.1`. After Hub's five-minute cognition-trace cache drops a turn, Hub reads the stored Tempo id from `orion_scope.cognition_trace_otel`. That view has to be live before Hub can open Grafana for a finished turn. See `services/orion-hub/.env_example` and `scripts/sql/2026-12-31_orion_scope_cognition_trace_otel.sql`.
+Grafana links for a chat turn use `HUB_OTEL_GRAFANA_BASE_URL`. Athena is headless, so that value is the Tailscale address `http://100.92.216.81:3001`, not `127.0.0.1`. After Hub's five-minute cognition-trace cache drops a turn, Hub reads the stored Tempo id and turn time from `orion_scope.cognition_trace_otel`, and Grafana's Explore window follows that turn time. That view has to be live before Hub can open Grafana for a finished turn. See `services/orion-hub/.env_example` and `scripts/sql/2026-12-31_orion_scope_cognition_trace_otel.sql`.
 
 ---
 

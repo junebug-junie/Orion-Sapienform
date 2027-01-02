@@ -33,7 +33,7 @@ from .docker_caller_guard import is_docker_network_caller
 from . import vision_affect_ambient
 from . import vision_frame_cache
 from . import vision_live_frame
-from .cognition_trace_otel import stored_otel_trace_id
+from .cognition_trace_otel import StoredLookupFailed, stored_otel_trace_id
 from .grafana_tempo_link import build_grafana_tempo_trace_explore_url
 from orion.observability.otel_ids import valid_trace_id
 from .otel_trace_id import is_valid_otel_trace_id, normalize_otel_trace_id
@@ -6775,13 +6775,18 @@ async def api_cognition_trace(correlation_id: str) -> Dict[str, Any]:
     debug = bool(getattr(settings, "COGNITION_TRACE_API_DEBUG", False))
     body = await cache.get_debug(correlation_id) if debug else await cache.get_redacted(correlation_id)
     if body is None:
-        stored = await stored_otel_trace_id(correlation_id)
+        try:
+            stored = await stored_otel_trace_id(correlation_id)
+        except StoredLookupFailed:
+            raise HTTPException(status_code=503, detail="cognition_trace_otel_lookup_failed")
         if not stored:
             raise HTTPException(status_code=404, detail="cognition_trace_not_cached")
         body = {
             "correlation_id": correlation_id,
-            "otel_trace_id": stored,
+            "otel_trace_id": stored["otel_trace_id"],
+            "timestamp": stored.get("timestamp"),
             "steps": [],
+            "from_stored_lookup": True,
         }
     url = _cognition_trace_grafana_url(body)
     if url:
@@ -6809,6 +6814,7 @@ def _cognition_trace_grafana_url(body: Dict[str, Any]) -> str | None:
         trace_id=tid,
         datasource_uid=str(settings.HUB_OTEL_GRAFANA_DATASOURCE_UID or "tempo"),
         grafana_org_id=int(settings.HUB_OTEL_GRAFANA_ORG_ID or 1),
+        around=body.get("timestamp"),
     )
 
 

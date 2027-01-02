@@ -72,7 +72,7 @@ def test_new_kinds_never_fold_into_an_arc():
                                        "camera_switch", "integration_measure", "choice_sitting",
                                        "name_told", "name_correction", "who_told",
                                        "camera_answer", "understanding_version", "way_moment", "wonder_sitting", "look_back_day",
-                                       "autopilot_turn", "feeling_noticed", "mind_change", "someone_moment",
+                                       "autopilot_turn", "feeling_noticed", "mind_change", "someone_moment", "with_you_ask",
                                        "feeling_rollup_lane_failed"}
     for k in S.EXPERIENCE_ONLY_KINDS:
         assert k not in PROCESS_KINDS and k not in CONTEXT_KINDS and k not in CONSTRAINT_KINDS
@@ -225,6 +225,8 @@ def test_experience_only_tables_are_exactly_the_new_kinds_tables():
             return {"moment_id": "pmoment_1", "pursuit_id": "pursuit_aaaaaaaaaaaa", "words": "a small bridge", "verdict": "opened", "at": T}
         if kind == "someone_moment":
             return {"event_id": "someoneev_1", "person_id": "person-a", "action": "open", "because": "they wrote to me", "at": T}
+        if kind == "with_you_ask":
+            return {"event_id": "withev_1", "ask_id": "with_aaaaaaaaaaaa", "act": "opened", "words": "play", "at": T}
         if kind == "way_moment":
             return {"moment_id": "check-pr@v1:born", "slug": "check-pr", "version": 1, "verdict": "born", "title": "Always check", "at": T}
         if kind == "autopilot_turn":

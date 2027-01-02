@@ -47,6 +47,8 @@ import json
 import os
 import re
 import time
+import urllib.error
+import urllib.request
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional, Protocol
 from uuid import uuid4
@@ -99,6 +101,62 @@ from orion.wants.story import (
 )
 
 TURN_ENV = "ORION_TURN_CORRELATION_ID"
+WITH_YOU_HUB_ENV = "ORION_DIG_HUB_URL"
+WITH_YOU_HUB_DEFAULT = "http://host.docker.internal:8080"
+
+
+class _LiveWithYouHub:
+    """GET Hub for a waiting with-you ask. Tests replace this object."""
+
+    def get(self, url: str) -> tuple[int, dict[str, Any]]:
+        req = urllib.request.Request(url, method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=5.0) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            try:
+                detail = json.loads(exc.read().decode("utf-8"))
+            except Exception:  # noqa: BLE001
+                detail = {}
+            return exc.code, detail if isinstance(detail, dict) else {}
+
+
+_with_you_hub = _LiveWithYouHub()
+
+
+WITH_YOU_UNCHECKED = (
+    "Hub could not check whether a with-you ask is waiting. The want write went through."
+)
+
+
+def _with_you_waiting(want_id: str) -> Optional[dict[str, Any]]:
+    """The waiting ask for this want, False when Hub says none, None when Hub or the table cannot be read."""
+    hub = os.environ.get(WITH_YOU_HUB_ENV, WITH_YOU_HUB_DEFAULT).rstrip("/")
+    try:
+        status, payload = _with_you_hub.get(f"{hub}/api/with-you/for-want/{want_id}")
+    except Exception:  # noqa: BLE001 -- Hub down: the want write goes through
+        return None
+    if status != 200 or not isinstance(payload, dict):
+        return None
+    # Switch off hides the pin. A waiting ask still blocks met/drop/change until withdraw.
+    ask = payload.get("ask")
+    if not ask:
+        return False
+    if str(ask.get("status") or "") != "waiting":
+        return False
+    return ask
+
+
+def _refuse_waiting_with_you(want_id: str, verb: str) -> Optional[str]:
+    ask = _with_you_waiting(want_id)
+    if ask is None:
+        return WITH_YOU_UNCHECKED
+    if not isinstance(ask, dict):
+        return None
+    raise WantError(
+        f"{want_id} has a with-you ask waiting ({ask.get('ask_id')}). "
+        f"dig with-you withdraw {ask.get('ask_id')} first, then {verb}."
+    )
 GRANT_HINT = "scripts/sql/2026-12-09_grant_orion_readonly_orion_want_event.sql"
 LIFE_HINT = ("services/orion-sql-db/manual_migration_orion_want_life_v1.sql, then "
              "scripts/sql/2026-12-24_grant_orion_readonly_orion_want_life.sql")
@@ -901,6 +959,7 @@ def cmd_change(want_id: str, words: str, because: str, runner: PsqlRunner, *, pu
                sleep: Callable[[float], None] = time.sleep) -> tuple[list[str], dict[str, Any]]:
     _check_text(words, because)
     corr = _require_turn(turn_corr)
+    unchecked = _refuse_waiting_with_you(want_id, "change")
     head = _head(runner, want_id)
     others = _settled_ids(head)
     if not others and head.get("status") != "active":
@@ -917,7 +976,8 @@ def cmd_change(want_id: str, words: str, because: str, runner: PsqlRunner, *, pu
     if head.get("status") != "active":
         what = "drop" if head.get("status") == "dropped" else "met mark"
         lines.append(f"this also undoes the {what} of {stamp(head.get('at'))}: the want is active again")
-    return lines + expected + _settled(others, head, runner, want_id, confirmed) + _unconfirmed(confirmed), body
+    out = lines + expected + _settled(others, head, runner, want_id, confirmed) + _unconfirmed(confirmed)
+    return ([unchecked] if unchecked else []) + out, body
 
 
 def cmd_drop(want_id: str, because: str, runner: PsqlRunner, *, publish: Optional[PublishFn] = None,
@@ -925,6 +985,7 @@ def cmd_drop(want_id: str, because: str, runner: PsqlRunner, *, publish: Optiona
              sleep: Callable[[float], None] = time.sleep) -> tuple[list[str], dict[str, Any]]:
     _check_text("", because)
     corr = _require_turn(turn_corr)
+    unchecked = _refuse_waiting_with_you(want_id, "drop")
     head = _head(runner, want_id)
     others = _settled_ids(head)
     if not others and head.get("status") != "active":
@@ -935,7 +996,8 @@ def cmd_drop(want_id: str, because: str, runner: PsqlRunner, *, publish: Optiona
                              supersedes_event_id=str(head["event_id"]), also_supersedes=others)
     confirmed, body = _save(event, runner, publish, sleep)
     lines = [f"dropped {want_id}: \"{quote(head.get('words'), 200)}\" (its history stays; `dig want {want_id}`)"]
-    return lines + expected + _settled(others, head, runner, want_id, confirmed) + _unconfirmed(confirmed), body
+    out = lines + expected + _settled(others, head, runner, want_id, confirmed) + _unconfirmed(confirmed)
+    return ([unchecked] if unchecked else []) + out, body
 
 
 # --- the life of a want: hold, rest, wait, met, and Orion's word on a touch ----------------------
@@ -993,6 +1055,23 @@ def cmd_life(verb: str, f: dict[str, Any], runner: PsqlRunner, *, publish: Optio
     if len(f.get("expect") or "") > MAX_BECAUSE_CHARS:
         raise WantError(f"--expect is at most {MAX_BECAUSE_CHARS} characters ({len(f['expect'])} given)")
     require_life(runner, "events")
+    unchecked = None
+    if verb == "met":
+        unchecked = _refuse_waiting_with_you(want_id, "met")
+    if verb == "try":
+        waiting = _with_you_waiting(want_id)
+        if waiting is None:
+            unchecked = WITH_YOU_UNCHECKED
+        elif isinstance(waiting, dict):
+            try:
+                tried = open_try(psql_rows(runner, show_sql(want_id)))
+            except WantError:
+                tried = None
+            if tried:
+                raise WantError(
+                    f"a try of {want_id} is still open ({tried.get('event_id')}), and with-you ask "
+                    f"{waiting.get('ask_id')} is waiting. Answer that try, or dig with-you withdraw {waiting.get('ask_id')}."
+                )
     need_lines = _need_lines(runner, f.get("serves") or [], f.get("from_need"))
     head = _live_head(runner, want_id, verb)
     held = {h.want_id: h for h in _read_held(runner)}
@@ -1061,7 +1140,8 @@ def cmd_life(verb: str, f: dict[str, Any], runner: PsqlRunner, *, publish: Optio
         lines = [f"still open: {said}", *(expected or ["no expectation was stored before this, so there was none to compare with"])]
     else:
         lines = [f"met {said} (its history stays; `dig want {want_id}`)", *expected]
-    return lines + _unconfirmed(confirmed), body
+    out = lines + _unconfirmed(confirmed)
+    return ([unchecked] if unchecked else []) + out, body
 
 
 def _send_mark(mark: OrionWantTouchMarkV1, lines: list[str], want_id: Any, runner: PsqlRunner, publish: Optional[PublishFn],
@@ -1408,11 +1488,34 @@ def read_life(want_id: str, runner: PsqlRunner, needs: Optional[list[str]] = Non
     return out
 
 
+def with_you_for_want_sql(want_id: str) -> str:
+    safe = check_want_id(want_id)
+    return (
+        "SELECT row_to_json(t) FROM (SELECT ask_id, words, want_id, status, try_event_id "
+        f"FROM orion_with_you WHERE want_id = '{safe}' ORDER BY opened_at, ask_id) t"
+    )
+
+
+def _with_you_show_lines(want_id: str, runner: PsqlRunner) -> list[str]:
+    try:
+        rows = psql_rows(runner, with_you_for_want_sql(want_id))
+    except WantError:
+        return ["the with-you ask could not be read (scripts/sql/2026-12-31_grant_orion_readonly_with_you.sql)"]
+    lines = []
+    for row in rows:
+        ask_id = row.get("ask_id") or ""
+        status = row.get("status") or ""
+        lines.append(f"with-you {ask_id} {status}: dig with-you {ask_id}")
+    return lines
+
+
 def cmd_show(want_id: str, runner: PsqlRunner, *, now: Optional[datetime] = None) -> tuple[list[str], dict[str, Any]]:
     wid = check_want_id(want_id)
     events = psql_rows(runner, show_sql(wid))
     life = read_life(wid, runner, list(serves_in_force(events))) if events else {}
-    return render_show(wid, events, now=now or datetime.now(timezone.utc), life=life), {"want_id": wid, "events": events, **life}
+    lines = render_show(wid, events, now=now or datetime.now(timezone.utc), life=life)
+    lines += _with_you_show_lines(wid, runner)
+    return lines, {"want_id": wid, "events": events, **life}
 
 
 def run_want(args: list[str], runner: PsqlRunner, **kwargs: Any) -> tuple[str, list[str], dict[str, Any]]:

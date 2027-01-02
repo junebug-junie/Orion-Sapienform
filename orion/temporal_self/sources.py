@@ -2970,6 +2970,29 @@ def someone_moment(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
                  **({"available_at": stored.isoformat()} if stored else {})})
 
 
+WITH_YOU_ACTS = frozenset({"opened", "replied", "answered", "pin_lost", "pin_stale", "withdrawn"})
+
+
+def with_you_ask(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One event of a with-you ask (an ``orion_with_you_event`` row). Time: when it happened. Label: the act, the ask id,
+    and the words of that event when there are any. No magnitude: salience NULL. Her words can be on a Reply, so it goes
+    to no contractor peer."""
+    act, ask_id = str(row.get("act") or ""), str(row.get("ask_id") or "").strip()
+    if act not in WITH_YOU_ACTS or not ask_id:
+        return None
+    words = " ".join(str(row.get("words") or "").split())
+    prefix = f"{act.replace('_', ' ')} {ask_id}: "
+    shown = clip_at_word_end(words, NOW_LABEL_MAX - len("with you ask: ") - len(prefix) - len(f" [{act}]")) if words else ""
+    refs = [f"with-you:{ask_id}"]
+    if row.get("want_id"):
+        refs.append(f"want:{row['want_id']}")
+    return _event(
+        kind="with_you_ask", table="orion_with_you_event", ref=row.get("event_id"), at=row.get("at"), tz_name=tz_name,
+        subject_ref=ask_id, related_refs=refs, label=prefix + shown, verdict=act, privacy_class="juniper_chat",
+        payload={"ask_id": ask_id, "act": act, "decision": row.get("decision"), "words": clip(words) if words else None,
+                 "want_id": row.get("want_id"), "try_event_id": row.get("try_event_id")})
+
+
 # One set of words for the row's label and for the now. A verdict that is not here makes no experience.
 PURSUIT_VERDICT_WORDS = {
     "opened": "I took something up", "picked_up": "I picked it up again", "turn_ended": "A turn of it that started by itself ended",
@@ -3096,6 +3119,7 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "body_change_review": body_change_review,
     "orion_want": orion_want,
     "someone_moment": someone_moment,
+    "with_you_ask": with_you_ask,
     "rest_transition": rest_transition,
     "exploration_finding": exploration_finding,
     "chore": chore,
@@ -3134,12 +3158,13 @@ EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime
                                    "camera_switch", "integration_measure", "choice_sitting",
                                    "name_told", "name_correction", "who_told",
                                    "camera_answer", "understanding_version", "way_moment", "wonder_sitting", "look_back_day",
-                                   "autopilot_turn", "feeling_noticed", "mind_change", "someone_moment",
+                                   "autopilot_turn", "feeling_noticed", "mind_change", "someone_moment", "with_you_ask",
                                    "feeling_rollup_lane_failed"})
 EXPERIENCE_ONLY_TABLES = frozenset({"prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
                                     "field_goal_episode", "rhythm_clock_measure",
                                     "prediction_turn_self_bet", "orion_want_event", "orion_someone_event",
+                                    "orion_with_you_event",
                                     "rest_mode", "exploration_finding", "feeling",
                                     "integration_measure", "personality_choice",
                                     "cockpit_turn_sighting", "vision_name_correction", "vision_who_told",

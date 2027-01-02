@@ -35,8 +35,9 @@ def test_the_brief_holds_the_paint_sentence_at_the_measured_length():
     assert "Work in play, specs with their PRs and sessions: `orion.dig arcs`." in DIG_BRIEF_LINE
     assert WIKI_SENTENCE in DIG_BRIEF_LINE
     assert DIG_BRIEF_LINE.endswith("Guarded pages: `orion.dig pages`, then `page <slug>`.")
-    assert len(DIG_BRIEF_LINE) == 2099  # measured 2026-12-31: 2045 + guarded-page pointer (54)
-    assert MAX_BRIEF_CHARS == 2099
+    assert "ref with-you" in DIG_BRIEF_LINE
+    assert len(DIG_BRIEF_LINE) == 2153  # measured 2027-01-01: 2099 + with-you (54)
+    assert MAX_BRIEF_CHARS == 2153
 
 
 def test_no_turn_and_an_empty_prompt_do_not_call_the_hub():

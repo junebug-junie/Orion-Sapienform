@@ -386,6 +386,7 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
                              else "a want whose words this row does not hold"),
     # Used only when a stored row has an empty label, which the adapter never writes. Never a name.
     "someone_moment": lambda p: f"something I said about somebody: {str(p.get('action') or 'an act').replace('_', ' ')}",
+    "with_you_ask": lambda p: f"with-you {str(p.get('act') or 'event').replace('_', ' ')}",
     "feeling_noticed": lambda p: f"feeling noticed: {p.get('kind') or 'a change'}",
     # Used only when a stored row has an empty label, which the adapter never writes.
     "mind_change": lambda p: "a change of mind",
@@ -414,8 +415,8 @@ HELD_FROM_READERS: dict[str, frozenset[str]] = {
     "curiosity": frozenset({"choice_sitting", "integration_measure", "expectation_result", "name_told", "name_correction",
                             "who_told", "camera_answer", "understanding_version", "pursuit_moment", "feeling_transition",
                             "way_moment", "wonder_sitting", "look_back_day", "autopilot_turn", "feeling_noticed", "someone_moment",
-                            "feeling_rollup_lane_failed", "mind_change"}),
-    "play": frozenset({"name_told", "name_correction", "who_told", "someone_moment"}),
+                            "feeling_rollup_lane_failed", "mind_change", "with_you_ask"}),
+    "play": frozenset({"name_told", "name_correction", "who_told", "someone_moment", "with_you_ask"}),
 }
 
 

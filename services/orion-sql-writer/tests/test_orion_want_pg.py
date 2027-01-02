@@ -21,8 +21,8 @@ ROLLBACK = MIGRATION.with_name("manual_migration_orion_want_life_v1_rollback.sql
 SEATS = MIGRATION.with_name("manual_migration_way_round_seats_v1.sql")
 NEED = MIGRATION.with_name("manual_migration_orion_need_reach_v1.sql")
 NEED_ROLLBACK = MIGRATION.with_name("manual_migration_orion_need_reach_v1_rollback.sql")
-# What dig reads beside them: a want's pursuits, what Prime was shown, and the rises that made no offer.
-READ_TOO = [MIGRATION.with_name(f"manual_migration_{n}.sql") for n in ("orion_pursuit_v1", "prime_thought_attention_v1", "prime_thought_attention_wants_v1", "orion_need_refusal_v1")]
+# What dig reads beside them: a want's pursuits, what Prime was shown, the rises that made no offer, and with-you asks.
+READ_TOO = [MIGRATION.with_name(f"manual_migration_{n}.sql") for n in ("orion_pursuit_v1", "prime_thought_attention_v1", "prime_thought_attention_wants_v1", "orion_need_refusal_v1", "orion_with_you_v1")]
 GRANT = REPO / "scripts" / "sql" / "2026-12-24_grant_orion_readonly_orion_want_life.sql"
 T = datetime(2026, 12, 9, 15, 0, tzinfo=timezone.utc)
 # The tables dig's reads join (only the columns they read).

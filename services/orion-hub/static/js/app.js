@@ -12160,6 +12160,10 @@ document.addEventListener("DOMContentLoaded", () => {
             if (window.OrionConsult) window.OrionConsult.onFrame(d);
             return;
           }
+          if (d.kind === 'with_you_ask') {
+            if (window.OrionWithYou) window.OrionWithYou.onFrame(d);
+            return;
+          }
           if (d.kind === 'session_thread_turn') {
             // A coding session's message to Orion, Hub's receipt, or Orion's
             // hourly questions (static/js/session-threads.js). Not an Orion

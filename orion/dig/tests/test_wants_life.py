@@ -132,7 +132,8 @@ def test_a_plan_needs_a_held_want_and_a_time_ahead(s):
 def test_met_ends_the_hold_leaves_the_active_list_and_can_not_be_changed(s):
     wid, other = say(s), say(s, "a quiet hour", minute=1)
     hold(s, wid, "project:town", minute=2)
-    assert do(s, "met", wid, "--because", "the town opened", minute=3)[0].startswith(f"met {wid}")
+    met_lines = do(s, "met", wid, "--because", "the town opened", minute=3)
+    assert any(line.startswith(f"met {wid}") for line in met_lines)
     assert s.events[-1]["status"] == "met"
     listed = "\n".join(W.cmd_list([], s, now=T)[0])
     assert other in listed and wid not in listed
@@ -259,7 +260,7 @@ def test_a_try_shows_what_was_expected_beside_what_came_until_orion_answers(s):
     s.life["grammar_acts"] = [{"goal_ref": f"want:{wid}", "act_id": "a0", "actor": "prime", "verb": "carry", "opened_at": T.isoformat(),
                                "closed_at": T.isoformat(), "outcome_value": 1.0, "outcome_note": "an older result"}]
     said = do(s, "try", wid, "--expect", "the plan names", "two streets", "--because", "it is time", minute=2)
-    assert said[1] == 'you expect: "the plan names two streets"'
+    assert 'you expect: "the plan names two streets"' in said
     assert (s.events[-1]["action"], s.events[-1]["expect"], s.events[-1]["status"]) == ("trying", "the plan names two streets", "active")
     assert [h.want_id for h in W._read_held(s)] == [wid]  # a try keeps it held
     lines = show(s, wid)

@@ -25,6 +25,7 @@ from scripts.mind_routes import router as mind_router
 from scripts.ask_routes import router as ask_router
 from scripts.emergence_routes import router as emergence_router
 from scripts.consult_routes import router as consult_router
+from scripts.with_you_routes import router as with_you_router
 from scripts.session_thread_routes import router as session_thread_router
 from scripts.review_keepup_routes import router as review_keepup_router
 from scripts.claude_tools_routes import router as claude_tools_router
@@ -448,6 +449,7 @@ paint_notice_loop = None
 unanswered_chat_loop = None
 room_claude_relay: Optional[RoomClaudeRelay] = None
 consult_loop: Optional[ConsultLoop] = None
+with_you_loop_started = False
 session_roundup_loop: Optional[SessionRoundupLoop] = None
 arcs_roundup_loop: Optional[ArcsRoundupLoop] = None
 runtime_activity_feeds: Optional[RuntimeActivityFeeds] = None
@@ -553,7 +555,7 @@ async def startup_event():
     Initializes all shared services at application startup.
     OrionBus + Clients + UI template.
     """
-    global reading_turn_listener, reading_listener, retro_leisure_self_start, curiosity_introspect_listener, orion_day_introspect_listener, orion_day_correction_listener, self_answer_withdrawal_listener, curiosity_focus_listener, curiosity_focus_refusal_listener, node_history_introspect_listener, power_attribution_introspect_listener, daydream_pictures_introspect_listener, bus, rpc_bus, cortex_client, tts_client, html_content, biometrics_cache, notification_cache, endogenous_outreach, collapse_mirror_chat_reply_handler, curiosity_investigation, world_pulse_read_pipeline, world_pulse_read_stage2, reading_finding_outreach, office_reach_out, retro_commentary, reading_event_wants, curiosity_event_wants, self_monitor_question_minter, self_question_door, orion_day_mailer, paint_notice_loop, unanswered_chat_loop, room_claude_relay, consult_loop, session_roundup_loop, arcs_roundup_loop, harness_step_relay, signals_inspect_cache, cognition_trace_cache, embodiment_outcome_cache, presence_state, presence_context_store, substrate_autonomy_task, substrate_review_task, substrate_topic_foundry_scheduler_task, substrate_concept_seed_task, affect_ambient_loop_task, heartbeat_chassis, runtime_activity_feeds
+    global reading_turn_listener, reading_listener, retro_leisure_self_start, curiosity_introspect_listener, orion_day_introspect_listener, orion_day_correction_listener, self_answer_withdrawal_listener, curiosity_focus_listener, curiosity_focus_refusal_listener, node_history_introspect_listener, power_attribution_introspect_listener, daydream_pictures_introspect_listener, bus, rpc_bus, cortex_client, tts_client, html_content, biometrics_cache, notification_cache, endogenous_outreach, collapse_mirror_chat_reply_handler, curiosity_investigation, world_pulse_read_pipeline, world_pulse_read_stage2, reading_finding_outreach, office_reach_out, retro_commentary, reading_event_wants, curiosity_event_wants, self_monitor_question_minter, self_question_door, orion_day_mailer, paint_notice_loop, unanswered_chat_loop, room_claude_relay, consult_loop, with_you_loop_started, session_roundup_loop, arcs_roundup_loop, harness_step_relay, signals_inspect_cache, cognition_trace_cache, embodiment_outcome_cache, presence_state, presence_context_store, substrate_autonomy_task, substrate_review_task, substrate_topic_foundry_scheduler_task, substrate_concept_seed_task, affect_ambient_loop_task, heartbeat_chassis, runtime_activity_feeds
 
     app.state.gc_watch = gc_pause_log.install()
 
@@ -1342,6 +1344,21 @@ async def startup_event():
                 await consult_loop.start(bus)
             except Exception:  # noqa: BLE001 -- never blocks Hub boot
                 logger.exception("consult_loop_start_failed")
+
+            try:
+                from orion.with_you.turn import set_pool_provider
+                from scripts import with_you_loop
+
+                set_pool_provider(lambda: getattr(app.state, "memory_pg_pool", None))
+                with_you_loop.configure(
+                    connections_provider=room_claude_relay.connections,
+                    pool_provider=lambda: getattr(app.state, "memory_pg_pool", None),
+                    enabled=lambda: bool(getattr(settings, "ORION_WITH_YOU_ENABLED", True)),
+                )
+                await with_you_loop.start()
+                with_you_loop_started = True
+            except Exception:  # noqa: BLE001 -- never blocks Hub boot
+                logger.exception("with_you_loop_start_failed")
 
             # Session threads: coding sessions write to Orion; Orion asks questions once an hour
             # (scripts/session_roundup_loop.py). The object is built even when the round-up is off,
@@ -2318,7 +2335,7 @@ async def startup_event():
 
 @app.on_event("shutdown")
 async def shutdown_event() -> None:
-    global reading_turn_listener, reading_listener, retro_leisure_self_start, curiosity_introspect_listener, orion_day_introspect_listener, orion_day_correction_listener, self_answer_withdrawal_listener, curiosity_focus_listener, curiosity_focus_refusal_listener, node_history_introspect_listener, power_attribution_introspect_listener, daydream_pictures_introspect_listener, bus, rpc_bus, biometrics_cache, notification_cache, endogenous_outreach, collapse_mirror_chat_reply_handler, curiosity_investigation, world_pulse_read_pipeline, world_pulse_read_stage2, reading_finding_outreach, office_reach_out, retro_commentary, reading_event_wants, curiosity_event_wants, self_monitor_question_minter, self_question_door, orion_day_mailer, paint_notice_loop, unanswered_chat_loop, room_claude_relay, consult_loop, session_roundup_loop, arcs_roundup_loop, harness_step_relay, signals_inspect_cache, cognition_trace_cache, embodiment_outcome_cache, substrate_autonomy_task, substrate_review_task, substrate_topic_foundry_scheduler_task, substrate_concept_seed_task, affect_ambient_loop_task, heartbeat_chassis, runtime_activity_feeds
+    global reading_turn_listener, reading_listener, retro_leisure_self_start, curiosity_introspect_listener, orion_day_introspect_listener, orion_day_correction_listener, self_answer_withdrawal_listener, curiosity_focus_listener, curiosity_focus_refusal_listener, node_history_introspect_listener, power_attribution_introspect_listener, daydream_pictures_introspect_listener, bus, rpc_bus, biometrics_cache, notification_cache, endogenous_outreach, collapse_mirror_chat_reply_handler, curiosity_investigation, world_pulse_read_pipeline, world_pulse_read_stage2, reading_finding_outreach, office_reach_out, retro_commentary, reading_event_wants, curiosity_event_wants, self_monitor_question_minter, self_question_door, orion_day_mailer, paint_notice_loop, unanswered_chat_loop, room_claude_relay, consult_loop, with_you_loop_started, session_roundup_loop, arcs_roundup_loop, harness_step_relay, signals_inspect_cache, cognition_trace_cache, embodiment_outcome_cache, substrate_autonomy_task, substrate_review_task, substrate_topic_foundry_scheduler_task, substrate_concept_seed_task, affect_ambient_loop_task, heartbeat_chassis, runtime_activity_feeds
     if (gc_watch := getattr(app.state, "gc_watch", None)) is not None:
         gc_watch.stop()
     if heartbeat_chassis is not None:
@@ -2520,6 +2537,14 @@ async def shutdown_event() -> None:
         except Exception:  # noqa: BLE001
             logger.warning("consult_loop_stop_failed", exc_info=True)
         consult_loop = None
+    if with_you_loop_started:
+        try:
+            from scripts import with_you_loop as _with_you_loop
+
+            await _with_you_loop.stop()
+        except Exception:  # noqa: BLE001
+            logger.warning("with_you_loop_stop_failed", exc_info=True)
+        with_you_loop_started = False
     if session_roundup_loop is not None:
         review_claim_task = getattr(session_roundup_loop, "review_claim_listener_task", None)
         if review_claim_task is not None:
@@ -2608,6 +2633,7 @@ app.include_router(mind_router)
 app.include_router(ask_router)
 app.include_router(emergence_router)
 app.include_router(consult_router)
+app.include_router(with_you_router)
 app.include_router(session_thread_router)
 app.include_router(review_keepup_router)
 app.include_router(claude_tools_router)

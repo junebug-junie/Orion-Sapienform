@@ -179,6 +179,25 @@ input[type=range]::-moz-range-thumb {
   background: rgb(22, 30, 46);
 }
 
+/* One red with-you card between the chat thread and the composer. Consults stay amber. */
+.with-you-pin {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  border: 2px solid #c41e3a;
+  background: rgb(42, 8, 14);
+  color: #ffd6dc;
+  border-radius: 10px;
+}
+.with-you-pin[hidden] { display: none; }
+.with-you-title { color: #ff4d6d; font-weight: 700; margin-bottom: 4px; }
+.with-you-words { margin-bottom: 4px; }
+.with-you-ref, .with-you-prov, .with-you-why, .with-you-more, .with-you-stale, .with-you-error, .with-you-other { font-size: 12px; color: #f0b0ba; }
+.with-you-error { color: #ffd0d6; margin-top: 6px; }
+.with-you-more { background: transparent; color: #f0b0ba; border: 0; padding: 0; text-align: left; cursor: pointer; }
+.with-you-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.with-you-actions button { background: #5a1020; color: #ffe8ec; border: 1px solid #c41e3a; border-radius: 6px; padding: 4px 8px; }
+.with-you-pin textarea { width: 100%; min-height: 48px; margin-top: 6px; background: rgb(22, 8, 12); color: #ffe8ec; border: 1px solid #c41e3a; }
+
 /* Live harness (claude_step) reasoning steps streamed into the Oríon + Juniper chat column (agent-claude-trace.js) */
 .agent-live-trace {
   display: flex;

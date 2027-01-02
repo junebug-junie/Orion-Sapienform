@@ -2011,7 +2011,8 @@ async def _execute_unified_turn_body(
 
     # The Prime read (two Redis GETs plus the tending GET, concurrent, each <= 1 s) runs alongside the situation build, not after it.
     # Left out of a look-back: it says how Prime's bets and asks did, and the question is what one act was worth.
-    prime_task = None if fence or is_look_back_turn(turn_workflow_label(payload, utterance_origin=utterance_origin)) else asyncio.create_task(
+    look_back_turn = is_look_back_turn(turn_workflow_label(payload, utterance_origin=utterance_origin))
+    prime_task = None if fence or look_back_turn else asyncio.create_task(
         _build_prime_block(bus, settings=cfg, correlation_id=correlation_id))
     situation_bundle = {"compact_text": await time_and_cabinet_text(
         hub_settings_to_runtime_namespace(cfg), cabinet=fenced_for.kind in ("someone", "several"))} if fence else await _build_situation_prompt_fragment(
@@ -2047,6 +2048,17 @@ async def _execute_unified_turn_body(
             situation_prompt_fragment, session_id, settings=cfg, payload=payload, utterance_origin=utterance_origin,
             correlation_id=correlation_id,
         )
+        # A look-back asks what one act was worth. Untold with-you events wait for the next full turn.
+        if not look_back_turn:
+            try:
+                from orion.with_you.turn import situation_with_with_you
+
+                situation_prompt_fragment = await situation_with_with_you(
+                    situation_prompt_fragment, correlation_id=correlation_id,
+                    bus=bus, persist_id=persist_correlation_id or correlation_id,
+                )
+            except Exception:  # noqa: BLE001 -- fail open: a missing with-you read must not stop the turn
+                logger.warning("with_you_situation_failed corr=%s", correlation_id, exc_info=True)
     prime_block = await prime_task if prime_task is not None else None
     # Map builder statuses onto CockpitHopStatusV1 (no "empty" in the schema).
     situation_hop_status = str(situation_bundle.get("status") or "ok")
@@ -2477,7 +2489,7 @@ async def _execute_unified_turn_body(
             persist_attempt=persist_attempt,
             user_sent_at=user_sent_at,
             knew_first_reply=bool(first_reply),
-            decided=decided, open_say_act=fence is None,
+            decided=decided, open_say_act=fence is None and not look_back_turn,
         )
         degraded_frame = {
             "type": "turn_degraded",
@@ -2525,7 +2537,7 @@ async def _execute_unified_turn_body(
         persist_attempt=persist_attempt,
         user_sent_at=user_sent_at,
         knew_first_reply=bool(first_reply),
-        decided=decided, open_say_act=fence is None,
+        decided=decided, open_say_act=fence is None and not look_back_turn,
     )
     await _finish_cockpit(run, success=True)
     return _with_withheld_mark(_with_shown_pictures(_with_staged_count(_success_frames(
@@ -2844,6 +2856,17 @@ async def _publish_unified_turn_chat_history(
         session,
         source_label,
     )
+    # A fenced turn is not shown the untold block, so it must not use those events up.
+    if open_say_act:
+        try:
+            from orion.with_you.turn import mark_told_after_reply
+
+            # A retry that finds the reply already stored still marks the ids that reply was shown.
+            await mark_told_after_reply(
+                correlation_id=persist_id, saved_now=saved_now or bool(persist_correlation_id), bus=bus,
+            )
+        except Exception:  # noqa: BLE001 -- a failed mark leaves the events untold; the next turn can still see them
+            logger.warning("with_you_mark_told_failed corr=%s", persist_id, exc_info=True)
     if open_say_act:
         await _publish_reply_say_act(
             bus,
@@ -2944,6 +2967,13 @@ async def settle_saved_reply(
     if run is not None:
         # The attempt can have died between its publish and this.
         _close_autopilot_lines(run, run.interjections or [], persist_id=persist_correlation_id, session_id=session_id, knew_first_reply=True)
+    # The reply is in history. The attempt may have died before it marked the with-you events it was shown.
+    try:
+        from orion.with_you.turn import mark_told_after_reply
+
+        await mark_told_after_reply(correlation_id=persist_correlation_id, saved_now=True, bus=bus)
+    except Exception:  # noqa: BLE001 -- a failed mark leaves the events untold; the next turn can still see them
+        logger.warning("with_you_mark_told_failed corr=%s", persist_correlation_id, exc_info=True)
     session = str(session_id or "anonymous")
     await _publish_reply_say_act(bus, correlation_id=persist_correlation_id, session_id=session,
                                  source_label=source_label, prompt=user_message, turn_origin=turn_origin,

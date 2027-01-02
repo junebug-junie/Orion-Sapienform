@@ -10,7 +10,11 @@ on:
       - "orion/dig/**"
       - "orion/dev_arcs/**"                               # grouping, gather, and render for `dig arcs`
       - "orion/wants/**"                                  # the life of a want: dig want hold / the story
+      - "orion/with_you/**"                               # dig with-you: the pin Hub stores
       - "orion/schemas/orion_want.py"                     # dig want (issue #4693)
+      - "orion/schemas/orion_with_you.py"
+      - "orion/schemas/tests/test_orion_with_you_schema.py"
+      - "tests/test_orion_readonly_with_you_grant_sql.py"
       - "orion/schemas/tests/test_orion_want_schema.py"
       - "orion/harness/operator_brief.py"                 # the keep-a-want offer on emergence turns
       - "orion/harness/tests/test_keep_want_offer.py"
@@ -73,7 +77,11 @@ on:
       - "orion/dig/**"
       - "orion/dev_arcs/**"                               # grouping, gather, and render for `dig arcs`
       - "orion/wants/**"                                  # the life of a want: dig want hold / the story
+      - "orion/with_you/**"                               # dig with-you: the pin Hub stores
       - "orion/schemas/orion_want.py"                     # dig want (issue #4693)
+      - "orion/schemas/orion_with_you.py"
+      - "orion/schemas/tests/test_orion_with_you_schema.py"
+      - "tests/test_orion_readonly_with_you_grant_sql.py"
       - "orion/schemas/tests/test_orion_want_schema.py"
       - "orion/harness/operator_brief.py"                 # the keep-a-want offer on emergence turns
       - "orion/harness/tests/test_keep_want_offer.py"
@@ -157,9 +165,11 @@ jobs:
           python-version: "3.12"
           cache-dependency-path: requirements-dev.txt
       - name: Dig kit + shared inventory (includes test_digs.py, `dig digs`)
-        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/dig/tests orion/dev_arcs/tests orion/wants/tests
+        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/dig/tests orion/dev_arcs/tests orion/wants/tests orion/with_you/tests orion/schemas/tests/test_orion_with_you_schema.py
       - name: Play ledger grant shape (named columns, no write)
         run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider tests/test_orion_readonly_prediction_action_bet_grant_sql.py
+      - name: With-you grant shape (named columns, both tables)
+        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider tests/test_orion_readonly_with_you_grant_sql.py
       - name: Self-report turns check their own record first, with the same tools as any chat turn
         run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/harness/tests/test_self_report_instruction.py
       - name: Orion's wants (issue #4693; the event schema and the emergence-turn offer to keep a want)

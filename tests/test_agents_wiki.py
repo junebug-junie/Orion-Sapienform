@@ -25,7 +25,7 @@ MUST_POINT_AT = {
 DIG_WRITES = {
     "belief", "body", "capacity", "claude-grants", "dream-day", "emergence", "felt", "field-note", "look", "look-back", "name", "notes", "portrait",
     "page", "pages",
-    "paint", "project", "pursue", "reminisce", "self-test", "shown", "someone", "take-back", "want", "watch", "wiki", "wonder",
+    "paint", "project", "pursue", "reminisce", "self-test", "shown", "someone", "take-back", "want", "watch", "wiki", "with-you", "wonder",
 }
 DIG_READS = {
     "body-answers",

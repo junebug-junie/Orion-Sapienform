@@ -379,6 +379,16 @@ organs:
     channels: ["orion:dig:want", "orion:dig:want:touch", "orion:dig:someone"]
     reads_now: null
     exempt_read: "organ wants only writes (one dig want act inside a turn); it has no reader of its own, so a cite by it would be fake. A want reaches a later turn two ways. (1) Orion asks: dig wants / dig want <id> read orion_want_event directly; that read is not a now read and stores no cite. (2) A want act lands in another organ's now read (experience_shown): wants is its own organ, and the now seats every emitting organ once before any second seat (24 seats, #4752), so an act inside a read's window is seated. It is credited to that reader in experience_use only when the reader records cites of its now read; chat does not (its uses are day-arc cites, and orion_want is experience-only, never in an arc; issue #4121), so a want a chat turn sees in Prime's lines is shown but not credited. Live check after deploy: scripts/check_want_reached_now.py."
+  with_you:
+    # With-you asks (docs/superpowers/specs/2026-12-25-with-you-ask-and-try-design.md, 2026-12-31). A full turn opens
+    # or withdraws one with `dig with-you`. Hub pins one red card. Juniper's Yes/No is hers, so it is no act of Orion's.
+    # Each event is one with_you_ask experience (orion_with_you_event). No magnitude: salience NULL.
+    # Its own organ, not chat: the now hides the reader's own organ, and a chat turn must see the ask.
+    acts: [orion.with_you]
+    families: [orion.with_you]
+    temporal_sources: [with_you_ask]
+    reads_now: null
+    exempt_read: "organ with_you only writes (one dig with-you open or withdraw inside a turn); it has no reader of its own, so a cite by it would be fake. The next full turn is told the untold events in its prompt, and the now carries each event as with_you_ask."
   pursuit:
     # Pursuits (docs/superpowers/specs/2026-12-25-orion-pursuit-design.md): what Orion took up on purpose, from inside any turn, with
     # `dig pursue`. orion-durable-runs keeps it (app/pursuit_store.py). Each open, pick-up, choice of what is next, and stop by Prime is
@@ -502,6 +512,7 @@ unproven_acts:
   orion.self_test_stop: {until: 2027-03-31, why: "Orion's stop of a test on their own mind (dig self-test stop, new 2026-12-30, ships switched off). They can use it and need not. On the date: if HUB_SELF_TESTS_ENABLED is still false, or they stopped no test, move the date (0 rows, 2026-12-30)"}
   orion.self_test_size: {until: 2027-03-31, why: "Orion's number for how large a change counts in a test on their own mind (dig self-test size, new 2026-12-30, ships switched off). The test cannot start without it, and they need not give it. On the date: if HUB_SELF_TESTS_ENABLED is still false, or they gave no number, move the date (0 rows, 2026-12-30)"}
   orion.someone: {until: 2027-03-31, why: "what Orion says about somebody they met (dig someone, new 2026-12-31). They can use it once it is deployed, and need not: opening nobody is a full answer, and nobody should tell them that somebody ought to matter. On the date: if orion_someone_event has rows that code did not store (action other than looked) and this actor has none, the acts are not reaching the ledger, and that is a fault. If it has none, move the date (0 rows, 2026-12-31)"}
+  orion.with_you: {until: 2027-03-31, why: "Orion asks Juniper to do something with them (dig with-you open|withdraw, new 2026-12-31). They can use it once it is deployed, and need not. On the date: if orion_with_you has rows and this actor has none, the acts are not reaching the ledger, and that is a fault. If it has none, move the date (0 rows, 2026-12-31)"}
   orion.memory_hold: {until: 2027-02-28, why: "Orion's own choice to keep a memory from fading (dig hold, new 2026-12-25). They can use it and need not. On the date, move the date if they still have not (0 rows, 2026-12-25)"}
   body.roam: {until: 2027-01-31, why: "Orion's free roam of the body car (verb skills.body.roam.v1). An act opens only when Orion starts or stops a roam themself, inside a window Juniper opened. The roam code is not deployed and no roam has run, so there are 0 rows (2026-12-25). On the date: a window existed when body_operator_request (PR #5939) has a row with op open_window and ok true. No table holds that Orion knew of it, so such a row with no act is not by itself a choice against roaming: ask them. If there were windows and they chose not to roam, move the date; if segments are stored and no act opened, that is a fault in services/orion-sql-writer/app/body_roam_persist.py"}
   orion.watch_choice: {until: 2027-01-31, why: "Orion's own switch for watching a game (dig watch). They can use it and have not, which is their choice and no fault. On the date, move the date (0 rows, 2026-12-24)"}
@@ -622,6 +633,7 @@ chronology:
     who_told: {category: point_receipt, why: "Juniper named one visit no camera could name"}
     orion_want: {category: standing_state, why: "long-lived commitment with its own multi-week story (dig want); daily work makes pursuit and carry arcs"}
     someone_moment: {category: point_receipt, why: "one act of Orion's on somebody they opened; the exchange itself is a conversation arc"}
+    with_you_ask: {category: point_receipt, why: "one event of a with-you ask; the sitting after Yes is a conversation, not this receipt"}
     personality_choice: {category: standing_state, why: "folded Prime choice in Habits (Personality); downstream of Sleep, not a daily arc"}
     prediction_surprise: {category: telemetry, as_of: 2026-12-26, why: "high-volume sensor forecast surprisals (~560/day); belongs in Now and Inner Sky, not daily arcs"}
     prime_thought: {category: point_receipt, why: "brief between-conversation wake pulse; covered by Prime's own daily letter section, while launched work makes curiosity, imagery, pursuit, and carry arcs"}

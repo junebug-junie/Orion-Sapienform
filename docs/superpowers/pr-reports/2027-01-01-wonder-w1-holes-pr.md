@@ -32,7 +32,7 @@ Orion wonders is a place where Orion can think about hard questions, take a posi
 ## Summary
 
 - Hub now puts the live curiosity loop on `app.state.curiosity`, so living-it hands can publish.
-- `make_want` refuses when there is no bus, waits until `orion_want_event` has the row, then stamps. A retry reuses the pending want id and the pending event id.
+- `make_want` refuses when there is no bus, waits until `orion_want_event` has the row, then stamps. A retry reuses the pending want id and the pending event id. The MCP hand timeout is 25s, so that wait can finish.
 - `hand_concern` also refuses when there is no bus.
 - The leak check derives turn ids from `gpu_pool_leases` and the sitting id. Hashing the sitting id alone was the old miss. Using the UUID stored on the durable-run state row was a second miss.
 

@@ -22,7 +22,7 @@ from orion.wonder.hands import WonderHands
 
 # This server runs in the harness-governor container. Hub is on the host network and has no container name.
 DEFAULT_HUB_URL = "http://host.docker.internal:8080"
-HAND_HTTP_TIMEOUT_SEC = 15.0
+HAND_HTTP_TIMEOUT_SEC = 25.0
 
 
 def _binding() -> dict[str, Any]:

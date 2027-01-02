@@ -934,12 +934,14 @@ FROM understanding_version v WHERE v.stored_at >= %(lo)s AND v.stored_at < %(hi)
     SourceQuery("wonder_sitting", """
 SELECT s.sitting_id, s.kind, s.thread_id, s.queued_at, s.finished_at, s.outcome,
   (s.asked_id IS NOT NULL) AS asked_juniper,
-  (s.made_want_id IS NOT NULL) AS made_want,
+  (s.made_want_id IS NOT NULL AND EXISTS (
+     SELECT 1 FROM orion_want_event w WHERE w.want_id = s.made_want_id
+  )) AS made_want,
   (s.made_concern_id IS NOT NULL) AS made_concern
 FROM wonder_sitting s
 WHERE s.finished_at IS NOT NULL AND s.outcome IS NOT NULL
   AND s.finished_at >= %(lo)s AND s.finished_at < %(hi)s
-""", optional_table="wonder_sitting"),
+""", optional_table="wonder_sitting", also_requires=("orion_want_event",)),
 )
 
 # Names that were in a brief and never got their proof (name_told, above). Without this, "no camera named anybody" and "the proof never came"

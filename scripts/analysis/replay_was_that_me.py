@@ -68,7 +68,9 @@ WONDER_SQL = {
     "stands": "SELECT p.stand_id, p.version, p.move, p.holds, p.because, p.so, p.created_at, s.served_model FROM wonder_stand p "
               "LEFT JOIN wonder_sitting s ON s.sitting_id = p.sitting_id",
     "rivals": "SELECT stand_id, version, rival, holds, because, so, created_at, served_model, material FROM wonder_rival",
-    "made": "SELECT made_want_id, made_concern_id FROM wonder_sitting WHERE made_want_id IS NOT NULL OR made_concern_id IS NOT NULL",
+    "made": "SELECT made_want_id, made_concern_id, unreadable FROM wonder_sitting "
+            "WHERE made_want_id IS NOT NULL OR made_concern_id IS NOT NULL "
+            "OR unreadable ? 'pending_want_id' OR unreadable ? 'pending_concern_id'",
     "offers": "SELECT DISTINCT concern_id, event_ref FROM prime_gate_event WHERE concern_id IS NOT NULL AND event_ref LIKE 'want:%'",
 }
 READS_SQL = "SELECT thought_id, prime_reads FROM prime_thought_attention WHERE prime_reads IS NOT NULL"
@@ -135,7 +137,21 @@ def prepare_test(live: Mapping[str, Sequence[Mapping[str, Any]]], cfg: Mapping[s
     everything = [c for c in nine.read_choices(live["choices"]) if is_readable(c)]
     menus = [c for c in nine.once_a_day(everything) if len(c.options) > 1]
     reads = {f"prime:{r['thought_id']}": reads_name(r["prime_reads"]) for r in live["reads"]}
-    made = {"concerns": {r["made_concern_id"] for r in live["made"]} - {None}, "wants": {r["made_want_id"] for r in live["made"]} - {None},
+    pending_wants, pending_concerns = set(), set()
+    for r in live["made"]:
+        raw = r.get("unreadable") or {}
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except ValueError:
+                raw = {}
+        if isinstance(raw, dict):
+            if raw.get("pending_want_id"):
+                pending_wants.add(str(raw["pending_want_id"]))
+            if raw.get("pending_concern_id"):
+                pending_concerns.add(str(raw["pending_concern_id"]))
+    made = {"concerns": ({r["made_concern_id"] for r in live["made"]} | pending_concerns) - {None},
+            "wants": ({r["made_want_id"] for r in live["made"]} | pending_wants) - {None},
             "want_of": {r["concern_id"]: want for r in live["offers"] if (want := want_id_of(r["event_ref"]))}}
     read_on = (cfg.get("read") or {}).get("on")
     out = []

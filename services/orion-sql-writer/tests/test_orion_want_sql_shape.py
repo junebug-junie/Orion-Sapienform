@@ -55,6 +55,8 @@ def test_both_registries_and_the_channel_know_the_touch_mark():
     (mine,) = [c for c in channels if c["name"] == "orion:dig:want:touch"]
     assert (mine["schema_id"], mine["message_kind"]) == ("OrionWantTouchMarkV1", "orion.want.touch_mark.v1")
     assert mine["consumer_services"] == ["orion-sql-writer"]
+    (want,) = [c for c in channels if c["name"] == "orion:dig:want"]
+    assert "orion-hub" in want["producer_services"] and "orion-harness-governor" in want["producer_services"]
 
 
 def test_insert_only_and_mapped_to_the_schema():

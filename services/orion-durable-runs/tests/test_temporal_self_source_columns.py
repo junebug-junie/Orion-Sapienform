@@ -48,6 +48,13 @@ def test_a_concern_raised_in_chat_keeps_its_words():
     assert {"description", "target_type", "words_in_prompt"} <= _selected(query.sql)
 
 
+def test_a_wonder_sitting_made_want_requires_the_want_row():
+    query = next(q for q in QUERIES if q.kind == "wonder_sitting")
+    assert "orion_want_event" in query.sql
+    assert "made_want" in _selected(query.sql)
+    assert query.also_requires == ("orion_want_event",)
+
+
 def test_a_name_only_in_a_filter_or_a_string_is_not_selected():
     assert _selected("SELECT a.x, count(y) AS n, (SELECT z FROM u) AS w FROM t WHERE label = 'title' AND kind = 1") == {
         "x", "n", "w"}

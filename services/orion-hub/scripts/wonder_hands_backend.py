@@ -24,7 +24,7 @@ from orion.curiosity.wonder_tension import format_readable_choice
 from orion.dig.day_letter import MARKED_SQL, mark_of_row, under_mark
 from orion.dig.days import CORRECTED_SQL, CORRECTED_WORDS
 from orion.dig.look import CAMERA_WORDS, LIVE_MAX_AGE_SEC, frames_dir
-from orion.schemas.orion_want import ORION_WANT_CHANNEL, ORION_WANT_KIND, OrionWantEventV1, new_want_id
+from orion.schemas.orion_want import ORION_WANT_CHANNEL, ORION_WANT_KIND, OrionWantEventV1, new_event_id, new_want_id
 from orion.schemas.wonder import WonderHandRequestV1, WonderHandResponseV1
 from orion.wonder.hands import scrub
 
@@ -452,8 +452,18 @@ async def _handle_make_want(
     because = " ".join(str(req.args.get("because") or "").split())[:500]
     if not words or not because:
         return WonderHandResponseV1(words="A want needs both words and a reason.", day=_day(now), refused=True)
-    want_id = new_want_id()
+    if bus is None or source_ref is None:
+        return WonderHandResponseV1(
+            words="The want could not be kept just now.",
+            day=_day(now),
+            refused=True,
+        )
+    pending = await _pending_id(pool, req.sitting_id, "pending_want_id")
+    pending_event = await _pending_id(pool, req.sitting_id, "pending_want_event_id")
+    want_id = pending or new_want_id()
+    event_id = pending_event or new_event_id()
     event = OrionWantEventV1(
+        event_id=event_id,
         want_id=want_id,
         action="spoke",
         words=words,
@@ -462,10 +472,21 @@ async def _handle_make_want(
         at=now,
         turn_corr=req.turn_id,
     )
-    if bus is not None and source_ref is not None:
-        from uuid import uuid4
-        from orion.core.bus.bus_schemas import BaseEnvelope
+    from uuid import uuid4
+    from orion.core.bus.bus_schemas import BaseEnvelope
 
+    if not pending or not pending_event:
+        await pool.execute(
+            "UPDATE wonder_sitting SET unreadable = coalesce(unreadable, '{}'::jsonb) || jsonb_build_object("
+            "'pending_want_id', $2::text, 'pending_want_event_id', $3::text) "
+            "WHERE sitting_id = $1",
+            req.sitting_id,
+            want_id,
+            event_id,
+        )
+    # Retry republishes the same pending want and event ids. sql-writer keys the row on event_id,
+    # so a second copy is a duplicate, not a second spoke.
+    if not await pool.fetchval("SELECT 1 FROM orion_want_event WHERE want_id = $1 LIMIT 1", want_id):
         await bus.publish(
             ORION_WANT_CHANNEL,
             BaseEnvelope(
@@ -475,8 +496,18 @@ async def _handle_make_want(
                 payload=event.model_dump(mode="json"),
             ),
         )
+    landed = await _want_landed(pool, want_id)
+    if not landed:
+        logger.warning("wonder_want_not_landed sitting=%s want=%s", req.sitting_id, want_id)
+        return WonderHandResponseV1(
+            words="The want could not be kept just now.",
+            day=_day(now),
+            refused=True,
+        )
     await pool.execute(
-        "UPDATE wonder_sitting SET made_want_id = $2 WHERE sitting_id = $1",
+        "UPDATE wonder_sitting SET made_want_id = $2, "
+        "unreadable = coalesce(unreadable, '{}'::jsonb) - 'pending_want_id' - 'pending_want_event_id' "
+        "WHERE sitting_id = $1 AND made_want_id IS NULL",
         req.sitting_id,
         want_id,
     )
@@ -485,6 +516,35 @@ async def _handle_make_want(
         day=_day(now),
         source=f"want:{want_id}",
     )
+
+
+async def _pending_id(pool: Any, sitting_id: str, key: str) -> Optional[str]:
+    raw = await pool.fetchval("SELECT unreadable FROM wonder_sitting WHERE sitting_id = $1", sitting_id)
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return None
+    if isinstance(raw, dict):
+        pending = str(raw.get(key) or "").strip()
+        return pending or None
+    return None
+
+
+async def _pending_want_id(pool: Any, sitting_id: str) -> Optional[str]:
+    return await _pending_id(pool, sitting_id, "pending_want_id")
+
+
+async def _want_landed(pool: Any, want_id: str, *, wait_s: float = 12.0) -> bool:
+    """True only when sql-writer has appended the want. A stamp without that row is the 2026-12-31 miss."""
+    deadline = asyncio.get_running_loop().time() + wait_s
+    while True:
+        found = await pool.fetchval("SELECT 1 FROM orion_want_event WHERE want_id = $1 LIMIT 1", want_id)
+        if found:
+            return True
+        if asyncio.get_running_loop().time() >= deadline:
+            return False
+        await asyncio.sleep(0.1)
 
 
 async def _handle_hand_concern(
@@ -514,44 +574,61 @@ async def _handle_hand_concern(
     concern_id = turn_concern_id(corr)
     # Hand back through the existing Prime handback channel (orion:cockpit:hop) with schema-valid CockpitHopV1
     # payloads carrying promises_made=[{"quote": words, "offer": False}] so handback.py opens the exact concern id.
-    if bus is not None and source_ref is not None:
-        from orion.core.bus.bus_schemas import BaseEnvelope
-
-        hops = (
-            CockpitHopV1(
-                correlation_id=corr,
-                seq=0,
-                ts=now,
-                stage="ingress",
-                visor_line="wonder concern handed to Prime",
-                status="ok",
-                summary={"source": "curiosity_wonder"},
-                raw={
-                    "session_id": CURIOSITY_SESSION_ID,
-                    "user_message": f"Concern from wonder: {words}",
-                    "source": "curiosity_wonder",
-                },
-                producer="orion-hub",
-            ),
-            CockpitHopV1(
-                correlation_id=corr,
-                seq=1,
-                ts=now,
-                stage="finalize",
-                visor_line="wonder concern finalized",
-                status="ok",
-                summary={"source": "curiosity_wonder"},
-                raw={
-                    "final_text": words,
-                    "compliance_verdict": "completed",
-                    "reflection": {
-                        "promises_made": [{"quote": words, "offer": False, "settles_in": "later"}],
-                        "promises_kept": [],
-                    },
-                },
-                producer="orion-hub",
-            ),
+    if bus is None or source_ref is None:
+        return WonderHandResponseV1(
+            words="The concern could not be handed to Prime just now.",
+            day=_day(now),
+            refused=True,
         )
+    from orion.core.bus.bus_schemas import BaseEnvelope
+
+    pending = await _pending_id(pool, req.sitting_id, "pending_concern_id")
+    if pending:
+        concern_id = pending
+
+    hops = (
+        CockpitHopV1(
+            correlation_id=corr,
+            seq=0,
+            ts=now,
+            stage="ingress",
+            visor_line="wonder concern handed to Prime",
+            status="ok",
+            summary={"source": "curiosity_wonder"},
+            raw={
+                "session_id": CURIOSITY_SESSION_ID,
+                "user_message": f"Concern from wonder: {words}",
+                "source": "curiosity_wonder",
+            },
+            producer="orion-hub",
+        ),
+        CockpitHopV1(
+            correlation_id=corr,
+            seq=1,
+            ts=now,
+            stage="finalize",
+            visor_line="wonder concern finalized",
+            status="ok",
+            summary={"source": "curiosity_wonder"},
+            raw={
+                "final_text": words,
+                "compliance_verdict": "completed",
+                "reflection": {
+                    "promises_made": [{"quote": words, "offer": False, "settles_in": "later"}],
+                    "promises_kept": [],
+                },
+            },
+            producer="orion-hub",
+        ),
+    )
+    if not pending:
+        await pool.execute(
+            "UPDATE wonder_sitting SET unreadable = coalesce(unreadable, '{}'::jsonb) || jsonb_build_object('pending_concern_id', $2::text) "
+            "WHERE sitting_id = $1",
+            req.sitting_id,
+            concern_id,
+        )
+    if not await _concern_hops_present(pool, corr):
         for hop in hops:
             await bus.publish(
                 HANDBACK_CHANNEL,
@@ -562,8 +639,18 @@ async def _handle_hand_concern(
                     payload=hop.model_dump(mode="json"),
                 ),
             )
+    landed = await _concern_hops_landed(pool, corr)
+    if not landed:
+        logger.warning("wonder_concern_not_landed sitting=%s concern=%s", req.sitting_id, concern_id)
+        return WonderHandResponseV1(
+            words="The concern could not be handed to Prime just now.",
+            day=_day(now),
+            refused=True,
+        )
     await pool.execute(
-        "UPDATE wonder_sitting SET made_concern_id = $2 WHERE sitting_id = $1",
+        "UPDATE wonder_sitting SET made_concern_id = $2, "
+        "unreadable = coalesce(unreadable, '{}'::jsonb) - 'pending_concern_id' "
+        "WHERE sitting_id = $1 AND made_concern_id IS NULL",
         req.sitting_id,
         concern_id,
     )
@@ -572,3 +659,24 @@ async def _handle_hand_concern(
         day=_day(now),
         source=f"concern:{concern_id}",
     )
+
+
+async def _concern_hops_present(pool: Any, corr: str) -> bool:
+    found = await pool.fetchval(
+        "SELECT count(DISTINCT seq) FROM cockpit_turn_sighting "
+        "WHERE correlation_id = $1 AND seq IN (0, 1) "
+        "AND (summary->>'source' = 'curiosity_wonder' OR raw->>'source' = 'curiosity_wonder')",
+        corr,
+    )
+    return int(found or 0) >= 2
+
+
+async def _concern_hops_landed(pool: Any, corr: str, *, wait_s: float = 12.0) -> bool:
+    """True only when sql-writer has mirrored both concern hops. A stamp without those rows is the same miss as the want."""
+    deadline = asyncio.get_running_loop().time() + wait_s
+    while True:
+        if await _concern_hops_present(pool, corr):
+            return True
+        if asyncio.get_running_loop().time() >= deadline:
+            return False
+        await asyncio.sleep(0.1)

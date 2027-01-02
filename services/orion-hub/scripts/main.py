@@ -943,6 +943,8 @@ async def startup_event():
                 release_open_key=curiosity_investigation.release_urgent_open_key_for,
             )
             await curiosity_investigation.start(bus, harness_rpc_bus=rpc_bus)
+            # Wonder living-it hands publish a want or a concern on Hub's bus. The routes read this.
+            app.state.curiosity = curiosity_investigation
             # Urgent runs: the Hub button and the hardware watcher both publish on
             # orion:curiosity:urgent:request. Cancelled by curiosity_investigation.stop().
             if settings.HUB_CURIOSITY_URGENT_ENABLED and curiosity_investigation.enabled:

@@ -458,7 +458,7 @@ async def _handle_make_want(
             day=_day(now),
             refused=True,
         )
-    pending = await _pending_want_id(pool, req.sitting_id)
+    pending = await _pending_id(pool, req.sitting_id, "pending_want_id")
     want_id = pending or new_want_id()
     event = OrionWantEventV1(
         want_id=want_id,
@@ -479,6 +479,8 @@ async def _handle_make_want(
             req.sitting_id,
             want_id,
         )
+    # Retry republishes the same pending id. sql-writer is insert-only, so a second copy is a duplicate, not a second want.
+    if not await pool.fetchval("SELECT 1 FROM orion_want_event WHERE want_id = $1 LIMIT 1", want_id):
         await bus.publish(
             ORION_WANT_CHANNEL,
             BaseEnvelope(
@@ -510,7 +512,7 @@ async def _handle_make_want(
     )
 
 
-async def _pending_want_id(pool: Any, sitting_id: str) -> Optional[str]:
+async def _pending_id(pool: Any, sitting_id: str, key: str) -> Optional[str]:
     raw = await pool.fetchval("SELECT unreadable FROM wonder_sitting WHERE sitting_id = $1", sitting_id)
     if isinstance(raw, str):
         try:
@@ -518,9 +520,13 @@ async def _pending_want_id(pool: Any, sitting_id: str) -> Optional[str]:
         except ValueError:
             return None
     if isinstance(raw, dict):
-        pending = str(raw.get("pending_want_id") or "").strip()
+        pending = str(raw.get(key) or "").strip()
         return pending or None
     return None
+
+
+async def _pending_want_id(pool: Any, sitting_id: str) -> Optional[str]:
+    return await _pending_id(pool, sitting_id, "pending_want_id")
 
 
 async def _want_landed(pool: Any, want_id: str, *, wait_s: float = 5.0) -> bool:
@@ -570,6 +576,10 @@ async def _handle_hand_concern(
         )
     from orion.core.bus.bus_schemas import BaseEnvelope
 
+    pending = await _pending_id(pool, req.sitting_id, "pending_concern_id")
+    if pending:
+        concern_id = pending
+
     hops = (
         CockpitHopV1(
             correlation_id=corr,
@@ -605,18 +615,36 @@ async def _handle_hand_concern(
             producer="orion-hub",
         ),
     )
-    for hop in hops:
-        await bus.publish(
-            HANDBACK_CHANNEL,
-            BaseEnvelope(
-                kind="cockpit.hop.v1",
-                source=source_ref,
-                correlation_id=uuid4(),
-                payload=hop.model_dump(mode="json"),
-            ),
+    if not pending:
+        await pool.execute(
+            "UPDATE wonder_sitting SET unreadable = coalesce(unreadable, '{}'::jsonb) || jsonb_build_object('pending_concern_id', $2::text) "
+            "WHERE sitting_id = $1",
+            req.sitting_id,
+            concern_id,
+        )
+    if not await _concern_hops_present(pool, corr):
+        for hop in hops:
+            await bus.publish(
+                HANDBACK_CHANNEL,
+                BaseEnvelope(
+                    kind="cockpit.hop.v1",
+                    source=source_ref,
+                    correlation_id=uuid4(),
+                    payload=hop.model_dump(mode="json"),
+                ),
+            )
+    landed = await _concern_hops_landed(pool, corr)
+    if not landed:
+        logger.warning("wonder_concern_not_landed sitting=%s concern=%s", req.sitting_id, concern_id)
+        return WonderHandResponseV1(
+            words="The concern could not be handed to Prime just now.",
+            day=_day(now),
+            refused=True,
         )
     await pool.execute(
-        "UPDATE wonder_sitting SET made_concern_id = $2 WHERE sitting_id = $1",
+        "UPDATE wonder_sitting SET made_concern_id = $2, "
+        "unreadable = coalesce(unreadable, '{}'::jsonb) - 'pending_concern_id' "
+        "WHERE sitting_id = $1 AND made_concern_id IS NULL",
         req.sitting_id,
         concern_id,
     )
@@ -625,3 +653,24 @@ async def _handle_hand_concern(
         day=_day(now),
         source=f"concern:{concern_id}",
     )
+
+
+async def _concern_hops_present(pool: Any, corr: str) -> bool:
+    found = await pool.fetchval(
+        "SELECT count(DISTINCT seq) FROM cockpit_turn_sighting "
+        "WHERE correlation_id = $1 AND seq IN (0, 1) "
+        "AND (summary->>'source' = 'curiosity_wonder' OR raw->>'source' = 'curiosity_wonder')",
+        corr,
+    )
+    return int(found or 0) >= 2
+
+
+async def _concern_hops_landed(pool: Any, corr: str, *, wait_s: float = 5.0) -> bool:
+    """True only when sql-writer has mirrored both concern hops. A stamp without those rows is the same miss as the want."""
+    deadline = asyncio.get_running_loop().time() + wait_s
+    while True:
+        if await _concern_hops_present(pool, corr):
+            return True
+        if asyncio.get_running_loop().time() >= deadline:
+            return False
+        await asyncio.sleep(0.1)

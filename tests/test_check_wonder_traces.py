@@ -31,6 +31,7 @@ def test_a_trace_query_names_only_columns_the_table_has(table):
     named = set(re.findall(r"(\w+)::text", sql)) | set(re.findall(r"(\w+) (?:=|BETWEEN)", sql)) | set(re.findall(r"SELECT (?:coalesce\()?(\w+)", sql))
     assert len(named) >= 2 and named <= _columns(table) | {"coalesce"}, named - _columns(table)
     assert re.search(r"WHERE (correlation_id = ANY|run_id =|created_at BETWEEN)", sql), "every one reads by an index"
+    assert "producer" not in sql, "leak reads key on turn ids, not on hub vs orion-hub"
 
 
 @pytest.fixture
@@ -63,9 +64,9 @@ def store():
 
 def test_the_vector_store_is_asked_once_by_exact_id(store):
     url, asked, held, _ = store
-    assert check.scan_main_store(url, ["a", "b"]) == {"rows": 2, "rows_with_a_word": 0}
+    assert check.scan_main_store(url, ["a", "b"]) == {"rows": 2, "rows_with_a_word": 0, "scope": "id"}
     held.add("b")
-    assert check.scan_main_store(url, ["a", "b"]) == {"rows": 2, "rows_with_a_word": 1}
+    assert check.scan_main_store(url, ["a", "b"]) == {"rows": 2, "rows_with_a_word": 1, "scope": "id"}
     assert asked == [("/c/get", {"ids": ["a", "b"], "include": []})] * 2, "ids only: no text search, no paging, no count"
 
 
@@ -150,3 +151,45 @@ def test_lookup_turn_ids_reads_the_sittings_gpu_hold():
     assert wonder_turn_correlation_id(turn_corr, 2) in ids
     assert wonder_turn_correlation_id(sitting, 2) not in ids
     assert wonder_turn_correlation_id(stored_uuid_turn, 2) in ids, "stored UUID is tried too, sitting id is required"
+
+
+def test_leak_sql_never_filters_on_producer_name():
+    for sql in check.TRACE_SQL.values():
+        assert "producer" not in sql
+        assert "orion-hub" not in sql
+        assert re.search(r"\bhub\b", sql) is None
+    assert "producer" not in check.INTENDED_WANT_SQL
+    assert check.SURFACE_SCOPE["grammar_events"] == "window"
+    assert check.SURFACE_SCOPE["harness_turn_trace"] == "id"
+
+
+def test_concern_hop_words_are_an_intended_road_not_a_leak():
+    needle = "Finish the town before painting."
+    fetched = [
+        ('{"pointer": "wonder_turn"}', '{"source": "wonder"}'),
+        ('{"user_message": "Concern from wonder: Finish the town before painting.", "source": "curiosity_wonder"}',
+         '{"source": "curiosity_wonder"}'),
+    ]
+    leak_rows, intended_rows = check.split_cockpit_rows(fetched)
+    assert check.count_hits(leak_rows, [needle]) == 0
+    assert len(intended_rows) == 1
+    assert check.count_hits(intended_rows, [needle]) == 1
+
+
+def test_empty_surface_is_a_read_not_a_failure(store, monkeypatch, capsys):
+    url, _, _, _ = store
+    monkeypatch.setattr(check, "fetch_sitting_from_hub", lambda *_a: {"turns": [{"reply": "words that are long enough to look for"}]})
+    monkeypatch.setattr(check, "scan_postgres", lambda *_a: ({
+        "harness_turn_trace": {"rows": 1, "rows_with_a_word": 0, "scope": "id"},
+        "cockpit_turn_sighting": {"rows": 0, "rows_with_a_word": 0, "scope": "id", "intended_concern_rows": 0},
+        "grammar_events": {"rows": 12, "rows_with_a_word": 0, "scope": "window"},
+        "intended_want_road": {"rows": 0, "rows_with_a_word": 0, "scope": "intended"},
+    }, ["turn-1"], 1))
+    argv = ["--sitting-id", "wonder-1", "--dsn", "x", "--main-store", url]
+    assert check.main(argv) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["empty_reads"] >= 1
+    assert out["surfaces"]["cockpit_turn_sighting"]["rows"] == 0
+    assert out["surfaces"]["grammar_events"]["scope"] == "window"
+    assert out["total_rows_with_a_word"] == 0
+    assert "intended" in out["claim"]

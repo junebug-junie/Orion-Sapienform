@@ -54,11 +54,12 @@ Wonder hands run in Hub. `make_want` was meant to publish `OrionWantEventV1` on 
 
 - `services/orion-hub/scripts/main.py`: set `app.state.curiosity` after the loop starts
 - `services/orion-hub/scripts/wonder_routes.py`: comment on the bus lookup
-- `services/orion-hub/scripts/wonder_hands_backend.py`: publish, wait for the row, then stamp
+- `services/orion-hub/scripts/wonder_hands_backend.py`: publish, wait for the row, then stamp. The concern hand waits for both cockpit hops.
 - `orion/bus/channels.yaml`: Hub as a producer of wants
 - `config/metrics/metric_definitions.lock.json`: re-lock that producer list
-- `scripts/check_wonder_traces.py`: real turn ids and a host DSN
-- tests for the stamp, the bus, and the turn ids
+- `scripts/check_wonder_traces.py`: real turn ids and a host DSN. Surfaces are labeled id, run, or window. Intended want and concern roads are counted beside the leak total.
+- `services/orion-durable-runs/app/temporal_self_sources.py`: chronology `made_want` is true only when the want row exists
+- tests for the stamp, the bus, the turn ids, the live envelope name `hub`, and the want-ledger join
 
 ## Schema / bus / API changes
 
@@ -81,10 +82,19 @@ Wonder hands run in Hub. `make_want` was meant to publish `OrionWantEventV1` on 
 
 ```text
 cd services/orion-hub && PYTHONPATH=<worktree> pytest tests/test_wonder_routes.py -q
-31 passed
+35 passed
 
-PYTHONPATH=<worktree> pytest tests/test_check_wonder_traces.py tests/test_metric_definition_drift.py -q
-75 passed
+PYTHONPATH=<worktree> pytest tests/test_check_wonder_traces.py -q
+15 passed
+
+cd services/orion-durable-runs && PYTHONPATH=<worktree> pytest tests/test_temporal_self_source_columns.py tests/test_wonder_sitting_want_join_postgres.py -q
+72 passed, 1 skipped (postgres join test needs CI DSN)
+
+PYTHONPATH=<worktree> pytest orion/temporal_self/tests/test_now.py -q
+54 passed
+
+cd services/orion-sql-writer && PYTHONPATH=<worktree> pytest tests/test_orion_want_sql_shape.py -q
+11 passed
 
 python scripts/check_definition_drift.py --gate
 PASS
@@ -101,14 +111,16 @@ No eval harness for this seam. The live leak check is the eval.
 ```text
 Live leak check on wonder-20261231T212248, counts only:
 needles_checked 43
-harness_turn_trace rows 2, rows_with_a_word 0
-cockpit_turn_sighting rows 0, rows_with_a_word 0
-substrate_durable_run_state rows 1, rows_with_a_word 0
-grammar_events rows 5264, rows_with_a_word 0
-orion_turn_step rows 32, rows_with_a_word 0
-cognition_traces rows 2, rows_with_a_word 0
-orion_main_store rows 16, rows_with_a_word 0
+harness_turn_trace rows 2, rows_with_a_word 0, scope id
+cockpit_turn_sighting rows 0, rows_with_a_word 0, scope id, intended_concern_rows 0
+substrate_durable_run_state rows 1, rows_with_a_word 0, scope run
+grammar_events rows 5264, rows_with_a_word 0, scope window
+orion_turn_step rows 32, rows_with_a_word 0, scope id
+cognition_traces rows 2, rows_with_a_word 0, scope id
+intended_want_road rows 0, rows_with_a_word 0, scope intended
+orion_main_store rows 16, rows_with_a_word 0, scope id
 surface_errors 0
+empty_reads 1
 total_rows_with_a_word 0
 ```
 
@@ -129,11 +141,29 @@ total_rows_with_a_word 0
 - Finding: a land-wait timeout could mint a second want.
   - Fix: keep `pending_want_id` on the sitting and reuse it
   - Evidence: the never-lands test sees the pending id
+- Finding: chronology `made_want` followed the stamp, not the want ledger.
+  - Fix: join `orion_want_event`. Live sitting `wonder-20261231T212248` still holds `want_36fb35bdf7b1`; the join reads `made_want` false. The stored chronology row is left until a rewrite, which needs Juniper's yes.
+  - Evidence: live SELECT stamp_only true, joined_made_want false
+- Finding: `hand_concern` stamped with no proof the hops landed.
+  - Fix: wait for both cockpit hops, keep `pending_concern_id` on timeout
+  - Evidence: `test_hand_concern_does_not_stamp_when_the_hops_never_land`
+- Finding: leak counts hid intended roads, empty reads, and window-scoped grammar rows.
+  - Fix: label scopes, count intended want and concern roads beside the leak total, treat 0 rows as an empty read
+  - Evidence: live re-run empty_reads 1, intended_want_road rows 0
+- Finding: catalog lists `orion-hub` while live Hub envelope source is `hub`.
+  - Fix: leak SQL does not filter producer; want publish keeps Hub's live source name `hub`
+  - Evidence: `test_make_want_publishes_with_hubs_live_envelope_name`; live `SERVICE_NAME=hub`; last hour cockpit producer `orion-hub` is the hop payload field, not the envelope
+- Finding: a land-wait timeout retry reused the pending id and never republished.
+  - Fix: retry republishes the same pending want or concern hops if the row is still missing
+  - Evidence: `test_make_want_retry_republishes_the_same_pending_id`
+- Finding: concern land-wait counted any seq 0/1 hops for the turn.
+  - Fix: wait only for hops marked `curiosity_wonder`
+  - Evidence: `test_concern_land_wait_requires_the_wonder_mark`
 
 ## Restart required
 
 ```text
-After merge, a pull rebuilds Hub (and bus-mirror, because channels.yaml changed). That is a deploy and needs Juniper's yes. This pull request does not deploy.
+After merge, a pull rebuilds Hub, bus-mirror (channels.yaml), and orion-durable-runs (chronology join). That is a deploy and needs Juniper's yes. This pull request does not deploy.
 ```
 
 ## Risks / concerns
@@ -143,8 +173,12 @@ After merge, a pull rebuilds Hub (and bus-mirror, because channels.yaml changed)
 - Mitigation: the next sitting's want can land after Hub is rebuilt. A one-row repair needs Juniper's yes.
 
 - Severity: low
-- Concern: cockpit_turn_sighting returned 0 rows for the first closing sitting. The check still finished.
-- Mitigation: harness traces, steps, and cognition traces were read.
+- Concern: cockpit_turn_sighting returned 0 rows for the first closing sitting. The check still finished. That sitting had no bus, so 0 is an empty read, not a failed read.
+- Mitigation: harness traces, steps, and cognition traces were read. Re-run after Hub is rebuilt.
+
+- Severity: medium
+- Concern: the stored chronology row for 2026-12-31 still says `made_want: true`. The join only changes new reads after durable-runs is rebuilt. The stored event is written once.
+- Mitigation: rewriting that stored row is a history correction and needs Juniper's yes.
 
 ## PR link
 

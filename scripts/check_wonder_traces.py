@@ -79,17 +79,45 @@ def rival_words(conn: Any, sitting_id: str) -> tuple[dict[str, Any], Any]:
 
 
 # Each reads by an index: the ids of the sitting's turns and model calls, its run id, or the minutes it took. Nothing scans a table.
+# scope is the kind of claim: id-scoped rows belong to this sitting; window-scoped rows only share its minutes.
 TRACE_SQL = {
     "harness_turn_trace": "SELECT run_artifact::text FROM harness_turn_trace WHERE correlation_id = ANY(%(ids)s)",
-    "cockpit_turn_sighting": "SELECT raw::text FROM cockpit_turn_sighting WHERE correlation_id = ANY(%(ids)s)",
+    "cockpit_turn_sighting": "SELECT raw::text, coalesce(summary::text, '') FROM cockpit_turn_sighting WHERE correlation_id = ANY(%(ids)s)",
     "substrate_durable_run_state": "SELECT detail::text FROM substrate_durable_run_state WHERE run_id = %(run)s",
     "grammar_events": "SELECT event_json::text FROM grammar_events WHERE created_at BETWEEN %(since)s AND %(until)s",
     "orion_turn_step": "SELECT summary || ' ' || step::text FROM orion_turn_step WHERE correlation_id = ANY(%(ids)s)",
     "cognition_traces": "SELECT coalesce(final_text, '') || ' ' || coalesce(steps::text, '') || ' ' || coalesce(options::text, '') || ' ' "
                         "|| coalesce(metadata::text, '') FROM cognition_traces WHERE correlation_id = ANY(%(ids)s)",
 }
+SURFACE_SCOPE = {
+    "harness_turn_trace": "id",
+    "cockpit_turn_sighting": "id",
+    "substrate_durable_run_state": "run",
+    "grammar_events": "window",
+    "orion_turn_step": "id",
+    "cognition_traces": "id",
+    "orion_main_store": "id",
+}
+# Words that left on purpose. Counted beside the leak total, never inside it.
+INTENDED_WANT_SQL = (
+    "SELECT coalesce(words, '') || ' ' || coalesce(because, '') FROM orion_want_event "
+    "WHERE turn_corr = ANY(%(ids)s) OR want_id = ("
+    "SELECT made_want_id FROM wonder_sitting WHERE sitting_id = %(run)s AND made_want_id IS NOT NULL)"
+)
+CONCERN_MARK = "curiosity_wonder"
 CALLS_SQL = ("SELECT DISTINCT correlation_id FROM llm_call_usage WHERE route = 'wonder' AND recorded_at BETWEEN %(since)s AND %(until)s "
              "AND correlation_id IS NOT NULL LIMIT 500")
+
+
+def split_cockpit_rows(fetched: Sequence[Any]) -> tuple[list[str], list[str]]:
+    """Leak rows, then intended concern-hop rows. A concern hop carries sitting words on purpose."""
+    leak_rows: list[str] = []
+    intended_rows: list[str] = []
+    for raw, summary in fetched:
+        text = f"{raw or ''} {summary or ''}"
+        (intended_rows if CONCERN_MARK in text else leak_rows).append(text)
+    return leak_rows, intended_rows
+
 FAILED = {"rows": -1, "rows_with_a_word": -1}
 READ_LIMIT_MS = 10_000
 STORE_TIMEOUT_SEC = 5.0
@@ -225,10 +253,33 @@ def scan_postgres(dsn: str, sitting_id: str, needles: Sequence[str]) -> tuple[di
             try:
                 if args["since"] is None and "since" in sql:
                     raise LookupError("no time to look in")
-                rows = [str(r[0] or "") for r in conn.execute(sql, {**args, "ids": ids}).fetchall()]
-                surfaces[name] = {"rows": len(rows), "rows_with_a_word": count_hits(rows, words)}
+                fetched = conn.execute(sql, {**args, "ids": ids}).fetchall()
+                if name == "cockpit_turn_sighting":
+                    leak_rows, intended_rows = split_cockpit_rows(fetched)
+                    surfaces[name] = {
+                        "rows": len(leak_rows),
+                        "rows_with_a_word": count_hits(leak_rows, words),
+                        "scope": SURFACE_SCOPE[name],
+                        "intended_concern_rows": len(intended_rows),
+                    }
+                else:
+                    rows = [str(r[0] or "") for r in fetched]
+                    surfaces[name] = {
+                        "rows": len(rows),
+                        "rows_with_a_word": count_hits(rows, words),
+                        "scope": SURFACE_SCOPE[name],
+                    }
             except Exception:  # noqa: BLE001
                 surfaces[name] = dict(FAILED)
+        try:
+            want_rows = [str(r[0] or "") for r in conn.execute(INTENDED_WANT_SQL, {**args, "ids": ids}).fetchall()]
+            surfaces["intended_want_road"] = {
+                "rows": len(want_rows),
+                "rows_with_a_word": count_hits(want_rows, words),
+                "scope": "intended",
+            }
+        except Exception:  # noqa: BLE001
+            surfaces["intended_want_road"] = dict(FAILED)
     return surfaces, ids, len(words)
 
 
@@ -240,7 +291,7 @@ def scan_main_store(url: str, ids: Sequence[str]) -> dict[str, int]:
     try:
         with urllib.request.urlopen(req, timeout=STORE_TIMEOUT_SEC) as resp:
             found = len(json.loads(resp.read().decode("utf-8"))["ids"])
-        return {"rows": len(ids), "rows_with_a_word": found}
+        return {"rows": len(ids), "rows_with_a_word": found, "scope": SURFACE_SCOPE["orion_main_store"]}
     except Exception:  # noqa: BLE001
         return dict(FAILED)
 
@@ -308,9 +359,16 @@ def check_sitting(sitting_id: str, args: argparse.Namespace) -> int:
         surfaces[f"log:{os.path.basename(path)}"] = {
             "rows": len(lines),
             "rows_with_a_word": count_hits(lines, needles),
+            "scope": "log",
         }
-    errors = sum(1 for v in surfaces.values() if v["rows_with_a_word"] < 0)
-    total_hits = sum(v["rows_with_a_word"] for v in surfaces.values() if v["rows_with_a_word"] > 0)
+    leak_names = [n for n in surfaces if n != "intended_want_road"]
+    errors = sum(1 for n in leak_names if surfaces[n]["rows_with_a_word"] < 0)
+    if surfaces.get("intended_want_road", {}).get("rows_with_a_word", 0) < 0:
+        errors += 1
+    total_hits = sum(
+        surfaces[n]["rows_with_a_word"] for n in leak_names if surfaces[n]["rows_with_a_word"] > 0
+    )
+    empty_reads = sum(1 for n in leak_names if surfaces[n].get("rows") == 0)
     print(
         json.dumps(
             {
@@ -318,7 +376,9 @@ def check_sitting(sitting_id: str, args: argparse.Namespace) -> int:
                 "needles_checked": checked,
                 "surfaces": surfaces,
                 "surface_errors": errors,
+                "empty_reads": empty_reads,
                 "total_rows_with_a_word": total_hits,
+                "claim": "leak surfaces only; intended want and concern roads are labeled, not counted as leaks",
             },
             indent=2,
         )

@@ -523,7 +523,9 @@ TIER1_LEASE = ("cortex-exec", "metacog", "system")       # holder, work class, p
 # a named town lease fall into the non-town grant-wait baseline with no error, which is why this
 # widened match is deployed BEFORE the town sends the header (issue #4616). Widening first is a
 # no-op: until the town's patched convex/util/llm.ts is deployed, no row carries the named holder.
-# Do not change this during an open lane switchback window.
+# Do not change this during an open lane switchback window: on the bus Redis, that means
+# ``orion:prediction:experiment:active`` or ``orion:prediction:experiment:town_hold:schedule``
+# exists (``app/experiment_runner.py`` keys); both absent means no window is open.
 TOWN_NPC_LEASE = ("http:openai", "http:openai/ai-town")   # holder: the town's NPC dialogue
 TOWN_NPC_PRIORITY = "background"                          # its route lands on fast/background
 # The bare label is not only the town. Measured 2027-01-02 over 7 d of gpu_pool_leases: 2,972

@@ -17,12 +17,12 @@ index c4fc2f9..456a22a 100644
 +};
 +
 +// Orion: which program is calling, so the gateway records it instead of the bare door label
-+// (issue #4260). llm_call_usage.holder becomes "http:openai/ai-town" / "http:anthropic/ai-town",
-+// which is how physiology_report and family_c already read the town's calls. "ai-town" is one of
-+// the two names the gateway lets a program take for itself
-+// (services/orion-llm-gateway/app/caller_names.py DOOR_CALLERS); any other spelling of a real
-+// service's name is refused with HTTP 400 (issue #4641). A name the gateway would refuse fails
-+// the town's calls loudly at the door, never silently in the ledger.
++// (issue #4260). The town posts to one OpenAI-style base URL, so llm_call_usage.holder becomes
++// "http:openai/ai-town" for these calls; a client on the anthropic door would read
++// "http:anthropic/ai-town", but no town client posts there today. family_c and
++// physiology_report both read the named spelling. "ai-town" is one of the two names the
++// gateway lets a program take for itself (app/caller_names.py DOOR_CALLERS); any other
++// spelling of a real service's name is refused with HTTP 400 (issue #4641), at the door.
 +const AuthHeaders = (): Record<string, string> => ({
 +  'X-Orion-Caller': 'ai-town',
 +  ...OrionCorrelationHeaders(),

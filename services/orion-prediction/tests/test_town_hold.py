@@ -28,7 +28,7 @@ import yaml
 
 from app.causal import analyze_stratified_switchback, draw_arm_sequence, max_off_run
 from app.experiment_runner import ACTIVE_KEY, LOCK_KEY, LUA_REFRESH, TOWN_HOLD_SCHEDULE_KEY, recover
-from app.family_c import EVENT_KIND, EffectTable, event_blocks, lane_outcomes
+from app.family_c import EVENT_KIND, EffectTable, event_blocks, lane_outcomes, manipulation_block
 from app.store import PostgresStore
 from app.town_hold import (
     ACTION,
@@ -678,6 +678,24 @@ def test_lane_outcomes_measure_tier1_hold_and_non_town_wait_only():
     assert out["lane.fast.grant_wait_s"] == pytest.approx(1.0)   # the town's own wait is not counted
     assert out["lane.kev.latency_ms_p50"] == pytest.approx(250.0)
     assert lane_outcomes([], [], w0, w1) == {k: None for k in out}
+
+
+def test_manipulation_block_counts_npc_leases_in_both_spellings():
+    """`npc_leases` is the switchback's own check that "off" really stopped town dialogue: it counts
+    town leases granted inside the window. Both holder spellings count (issue #4260); a named lease
+    on another priority, another holder, and a lease at the window end do not."""
+    w0 = _ts("2026-11-17T07:02:00Z")
+    w1 = _ts("2026-11-17T07:35:00Z")
+    t = w0 + pd.Timedelta(minutes=1)
+    leases = [
+        {"holder": "http:openai", "work_class": "fast", "priority": "background", "granted_at": t},
+        {"holder": "http:openai/ai-town", "work_class": "fast", "priority": "background", "granted_at": t},
+        {"holder": "http:openai/ai-town", "work_class": "fast", "priority": "interactive", "granted_at": t},
+        {"holder": "http:openai/eval-run", "work_class": "agent", "priority": "system", "granted_at": t},
+        {"holder": "http:openai", "work_class": "fast", "priority": "background", "granted_at": w1},
+    ]
+    m = manipulation_block([], leases, _ts("2026-11-17T07:00:00Z"), w0, w1, _ts("2026-11-17T07:40:00Z"))
+    assert m["npc_leases"] == 2
 
 
 def test_event_blocks_refuse_an_arm_that_is_not_the_drawn_one():

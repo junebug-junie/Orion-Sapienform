@@ -836,7 +836,7 @@ def test_hosts_say_what_spins_each_machine():
     assert gpu1.watts == 230.0 and gpu1.idle_w == 41.8 and "agent" in gpu1.roles and gpu1.temp_c == 71.0
     assert [(h.holder, h.label) for h in gpu1.top_holders] == [
         ("durable-runs:curiosity.investigate", "curiosity.investigate runs"), ("http:anthropic", "harness turns")]
-    assert next(x for x in c.cards if x.card == "gpu3").top_holders[1].label == "AI Town"
+    assert next(x for x in c.cards if x.card == "gpu3").top_holders[1].label == "OpenAI-door HTTP (unnamed)"
     assert next(x for x in c.cards if x.card == "gpu0").watts == 0.0   # 0 W is a reading, kept
     assert [x.card for x in c.cards] == ["gpu0", "gpu1", "gpu3"]        # gpu2 reports nothing: not a 0 W card
     # container ids -> names from the census; an id it does not know stays an id, and is said
@@ -886,9 +886,15 @@ def test_hosts_holder_read_failure_keeps_the_machines():
 
 
 def test_named_http_callers_stay_visible_in_the_words():
+    """PR #6147 names AI Town at the door. A bare door label means every client that still sends no
+    name, so it cannot read as one program: over 7 d of gpu_pool_leases (measured 2027-01-02) the
+    bare OpenAI door's background leases are ~2,972 town dialogue AND ~1,729 operator/agent work.
+    heat_archaeology folds the bare and named town spellings into one group so its series does not
+    split on the naming day; this snapshot does not fold, so a town deploy shows up as a new named
+    row instead of moving a whole bucket."""
     assert pr.holder_label("http:anthropic") == "harness turns"
     assert pr.holder_label("http:anthropic/fcc") == "harness turns (fcc)"
-    assert pr.holder_label("http:openai") == "AI Town"
+    assert pr.holder_label("http:openai") == "OpenAI-door HTTP (unnamed)"
     assert pr.holder_label("http:openai/ai-town") == "AI Town (ai-town)"
     assert pr.holder_label("http:openai/expecting-replay") == "http:openai/expecting-replay"
 

@@ -1360,16 +1360,21 @@ def fold_holder(holder: Optional[str], workflow: Optional[str] = None) -> str:
     return "durable-runs:" + (m.group(1) if m else "run")
 
 
-#: Plain words for the gateway HTTP holders (same map as orion/physiology/heat_archaeology.py
-#: HOLDER_LABELS; orion-llm-gateway pool_placement.py names them). Exact keys only.
-#: Keep the bare door label for unnamed calls. FCC chat sends X-Orion-Caller: fcc. Its words carry the
-#: name, so its row reads apart from the unnamed row and a borrowed ``fcc`` can be seen.
-#: AI Town does not send its name yet (issue #4616); its words are ready for that day.
-#: Any other named caller misses this map on purpose and prints as its raw holder, one row per spelling.
+#: Plain words for the gateway HTTP holders (orion-llm-gateway pool_placement.py names them).
+#: Exact keys only. Any named caller outside this map prints as its raw holder, one row per spelling.
+#: A bare door label means every client that sends no name, not one program: the bare OpenAI door
+#: carries the town's dialogue AND operator/agent work (measured 2027-01-02 over 7 d of
+#: gpu_pool_leases: of 4,767 background leases on http:openai, ~2,972 are the town's fast/background
+#: route and ~1,729 are operator_agent, operator_agent_deep and agent). So the bare row says what is
+#: actually in the bucket. FCC chat sends X-Orion-Caller: fcc; AI Town sends ai-town (issue #4260),
+#: and each named row reads apart from the unnamed ones -- a borrowed name can be seen.
+#: This splits what orion/physiology/heat_archaeology.py folds: its HOLDER_LABELS merge the bare and
+#: named town spellings so a historical series does not split on the naming day; this report re-reads
+#: live leases each run and says what each bucket holds today.
 HOLDER_WORDS = {
     "http:anthropic": "harness turns",
     "http:anthropic/fcc": "harness turns (fcc)",
-    "http:openai": "AI Town",
+    "http:openai": "OpenAI-door HTTP (unnamed)",
     "http:openai/ai-town": "AI Town (ai-town)",
 }
 

@@ -525,7 +525,13 @@ TIER1_LEASE = ("cortex-exec", "metacog", "system")       # holder, work class, p
 # no-op: until the town's patched convex/util/llm.ts is deployed, no row carries the named holder.
 # Do not change this during an open lane switchback window.
 TOWN_NPC_LEASE = ("http:openai", "http:openai/ai-town")   # holder: the town's NPC dialogue
-TOWN_NPC_PRIORITY = "background"                          # both doors are background on fast
+TOWN_NPC_PRIORITY = "background"                          # its route lands on fast/background
+# The bare label is not only the town. Measured 2027-01-02 over 7 d of gpu_pool_leases: 2,972
+# http:openai leases on fast/background are the town's dialogue (~425/day), and 1,729 more
+# background leases carry the same bare label from operator_agent, operator_agent_deep and agent.
+# This match takes all of them, so `npc_leases` overcounts and their waits stay out of the non-town
+# grant-wait baseline -- true before this change as well, and unchanged by it. The named holder is
+# what would let a tightened match tell them apart; that is a later call, not this PR.
 LANE_TARGETS: dict[str, str] = {
     "lane.fast.tier1_hold_s": "s",       # primary lane cost: mean hold of tier-1-class leases started in the window
     "lane.fast.grant_wait_s": "s",       # mean grant wait of every non-town lease on fast

@@ -156,6 +156,21 @@ test('buildExecutionStepsPanel names a stored lookup instead of an empty turn', 
   assert.ok(panel.includes('Open in Grafana'));
 });
 
+test('fetchCognitionTrace reports a failed stored lookup by its detail', async () => {
+  const original = global.fetch;
+  global.fetch = async () => ({
+    ok: false,
+    status: 503,
+    json: async () => ({ detail: 'cognition_trace_otel_lookup_failed' }),
+  });
+  try {
+    const result = await thoughtProcess.fetchCognitionTrace('http://localhost:8080', 'corr-1');
+    assert.equal(result.error, 'cognition_trace_otel_lookup_failed');
+  } finally {
+    global.fetch = original;
+  }
+});
+
 test('buildExecutionStepsPanel prints a real trace id and skips zeros', () => {
   const tid = 'ab'.repeat(16);
   const panel = thoughtProcess.buildExecutionStepsPanel({

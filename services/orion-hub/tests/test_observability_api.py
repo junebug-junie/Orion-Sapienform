@@ -160,8 +160,11 @@ def test_cognition_trace_cache_miss_uses_stored_otel_id() -> None:
     assert body["grafana_explore_trace_url"].startswith("http://100.92.216.81:3001/explore?")
     assert tid in body["grafana_explore_trace_url"]
     left = json.loads(unquote(parse_qs(urlparse(body["grafana_explore_trace_url"]).query)["left"][0]))
-    assert left["range"]["from"] != "now-14d"
-    assert left["range"]["to"] != "now"
+    from datetime import datetime, timedelta, timezone
+
+    around = datetime(2026, 12, 18, 16, 56, 31, tzinfo=timezone.utc)
+    assert left["range"]["from"] == str(int((around - timedelta(hours=2)).timestamp() * 1000))
+    assert left["range"]["to"] == str(int((around + timedelta(hours=6)).timestamp() * 1000))
 
     async def _missing(correlation_id: str):
         return None
@@ -219,7 +222,12 @@ def test_stored_otel_trace_id_reads_the_narrow_view() -> None:
         async def fetchrow(self, sql: str, correlation_id: str):
             seen["sql"] = sql
             seen["correlation_id"] = correlation_id
-            return {"otel_trace_id": tid, "timestamp": "2026-12-18T16:56:31+00:00"}
+            from datetime import datetime, timezone
+
+            return {
+                "otel_trace_id": tid,
+                "timestamp": datetime(2026, 12, 18, 16, 56, 31, tzinfo=timezone.utc),
+            }
 
     class _Acquire:
         async def __aenter__(self):
@@ -298,7 +306,7 @@ def test_stored_otel_trace_id_returns_none_without_a_pool_or_a_real_id() -> None
             raise AssertionError("a refused lookup must not look like a missing id")
 
 
-def test_cognition_trace_otel_view_sql_exposes_only_the_id() -> None:
+def test_cognition_trace_otel_view_sql_exposes_id_and_turn_time() -> None:
     text = (
         REPO_ROOT / "scripts/sql/2026-12-31_orion_scope_cognition_trace_otel.sql"
     ).read_text(encoding="utf-8")

@@ -49,10 +49,10 @@ Hub settings, cognition-trace API, Grafana Explore URL builder, Hub Postgres rea
 
 - `services/orion-hub/.env_example`: Tailscale Grafana URL, with a note that Athena is headless.
 - `services/orion-hub/app/settings.py`: same default, so a missing env key does not drop the link.
-- `services/orion-hub/scripts/cognition_trace_otel.py`: parameterized lookup of the stored Tempo id.
-- `services/orion-hub/scripts/api_routes.py`: cache miss falls back to that stored id.
-- `services/orion-hub/scripts/grafana_tempo_link.py`: Explore range `now-14d`.
-- `scripts/sql/2026-12-31_orion_scope_cognition_trace_otel.sql`: narrow view and Hub SELECT grant.
+- `services/orion-hub/scripts/cognition_trace_otel.py`: parameterized lookup of the stored Tempo id and turn time. A failed lookup raises.
+- `services/orion-hub/scripts/api_routes.py`: cache miss falls back to that stored id, flags `from_stored_lookup`, and answers 503 when the lookup fails.
+- `services/orion-hub/scripts/grafana_tempo_link.py`: Explore follows the turn time when Hub has it, else `now-14d`.
+- `scripts/sql/2026-12-31_orion_scope_cognition_trace_otel.sql`: narrow view of id, Tempo id, and turn time, plus Hub SELECT grant.
 - `config/integration/postgres_table_writers.yaml`: Hub reads the view.
 - `scripts/sql/2026-12-11_create_role_orion_hub.sql`: regenerated Hub grants.
 - `orion/sky_trail/relations.py`: `cognition_trace_otel` in `SCOPED_VIEWS`.

@@ -85,13 +85,19 @@ GRANT SELECT ON public.journal_entries TO orion_dream;
 GRANT SELECT ON public.memory_crystallization_history TO orion_dream;
 GRANT SELECT ON public.memory_crystallizations TO orion_dream;
 GRANT SELECT ON public.orion_metacog TO orion_dream;
+GRANT SELECT ON public.orion_project TO orion_dream;
+GRANT SELECT ON public.orion_project_step TO orion_dream;
+GRANT SELECT ON public.orion_want_event TO orion_dream;
+GRANT SELECT ON public.retro_play_sessions TO orion_dream;
+GRANT SELECT ON public.reverie_question TO orion_dream;
+GRANT SELECT ON public.reverie_visual_chain TO orion_dream;
 GRANT SELECT ON public.temporal_self_arc TO orion_dream;
 GRANT SELECT ON public.vision_percept_expectation TO orion_dream;
 
 COMMIT;
 
 -- Undo (after the service is back on another DSN):
---   REVOKE ALL ON public.chat_history_log, public.curiosity_compaction, public.dream_cycle, public.dream_hypothesis, public.dream_pressure_observation, public.dream_replay_item, public.dreams, public.durable_admission_runs, public.journal_entries, public.memory_crystallization_history, public.memory_crystallizations, public.orion_metacog, public.temporal_self_arc, public.vision_percept_expectation FROM orion_dream;
+--   REVOKE ALL ON public.chat_history_log, public.curiosity_compaction, public.dream_cycle, public.dream_hypothesis, public.dream_pressure_observation, public.dream_replay_item, public.dreams, public.durable_admission_runs, public.journal_entries, public.memory_crystallization_history, public.memory_crystallizations, public.orion_metacog, public.orion_project, public.orion_project_step, public.orion_want_event, public.retro_play_sessions, public.reverie_question, public.reverie_visual_chain, public.temporal_self_arc, public.vision_percept_expectation FROM orion_dream;
 --   REVOKE USAGE ON SCHEMA public FROM orion_dream;
 --   REVOKE CONNECT ON DATABASE conjourney FROM orion_dream;
 --   DROP ROLE orion_dream;

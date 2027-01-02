@@ -29,10 +29,14 @@ from orion.schemas.telemetry.dream import DreamInternalTriggerV1
 from app import act_emit
 from app.recombine import Complete, control_pairs, dream_pairs, recombine
 from app.replay import (
+    LIFE_SOURCE_KINDS,
     arc_candidates,
     arc_replay_slots,
+    cap_life_pool,
     compute_pressure,
     keyed_candidates,
+    life_candidates,
+    life_replay_floors,
     prior_keys,
     select_replay,
     walkway_candidates,
@@ -79,6 +83,9 @@ class CycleDeps:
     # walkway candidates. Replay material only, read after the pressure read like arcs.
     load_walkway_rows: Optional[Callable[[datetime, datetime], dict[str, list[dict[str, Any]]]]] = None
     walkway_timezone: str = "America/Denver"
+    # Lived-day sources (night ideation Patch 1): (since, until) -> rows by kind.
+    # None (all life flags off) or any failure = no life candidates. Replay only.
+    load_life_rows: Optional[Callable[[datetime, datetime], dict[str, list[dict[str, Any]]]]] = None
     # Act ledger (body economy A5): publishes one dream cycle's act_opened/act_closed grammar
     # event (app/act_emit.py). None (DREAM_ACT_EMIT_ENABLED off) = no act, and recombination
     # calls keep their own per-call correlation ids, exactly as before.
@@ -161,6 +168,9 @@ PUBLISH_TIMEOUT_SEC = 5.0
 AROUSAL_READ_TIMEOUT_SEC = 2.0
 # The arc read has its own 2 s statement_timeout (cycle_store); this bounds a hung connect.
 ARC_READ_TIMEOUT_SEC = 5.0
+# Five life kinds, each with a 2 s statement_timeout, plus connect slack.
+# Reusing the 5 s arc bound would drop the whole lived-day tray if one table is slow.
+LIFE_READ_TIMEOUT_SEC = 12.0
 
 
 async def read_arc_candidates(deps: CycleDeps, since: datetime, until: datetime) -> list:
@@ -193,6 +203,33 @@ async def read_walkway_candidates(deps: CycleDeps, since: datetime, until: datet
         return walkway_candidates(rows.get("graded") or [], rows.get("calibration") or [], since, until, tz=tz)
     except Exception:  # noqa: BLE001 -- no walkway is the pre-walkway sleep, never a failed one
         logger.warning("dream_walkway_candidates_failed -- replaying without the walkway", exc_info=True)
+        return []
+
+
+def _life_flags() -> dict[str, bool]:
+    return {
+        "want": settings.DREAM_REPLAY_WANT_ENABLED,
+        "project_step": settings.DREAM_REPLAY_PROJECT_ENABLED,
+        "painting": settings.DREAM_REPLAY_PAINTING_ENABLED,
+        "reverie_question": settings.DREAM_REPLAY_REVERIE_ENABLED,
+        "play": settings.DREAM_REPLAY_PLAY_ENABLED,
+    }
+
+
+async def read_life_candidates(deps: CycleDeps, since: datetime, until: datetime) -> list:
+    """Lived-day replay candidates for [since, until). Never raises; any failure is []."""
+    if deps.load_life_rows is None:
+        return []
+    try:
+        rows = await asyncio.wait_for(
+            asyncio.to_thread(deps.load_life_rows, since, until), timeout=LIFE_READ_TIMEOUT_SEC
+        )
+        rows = rows or {}
+        flags = _life_flags()
+        kept = {kind: (rows.get(kind) or []) if flags.get(kind) else [] for kind in LIFE_SOURCE_KINDS}
+        return life_candidates(kept, since, until)
+    except Exception:  # noqa: BLE001 -- no life sources is the pre-patch sleep, never a failed one
+        logger.warning("dream_life_candidates_failed -- replaying without lived-day sources", exc_info=True)
         return []
 
 
@@ -522,16 +559,27 @@ async def run_cycle_once(deps: CycleDeps, *, trigger: str = "pressure", force: b
         # by weight alone they never won a slot, 0 walkway replay rows through 11-03).
         walkway = await read_walkway_candidates(deps, pressure.since, started)
         walkway_slots = walkway_replay_slots(settings.DREAM_REPLAY_MAX)
+        # Lived-day sources join after the pressure read, like arcs and walkway.
+        # They never add pressure. Floors keep a want, a project step, and one of
+        # painting / reverie_question / play when those candidates exist.
+        life = await read_life_candidates(deps, pressure.since, started)
+        metacog_cap = max(0, int(settings.DREAM_METACOG_REPLAY_CAP))
         replay = select_replay(
-            candidates + arcs + walkway, settings.DREAM_REPLAY_MAX,
-            source_caps={"arc": arc_slots, "walkway": walkway_slots},
-            source_floors={"walkway": walkway_replay_floor(settings.DREAM_REPLAY_MAX)},
+            candidates + arcs + walkway + life, settings.DREAM_REPLAY_MAX,
+            source_caps={"arc": arc_slots, "walkway": walkway_slots, "metacog": metacog_cap},
+            source_floors={
+                "walkway": walkway_replay_floor(settings.DREAM_REPLAY_MAX),
+                **life_replay_floors(life),
+            },
         )
         # Control pool: the same top arcs replay could take, not all 20. Uniform sampling over
         # 20 arcs + ~5-12 existing items would make most control fragments arcs while the dream
         # arm is capped at a third: source mix would confound the dream-vs-control comparison.
-        # Same for walkway items.
-        pool = candidates + arcs[:arc_slots] + walkway[:walkway_slots]
+        # Same for walkway items. Life sources enter with the same per-source ceiling.
+        pool = (
+            candidates + arcs[:arc_slots] + walkway[:walkway_slots]
+            + cap_life_pool(life, max(1, (settings.DREAM_REPLAY_MAX + 1) // 2))
+        )
 
         compaction_delta_id = None
 
@@ -571,6 +619,7 @@ async def run_cycle_once(deps: CycleDeps, *, trigger: str = "pressure", force: b
             note=f"pairs dream={len(d_pairs)} control={len(c_pairs)}"
             + (f" | arc candidates={len(arcs)}" if deps.load_arc_rows is not None else "")
             + (f" | walkway candidates={len(walkway)}" if deps.load_walkway_rows is not None else "")
+            + (f" | life candidates={len(life)}" if deps.load_life_rows is not None else "")
             + (f" | overdue: {settings.DREAM_LOOKBACK_HOURS:g} h without crossing threshold" if backstop else "")
             + economy_note,
         )

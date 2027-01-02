@@ -1,6 +1,7 @@
-"""Dream cycle v2 store. Reads four producer tables; writes only v2 cycle/observation tables.
+"""Dream cycle v2 store. Reads producer tables; writes only v2 cycle/observation tables.
 
-Read-only on every source (orion_metacog, temporal_self_arc, memory_crystallizations, chat_history_log).
+Read-only on every source (orion_metacog, temporal_self_arc, memory_crystallizations, chat_history_log,
+and the night-ideation life tables: wants, project steps, paintings, reverie questions, play).
 dream_compaction_request_queue and substrate_reverie_resonance_alert were sources until 2026-11-24 (their
 producer, the reverie narration chain, was retired).
 Writes exactly CYCLE_WRITE_TABLES -- a test pins that no canonical memory
@@ -375,3 +376,89 @@ def load_walkway_rows(since: datetime, until: datetime, *, stream_ids: list[str]
     except Exception as exc:
         logger.warning("dream_cycle walkway read failed err=%s", exc)
         return {"graded": [], "calibration": []}
+
+
+# Lived-day replay (night ideation Patch 1). Read-only. Replay material, never
+# pressure. A missing table or timeout is empty: the sleep then runs as before.
+LIFE_ROW_LIMIT = 200
+LIFE_READ_STATEMENT_TIMEOUT_MS = 2000
+LIFE_SOURCE_KINDS = ("want", "project_step", "painting", "reverie_question", "play")
+LIFE_SOURCE_QUERIES: dict[str, str] = {
+    "want": """
+        SELECT want_id, action, words, status, at, head_status FROM (
+          SELECT DISTINCT ON (want_id) want_id, action, words, status, at, stored_at
+            FROM orion_want_event
+           WHERE action IN ('spoke', 'changed')
+             AND at > :since AND at < :until
+           ORDER BY want_id, at DESC, stored_at DESC
+        ) d
+        CROSS JOIN LATERAL (
+          SELECT h.status AS head_status
+            FROM orion_want_event h
+           WHERE h.want_id = d.want_id
+           ORDER BY h.at DESC, h.stored_at DESC
+           LIMIT 1
+        ) head
+        WHERE d.status = 'active'
+          AND head.head_status = 'active'
+        ORDER BY at DESC LIMIT :limit
+    """,
+    "project_step": """
+        SELECT s.step_id, s.project_id, p.title, s.note, s.closed_at
+          FROM orion_project_step s
+          JOIN orion_project p ON p.project_id = s.project_id
+         WHERE s.closed_at > :since AND s.closed_at < :until
+         ORDER BY s.closed_at DESC
+         LIMIT :limit
+    """,
+    "painting": """
+        SELECT chain_id, terminal_reason, prior_description, created_at, chain_json
+          FROM reverie_visual_chain
+         WHERE terminal_reason = 'max_steps'
+           AND coalesce(prior_description, '') <> ''
+           AND created_at > :since AND created_at < :until
+         ORDER BY created_at DESC
+         LIMIT :limit
+    """,
+    "reverie_question": """
+        SELECT question_id, question, none_reason, refused_reason, created_at
+          FROM reverie_question
+         WHERE created_at > :since AND created_at < :until
+           AND coalesce(question, '') <> ''
+           AND coalesce(none_reason, '') = ''
+           AND coalesce(refused_reason, '') = ''
+         ORDER BY created_at DESC
+         LIMIT :limit
+    """,
+    "play": """
+        SELECT session_id, game_title, kind, ended_at
+          FROM retro_play_sessions
+         WHERE kind IN ('leisure', 'co_play')
+           AND ended_at > :since AND ended_at < :until
+         ORDER BY ended_at DESC
+         LIMIT :limit
+    """,
+}
+
+
+def load_life_rows(since: datetime, until: datetime) -> dict[str, list[dict[str, Any]]]:
+    """Life-source rows in [since, until). A failing kind is empty; the others still load."""
+    out = {kind: [] for kind in LIFE_SOURCE_KINDS}
+    try:
+        from sqlalchemy import text
+
+        engine = _get_engine()
+    except Exception as exc:
+        logger.warning("dream_cycle life read failed err=%s", exc)
+        return out
+    for kind, sql in LIFE_SOURCE_QUERIES.items():
+        try:
+            with engine.begin() as conn:
+                conn.execute(text(f"SET LOCAL statement_timeout = '{int(LIFE_READ_STATEMENT_TIMEOUT_MS)}ms'"))
+                rows = conn.execute(
+                    text(sql), {"since": since, "until": until, "limit": LIFE_ROW_LIMIT}
+                ).mappings().all()
+            out[kind] = [dict(r) for r in rows]
+        except Exception as exc:
+            logger.warning("dream_cycle life read failed kind=%s err=%s", kind, exc)
+    return out

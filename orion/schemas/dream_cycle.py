@@ -37,8 +37,11 @@ FORMED_FROM_PREFIX = "dream_hypothesis:"
 # scored since the last sleep, one per subject, ref_id "walkway:<expectation_id>".
 # Replay material only, like "arc" (2026-10-15). Only orion-dream builds and
 # validates ReplayItemV1; dream_replay.source_kind is plain text.
+# Night ideation Patch 1 (2027-01-01): wants, project steps, paintings, reverie
+# questions, and play. Replay material only, never sleep pressure.
 ReplaySourceKind = Literal[
-    "metacog", "compaction_request", "resonance", "crystallization", "arc", "walkway"
+    "metacog", "compaction_request", "resonance", "crystallization", "arc", "walkway",
+    "want", "project_step", "painting", "reverie_question", "play",
 ]
 HypothesisArm = Literal["dream", "control"]
 CycleStatus = Literal["completed", "empty", "failed"]
